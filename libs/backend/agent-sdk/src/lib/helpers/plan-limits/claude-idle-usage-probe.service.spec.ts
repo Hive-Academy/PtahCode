@@ -77,7 +77,8 @@ describe('ClaudeIdleUsageProbeService', () => {
     { num_turns: 1 },
     { num_turns: undefined },
     { total_cost_usd: 0.01 },
-  ])('rejects a result without zero-turn and zero-cost proof (%p)', async (fields) => {
+    { total_cost_usd: undefined },
+  ])('rejects a result without zero-turn and zero-cost proof (%p), and disables the probe', async (fields) => {
     const h = harness();
     h.result.mockResolvedValue({ ...RESULT, ...fields });
     await expect(h.service.probe({ verifyAccount: ALWAYS_VERIFY })).resolves.toMatchObject({
@@ -85,13 +86,12 @@ describe('ClaudeIdleUsageProbeService', () => {
     });
     expect(h.usage).not.toHaveBeenCalled();
     expect(h.close).toHaveBeenCalledTimes(1);
-    if (fields.num_turns !== undefined || fields.total_cost_usd) {
-      // A billed turn disables the probe for the service's lifetime, not just this call.
-      await expect(h.service.probe({ verifyAccount: ALWAYS_VERIFY })).resolves.toMatchObject({
-        status: 'unavailable', reason: 'cli-unavailable',
-      });
-      expect(h.startQuery).toHaveBeenCalledTimes(1);
-    }
+    // A value that is not provably zero — including a missing field — disables the
+    // probe for the service's lifetime, the same as a confirmed billed turn.
+    await expect(h.service.probe({ verifyAccount: ALWAYS_VERIFY })).resolves.toMatchObject({
+      status: 'unavailable', reason: 'cli-unavailable',
+    });
+    expect(h.startQuery).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a /usage command that the SDK does not identify as built-in', async () => {

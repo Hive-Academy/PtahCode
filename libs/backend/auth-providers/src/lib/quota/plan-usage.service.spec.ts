@@ -364,6 +364,32 @@ describe('PlanUsageService', () => {
     expect(h.cliReader).toHaveBeenCalledTimes(5);
   });
 
+  it('never lets a stale, slower CLI probe clobber a newer success for the same owner', async () => {
+    const h = harness();
+    h.readPlanUsage.mockResolvedValue(null);
+    const older = deferred<PlanUsageReading>();
+    const newer = deferred<PlanUsageReading>();
+    h.cliReader.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+
+    const target = claudeTarget();
+    const first = h.service.getOwnerSnapshot(target, { refresh: true });
+    const second = h.service.getOwnerSnapshot(target, { refresh: true, allowCliFallback: true });
+
+    newer.resolve({
+      ...mapClaudePlanUsage(claudeUsage(17), T0 + 1, h.logger as unknown as Logger),
+      source: 'provider-cli',
+    });
+    await second;
+    // The older flight settles last, with a failure, after the newer success already wrote.
+    older.resolve({ status: 'service-unavailable', statusReason: 'cli-unavailable', windowSetEstablished: false, windows: [] });
+    await first;
+
+    // An un-refreshed snapshot must still see the fresher success, not the stale failure.
+    const snapshot = await h.service.getOwnerSnapshot(target);
+    expect(snapshot).toMatchObject({ status: 'available', source: 'provider-cli' });
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
+  });
+
   it('expires the CLI cache and prefers a live reading whenever a session opens', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);

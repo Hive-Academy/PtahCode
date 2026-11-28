@@ -172,18 +172,24 @@ export class PlanUsageService {
     reading: PlanUsageReading;
     until: number;
     consecutiveFailures: number;
+    seq: number;
   }>();
+  private nextClaudeProbeSequence = 0;
 
+  /** A stale, slower probe never clobbers a newer one's entry for the same key. */
   private rememberClaudeProbe(
     key: string,
     reading: PlanUsageReading,
     consecutiveFailures: number,
+    seq: number,
   ): void {
+    const current = this.claudeProbeCache.get(key);
+    if (current && current.seq > seq) return;
     const ttl = consecutiveFailures === 0
       ? PLAN_USAGE_CACHE_TTL_MS
       : Math.min(300_000, PLAN_USAGE_CACHE_TTL_MS * 2 ** (consecutiveFailures - 1));
     this.claudeProbeCache.delete(key);
-    this.claudeProbeCache.set(key, { reading, until: this.now() + ttl, consecutiveFailures });
+    this.claudeProbeCache.set(key, { reading, until: this.now() + ttl, consecutiveFailures, seq });
     if (this.claudeProbeCache.size > PLAN_USAGE_MAX_OWNERS) {
       const oldest = this.claudeProbeCache.keys().next().value;
       if (oldest !== undefined) this.claudeProbeCache.delete(oldest);
@@ -223,6 +229,7 @@ export class PlanUsageService {
           if (!request.refresh) return memo.reading;
         }
 
+        const probeSeq = ++this.nextClaudeProbeSequence;
         let reading: PlanUsageReading;
         try {
           reading = await claudeCliReader(request);
@@ -233,11 +240,14 @@ export class PlanUsageService {
         }
         if (request.signal?.aborted) return live;
         if (reading.status === 'available' && reading.windows.length > 0) {
-          this.rememberClaudeProbe(key, reading, 0);
+          this.rememberClaudeProbe(key, reading, 0, probeSeq);
           return reading;
         }
 
-        this.rememberClaudeProbe(key, reading, (memo?.consecutiveFailures ?? 0) + 1);
+        // Re-read the current entry: a concurrent, newer probe may have written
+        // since `memo` was captured, and its failure count is the right baseline.
+        const latest = this.claudeProbeCache.get(key);
+        this.rememberClaudeProbe(key, reading, (latest?.consecutiveFailures ?? 0) + 1, probeSeq);
         if (reading.sourceInvalid && this.cache.get(target.ownerRef.key)?.reading.source === 'provider-cli') {
           this.cache.delete(target.ownerRef.key);
           this.failingSince.delete(target.ownerRef.key);

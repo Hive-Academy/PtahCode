@@ -164,11 +164,10 @@ export class ClaudeIdleUsageProbeService implements ClaudeIdleUsageProbe {
       for (let next = await child.next(); !next.done; next = await child.next()) {
         const message = next.value;
         if (message.type !== 'result') continue;
-        if (message.num_turns > 0 || message.total_cost_usd > 0) this.billed = true;
-        if (
-          message.num_turns !== 0 ||
-          (message.total_cost_usd !== undefined && message.total_cost_usd !== 0)
-        ) {
+        // Accept only an exact zero for both fields: `undefined`, `null` and `NaN` are not
+        // provably zero-cost, so they are treated the same as a confirmed billed turn.
+        if (message.num_turns !== 0 || message.total_cost_usd !== 0) {
+          this.billed = true;
           return UNAVAILABLE;
         }
         if (message.subtype !== 'success' || message.is_error) {
