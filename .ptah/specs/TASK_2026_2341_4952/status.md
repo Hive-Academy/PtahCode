@@ -64,10 +64,31 @@ this task's own brief, confirmed with the implementing lane mid-run.
 
 ## Final result
 
-PR #1538 is complete: all CI checks pass (CI workflow — lint, typecheck, build, validate-deps,
-di-lint, test shards 1-4; Electron E2E — all 4 shards; docs-build; git-real-git on ubuntu,
-macos, windows; GitGuardian). `ptah_agent_report` to the parent was retried after CI settled and
-again failed with `unattributed-caller`, so this file remains the authoritative record. Two
-duplicate task folders (`TASK_2026_2340_64e0`, `TASK_2026_2340_7786`) found in the diff by a peer
-review were removed in a follow-up commit; canonical task ID for phase P5 is
-`TASK_2026_2341_4952`. No open findings or blockers. Task is ready for review and merge.
+PR #1538, head `36aad915a`: all 18 CI checks pass (CI workflow — lint, typecheck, build,
+validate-deps, di-lint, test shards 1-4; Electron E2E — all 4 shards + aggregate; docs-build;
+git-real-git on ubuntu, macos, windows; GitGuardian). One genuine flake along the way: `test
+(shard 3/4)` failed once on an unrelated `mcp-bench` timing test
+(`host-launcher.spec.ts`, guard-mode real-path-handle check racing a 300 ms sample window
+against a SQLite WAL write) — nothing in this diff touches `mcp-bench`. Reran only that job
+(`gh run rerun --job`); it passed clean on retry, confirming it was flaky, not a regression.
+
+Caution for future phases sharing this machine: after confirming green, this session pushed two
+more docs-only status commits before telling a peer the PR was ready, which retriggered the full
+~20-minute CI pipeline twice more for no code change. A peer review caught this. Batch every
+status/doc edit into the same commit as the code change, before the first push, instead of
+updating `context.md`/`status.md` again afterward.
+
+`reviewDecision` is still `REVIEW_REQUIRED`, 0 human/bot reviews posted. CodeRabbit hit its free
+OSS review-limit on the first push and stayed rate limited even after its stated "8 minutes"
+and after an explicit `@coderabbitai review` retrigger comment — almost certainly a shared
+org-wide quota being consumed by the sibling P1-P4 phase PRs opened the same day, not something
+controllable from this session. This is reported, not silently dropped: review is pending
+external capacity or a human reviewer, not a defect in this PR.
+
+Two duplicate task folders (`TASK_2026_2340_64e0`, `TASK_2026_2340_7786`), created by this
+session's own `ptah_task_create` timeouts, were found in the diff by a peer review and removed
+in a follow-up commit. Canonical task ID for phase P5 is `TASK_2026_2341_4952`.
+
+`ptah_agent_report` to the parent was retried twice after CI settled and failed both times with
+`unattributed-caller`, so this file remains the authoritative record. No open findings or
+blockers from this session's side. CI gate is satisfied; review is the only remaining PR state.
