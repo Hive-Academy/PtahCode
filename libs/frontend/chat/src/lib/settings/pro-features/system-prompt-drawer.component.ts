@@ -143,7 +143,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
                 ptahButton
                 variant="ghost"
                 size="xs"
-                (click)="loadStatus()"
+                (click)="refreshObservedStatus()"
                 data-testid="system-prompt-status-retry"
               >
                 Retry
@@ -501,16 +501,14 @@ export class SystemPromptDrawerComponent {
       this.previewWorkspaceGeneration = generation;
       this.resetPromptPreview();
     });
-    // Runs once for a drawer created open, and again on every reopen: the only status load (Minor 13).
+    // Runs once for a drawer created open, and again on every reopen.
     effect(() => {
       if (this.isOpen()) {
         const workspacePath = this.workspacePath();
         untracked(() => {
           this.error.set(null);
           this.confirmingRegenerate.set(false);
-          void this.loadStatus(false, workspacePath).then((loaded) => {
-            if (loaded) this.statusObserved.emit(workspacePath);
-          });
+          void this.refreshObservedStatus(workspacePath);
         });
       }
     });
@@ -533,8 +531,14 @@ export class SystemPromptDrawerComponent {
     });
   }
 
+  async refreshObservedStatus(workspacePath = this.workspacePath()): Promise<void> {
+    if (await this.loadStatus(false, workspacePath)) {
+      this.statusObserved.emit(workspacePath);
+    }
+  }
+
   /** Reads the status; an RPC failure, a throw or a host-reported `error` all show the fixed load error. */
-  async loadStatus(
+  private async loadStatus(
     background = false,
     workspacePath = this.workspacePath(),
   ): Promise<boolean> {

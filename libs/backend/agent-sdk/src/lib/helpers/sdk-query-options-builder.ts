@@ -1471,6 +1471,7 @@ export class SdkQueryOptionsBuilder {
               workspaceRoot: cwd,
               injectIntoSystemPrompt: true,
               selectedStyleName: sessionConfig.outputStyleName,
+              selectionWorkspacePath: sessionConfig.projectPath,
               ...(!named ? { ambientConfigDir: resolve(cwd, claudeConfigDir) } : {}),
             },
             input.accountResources,

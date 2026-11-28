@@ -79,9 +79,10 @@ const PROMPT_NOTE_OFF =
   "Off: Claude Code preset with Ptah additions. Turn on to replace the preset with Ptah's prompt. " +
   'Applies to new sessions.';
 const PROMPT_NOTE_MISSING =
-  'Uses the Claude Code preset. Run Setup to generate the project prompt first.';
-const PROMPT_NOTE_LOADING = 'Loading system prompt status…';
-const PROMPT_NOTE_UNKNOWN = 'The system prompt status is not loaded yet.';
+  'New sessions use the Claude Code preset. Run Setup to generate the project prompt first.';
+const PROMPT_NOTE_LOADING = 'Loading system prompt status… Changes apply to new sessions.';
+const PROMPT_NOTE_UNKNOWN =
+  'The system prompt status is not loaded yet. Changes apply to new sessions.';
 const WORKFLOWS_NOTE =
   'Let the agent plan and run a multi-step workflow per task instead of a single-shot reply.';
 const ULTRACODE_NOTE =
@@ -180,11 +181,7 @@ interface LoadError {
             ><ptah-status
               [status]="promptEnabled() ? 'online' : 'offline'"
               [label]="promptEnabled() ? 'Ptah Enhanced' : 'Default'"
-            />{{
-              promptEnabled()
-                ? 'Ptah prompt replaces the Claude Code preset. Applies to new sessions'
-                : 'Claude Code preset'
-            }}</span
+            />{{ promptNote() }}</span
           >
           <button
             action

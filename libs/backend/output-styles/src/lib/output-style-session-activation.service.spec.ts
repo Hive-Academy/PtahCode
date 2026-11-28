@@ -11,7 +11,10 @@
 import 'reflect-metadata';
 
 import { OutputStyleActivationResolver } from './output-style-activation.resolver';
-import { OUTPUT_STYLE_SELECTED_NAME_DEF } from '@ptah-extension/settings-core';
+import {
+  OUTPUT_STYLE_SELECTED_NAME_DEF,
+  type WorkspaceScopeResolver,
+} from '@ptah-extension/settings-core';
 import type { OutputStyleEntry } from '@ptah-extension/shared';
 
 import type { ClaudeAccountNamedResolvedResourceContext, ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
@@ -47,6 +50,7 @@ function makeService(options: {
   styles?: readonly OutputStyleEntry[];
   discoveryThrows?: boolean;
   baseUrl?: string;
+  scopeResolver?: Pick<WorkspaceScopeResolver, 'read' | 'readForPath'>;
 }): Harness {
   const warn = jest.fn();
   const logger = { warn, info: jest.fn(), debug: jest.fn(), error: jest.fn() };
@@ -68,7 +72,7 @@ function makeService(options: {
     { discover } as never,
     new OutputStyleActivationResolver(),
     settingsStore as never,
-    undefined,
+    options.scopeResolver as WorkspaceScopeResolver | undefined,
     options.baseUrl === undefined
       ? undefined
       : ({ ANTHROPIC_BASE_URL: options.baseUrl } as never),
@@ -359,6 +363,26 @@ describe('OutputStyleSessionActivationService.resolveSessionFields', () => {
         workspaceRoot: '/other-repo',
         activeName: 'Terse',
       });
+    });
+
+    it('discovers the target workspace selection while another workspace is active', async () => {
+      const workspaceRoot = '/target-repo';
+      const scopeResolver = {
+        read: jest.fn().mockReturnValue('Active style'),
+        readForPath: jest.fn().mockReturnValue('Terse'),
+      };
+      const { service, discover } = makeService({
+        scopeResolver,
+        styles: [entry({ tier: 'project' })],
+      });
+
+      await expect(service.resolveSessionFields({
+        workspaceRoot,
+        selectionWorkspacePath: workspaceRoot,
+      })).resolves.toEqual({ outputStyleName: 'Terse' });
+      expect(scopeResolver.readForPath).toHaveBeenCalledWith(SELECTED_KEY, workspaceRoot);
+      expect(scopeResolver.read).not.toHaveBeenCalled();
+      expect(discover).toHaveBeenCalledWith({ workspaceRoot, activeName: 'Terse' });
     });
   });
 

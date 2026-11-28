@@ -27,6 +27,7 @@ class MarkdownBlockStubComponent {
       [isOpen]="isOpen()"
       (closed)="onClosed()"
       (changed)="onChanged()"
+      (statusObserved)="observedWorkspaces.push($event)"
     />
   `,
 })
@@ -34,6 +35,7 @@ class TestHostComponent {
   readonly isOpen = signal(true);
   closedCalled = false;
   changedCalled = false;
+  readonly observedWorkspaces: string[] = [];
 
   onClosed(): void {
     this.closedCalled = true;
@@ -555,12 +557,18 @@ describe('SystemPromptDrawerComponent', () => {
       expect(by('system-prompt-drawer-error')?.textContent).not.toContain('EPERM');
       expect(by('system-prompt-empty-state')).toBeNull();
 
+      const workspacePath = '/ws/retry';
+      TestBed.inject(WorkspaceScopeService).switchTo(workspacePath);
+      await settle();
+      expect(host.observedWorkspaces).toEqual([]);
+
       call.mockImplementation(async () => rpcSuccess(defaultStatus));
       by('system-prompt-status-retry')?.click();
       await settle();
 
       expect(by('system-prompt-drawer-error')).toBeNull();
       expect(by('system-prompt-generated-at')).not.toBeNull();
+      expect(host.observedWorkspaces).toEqual([workspacePath]);
     });
 
     it('a failed transport read also hides the empty state', async () => {

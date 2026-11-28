@@ -237,7 +237,10 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {
       sessionId: SESSION, tabId: TAB, prompt: '/review',
     })).resolves.toEqual({ success: true, sessionId: SESSION });
-    expect(outputStyleActivation.resolveSessionFields).toHaveBeenCalledWith({ workspaceRoot: ROOT });
+    expect(outputStyleActivation.resolveSessionFields).toHaveBeenCalledWith({
+      workspaceRoot: ROOT,
+      selectionWorkspacePath: ROOT,
+    });
     expect(sdk.executeSlashCommand.mock.calls[0][2].sessionConfig).toMatchObject({
       preset: 'enhanced',
       outputStyleName: 'Concise',

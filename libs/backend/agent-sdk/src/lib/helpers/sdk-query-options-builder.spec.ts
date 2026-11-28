@@ -3207,7 +3207,11 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       expect(Array.isArray(options.systemPrompt)).toBe(true);
       if (fullPromptStyleResources === 'matching') {
         expect(resolveSessionFields).toHaveBeenCalledWith(
-          expect.objectContaining({ selectedStyleName: 'Example', injectIntoSystemPrompt: true }),
+          expect.objectContaining({
+            selectedStyleName: 'Example',
+            selectionWorkspacePath: PROJECT,
+            injectIntoSystemPrompt: true,
+          }),
           expect.objectContaining({ route: NAMED_ROUTE }),
         );
         expect(options.systemPrompt).toContain('NAMED STYLE');

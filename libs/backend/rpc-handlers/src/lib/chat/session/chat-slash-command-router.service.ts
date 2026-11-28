@@ -464,7 +464,10 @@ export class ChatSlashCommandRouterService {
         const useEnhancedPreset =
           execution.runtime === 'claude-sdk' && mainChat && !!enhancedPromptsContent?.trim();
         const outputStyle = useEnhancedPreset
-          ? await this.outputStyleActivation?.resolveSessionFields({ workspaceRoot: workspacePath })
+          ? await this.outputStyleActivation?.resolveSessionFields({
+              workspaceRoot: workspacePath,
+              selectionWorkspacePath: workspacePath,
+            })
           : undefined;
         const stream = await this.sdkAdapter.executeSlashCommand(
           sessionId,

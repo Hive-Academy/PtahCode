@@ -222,7 +222,7 @@ describe('AgentBehaviourSectionComponent', () => {
       );
       expect(
         element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('Uses the Claude Code preset. Run Setup to generate the project prompt first.');
+      ).toBe('New sessions use the Claude Code preset. Run Setup to generate the project prompt first.');
 
       call.mockClear();
       await click('Toggle Enhanced System Prompt');
@@ -295,7 +295,7 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(toggle.getAttribute('aria-disabled')).toBe('true');
       expect(
         element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('Uses the Claude Code preset. Run Setup to generate the project prompt first.');
+      ).toBe('New sessions use the Claude Code preset. Run Setup to generate the project prompt first.');
     });
 
     it('shows loading hint and keeps toggle off and disabled while initial status is loading', async () => {
@@ -316,7 +316,7 @@ describe('AgentBehaviourSectionComponent', () => {
       expect(toggle.getAttribute('aria-disabled')).toBe('true');
       expect(
         element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('Loading system prompt status…');
+      ).toBe('Loading system prompt status… Changes apply to new sessions.');
 
       toggle.click();
       fixture.detectChanges();
@@ -490,7 +490,7 @@ describe('AgentBehaviourSectionComponent', () => {
       );
       expect(
         element.querySelector('#agent-behaviour-prompt-note')?.textContent?.trim(),
-      ).toBe('The system prompt status is not loaded yet.');
+      ).toBe('The system prompt status is not loaded yet. Changes apply to new sessions.');
       const alert = element.querySelector(
         '[data-testid="agent-behaviour-load-error"]',
       );
@@ -576,13 +576,17 @@ describe('AgentBehaviourSectionComponent', () => {
       ).toContain('Could not load the system prompt status.');
     });
 
-    it('D2: "Applies to new sessions" uses the muted token without extra opacity', async () => {
+    it.each([
+      [true, 'Ptah Enhanced'],
+      [false, 'Default'],
+    ])('describes new-session timing in the screen-reader status when enabled is %s', async (enabled, label) => {
       handlers['enhancedPrompts:getStatus'] = () =>
-        rpcSuccess({ enabled: true, hasGeneratedPrompt: true });
+        rpcSuccess({ enabled, hasGeneratedPrompt: true });
       await render();
       const status = element.querySelector(
         '[data-testid="agent-behaviour-prompt-status"]',
       );
+      expect(status?.textContent).toContain(label);
       expect(status?.textContent).toContain('Applies to new sessions');
       expect(status?.closest('[class*="opacity-"]')).toBeNull();
     });

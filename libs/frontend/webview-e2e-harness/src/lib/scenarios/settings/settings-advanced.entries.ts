@@ -95,7 +95,7 @@ const agentBehaviour: readonly ReachabilityEntry[] = [
       await advancedTab(page);
       const status = page.locator('[data-testid="agent-behaviour-prompt-status"]');
       await expect(status).toContainText('Ptah Enhanced');
-      await expect(status).toContainText('Active for all sessions');
+      await expect(status).toContainText('Applies to new sessions');
       const start = before(page);
       await page.getByLabel('Toggle Enhanced System Prompt').click();
       await expectWrite(page, start, 'enhancedPrompts:setEnabled', { enabled: false });

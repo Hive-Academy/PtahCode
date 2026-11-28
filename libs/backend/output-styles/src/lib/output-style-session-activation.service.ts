@@ -98,6 +98,8 @@ export interface ResolveSessionFieldsOptions {
   readonly injectIntoSystemPrompt?: boolean;
   /** Style name already resolved for this session, if available. */
   readonly selectedStyleName?: string;
+  /** Overrides the active workspace when reading the persisted style name. */
+  readonly selectionWorkspacePath?: string;
   /**
    * Scopes the project-tier scan. `undefined` lets discovery fall back to the
    * workspace provider's primary root.
@@ -163,7 +165,7 @@ export class OutputStyleSessionActivationService {
     try {
       const selected =
         options.selectedStyleName === undefined
-          ? this.readSelectedName()
+          ? readOutputStyleSelection(this.selectionContext, options.selectionWorkspacePath)
           : normalizeOutputStyleSelection(options.selectedStyleName);
       if (selected === null) return NO_OUTPUT_STYLE;
 
@@ -252,10 +254,6 @@ export class OutputStyleSessionActivationService {
    * actually reaches the SDK, so a single implementation is what stops the two
    * from ever describing different styles.
    */
-  private readSelectedName(): string | null {
-    return readOutputStyleSelection(this.selectionContext);
-  }
-
   /** Dependencies the shared selection helpers need, in one place. */
   private get selectionContext(): OutputStyleSelectionContext {
     return {
