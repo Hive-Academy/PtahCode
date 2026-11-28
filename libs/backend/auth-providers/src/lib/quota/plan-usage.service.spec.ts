@@ -844,6 +844,32 @@ describe('PlanUsageService', () => {
       });
     });
 
+    it('returns no account quota for a Grok CLI login without blocking session usage', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const localUsage = {
+        kind: 'local-usage',
+        label: 'Session usage: tokens & cost',
+        tokens: 42,
+        estimatedCostUsd: 0.5,
+        observedAt: T0,
+        source: 'local-cli',
+      };
+      const localReader = jest.fn(async () => ({
+        status: 'available', windowSetEstablished: false, windows: [], localUsage,
+      }));
+      (h.service as unknown as { localReaders: Record<string, jest.Mock> }).localReaders.grok = localReader;
+
+      await expect(h.service.getOwnerSnapshot(target)).resolves.toMatchObject({
+        owner: ownerRef, status: 'no-usage-source', windows: [],
+      });
+      expect(localReader).not.toHaveBeenCalled();
+      await expect(h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' })).resolves.toMatchObject({
+        owner: ownerRef, windows: [], localUsage,
+      });
+    });
+
     it('API-key Grok without a session still names the reason', async () => {
       const h = harness();
       const snapshot = await h.service.getOwnerSnapshot({
@@ -967,7 +993,7 @@ describe('PlanUsageService', () => {
       expect((await h.service.getOwnerSnapshot(target)).windows).toHaveLength(1);
       h.advance(1);
       readers.readers.grok.mockResolvedValue({
-        status: 'available', windowSetEstablished: true, fetchedAt: T0 + 1,
+        status: 'available', windowSetEstablished: true, fetchedAt: T0 + 1, source: 'provider-api',
         windows: [], credits: { balance: '12', hasCredits: true, unlimited: false },
       });
       const snapshot = await h.service.getOwnerSnapshot(target, { refresh: true });
@@ -1552,6 +1578,6 @@ describe('stale reading provenance', () => {
       async () => ({ status: 'stale', windowSetEstablished: false, windows: [], fetchedAt: T0 - 1000 });
     const snapshot = await h.service.getOwnerSnapshot({ providerId: 'antigravity',
       ownerRef: quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'stale-synthetic')) });
-    expect(snapshot).toMatchObject({ source: 'local-rpc', readAt: T0 - 1000 });
+    expect(snapshot).toMatchObject({ source: 'cli-command', readAt: T0 - 1000 });
   });
 });

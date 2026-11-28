@@ -18,9 +18,6 @@
  * Credentials are Grok's own (`grok login` → `~/.grok/auth.json`); Ptah
  * stores none and passes no per-lane env.
  */
-import { readFile } from 'fs/promises';
-import { homedir } from 'os';
-import { join } from 'path';
 import type { CliDetectionResult } from '@ptah-extension/shared';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -239,39 +236,9 @@ export class GrokCliAdapter implements CliAdapter {
     });
   }
 
-  /**
-   * `~/.grok/auth.json`, written by `grok login`. Prefers $HOME / $USERPROFILE
-   * over os.homedir() so tests that reassign HOME are honoured (as Pi and Codex do).
-   */
-  private static getAuthPath(): string {
-    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    return join(home, '.grok', 'auth.json');
-  }
-
-  /**
-   * Whether Grok has a login: `~/.grok/auth.json` parses to a non-empty object.
-   * Nothing is refreshed; Grok manages its own login. An API key in the
-   * environment is not counted: `grok agent stdio` was never verified to
-   * accept one.
-   */
+  /** ACP reports authentication requirements when opening the session. */
   async ensureTokensFresh(): Promise<boolean> {
-    let signedIn = false;
-    try {
-      const parsed: unknown = JSON.parse(
-        await readFile(GrokCliAdapter.getAuthPath(), 'utf8'),
-      );
-      signedIn =
-        typeof parsed === 'object' &&
-        parsed !== null &&
-        !Array.isArray(parsed) &&
-        Object.keys(parsed).length > 0;
-    } catch (error: unknown) {
-      // Missing or malformed auth.json: reported as not signed in.
-      this.logger?.debug('[GrokCliAdapter] no readable Grok login', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    return signedIn;
+    return true;
   }
 
   /**

@@ -7,7 +7,8 @@
  */
 import 'reflect-metadata';
 import { EventEmitter } from 'events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough } from 'stream';
@@ -30,6 +31,10 @@ import type { CliCommandOptions, SdkHandle } from './cli-adapter.interface';
 const mockSpawnCli = jest.fn();
 const mockResolveCliPath = jest.fn();
 const mockProbeCliVersion = jest.fn();
+
+jest.mock('@ptah-extension/auth-providers', () => ({
+  prewarmAntigravityCliUsage: jest.fn(),
+}));
 
 jest.mock('./cli-adapter.utils', () => {
   const actual = jest.requireActual<typeof import('./cli-adapter.utils')>(
@@ -574,10 +579,8 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       },
     ]);
     expect(existsSync(join(home, '.gemini', 'config', 'mcp_config.json'))).toBe(false);
-    const settings = JSON.parse(
-      readFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'),
-    ) as { trustedWorkspaces: string[] };
-    expect(settings.trustedWorkspaces).toHaveLength(1);
+    expect(existsSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'))).toBe(false);
+    expect(prewarmAntigravityCliUsage).toHaveBeenCalled();
 
     expect(
       lane.segments.some(

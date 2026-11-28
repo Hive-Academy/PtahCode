@@ -71,11 +71,10 @@ import {
   type CodexPlanUsageSource,
 } from './readers/codex-plan-usage.reader';
 import { disposeFallbackRuns } from './readers/fallback-usage.runner';
-import { createAntigravityPlanUsageReader } from './readers/antigravity-plan-usage.reader';
+import { createAntigravityCliUsageReader } from './readers/antigravity-cli-usage.source';
 import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-usage.reader';
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
-import { createGrokAccountPlanUsageReader } from './readers/grok-account-plan-usage.reader';
 import { createGrokSessionUsageReader } from './readers/grok-session-usage.reader';
 import { createKimiCodePlanUsageReader } from './readers/kimi-code-plan-usage.reader';
 import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
@@ -91,18 +90,17 @@ export const PLAN_USAGE_CACHE_TTL_MS = 30_000;
 export const PLAN_USAGE_MAX_OWNERS = 64;
 
 /** Providers that have an owner but no source reporting its limits. */
-const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set([]);
+const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['grok']);
 
 /** Legacy reader origins; multi-source readers will report their own winner. */
 const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   anthropic: 'session-sdk',
   'openai-codex': 'provider-api',
   'ollama-cloud': 'provider-api',
-  antigravity: 'local-rpc',
+  antigravity: 'cli-command',
   opencode: 'local-state',
   'opencode-go': 'provider-api',
   'opencode-zen': 'local-state',
-  grok: 'provider-api',
   'kimi-code': 'provider-api',
 };
 
@@ -262,11 +260,10 @@ export class PlanUsageService {
       },
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
-      antigravity: createAntigravityPlanUsageReader(logger, now),
+      antigravity: createAntigravityCliUsageReader(logger, now),
       opencode: createOpenCodeLocalUsageReader(logger, now),
       'opencode-go': createOpenCodeGoPlanUsageReader(now),
       'opencode-zen': createOpenCodeLocalUsageReader(logger, now),
-      grok: createGrokAccountPlanUsageReader(now, undefined, undefined, undefined, logger),
       ...(kimiAuth && { 'kimi-code': createKimiCodePlanUsageReader(kimiAuth, credentials, now) }),
     };
     this.localReaders = {
@@ -420,11 +417,11 @@ export class PlanUsageService {
   ): Promise<PlanLimitOwnerSnapshot> {
     const owner = target.ownerRef;
     const providerId = normaliseOwnerProviderId(target.providerId);
-    if (NO_USAGE_SOURCE_PROVIDERS.has(providerId)) {
-      return this.settle(owner, statusOnly('no-usage-source'), sequence);
-    }
     const reader = this.readers[providerId];
-    if (!reader) return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+    const noAccountSource = NO_USAGE_SOURCE_PROVIDERS.has(providerId);
+    if (!reader && !noAccountSource) {
+      return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+    }
 
     let credential: PlanSecret | undefined;
     if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code') {
@@ -463,7 +460,7 @@ export class PlanUsageService {
                 ...statusOnly('no-usage-source'),
                 statusReason: 'api-key-no-subscription-quota' as const,
               })
-            : reader(request),
+            : reader?.(request) ?? Promise.resolve(statusOnly('no-usage-source')),
           providerId === 'grok' && !target.cliSessionId
             ? Promise.resolve(statusOnly('no-usage-source'))
             : localReader(request),
@@ -485,7 +482,7 @@ export class PlanUsageService {
           reading = { ...reading, unavailableReason: 'no-open-session' };
         }
       } else {
-        reading = await reader(request);
+        reading = await reader?.(request) ?? statusOnly('no-usage-source');
       }
       if (providerId === 'opencode' || providerId === 'opencode-zen') {
         reading = {

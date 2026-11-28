@@ -20,7 +20,6 @@ import {
   type AntigravityCliUsageOptions,
 } from './antigravity-cli-usage.source';
 import { FALLBACK_SHORT_BACKOFF_MS } from './fallback-usage.constants';
-import { ANTIGRAVITY_CHAIN_TIMEOUT_MS } from './antigravity-plan-usage.reader';
 import { antigravityUsageJsonFixture } from './antigravity-usage.fixture';
 
 type FakeChild = EventEmitter & {
@@ -78,15 +77,12 @@ function harness(behaviours: Behaviour[]) {
   const killTree = jest.fn(async () => undefined);
   const options = (more: Partial<AntigravityCliUsageOptions> = {}): AntigravityCliUsageOptions => ({
     ownerKey: `antigravity#cli-store:test-${testIndex}`,
-    accountFingerprint: 'antigravity#cli-store:root',
-    budgetMs: ANTIGRAVITY_CLI_TIMEOUT_MS + 1_000,
     logger: logger as Partial<Logger> as Logger,
     env: { PATH: '/bin', PTAH_MCP_TOKEN: 'never-forwarded', GEMINI_API_KEY: 'not-forwarded' },
     executables: ['agy'],
     spawnProcess: spawnProcess as unknown as AgySpawn,
     killTree,
     temporaryCwd,
-    readSignIn: async () => 'signed-in',
     ...more,
   });
   return { logger, calls, spawnProcess, temporaryCwd, killTree, options };
@@ -197,23 +193,6 @@ describe('readAntigravityCliUsage', () => {
       await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS + 1);
       expect((await readAntigravityCliUsage(undefined, options({ refresh: true }))).status).toBe('available');
       expect(spawnProcess).toHaveBeenCalledTimes(2);
-    } finally { jest.useRealTimers(); }
-  });
-
-  it('does not start a run when another run was killed while this read waited for the sign-in check', async () => {
-    jest.useFakeTimers();
-    try {
-      const { options, spawnProcess } = harness([hang, answer(antigravityUsageJsonFixture())]);
-      // The first read starts a run. The second read (another owner) reaches its
-      // sign-in wait 0.5 s before the kill; the wait ends after the kill.
-      const first = readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:one' }));
-      await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_TIMEOUT_MS - 500);
-      const second = readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:two',
-        readSignIn: () => new Promise(() => undefined) }));
-      await jest.advanceTimersByTimeAsync(2_000);
-      await first;
-      expect(await second).toMatchObject({ statusReason: 'cli-timeout' });
-      expect(spawnProcess).toHaveBeenCalledTimes(1);
     } finally { jest.useRealTimers(); }
   });
 
@@ -471,27 +450,11 @@ describe('readAntigravityCliUsage', () => {
     expect(spawnProcess).toHaveBeenCalledTimes(1);
   });
 
-  it('the chain budget leaves the full CLI window after both slower stages time out', () => {
-    // Token file and IDE server stages: 3 s each at most; sign-in check 1 s; 250 ms CLI margin.
-    expect(ANTIGRAVITY_CHAIN_TIMEOUT_MS - 3_000 - 3_000 - 1_000 - 250).toBeGreaterThanOrEqual(ANTIGRAVITY_CLI_TIMEOUT_MS);
-  });
-
-  it('defers without spawning when the chain has less than the full window left', async () => {
-    const { options, spawnProcess } = harness([answer(antigravityUsageJsonFixture())]);
-    expect(await readAntigravityCliUsage(undefined, options({ budgetMs: ANTIGRAVITY_CLI_TIMEOUT_MS - 1 })))
-      .toMatchObject({ statusReason: 'usage-budget-exhausted', sourceFailures: [{ cause: 'cli-deferred' }] });
-    expect(spawnProcess).not.toHaveBeenCalled();
-    // The deferral is not cached: the next request with a full window runs.
-    expect(await readAntigravityCliUsage(undefined, options({ budgetMs: ANTIGRAVITY_CLI_TIMEOUT_MS })))
-      .toMatchObject({ status: 'available' });
-    expect(spawnProcess).toHaveBeenCalledTimes(1);
-  });
-
   it('spawns with the full window, never a squeezed timeout', async () => {
     jest.useFakeTimers();
     try {
       const { options, killTree } = harness([hang]);
-      const pending = readAntigravityCliUsage(undefined, options({ budgetMs: ANTIGRAVITY_CLI_TIMEOUT_MS }));
+      const pending = readAntigravityCliUsage(undefined, options());
       await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_TIMEOUT_MS - 100);
       expect(killTree).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1_000);
@@ -499,18 +462,7 @@ describe('readAntigravityCliUsage', () => {
     } finally { jest.useRealTimers(); }
   });
 
-  it('stops only on a confident sign-out; unknown or a failed check runs agy', async () => {
-    const { options, spawnProcess } = harness([answer(antigravityUsageJsonFixture())]);
-    expect(await readAntigravityCliUsage(undefined, options({ readSignIn: async () => 'signed-out' })))
-      .toMatchObject({ statusReason: 'cli-not-signed-in', sourceFailures: [{ cause: 'signed-out' }] });
-    expect(spawnProcess).not.toHaveBeenCalled();
-    expect((await readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:u',
-      readSignIn: async () => 'unknown' }))).status).toBe('available');
-    expect((await readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:f',
-      readSignIn: async () => { throw new Error('cmdkey failed'); } }))).status).toBe('available');
-  });
-
-  it('shares one process between concurrent reads and reuses the reading for the same account', async () => {
+  it('shares one process between concurrent reads and reuses the reading for the same CLI store', async () => {
     let now = 1_000_000;
     const { options, calls } = harness([answer(antigravityUsageJsonFixture())]);
     const shared = options({ now: () => now });
@@ -526,9 +478,9 @@ describe('readAntigravityCliUsage', () => {
 
   it('never serves one account\'s cached reading for another account', async () => {
     const { options, calls } = harness([answer(antigravityUsageJsonFixture())]);
-    expect((await readAntigravityCliUsage(undefined, options({ accountFingerprint: 'antigravity#account:a' }))).status)
+    expect((await readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:a' }))).status)
       .toBe('available');
-    expect((await readAntigravityCliUsage(undefined, options({ accountFingerprint: 'antigravity#account:b' }))).status)
+    expect((await readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:b' }))).status)
       .toBe('available');
     expect(calls).toHaveLength(2);
   });

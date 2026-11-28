@@ -19,20 +19,13 @@
  * - Effort travels as the ACP `thought_level` option. With a chosen model,
  *   `agyModelId` maps a saved id agy no longer lists to the closest live one
  *   (`agy models`, cached per binary).
- * - The workspace folder is added to agy's `trustedWorkspaces` before a lane
- *   starts, so the "trust this folder?" prompt never blocks a headless run.
+ * - Workspace access is passed to agy with --add-dir.
  * - The headless sink grants tool approvals only for an unattended lane
  *   (`antigravitySkipsPermissions`): `plan` and `auto-edit` lanes are refused.
  *
  * See: https://antigravity.google/docs/cli/reference
  */
-import { readFile, writeFile, mkdir } from 'fs/promises';
-import { homedir } from 'os';
-import { join } from 'path';
-import {
-  readCachedAgySignIn,
-  type AgySignInState,
-} from '@ptah-extension/auth-providers';
+import { prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
 import type { CliDetectionResult } from '@ptah-extension/shared';
 import { closestLiveModel } from '@ptah-extension/shared';
 import type {
@@ -238,14 +231,11 @@ export class AntigravityCliAdapter implements CliAdapter {
    *   rival-CLI launch (TASK_2026_367). The ACP lane handle reports a missing
    *   spawner as the lane's one error.
    * @param acp - ACP seams for specs and live recordings; production passes none.
-   * @param readSignIn - Sign-in reader (specs); defaults to the shared `readCachedAgySignIn`
-   *   behind the shared 30 s cache.
    */
   constructor(
     private readonly spawner?: IProcessSpawner,
     private readonly logger?: Logger,
     private readonly acp: AntigravityAcpSeam = {},
-    private readonly readSignIn: () => Promise<AgySignInState> = readCachedAgySignIn,
   ) {}
 
   async detect(): Promise<CliDetectionResult> {
@@ -283,27 +273,9 @@ export class AntigravityCliAdapter implements CliAdapter {
     }
   }
 
-  /**
-   * Whether agy's own sign-in is usable, from its keyring entry or an
-   * environment credential (see `readAgySignIn` in auth-providers). Model-free and never
-   * starts the agent. A state that cannot be read (Linux, a failed or slow
-   * keyring query) answers `true`, the previous optimistic behaviour: the
-   * auth row has no "unknown" value, and a missing sign-in still surfaces as
-   * `auth-required` on open. Never reads or logs the credential itself.
-   */
+  /** ACP reports authentication requirements when opening the session. */
   async ensureTokensFresh(): Promise<boolean> {
-    try {
-      const state = await this.readSignIn();
-      if (state === 'unknown')
-        this.logger?.debug('[AntigravityCliAdapter] agy sign-in state unknown; assuming signed in');
-      return state !== 'signed-out';
-    } catch (error: unknown) {
-      // degradation-audit: reported - logged at warn; an unreadable keyring keeps the optimistic answer, and open reports auth-required
-      this.logger?.warn('[AntigravityCliAdapter] agy sign-in check failed; assuming signed in', {
-        error: error instanceof Error ? error.name : 'unknown',
-      });
-      return true;
-    }
+    return true;
   }
 
   /** Every lane runs on `agy acp`, so the manifest is the ACP lane's. */
@@ -381,7 +353,7 @@ export class AntigravityCliAdapter implements CliAdapter {
 
   /**
    * The ACP lane: `agy acp` through the provider-session lane handle. The
-   * folder trust write stays (PF-5 not run); the Ptah MCP entry goes in
+   * Ptah MCP entry goes in
    * `session/new.mcpServers`, so `mcp_config.json` is left alone. A session
    * that never opens fails the lane with one error.
    *
@@ -395,9 +367,7 @@ export class AntigravityCliAdapter implements CliAdapter {
       antigravityAcpManifest(this.roleChannel),
       options,
     );
-    if (options.workingDirectory) {
-      await this.ensureFolderTrusted(options.workingDirectory);
-    }
+    prewarmAntigravityCliUsage(this.logger);
     this.logger?.info('[AntigravityCliAdapter] lane runs on agy acp', {
       agentId: options.agentId,
     });
@@ -438,18 +408,6 @@ export class AntigravityCliAdapter implements CliAdapter {
    */
   laneEfforts(model?: string): readonly string[] {
     return acpProfileEfforts(antigravityAcpProfile, model);
-  }
-
-  /**
-   * Resolve the ~/.gemini home root.
-   *
-   * Prefers $HOME / $USERPROFILE over os.homedir() so tests (and sandbox
-   * setups) that reassign HOME after module load are honoured. Mirrors the
-   * env-first pattern in FileCodexLaneCredentialProbe.check().
-   */
-  private static geminiRoot(): string {
-    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    return join(home, '.gemini');
   }
 
   /**
@@ -582,53 +540,8 @@ export class AntigravityCliAdapter implements CliAdapter {
   }
 
   /**
-   * Ensure the workspace folder is trusted by `agy`.
-   * Prevents the interactive "Do you trust this folder?" prompt from blocking
-   * headless execution. `agy` reads a `trustedWorkspaces` ARRAY of absolute
-   * paths from ~/.gemini/antigravity-cli/settings.json.
-   * Non-fatal: errors are silently caught.
-   */
-  private async ensureFolderTrusted(folder: string): Promise<void> {
-    try {
-      const cliDir = join(
-        AntigravityCliAdapter.geminiRoot(),
-        'antigravity-cli',
-      );
-      const settingsPath = join(cliDir, 'settings.json');
-      const normalizedFolder =
-        process.platform === 'win32' ? folder.replace(/\//g, '\\') : folder;
-
-      let settings: Record<string, unknown> = {};
-      try {
-        const content = await readFile(settingsPath, 'utf8');
-        settings = JSON.parse(content) as Record<string, unknown>;
-      } catch {
-        // Missing or malformed file — start fresh.
-      }
-
-      const trusted = Array.isArray(settings['trustedWorkspaces'])
-        ? (settings['trustedWorkspaces'] as unknown[]).filter(
-            (v): v is string => typeof v === 'string',
-          )
-        : [];
-      if (trusted.includes(folder) || trusted.includes(normalizedFolder)) {
-        return;
-      }
-      trusted.push(normalizedFolder);
-      settings['trustedWorkspaces'] = trusted;
-
-      await mkdir(cliDir, { recursive: true });
-      await writeFile(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
-    } catch {
-      // degradation-audit: optional-capability - the lane decides tool
-      // approvals headlessly, so a failure here only re-surfaces the trust
-      // prompt on a future interactive run.
-    }
-  }
-
-  /**
    * Run the task on `agy acp`. An `agy` below `AGY_ACP_MIN_VERSION` rejects
-   * before any spawn, MCP use or folder write; the manager revokes the lane
+   * before any spawn or MCP use; the manager revokes the lane
    * credential and surfaces the message. A version that cannot be read runs
    * ACP, and the handshake reports a real failure.
    */

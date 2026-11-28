@@ -30,7 +30,10 @@ import {
   type SessionMetadataStore,
   type NativeSessionControls,
 } from '@ptah-extension/agent-sdk';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  prewarmAntigravityCliUsage,
+} from '@ptah-extension/auth-providers';
 import {
   laneAcpBaseEnv,
   laneAcpCommandPreparer,
@@ -329,7 +332,17 @@ export function bindElectronProviderSessionChat(
   >(
     profiles.map((profile) => [
       profile,
-      { runtime, load: PROFILE_TABLE[profile].load },
+      {
+        runtime: profile === 'antigravity'
+          ? {
+              open: (request, signal) => {
+                prewarmAntigravityCliUsage(logger);
+                return runtime.open(request, signal);
+              },
+            }
+          : runtime,
+        load: PROFILE_TABLE[profile].load,
+      },
     ]),
   );
   const credentials = container.isRegistered(
