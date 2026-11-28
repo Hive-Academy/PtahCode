@@ -333,7 +333,7 @@ describe('AnalyzeSkillsPage', () => {
       if (!record) return null;
       const response = await call(
         'wizard:recommend-analysis-skills',
-        { runId: record.analysisRunId },
+        { runId: record.analysisRunId, workspacePath: record.workspacePath },
         { timeout: 75_000 },
       );
       if (!response.isSuccess()) {
@@ -435,7 +435,7 @@ describe('AnalyzeSkillsPage', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(getSkillReview).toHaveBeenCalledWith('run-1');
+    expect(getSkillReview).toHaveBeenCalledWith('run-1', '/ws');
     expect(call).not.toHaveBeenCalled();
     expect(reviewSkills).not.toHaveBeenCalled();
     expect(attach).toHaveBeenCalledWith(record.id);
@@ -496,7 +496,7 @@ describe('AnalyzeSkillsPage', () => {
       const fixture = TestBed.createComponent(AnalyzeSkillsPage);
       fixture.detectChanges();
       await fixture.whenStable();
-      expect(getSkillReview).toHaveBeenCalledWith('run-1');
+      expect(getSkillReview).toHaveBeenCalledWith('run-1', '/ws');
       expect(
         TestBed.inject(AnalysisStepStore).useAnalysis,
       ).not.toHaveBeenCalled();
@@ -801,7 +801,11 @@ describe('AnalyzeSkillsPage', () => {
       });
       return Promise.resolve({
         isSuccess: () => true,
-        data: { success: true, installed: ['owner/repo/angular'], workspacePath: '/ws' },
+        data: {
+          success: true,
+          installed: ['owner/repo/angular'],
+          workspacePath: '/ws',
+        },
       });
     });
     await fixture.componentInstance.install();
@@ -1029,7 +1033,11 @@ describe('AnalyzeSkillsPage', () => {
     expect(call).toHaveBeenCalledTimes(4);
     settleInstallation({
       isSuccess: () => true,
-      data: { success: true, installed: ['owner/repo/angular'], workspacePath: '/ws' },
+      data: {
+        success: true,
+        installed: ['owner/repo/angular'],
+        workspacePath: '/ws',
+      },
     });
     await installation;
   });
@@ -1041,7 +1049,7 @@ describe('AnalyzeSkillsPage', () => {
     expect(call).toHaveBeenCalledWith('wizard:get-setup-model', {});
     expect(call).toHaveBeenCalledWith(
       'wizard:recommend-analysis-skills',
-      { runId: 'run-1' },
+      { runId: 'run-1', workspacePath: '/ws' },
       { timeout: 75_000 },
     );
     expect(fixture.componentInstance.summary()?.detectedItems[0].name).toBe(
@@ -1297,7 +1305,9 @@ describe('AnalyzeSkillsPage', () => {
         fixture.nativeElement as HTMLElement
       ).querySelector<HTMLElement>('[data-testid="skill-install-primary"]');
       if (!button) throw new Error('Missing primary');
-      const dialog = overlay().querySelector<HTMLElement>('[role="dialog"][aria-labelledby="skill-consent-title"]');
+      const dialog = overlay().querySelector<HTMLElement>(
+        '[role="dialog"][aria-labelledby="skill-consent-title"]',
+      );
       if (!dialog) throw new Error('Missing consent dialog');
       const nativeFocus = HTMLElement.prototype.focus;
       const focus = jest
@@ -1352,7 +1362,11 @@ describe('AnalyzeSkillsPage', () => {
       fixture.detectChanges();
       call.mockResolvedValueOnce({
         isSuccess: () => true,
-        data: { success: true, installed: ['owner/repo/one'], workspacePath: '/ws' },
+        data: {
+          success: true,
+          installed: ['owner/repo/one'],
+          workspacePath: '/ws',
+        },
       });
       const navigate = jest.spyOn(TestBed.inject(Router), 'navigate');
       if (failure === 'reject')
@@ -1364,7 +1378,11 @@ describe('AnalyzeSkillsPage', () => {
       const element = fixture.nativeElement as HTMLElement;
       expect(page.state.installed()).toEqual(['owner/repo/one']);
       expect(page.state.stage()).toBe('review');
-      expect(overlay().querySelector('[role="dialog"][aria-labelledby="skill-consent-title"]')).toBeNull();
+      expect(
+        overlay().querySelector(
+          '[role="dialog"][aria-labelledby="skill-consent-title"]',
+        ),
+      ).toBeNull();
       expect(element.textContent).toContain(
         'Skills are installed. Could not open the next step. Try again.',
       );
@@ -1466,7 +1484,7 @@ describe('AnalyzeSkillsPage', () => {
     await fixture.whenStable();
     expect(call).toHaveBeenCalledWith(
       'wizard:recommend-analysis-skills',
-      { runId: 'run-1' },
+      { runId: 'run-1', workspacePath: '/ws' },
       { timeout: 75_000 },
     );
   });

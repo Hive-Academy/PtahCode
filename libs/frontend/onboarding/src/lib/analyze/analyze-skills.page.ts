@@ -666,7 +666,12 @@ export class AnalyzeSkillsPage implements OnInit {
       if (running && !attached) return;
       const review = attached
         ? await this.setupRuns.reviewSkills(attached.id)
-        : (await this.wizardRpc.getSkillReview(runId)).review;
+        : (
+            await this.wizardRpc.getSkillReview(
+              runId,
+              this.workspace.config().workspaceRoot ?? undefined,
+            )
+          ).review;
       if (version !== this.version || this.destroyRef.destroyed) return;
       if (!review) {
         if (

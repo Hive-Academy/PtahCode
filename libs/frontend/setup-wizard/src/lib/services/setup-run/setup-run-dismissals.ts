@@ -1,22 +1,24 @@
 import { isOnboardingIdentityValue } from '@ptah-extension/core';
-import type { SetupGenerationRunBinding } from '@ptah-extension/shared';
+import type {
+  SetupGenerationRunBinding,
+  SetupGenerationTabBinding,
+} from '@ptah-extension/shared';
 import {
   MAX_SETUP_RUN_DISMISSALS,
   normalizeSetupWorkspacePath,
   type SetupRunDismissal,
+  type StoredSetupRunRecord,
 } from '../setup-run-persistence';
-import type { SetupRunRecord, SetupRunWorkflow } from '../setup-run.types';
+import type { SetupRunWorkflow } from '../setup-run.types';
 import { workflowOfBinding } from './setup-run-binding';
 
-function keyOf(
-  workspacePath: string,
-  workflow: SetupRunWorkflow,
-  backendRunId: string,
-): string {
+function keyOf(marker: SetupRunDismissal): string {
   return JSON.stringify([
-    normalizeSetupWorkspacePath(workspacePath),
-    workflow,
-    backendRunId,
+    normalizeSetupWorkspacePath(marker.workspacePath),
+    marker.workflow,
+    'backendRunId' in marker
+      ? ['run', marker.backendRunId]
+      : ['tab', marker.legacyTabId],
   ]);
 }
 
@@ -26,11 +28,7 @@ export class SetupRunDismissals {
 
   public restore(dismissals: readonly SetupRunDismissal[] = []): void {
     for (const marker of dismissals) {
-      const key = keyOf(
-        marker.workspacePath,
-        marker.workflow,
-        marker.backendRunId,
-      );
+      const key = keyOf(marker);
       this.markers.delete(key);
       this.markers.set(key, marker);
       if (this.markers.size > MAX_SETUP_RUN_DISMISSALS) {
@@ -40,14 +38,17 @@ export class SetupRunDismissals {
     }
   }
 
-  public remember(record: SetupRunRecord): void {
+  public remember(record: StoredSetupRunRecord): void {
     const workspacePath = normalizeSetupWorkspacePath(record.workspacePath);
     const { workflow } = record;
     const backendRunId =
       record.backendRunId ??
       (workflow === 'analysis' ? record.analysisRunId : null);
-    if (!workspacePath || !isOnboardingIdentityValue(backendRunId)) return;
-    this.restore([{ workspacePath, workflow, backendRunId }]);
+    if (!workspacePath) return;
+    if (isOnboardingIdentityValue(backendRunId))
+      this.restore([{ workspacePath, workflow, backendRunId }]);
+    if (record.legacyTab)
+      this.restore([{ workspacePath, workflow, legacyTabId: record.id }]);
   }
 
   public has(
@@ -55,7 +56,9 @@ export class SetupRunDismissals {
     workflow: SetupRunWorkflow,
     runId: string,
   ): boolean {
-    return this.markers.has(keyOf(workspace, workflow, runId));
+    return this.markers.has(
+      keyOf({ workspacePath: workspace, workflow, backendRunId: runId }),
+    );
   }
 
   public clear(
@@ -63,7 +66,9 @@ export class SetupRunDismissals {
     workflow: SetupRunWorkflow,
     runId: string,
   ): boolean {
-    return this.markers.delete(keyOf(workspace, workflow, runId));
+    return this.markers.delete(
+      keyOf({ workspacePath: workspace, workflow, backendRunId: runId }),
+    );
   }
 
   public hasPushedBinding(binding: SetupGenerationRunBinding): boolean {
@@ -71,6 +76,16 @@ export class SetupRunDismissals {
       binding.workspacePath,
       workflowOfBinding(binding.workflow),
       binding.runId,
+    );
+  }
+
+  public hasLegacyTab(binding: SetupGenerationTabBinding): boolean {
+    return this.markers.has(
+      keyOf({
+        workspacePath: binding.workspacePath,
+        workflow: workflowOfBinding(binding.workflow),
+        legacyTabId: binding.tabId,
+      }),
     );
   }
 

@@ -161,6 +161,7 @@ describe('SetupRunStore', () => {
     };
     runner = {
       isRunning: runnerRunning.asReadonly(),
+      isBusy: jest.fn(() => runnerRunning() || runnerCanceling()),
       activeWorkspacePath: runnerWorkspace.asReadonly(),
       backendActive: jest.fn(() => false),
       syncBackendActive: jest.fn(),
@@ -1916,7 +1917,7 @@ describe('SetupRunStore', () => {
       const store = await create();
       const next = store.rerun('setup-s1');
       await flush();
-      expect(rpc['recommendAnalysisSkills']).toHaveBeenCalledWith('an-1');
+      expect(rpc['recommendAnalysisSkills']).toHaveBeenCalledWith('an-1', WS);
       expect(next?.analysisRunId).toBe('an-1');
       expect(store.get('setup-s1')?.status).toBe('completed');
       expect(store.get(next!.id)?.status).toBe('needs-input');
@@ -1982,6 +1983,32 @@ describe('SetupRunStore', () => {
     });
   });
 
+  it('leaves analysis retry and rerun records unchanged while the runner is busy', async () => {
+    seed(
+      record({
+        id: 'retry-source',
+        workflow: 'analysis',
+        step: 'analyzing',
+        status: 'interrupted',
+      }),
+      record({
+        id: 'rerun-source',
+        workflow: 'analysis',
+        step: 'analyzing',
+        status: 'completed',
+      }),
+    );
+    const store = await create();
+    runnerWorkspace.set(OTHER_WS);
+    runnerRunning.set(true);
+
+    await expect(store.retry('retry-source')).resolves.toBeNull();
+    expect(store.rerun('rerun-source')).toBeNull();
+    expect(store.get('retry-source')?.status).toBe('interrupted');
+    expect(store.runsFor(WS)).toHaveLength(2);
+    expect(runner['startFreshAnalysis']).not.toHaveBeenCalled();
+  });
+
   describe('reviewSkills', () => {
     function reviewRecord(over: Partial<SetupRunRecord> = {}): SetupRunRecord {
       return record({
@@ -2008,7 +2035,7 @@ describe('SetupRunStore', () => {
       seed(reviewRecord());
       const store = await create();
       await store.reviewSkills('setup-s1');
-      expect(rpc['recommendAnalysisSkills']).toHaveBeenCalledWith('an-1');
+      expect(rpc['recommendAnalysisSkills']).toHaveBeenCalledWith('an-1', WS);
       expect(store.get('setup-s1')?.status).toBe('needs-input');
     });
 
@@ -2025,6 +2052,63 @@ describe('SetupRunStore', () => {
       resolve({ skills: [] });
       await Promise.all([a, b]);
       expect(rpc['recommendAnalysisSkills']).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the stored lookup after a workspace switch without starting a judged review', async () => {
+      seed(reviewRecord());
+      const store = await create();
+      let finish!: (value: { review: null }) => void;
+      rpc['getSkillReview'].mockReturnValueOnce(
+        new Promise((resolve) => (finish = resolve)),
+      );
+      const pending = store.reviewSkills('setup-s1');
+      workspace.set(OTHER_WS);
+      finish({ review: null });
+
+      await expect(pending).resolves.toBeNull();
+      expect(rpc['getSkillReview']).toHaveBeenCalledWith('an-1', WS);
+      expect(rpc['recommendAnalysisSkills']).not.toHaveBeenCalled();
+      expect(store.get('setup-s1')?.step).toBe('reviewing');
+    });
+
+    it('ignores a late judged review for both the caller and a joined caller after a workspace switch', async () => {
+      seed(reviewRecord());
+      const store = await create();
+      let finish!: (value: { skills: unknown[] }) => void;
+      rpc['recommendAnalysisSkills'].mockReturnValueOnce(
+        new Promise((resolve) => (finish = resolve)),
+      );
+      const pending = store.reviewSkills('setup-s1', { force: true });
+      const joined = store.reviewSkills('setup-s1', { force: true });
+      workspace.set(OTHER_WS);
+      finish({ skills: [] });
+
+      await expect(Promise.all([pending, joined])).resolves.toEqual([
+        null,
+        null,
+      ]);
+      expect(rpc['recommendAnalysisSkills']).toHaveBeenCalledWith('an-1', WS);
+      expect(store.get('setup-s1')).toMatchObject({
+        status: 'needs-input',
+        step: 'reviewing',
+      });
+    });
+
+    it('interrupts on a backend workspace mismatch before the renderer workspace switches', async () => {
+      seed(reviewRecord({ status: 'running' }));
+      rpc['recommendAnalysisSkills'].mockRejectedValue(
+        new WizardRpcError(
+          'Review belongs to another workspace.',
+          'UNAUTHORIZED_WORKSPACE',
+        ),
+      );
+      const store = await create();
+
+      await expect(
+        store.reviewSkills('setup-s1', { force: true }),
+      ).resolves.toBeNull();
+      expect(store.workspacePath()).toBe(WS);
+      expect(store.get('setup-s1')?.status).toBe('interrupted');
     });
 
     it('fails the record with fixed copy and rethrows when there was no review', async () => {
@@ -2062,6 +2146,28 @@ describe('SetupRunStore', () => {
   });
 
   describe('dismiss', () => {
+    it('keeps a dismissed migrated run hidden after restart without a chat save', async () => {
+      const legacy = {
+        ...binding('legacy-tab-1', 'setup-project-prompt'),
+        lastActivityAt: Date.now() - 1_000,
+      };
+      legacyTabs.mockReturnValueOnce([legacy]);
+      const store = await create();
+      expect(store.get(legacy.tabId)).toMatchObject({
+        status: 'interrupted',
+        backendRunId: null,
+      });
+      expect(store.dismiss(legacy.tabId)).toBe(true);
+      await flush();
+
+      TestBed.resetTestingModule();
+      configureProviders();
+      legacyTabs.mockReturnValueOnce([legacy]);
+      const reloaded = await create();
+
+      expect(reloaded.get(legacy.tabId)).toBeNull();
+    });
+
     it('removes terminal records only (rule 6)', async () => {
       seed(
         record({ id: 'setup-live', createdAt: 1 }),

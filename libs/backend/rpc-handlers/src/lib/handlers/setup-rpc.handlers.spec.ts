@@ -1883,7 +1883,7 @@ describe('SetupRpcHandlers', () => {
       );
     });
 
-    it('returns an empty explanation when the run is missing', async () => {
+    it('returns a typed failure when the run is missing in the pinned workspace', async () => {
       const h = makeHarness();
       const writeSkillReview = jest.fn();
       h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
@@ -1891,16 +1891,13 @@ describe('SetupRpcHandlers', () => {
         writeSkillReview,
       });
       h.handlers.register();
-      const result = await call<{ skills: unknown[]; warning: string }>(
-        h,
-        'wizard:recommend-analysis-skills',
-        { runId: 'missing' },
-      );
-      expect(result.skills).toEqual([]);
-      expect(result.warning).toMatch(/not found/);
+      const result = await callRaw(h, 'wizard:recommend-analysis-skills', {
+        runId: 'missing',
+        workspacePath: WORKSPACE,
+      });
       expect(result).toMatchObject({
-        analysisPair: null,
-        judge: { method: 'none', items: [] },
+        success: false,
+        errorCode: 'ANALYSIS_LOAD_FAILED',
       });
       expect(writeSkillReview).not.toHaveBeenCalled();
     });
@@ -1923,18 +1920,14 @@ describe('SetupRpcHandlers', () => {
       expect(result.warning).not.toMatch(/raw error/i);
     });
 
-    it('returns an empty result when no workspace is open', async () => {
+    it('returns a typed failure when no workspace is open', async () => {
       const h = makeHarness({ workspaceFolders: [] });
       h.handlers.register();
-      const result = await call<{
-        skills: unknown[];
-        detectedItems: unknown[];
-        warning: string;
-      }>(h, 'wizard:recommend-analysis-skills', { runId: 'run-1' });
-      expect(result.skills).toEqual([]);
-      expect(result.detectedItems).toEqual([]);
-      expect(result.warning).toMatch(/Open a workspace/);
-      expect(result.warning).not.toMatch(/raw error/i);
+      expect(
+        await callRaw(h, 'wizard:recommend-analysis-skills', {
+          runId: 'run-1',
+        }),
+      ).toMatchObject({ success: false, errorCode: 'WORKSPACE_NOT_OPEN' });
     });
 
     it('maps a saved-analysis rejection to a safe typed error', async () => {
@@ -2085,13 +2078,78 @@ describe('SetupRpcHandlers', () => {
       const result = await call<WizardGetSkillReviewResult>(
         h,
         'wizard:get-skill-review',
-        { runId: 'run-1' },
+        { runId: 'run-1', workspacePath: WORKSPACE },
       );
       expect(result).toEqual({
         review,
         reviewedAt: '2026-11-27T10:00:00.000Z',
       });
       expect(readSkillReview).toHaveBeenCalledWith(WORKSPACE, 'run-1');
+    });
+
+    it('accepts trailing separators and symlink spellings of the active root', async () => {
+      const dir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'setup-skill-review-'),
+      );
+      try {
+        const root = path.join(dir, 'workspace');
+        const alias = path.join(dir, 'alias');
+        await fs.mkdir(root);
+        await fs.symlink(root, alias, 'junction');
+        const h = makeHarness({ workspaceFolders: [root] });
+        const readSkillReview = jest.fn().mockResolvedValue(null);
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            readSkillReview,
+          },
+        );
+        h.handlers.register();
+
+        for (const workspacePath of [root + path.sep, alias]) {
+          await expect(
+            call(h, 'wizard:get-skill-review', {
+              runId: 'run-1',
+              workspacePath,
+            }),
+          ).resolves.toEqual({ review: null, reviewedAt: null });
+        }
+        expect(readSkillReview.mock.calls).toEqual([
+          [root, 'run-1'],
+          [root, 'run-1'],
+        ]);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects a workspace spelling that escapes through a symlink and parent segment', async () => {
+      const dir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'setup-skill-review-'),
+      );
+      try {
+        const root = path.join(dir, 'workspace');
+        const outsideChild = path.join(dir, 'outside', 'child');
+        const link = path.join(root, 'link');
+        await fs.mkdir(root);
+        await fs.mkdir(outsideChild, { recursive: true });
+        await fs.symlink(outsideChild, link, 'junction');
+        const h = makeHarness({ workspaceFolders: [root] });
+        h.handlers.register();
+
+        expect(
+          await callRaw(h, 'wizard:get-skill-review', {
+            runId: 'run-1',
+            workspacePath: link + path.sep + '..',
+          }),
+        ).toMatchObject({
+          success: false,
+          errorCode: 'UNAUTHORIZED_WORKSPACE',
+        });
+        expect(h.container.resolve).not.toHaveBeenCalled();
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
     });
 
     it('returns null fields for an unknown run', async () => {
@@ -2107,18 +2165,18 @@ describe('SetupRpcHandlers', () => {
       ).toEqual({ review: null, reviewedAt: null });
     });
 
-    it('returns null fields without reading when no workspace is open', async () => {
+    it('fails without reading when no workspace is open', async () => {
       const h = makeHarness({ workspaceFolders: [] });
       h.handlers.register();
       expect(
-        await call<WizardGetSkillReviewResult>(h, 'wizard:get-skill-review', {
+        await callRaw(h, 'wizard:get-skill-review', {
           runId: 'run-1',
         }),
-      ).toEqual({ review: null, reviewedAt: null });
+      ).toMatchObject({ success: false, errorCode: 'WORKSPACE_NOT_OPEN' });
       expect(h.container.resolve).not.toHaveBeenCalled();
     });
 
-    it.each([{ runId: '' }, { runId: 'run-1', workspacePath: '/other' }, {}])(
+    it.each([{ runId: '' }, { runId: 'run-1', workspacePath: '' }, {}])(
       'rejects invalid params %j before reading storage',
       async (params) => {
         const h = makeHarness();
@@ -2130,6 +2188,22 @@ describe('SetupRpcHandlers', () => {
       },
     );
   });
+
+  it.each([
+    'wizard:get-skill-review',
+    'wizard:recommend-analysis-skills',
+  ] as const)(
+    '%s rejects a pinned workspace that is open but no longer active',
+    async (method) => {
+      const h = makeHarness({ workspaceFolders: [WORKSPACE, '/other'] });
+      h.handlers.register();
+
+      expect(
+        await callRaw(h, method, { runId: 'run-1', workspacePath: '/other' }),
+      ).toMatchObject({ success: false, errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(h.container.resolve).not.toHaveBeenCalled();
+    },
+  );
 
   describe('wizard:load-analysis', () => {
     it('links a completed loaded analysis without changing the load result', async () => {

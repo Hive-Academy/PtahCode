@@ -165,6 +165,18 @@ describe('restored tabs — one sanitize, both readers', () => {
     },
   ];
 
+  it('clears the global active ID when its legacy Setup tab is dropped', () => {
+    writeEnvelope(LEGACY_KEY, [
+      storedTab('setup-1', 'loaded', { workflow: 'setup-project-prompt' }),
+      storedTab('chat-1', 'loaded'),
+    ]);
+
+    tabManager.loadTabState();
+
+    expect(tabManager.tabs().map((tab) => tab.id)).toEqual(['chat-1']);
+    expect(tabManager.activeTabId()).toBeNull();
+  });
+
   describe.each(readers)('$name', ({ restore }) => {
     it.each(IN_FLIGHT_STATUSES)(
       'coerces "%s" to loaded — the process that owned it is gone',

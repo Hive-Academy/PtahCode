@@ -1134,6 +1134,10 @@ export class AnalyzeWorkspacePage implements OnInit, OnDestroy {
       await this.consumePendingRerun();
       return;
     }
+    if (!this.canLaunchAnalysis()) {
+      await this.consumePendingRerun();
+      return;
+    }
     this.rerunNotice.set(null);
     this.pendingAnalysis = null;
     const next = this.setupRuns.rerun(source.id);
@@ -1178,7 +1182,8 @@ export class AnalyzeWorkspacePage implements OnInit, OnDestroy {
     });
   }
   protected async startFresh(): Promise<void> {
-    if (!this.setupReady() || this.hasLiveRun()) return;
+    if (!this.setupReady() || this.hasLiveRun() || !this.canLaunchAnalysis())
+      return;
     this.rerunNotice.set(null);
     this.pendingAnalysis = null;
     this.resumableAnalysis = null;
@@ -1217,7 +1222,8 @@ export class AnalyzeWorkspacePage implements OnInit, OnDestroy {
     await this.loadSaved();
   }
   protected async continuePrevious(): Promise<void> {
-    if (!this.setupReady() || this.hasLiveRun()) return;
+    if (!this.setupReady() || this.hasLiveRun() || !this.canLaunchAnalysis())
+      return;
     this.rerunNotice.set(null);
     this.pendingAnalysis = null;
     const existingResult = this.wizardState.multiPhaseResult?.();
@@ -1264,13 +1270,26 @@ export class AnalyzeWorkspacePage implements OnInit, OnDestroy {
     await this.loadSaved();
   }
   protected async retry(): Promise<void> {
-    if (this.runner.backendStatusUnknown?.() === true) {
+    const workspace = this.workspacePath();
+    if (
+      this.runner.backendStatusUnknown?.() === true &&
+      (typeof this.runner.isResultForWorkspace !== 'function' ||
+        this.runner.isResultForWorkspace(workspace))
+    ) {
       // The watcher lost a backend run: re-check it, never restart it.
       this.stopRecovery.set(false);
-      await this.runner.retry(this.workspacePath());
+      await this.runner.retry(workspace);
       return;
     }
     await this.continuePrevious();
+  }
+
+  private canLaunchAnalysis(): boolean {
+    if (!this.runner.isBusy()) return true;
+    this.rerunNotice.set(
+      'Another analysis is in progress. Try again when it finishes.',
+    );
+    return false;
   }
   protected confirmStop(): void {
     this.stopModal().show();

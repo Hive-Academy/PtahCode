@@ -39,6 +39,8 @@ export type GuidanceHandoffState = number | 'skipped' | 'consumed';
 export type StoredSetupRunRecord = SetupRunRecord & {
   /** A pending deadline in epoch milliseconds, or the settled scheduling decision. */
   guidanceHandoff?: GuidanceHandoffState;
+  /** The record was handed off from a legacy chat tab with the same ID. */
+  legacyTab?: true;
 };
 
 export type SetupRunIndex = Readonly<
@@ -53,11 +55,10 @@ export interface SetupRunIndexRead {
   corrupt: boolean;
 }
 
-export interface SetupRunDismissal {
+export type SetupRunDismissal = {
   workspacePath: string;
   workflow: SetupRunWorkflow;
-  backendRunId: string;
-}
+} & ({ backendRunId: string } | { legacyTabId: string });
 
 const FRESHNESS_REASONS: readonly AnalysisStatus['reason'][] = [
   'ok',
@@ -99,12 +100,12 @@ function parseDismissals(value: unknown): SetupRunDismissal[] {
       typeof rawPath === 'string' ? normalizeSetupWorkspacePath(rawPath) : null;
     const workflow = item['workflow'];
     const backendRunId = item['backendRunId'];
-    if (
-      workspacePath &&
-      isWorkflow(workflow) &&
-      isOnboardingIdentityValue(backendRunId)
-    ) {
+    const legacyTabId = item['legacyTabId'];
+    if (!workspacePath || !isWorkflow(workflow)) continue;
+    if (isOnboardingIdentityValue(backendRunId)) {
       dismissals.push({ workspacePath, workflow, backendRunId });
+    } else if (isOnboardingIdentityValue(legacyTabId)) {
+      dismissals.push({ workspacePath, workflow, legacyTabId });
     }
   }
   return dismissals.reverse();
@@ -268,6 +269,12 @@ export function parseSetupRunRecord(
   };
   const origin = boundedText(value['origin'], MAX_TEXT_LENGTH);
   if (origin !== null) record.origin = origin;
+  if (
+    value['legacyTab'] === true &&
+    (workflow === 'agent-generation' || workflow === 'project-guidance')
+  ) {
+    record.legacyTab = true;
+  }
   const error = boundedText(value['error'], MAX_TEXT_LENGTH);
   if (error !== null) record.error = error;
   const agentsWritten = value['agentsWritten'];

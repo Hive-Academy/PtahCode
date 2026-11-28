@@ -87,6 +87,7 @@ describe('AnalyzeWorkspacePage', () => {
   const runner = {
     isRunning: signal(false),
     isCanceling: signal(false),
+    isBusy: jest.fn(() => runner.isRunning() || runner.isCanceling()),
     startedAt: runnerStartedAt,
     errorMessage: signal<string | null>(null),
     statusText: signal(''),
@@ -377,13 +378,39 @@ describe('AnalyzeWorkspacePage', () => {
     it('[CR6] retry re-checks a lost backend run instead of resuming it', async () => {
       const retry = jest.fn().mockResolvedValue(undefined);
       TestBed.overrideProvider(WizardAnalysisRunner, {
-        useValue: { ...runner, backendStatusUnknown: signal(true), retry },
+        useValue: {
+          ...runner,
+          backendStatusUnknown: signal(true),
+          isResultForWorkspace: (path: string | null) => path === '/workspace',
+          retry,
+        },
       });
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       await fixture.componentInstance['retry']();
 
       expect(retry).toHaveBeenCalledWith('/workspace');
       expect(runner.resumeAnalysis).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('resumes the current workspace when a different workspace owns the unknown backend run', async () => {
+      const retry = jest.fn().mockResolvedValue(undefined);
+      activePath.set('/other');
+      TestBed.overrideProvider(WizardAnalysisRunner, {
+        useValue: {
+          ...runner,
+          backendStatusUnknown: signal(true),
+          isResultForWorkspace: (path: string | null) => path === '/workspace',
+          retry,
+        },
+      });
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await fixture.componentInstance['retry']();
+
+      expect(retry).not.toHaveBeenCalled();
+      expect(runner.resumeAnalysis).toHaveBeenCalledWith('/other');
       fixture.destroy();
     });
 
@@ -455,6 +482,40 @@ describe('AnalyzeWorkspacePage', () => {
       );
       expect(all.find((r) => r.id !== 'setup-old-complete')?.status).toBe(
         'running',
+      );
+      fixture.destroy();
+    });
+
+    it('shows the busy notice when rerunning while another workspace owns the runner', async () => {
+      activePath.set('/other');
+      runnerActiveWorkspace.set('/workspace');
+      runner.isRunning.set(true);
+      const completed: SetupRunRecord = {
+        id: 'setup-other-complete',
+        workspacePath: '/other',
+        workflow: 'analysis',
+        status: 'completed',
+        step: 'analyzing',
+        backendRunId: 'run-old',
+        analysisRunId: 'run-old',
+        parentId: null,
+        unseen: false,
+        createdAt: 1000,
+        updatedAt: 1000,
+      };
+      setupRunRecords.set([completed]);
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('rerun', '1');
+      await fixture.componentInstance.ngOnInit();
+
+      expect(fixture.componentInstance['rerunNotice']()).toBe(
+        'Another analysis is in progress. Try again when it finishes.',
+      );
+      expect(setupRuns.rerun).not.toHaveBeenCalled();
+      expect(setupRunRecords()).toEqual([completed]);
+      expect(navigate).toHaveBeenCalledWith(
+        [],
+        expect.objectContaining({ queryParams: { rerun: null } }),
       );
       fixture.destroy();
     });
@@ -1676,8 +1737,12 @@ describe('AnalyzeWorkspacePage', () => {
       expect(fixture.nativeElement.textContent).toContain(
         'Analysis could not finish. Try again.',
       );
-      expect(fixture.nativeElement.textContent).not.toContain('/private/workspace');
-      expect(fixture.nativeElement.textContent).not.toContain('Analysis complete');
+      expect(fixture.nativeElement.textContent).not.toContain(
+        '/private/workspace',
+      );
+      expect(fixture.nativeElement.textContent).not.toContain(
+        'Analysis complete',
+      );
 
       store.selectAnalysis.mockImplementationOnce(async (filename: string) => {
         selected.set(filename);
@@ -1686,7 +1751,9 @@ describe('AnalyzeWorkspacePage', () => {
       await fixture.componentInstance['useSaved']('newer-analysis');
       fixture.detectChanges();
       expect(fixture.nativeElement.textContent).toContain('Analysis complete');
-      expect(fixture.nativeElement.textContent).not.toContain('Analysis failed');
+      expect(fixture.nativeElement.textContent).not.toContain(
+        'Analysis failed',
+      );
     });
 
     it('resolves a run-ID Back link when the saved list is keyed by slug', async () => {
@@ -1788,6 +1855,32 @@ describe('AnalyzeWorkspacePage', () => {
       await fixture.componentInstance['useSaved']('completed-one');
       expect(store.selectAnalysis).not.toHaveBeenCalled();
       fixture.destroy();
+    });
+
+    it('does not publish a second workspace analysis while the first launch is pending', async () => {
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      let finish!: () => void;
+      runner.startFreshAnalysis.mockReturnValueOnce(
+        new Promise<void>((resolve) => (finish = resolve)),
+      );
+      const first = fixture.componentInstance['startFresh']();
+      runnerActiveWorkspace.set('/workspace');
+      runner.isRunning.set(true);
+      activePath.set('/other');
+      try {
+        await fixture.componentInstance['startFresh']();
+        await fixture.componentInstance['continuePrevious']();
+
+        expect(setupRuns.runsFor('/other')).toEqual([]);
+        expect(runner.startFreshAnalysis).toHaveBeenCalledTimes(1);
+        expect(runner.resumeAnalysis).not.toHaveBeenCalled();
+      } finally {
+        finish();
+        await first;
+      }
     });
 
     it('passes workspacePath to startFreshAnalysis and skips loadSaved after destroy in continuePrevious', async () => {
