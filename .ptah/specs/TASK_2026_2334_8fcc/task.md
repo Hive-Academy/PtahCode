@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2334_8fcc
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Claude - remove OAuth plan-usage reader, use official SDK/CLI usage surface
 depends_on: []
