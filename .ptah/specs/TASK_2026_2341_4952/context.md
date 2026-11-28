@@ -122,8 +122,8 @@ files).
 
 - [x] Implementation lane (Antigravity removal/harden + Grok removal/build) — done
 - [x] Inner-loop verification by coordinator — done
-- [ ] Commit, push, open PR — in progress
-- [ ] Watch CI, address findings — not started
+- [x] Commit, push, open PR — done: https://github.com/Hive-Academy/PtahCode/pull/1538
+- [ ] Watch CI, address findings — in progress
 
 ## Proposed Removals
 
