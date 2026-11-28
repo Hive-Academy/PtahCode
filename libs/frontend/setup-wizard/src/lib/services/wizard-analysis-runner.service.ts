@@ -510,11 +510,13 @@ export class WizardAnalysisRunner {
   ): Promise<void> {
     const token = this.runToken;
     const watchedWorkspace =
-      this._activeWorkspacePath() ?? normalizeWorkspacePath(workspacePath);
+      this._activeWorkspacePath() ?? normalizeSetupWorkspacePath(workspacePath);
     this._statusText.set('Checking the running analysis...');
     let resumable: Awaited<ReturnType<WizardRpcService['getResumableRun']>>;
     try {
-      resumable = await this.wizardRpc.getResumableRun();
+      resumable = await this.wizardRpc.getResumableRun(
+        watchedWorkspace ?? undefined,
+      );
     } catch {
       resumable = { analysis: null, generation: null };
     }
