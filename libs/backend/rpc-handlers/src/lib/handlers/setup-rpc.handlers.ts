@@ -1027,7 +1027,7 @@ export class SetupRpcHandlers {
       WizardRecommendAnalysisSkillsResult
     >('wizard:recommend-analysis-skills', async (rawParams) => {
       const rpcEntry = Date.now();
-      const { runId } = this.parse(
+      const { runId, workspacePath } = this.parse(
         WizardRecommendAnalysisSkillsParamsSchema,
         rawParams,
       );
@@ -1052,9 +1052,7 @@ export class SetupRpcHandlers {
         },
       });
 
-      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
-      if (!workspaceRoot)
-        return empty('Open a workspace to review recommended skills.');
+      const workspaceRoot = await this.skillReviewWorkspaceRoot(workspacePath);
 
       const preSearchDeadline = rpcEntry + RECOMMEND_PRE_SEARCH_MS;
       const resolved = requireSetup(
@@ -1082,7 +1080,10 @@ export class SetupRpcHandlers {
       }
 
       if (!saved)
-        return empty('The saved analysis run was not found in this workspace.');
+        throw new RpcUserError(
+          'The saved analysis run was not found in this workspace.',
+          'ANALYSIS_LOAD_FAILED',
+        );
       const analysisPair = saved.analysisPair ?? null;
       const summary = saved.stackSummary;
       if (!summary?.items.length)
@@ -1153,20 +1154,22 @@ export class SetupRpcHandlers {
 
   /**
    * wizard:get-skill-review - Read the stored skill review of an analysis
-   * run. The workspace is always the active root, never a caller path.
+   * run. A supplied workspace path must match the active root.
    */
   private registerGetSkillReview(): void {
     this.rpcHandler.registerMethod<
       WizardGetSkillReviewParams,
       WizardGetSkillReviewResult
     >('wizard:get-skill-review', async (rawParams) => {
-      const { runId } = this.parse(WizardGetSkillReviewParamsSchema, rawParams);
+      const { runId, workspacePath } = this.parse(
+        WizardGetSkillReviewParamsSchema,
+        rawParams,
+      );
       const none: WizardGetSkillReviewResult = {
         review: null,
         reviewedAt: null,
       };
-      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
-      if (!workspaceRoot) return none;
+      const workspaceRoot = await this.skillReviewWorkspaceRoot(workspacePath);
 
       const storage = this.resolveService<AnalysisStorageService>(
         AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
@@ -1177,6 +1180,26 @@ export class SetupRpcHandlers {
         ? { review: stored.review, reviewedAt: stored.reviewedAt }
         : none;
     });
+  }
+
+  private async skillReviewWorkspaceRoot(
+    workspacePath?: string,
+  ): Promise<string> {
+    const activeRoot = this.workspaceProvider.getWorkspaceRoot();
+    if (!activeRoot)
+      throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
+    if (
+      workspacePath !== undefined &&
+      (!path.isAbsolute(workspacePath) ||
+        (workspacePath !== activeRoot &&
+          !(await sameWorkspacePath(workspacePath, activeRoot))))
+    ) {
+      throw new RpcUserError(
+        'The skill review belongs to a different workspace.',
+        'UNAUTHORIZED_WORKSPACE',
+      );
+    }
+    return activeRoot;
   }
 
   private registerRecommendSkills(): void {

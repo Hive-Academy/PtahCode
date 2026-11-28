@@ -74,6 +74,7 @@ describe('AnalyzeWorkspacePage rendered actions', () => {
   const runner = {
     isRunning: running,
     isCanceling: canceling,
+    isBusy: () => running() || canceling(),
     errorMessage: error,
     statusText: signal('Analyzing'),
     startFreshAnalysis: jest.fn(),
@@ -553,4 +554,3 @@ describe('AnalyzeWorkspacePage rendered actions', () => {
     fixture.destroy();
   });
 });
-

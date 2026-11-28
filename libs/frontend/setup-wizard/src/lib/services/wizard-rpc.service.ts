@@ -547,10 +547,11 @@ export class WizardRpcService {
    */
   public async getSkillReview(
     runId: string,
+    workspacePath?: string,
   ): Promise<WizardGetSkillReviewResult> {
     const result = await this.rpcService.call(
       'wizard:get-skill-review',
-      { runId },
+      workspacePath ? { runId, workspacePath } : { runId },
       { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
     );
     if (result.isSuccess() && result.data) return result.data;
@@ -571,10 +572,11 @@ export class WizardRpcService {
    */
   public async recommendAnalysisSkills(
     runId: string,
+    workspacePath?: string,
   ): Promise<WizardRecommendAnalysisSkillsResult> {
     const result = await this.rpcService.call(
       'wizard:recommend-analysis-skills',
-      { runId },
+      workspacePath ? { runId, workspacePath } : { runId },
       { timeout: WIZARD_RPC_TIMEOUTS.SKILL_REVIEW_MS },
     );
     if (result.isSuccess() && result.data) return result.data;

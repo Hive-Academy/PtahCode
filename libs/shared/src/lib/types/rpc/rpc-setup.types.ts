@@ -243,6 +243,7 @@ export interface StackSummary {
 }
 export interface WizardRecommendAnalysisSkillsParams {
   runId: string;
+  workspacePath?: string;
 }
 export interface WizardRecommendAnalysisSkillsResult {
   skills: import('../rpc.types').SkillRecommendation[];
@@ -258,6 +259,7 @@ export interface WizardRecommendAnalysisSkillsResult {
 }
 export interface WizardGetSkillReviewParams {
   runId: string;
+  workspacePath?: string;
 }
 /** Persisted judged skill review for one analysis run; both fields null when none is stored. */
 export interface WizardGetSkillReviewResult {

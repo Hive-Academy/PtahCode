@@ -534,6 +534,7 @@ export class SetupRunStore {
     ) {
       return null;
     }
+    if (record.workflow === 'analysis' && this.runner.isBusy()) return null;
     this.liveThisSession.add(id);
     switch (record.workflow) {
       case 'analysis':
@@ -572,6 +573,7 @@ export class SetupRunStore {
       (record) => record.workflow === previous.workflow && isLive(record),
     );
     if (live) return live;
+    if (previous.workflow === 'analysis' && this.runner.isBusy()) return null;
     const record = this.start(previous.workflow, previous.workspacePath, {
       parentId: previous.parentId,
       analysisRunId:
@@ -651,8 +653,14 @@ export class SetupRunStore {
 
   /** D6: restored chat tabs of a Setup workflow hand their binding over once. */
   private adoptLegacyTabs(): void {
-    for (const tab of consumeLegacySetupTabs())
-      this.adoptBinding(tab, false, tab.lastActivityAt);
+    for (const tab of consumeLegacySetupTabs()) {
+      if (this.dismissals.hasLegacyTab(tab)) continue;
+      const record = this.adoptBinding(tab, false, tab.lastActivityAt);
+      if (record)
+        this.patch(record.id, (stored) =>
+          stored.legacyTab ? stored : { ...stored, legacyTab: true },
+        );
+    }
   }
 
   private async reconcile(): Promise<void> {

@@ -176,6 +176,11 @@ export class WizardAnalysisRunner {
     this.destroyRef?.onDestroy(() => this.stopBackendWatcher());
   }
 
+  /** The shared runner is occupied, including during launch discovery. */
+  public isBusy(): boolean {
+    return this.inFlight !== null || this.isRunning() || this.isCanceling();
+  }
+
   /**
    * Whether an analysis run is currently active (running, canceling, or
    * hydrated from an active backend run) for the given workspace path.
