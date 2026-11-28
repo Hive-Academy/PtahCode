@@ -33,6 +33,16 @@ export class SetupRunAnalysisCoordinator {
     resumable: WizardGetResumableRunResponse,
   ): Promise<void> {
     const manifest = resumable.analysis?.manifest ?? null;
+    if (
+      resumable.analysisActive === false &&
+      this.runner.backendActive() &&
+      !this.runner.isRunning() &&
+      this.runner.isRunningForWorkspace(workspace)
+    ) {
+      // The backend run ended while the runner still tracked it: adopt the
+      // finished analysis of this reply before tracking stops.
+      this.runner.syncBackendActive(false, { analysis: resumable.analysis });
+    }
     const live = this.host
       .runsFor(workspace)
       .filter((record) => record.workflow === 'analysis' && isLive(record));

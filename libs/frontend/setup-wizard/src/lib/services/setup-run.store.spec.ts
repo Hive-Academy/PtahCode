@@ -474,6 +474,41 @@ describe('SetupRunStore', () => {
       expect(store.get('setup-a1')?.status).toBe('running');
     });
 
+    it('stops stale backend tracking with the finished analysis of the reply', async () => {
+      seed(record({ id: 'setup-a1', workflow: 'analysis', step: 'analyzing' }));
+      const reply = manifest('completed');
+      rpc['getResumableRun'].mockResolvedValue(reply);
+      let tracking = true;
+      (runner['backendActive'] as jest.Mock).mockImplementation(() => tracking);
+      (runner['isRunningForWorkspace'] as jest.Mock).mockImplementation(
+        (path: string) => path === WS && tracking,
+      );
+      (runner['syncBackendActive'] as jest.Mock).mockImplementation(
+        (active: boolean) => {
+          if (!active) tracking = false;
+        },
+      );
+      const store = await create();
+      expect(runner['syncBackendActive']).toHaveBeenCalledWith(false, {
+        analysis: reply.analysis,
+      });
+      expect(store.get('setup-a1')?.status).toBe('completed');
+    });
+
+    it('keeps backend tracking of another workspace', async () => {
+      seed(record({ id: 'setup-a1', workflow: 'analysis', step: 'analyzing' }));
+      rpc['getResumableRun'].mockResolvedValue(manifest('completed'));
+      (runner['backendActive'] as jest.Mock).mockReturnValue(true);
+      (runner['isRunningForWorkspace'] as jest.Mock).mockImplementation(
+        (path: string) => path === '/other/workspace',
+      );
+      await create();
+      expect(runner['syncBackendActive']).not.toHaveBeenCalledWith(
+        false,
+        expect.anything(),
+      );
+    });
+
     it('interrupts a restored analysis when the backend is inactive and no matching result exists', async () => {
       seed(record({ id: 'setup-a1', workflow: 'analysis', step: 'analyzing' }));
       rpc['getResumableRun'].mockResolvedValue({
