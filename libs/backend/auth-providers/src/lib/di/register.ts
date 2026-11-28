@@ -7,7 +7,7 @@ import {
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS, type SdkModuleLoader } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, type ClaudeIdleUsageProbe } from '@ptah-extension/agent-sdk';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { UsageProfileRootsAdapter } from '../accounts/usage-profile-roots.adapter';
@@ -423,7 +423,7 @@ function registerPlanLimitServices(container: DependencyContainer): void {
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH),
           createClaudeCliPlanUsageReader(
             c.resolve(TOKENS.LOGGER),
-            () => c.resolve<SdkModuleLoader>(SDK_TOKENS.SDK_MODULE_LOADER).getQueryFunction(),
+            c.resolve<ClaudeIdleUsageProbe>(SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE),
           ),
         ),
     ),

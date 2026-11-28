@@ -153,6 +153,7 @@ import { HarnessPolicySync } from '../harness/harness-policy-sync';
 import { TurnStateForegroundSource } from '../helpers/turn-state-foreground-source';
 import { SessionPlanLimitCallbackRegistry } from '../helpers/plan-limits/session-plan-limit-callback-registry';
 import { SessionQuotaProbeService } from '../helpers/plan-limits/session-quota-probe.service';
+import { ClaudeIdleUsageProbeService } from '../helpers/plan-limits/claude-idle-usage-probe.service';
 import { SettingsExportService } from '../settings-export.service';
 import { SettingsImportService } from '../settings-import.service';
 import { SessionBudgetConfigProvider } from '../helpers/session-budget/session-budget-config.provider';
@@ -835,6 +836,13 @@ export function registerSdkServices(
   container.register(
     SDK_TOKENS.SDK_SESSION_QUOTA_PROBE,
     { useClass: SessionQuotaProbeService },
+    { lifecycle: Lifecycle.Singleton },
+  );
+
+  // Singleton: the zero-turn guard must persist for the process, not per call.
+  container.register(
+    SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE,
+    { useClass: ClaudeIdleUsageProbeService },
     { lifecycle: Lifecycle.Singleton },
   );
 

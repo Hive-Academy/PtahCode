@@ -15,7 +15,18 @@
 
 ## Files changed
 
-- `auth-providers/src/lib/di/register.ts` wires the SDK-backed reader through the existing module loader.
+- `auth-providers/src/lib/di/register.ts` wires the CLI reader through the `ClaudeIdleUsageProbe` port, resolved from `SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE`.
 - `auth-providers/src/lib/quota/plan-usage.service.ts` and its spec cover fallback routing, cache expiry, and backoff.
-- `auth-providers/src/lib/quota/readers/claude-cli-plan-usage.reader.ts` and its spec replace the deleted `claude-oauth-plan-usage.reader.ts` and its spec.
+- `auth-providers/src/lib/quota/readers/claude-cli-plan-usage.reader.ts` and its spec replace the deleted `claude-oauth-plan-usage.reader.ts` and its spec. This reader never imports the vendor SDK: it resolves the target's config directory, calls the port, and maps the raw usage payload with the existing `mapClaudePlanUsage` validator.
+- `agent-sdk/src/lib/helpers/plan-limits/claude-idle-usage-probe.service.ts` (new) owns the actual subprocess: it is the only file in the workspace that spawns the zero-turn `query()` call for the idle-usage probe, reusing the lib's own `buildCertifiedClaudeEnv`/`isCertifiedClaudeEnvKey` allowlist and the `SdkModuleLoader`. Registered as a DI singleton so the "never bill again" guard survives for the process, not per call.
 - `auth-providers/src/lib/quota/readers/plan-usage-reader.types.ts` describes the CLI usage directory.
+
+## Revision: isolate the vendor SDK behind a port (post-review)
+
+PR CI's `@nx/dependency-checks` lint failed: the first cut of `claude-cli-plan-usage.reader.ts` imported `@anthropic-ai/claude-agent-sdk` types directly inside `auth-providers`, which does not declare that package. The project convention (already used by the live `claude-plan-usage.reader.ts` via `SessionQuotaProbe`) is that `agent-sdk` is the only library allowed to import the vendor SDK; every other library consumes it through a typed port and a DI token.
+
+Fix: moved every vendor-SDK-touching line (spawning `query()`, `accountInfo()`, `supportedCommands()`, the zero-turn/zero-cost verification, the experimental `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET` call, and the certified-env construction) into the new `ClaudeIdleUsageProbeService` in `agent-sdk`. `auth-providers` now only imports the `ClaudeIdleUsageProbe` interface type and injects it through `SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE` — the same pattern `SessionQuotaProbe`/`SDK_SESSION_QUOTA_PROBE` already uses for the live reader. No circular dependency: `auth-providers` already depends on `agent-sdk`; `agent-sdk` does not depend on `auth-providers`. No change was needed to either library's `package.json`.
+
+The account-identity check stays safety-critical and still runs inside the probe, before it ever admits the `/usage` message to the child: the port takes a `verifyAccount(account): boolean` callback instead of comparing a hashed owner key itself, so `agent-sdk` never needs to import `auth-providers`' owner-key hashing to enforce "never send `/usage` to an unverified account."
+
+Per the program parent's follow-up requirement: the experimental control request's three failure modes (the method missing from the SDK build, the call rejecting, and a malformed response shape) are each pinned by a dedicated spec, split across the two layers that now own them — `claude-idle-usage-probe.service.spec.ts` for "missing method" and "rejects" (both inside the subprocess boundary), and `claude-cli-plan-usage.reader.spec.ts` for "malformed shape" (caught by `mapClaudePlanUsage`'s existing zod validation once the raw usage payload crosses back into `auth-providers`). In every case the probe returns a plain `unavailable` outcome; it never throws, and the plan-usage service falls back to the live SDK `rate_limit_event` reading with no retry storm (the existing exponential-backoff cache in `plan-usage.service.ts` is unchanged and still covers this path).
