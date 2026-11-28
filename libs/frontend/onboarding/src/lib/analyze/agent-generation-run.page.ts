@@ -9,7 +9,12 @@ import {
   untracked,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import {
+  ActivatedRoute,
+  Router,
+  RouterLink,
+  type Params,
+} from '@angular/router';
 import { ExecutionNodeComponent } from '@ptah-extension/chat';
 import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import {
@@ -171,9 +176,26 @@ import { LiveRunLayoutComponent } from '../shared/live-run-layout.component';
                 <p>
                   Use the AI team builder to design agents for your workspace.
                 </p>
-                <a ptahButton routerLink="/onboarding/team-builder"
-                  >Open AI team builder</a
-                >
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <button
+                    ptahButton
+                    variant="primary"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="closePreview(['team-builder'])"
+                  >
+                    Open AI team builder
+                  </button>
+                  <button
+                    ptahButton
+                    variant="ghost"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="closePreview([])"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </section>
             }
             @case ('cancelled') {
@@ -377,6 +399,27 @@ export class AgentGenerationRunPage {
     }
   }
 
+  protected async closePreview(subPath: string[]): Promise<void> {
+    const id = this.shownId();
+    if (!id || this.busy()) return;
+    this.busy.set(true);
+    this.actionError.set('');
+    try {
+      const cancelled = await this.runs.cancel(id);
+      if (this.destroyRef.destroyed || this.shownId() !== id) return;
+      if (cancelled || this.status() === 'cancelled') {
+        await this.navigateWithinSetup(
+          subPath,
+          'Could not open the Setup page.',
+        );
+      } else {
+        this.actionError.set('Could not dismiss the saved agent generation.');
+      }
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
   protected async resume(): Promise<void> {
     const id = this.shownId();
     if (!id || this.busy()) return;
@@ -467,6 +510,14 @@ export class AgentGenerationRunPage {
     failure: string,
   ): Promise<void> {
     const { subPath, queryParams } = this.runs.targetOf(record);
+    await this.navigateWithinSetup(subPath, failure, queryParams);
+  }
+
+  private async navigateWithinSetup(
+    subPath: readonly string[],
+    failure: string,
+    queryParams?: Params,
+  ): Promise<void> {
     try {
       if (
         await this.router.navigate(['/onboarding', ...subPath], {
