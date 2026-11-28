@@ -65,7 +65,6 @@ import {
   createClaudePlanUsageReader,
   type ClaudePlanUsageProbe,
 } from './readers/claude-plan-usage.reader';
-import { createClaudeOauthPlanUsageReader } from './readers/claude-oauth-plan-usage.reader';
 import {
   createCodexPlanUsageReader,
   type CodexPlanUsageSource,
@@ -169,29 +168,25 @@ export class PlanUsageService {
   private cacheHits = 0;
   private flightJoins = 0;
   private flightStarts = 0;
-  private readonly claudeOauthFailures = new Map<string, { until: number; rateLimited: boolean; reading?: PlanUsageReading }>();
-  /** Proven stored-directory readings, by source: the owner cache never answers for a directory. */
-  private readonly claudeUsageDirReadings = new Map<string, { reading: PlanUsageReading; readAt: number }>();
+  private readonly claudeProbeCache = new Map<string, {
+    reading: PlanUsageReading;
+    until: number;
+    consecutiveFailures: number;
+  }>();
 
-  private recordClaudeUsageDirReading(sourceKey: string, reading: PlanUsageReading): void {
-    this.claudeUsageDirReadings.delete(sourceKey);
-    this.claudeUsageDirReadings.set(sourceKey, { reading, readAt: this.now() });
-    if (this.claudeUsageDirReadings.size > PLAN_USAGE_MAX_OWNERS) {
-      const oldest = this.claudeUsageDirReadings.keys().next().value;
-      if (oldest !== undefined) this.claudeUsageDirReadings.delete(oldest);
-    }
-  }
-
-  private recordClaudeOauthFailure(ownerKey: string, retryAfterMs?: number, reading?: PlanUsageReading): void {
-    this.claudeOauthFailures.delete(ownerKey);
-    this.claudeOauthFailures.set(ownerKey, {
-      until: this.now() + (retryAfterMs ?? 60_000),
-      rateLimited: retryAfterMs !== undefined,
-      ...(reading && { reading }),
-    });
-    if (this.claudeOauthFailures.size > PLAN_USAGE_MAX_OWNERS) {
-      const oldest = this.claudeOauthFailures.keys().next().value;
-      if (oldest !== undefined) this.claudeOauthFailures.delete(oldest);
+  private rememberClaudeProbe(
+    key: string,
+    reading: PlanUsageReading,
+    consecutiveFailures: number,
+  ): void {
+    const ttl = consecutiveFailures === 0
+      ? PLAN_USAGE_CACHE_TTL_MS
+      : Math.min(300_000, PLAN_USAGE_CACHE_TTL_MS * 2 ** (consecutiveFailures - 1));
+    this.claudeProbeCache.delete(key);
+    this.claudeProbeCache.set(key, { reading, until: this.now() + ttl, consecutiveFailures });
+    if (this.claudeProbeCache.size > PLAN_USAGE_MAX_OWNERS) {
+      const oldest = this.claudeProbeCache.keys().next().value;
+      if (oldest !== undefined) this.claudeProbeCache.delete(oldest);
     }
   }
 
@@ -209,56 +204,45 @@ export class PlanUsageService {
     private readonly now: () => number = Date.now,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
     kimiAuth?: Pick<IKimiCodeAuthService, 'resolveRequestCredential' | 'forceRefresh'>,
-    /** Test seam; defaults to the local Claude OAuth source. */
-    claudeOauthReader: PlanUsageReader = createClaudeOauthPlanUsageReader(logger, now),
+    claudeCliReader?: PlanUsageReader,
   ) {
     const claudeLiveReader = createClaudePlanUsageReader(probe, logger, now);
     this.readers = {
       anthropic: async (request) => {
         const live = await claudeLiveReader(request);
-        // A named route falls back too: the OAuth reader reads only that route's own directory.
-        if (live.unavailableReason !== 'no-open-session' || request.target.ownerRef.identityKind !== 'account')
+        if (!claudeCliReader || live.unavailableReason !== 'no-open-session' ||
+            request.target.ownerRef.identityKind !== 'account' || request.signal?.aborted) {
           return live;
-        const ownerKey = request.target.ownerRef.key;
-        // A stored-directory target never has a session: its OAuth answer is the reading, not "no open session".
-        const usageDir = request.target.claudeUsageDir;
-        const sessionless = !!usageDir;
-        // Failures belong to one source: another directory of the same account keeps its own cooldown.
-        const failureKey = claudeOauthSourceKey(request.target);
-        const proven = sessionless ? this.claudeUsageDirReadings.get(failureKey) : undefined;
-        if (proven && !request.refresh && this.now() - proven.readAt < PLAN_USAGE_CACHE_TTL_MS) return proven.reading;
-        const failure = this.claudeOauthFailures.get(failureKey);
-        if (failure && this.now() < failure.until && (failure.rateLimited || !request.refresh))
-          return sessionless && failure.reading ? failure.reading : live;
+        }
+
+        const { target } = request;
+        const key = claudeProbeSourceKey(target);
+        const memo = this.claudeProbeCache.get(key);
+        if (memo && this.now() < memo.until) {
+          if (memo.consecutiveFailures > 0) return target.claudeUsageDir ? memo.reading : live;
+          if (!request.refresh) return memo.reading;
+        }
+
+        let reading: PlanUsageReading;
         try {
-          const oauth = await claudeOauthReader(request);
-          if (request.signal?.aborted) return live;
-          if (oauth.sourceInvalid) {
-            // An unverified owner is not cached, and an earlier reading for it is dropped.
-            // The cooldown stops a re-read on each snapshot.
-            this.cache.delete(ownerKey);
-            this.failingSince.delete(ownerKey);
-            this.claudeUsageDirReadings.delete(failureKey);
-            this.recordClaudeOauthFailure(failureKey, oauth.retryAfterMs, oauth);
-            return oauth;
-          }
-          if (oauth.status === 'available' && oauth.windows.length > 0) {
-            this.claudeOauthFailures.delete(failureKey);
-            if (sessionless) this.recordClaudeUsageDirReading(failureKey, oauth);
-            return oauth;
-          }
-          // A failed read replaces the source's proven reading: a later snapshot does not hide it.
-          this.claudeUsageDirReadings.delete(failureKey);
-          this.recordClaudeOauthFailure(failureKey, oauth.retryAfterMs, oauth);
-          return sessionless ? oauth : live;
+          reading = await claudeCliReader(request);
         } catch (error: unknown) {
           if (request.signal?.aborted) return live;
-          const failed: PlanUsageReading = { status: 'service-unavailable', statusReason: 'cli-unavailable', windowSetEstablished: false, windows: [] };
-          this.claudeUsageDirReadings.delete(failureKey);
-          this.recordClaudeOauthFailure(failureKey, undefined, failed);
-          logger.warn('[PlanUsage] Claude OAuth source failed', { reason: error instanceof Error ? error.name : 'invalid' });
-          return sessionless ? failed : live;
+          logger.warn('[PlanUsage] Claude usage probe failed', { reason: errorKind(error) });
+          reading = { ...statusOnly('service-unavailable'), statusReason: 'cli-unavailable', source: 'provider-cli' };
         }
+        if (request.signal?.aborted) return live;
+        if (reading.status === 'available' && reading.windows.length > 0) {
+          this.rememberClaudeProbe(key, reading, 0);
+          return reading;
+        }
+
+        this.rememberClaudeProbe(key, reading, (memo?.consecutiveFailures ?? 0) + 1);
+        if (reading.sourceInvalid && this.cache.get(target.ownerRef.key)?.reading.source === 'provider-cli') {
+          this.cache.delete(target.ownerRef.key);
+          this.failingSince.delete(target.ownerRef.key);
+        }
+        return reading.sourceInvalid || target.claudeUsageDir ? reading : live;
       },
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
@@ -302,6 +286,7 @@ export class PlanUsageService {
       !target.claudeUsageDir &&
       !options.refresh &&
       cached &&
+      !(target.providerId === 'anthropic' && cached.reading.source === 'provider-cli') &&
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
       this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS
     ) {
@@ -341,7 +326,7 @@ export class PlanUsageService {
     this.flights.clear();
     this.cache.clear();
     this.failingSince.clear();
-    this.claudeUsageDirReadings.clear();
+    this.claudeProbeCache.clear();
     try {
       await disposeFallbackRuns();
     } catch (_error: unknown) {
@@ -687,15 +672,20 @@ function errorKind(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
-/** Share settled windows by owner, but never join a different named source. */
-/**
- * The Claude OAuth source of one read. A named route and a stored directory are keyed by their
- * profile, so one directory's cooldown never blocks another directory of the same owner.
- * An ambient read keeps the owner-only key.
- */
-function claudeOauthSourceKey(target: PlanOwnerTarget): string {
-  const profileId = target.claudeRoute?.kind === 'named' ? target.claudeRoute.profileId : target.claudeUsageDir?.profileId;
-  return profileId === undefined ? target.ownerRef.key : JSON.stringify(['claude-dir', target.ownerRef.key, profileId]);
+/** Scope an idle probe to the login directory and current named route revision. */
+function claudeProbeSourceKey(target: PlanOwnerTarget): string {
+  const route = target.claudeRoute;
+  const dir = target.claudeUsageDir;
+  if (route?.kind === 'named') {
+    return JSON.stringify([
+      target.ownerRef.key, route.profileId, route.canonicalConfigDir,
+      route.routeFingerprint, route.routeRevision, route.authEpoch,
+      dir?.profileId, dir?.canonicalConfigDir,
+    ]);
+  }
+  return dir
+    ? JSON.stringify([target.ownerRef.key, dir.profileId, dir.canonicalConfigDir])
+    : JSON.stringify([target.ownerRef.key, process.env['CLAUDE_CONFIG_DIR']]);
 }
 
 function flightKey(target: PlanOwnerTarget): string {
@@ -710,6 +700,6 @@ function flightKey(target: PlanOwnerTarget): string {
         target.sessionHandle?.sessionId,
       ])
     : target.claudeUsageDir
-      ? JSON.stringify(['usage-dir', target.ownerRef.key, target.claudeUsageDir.profileId])
+      ? JSON.stringify(['usage-dir', claudeProbeSourceKey(target)])
       : target.ownerRef.key;
 }

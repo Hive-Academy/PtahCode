@@ -237,6 +237,7 @@ export type PlanLimitStatusReason =
 /** Origin of an owner's plan reading, distinct from per-window evidence. */
 export type UsageSourceLabel =
   | 'provider-api'
+  | 'provider-cli'
   | 'cli-command'
   | 'local-state'
   | 'session-sdk'

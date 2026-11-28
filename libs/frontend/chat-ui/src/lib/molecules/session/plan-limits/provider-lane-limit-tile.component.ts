@@ -8,6 +8,7 @@ const SHORT_LABEL_LENGTH = 6;
 
 const SOURCES = {
   'provider-api': ['API', 'Provider API'],
+  'provider-cli': ['CLI', 'CLI report'],
   'cli-command': ['CLI', 'CLI report'],
   'local-state': ['Local', 'Local state'],
   'session-sdk': ['SDK', 'Session SDK'],

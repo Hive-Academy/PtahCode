@@ -137,7 +137,7 @@ function harness(storageOverride?: IStateStorage) {
   const resolve = jest.fn<Promise<PlanCredentialResolution>, [unknown]>(
     async () => ({ kind: 'available', secret: new PlanSecret(SECRET) }),
   );
-  const oauthReader = jest.fn(async (): Promise<PlanUsageReading> => ({ status: 'no-usage-source', statusReason: 'no-oauth', windowSetEstablished: false, windows: [] }));
+  const cliReader = jest.fn(async (): Promise<PlanUsageReading> => ({ status: 'no-usage-source', statusReason: 'cli-not-signed-in', windowSetEstablished: false, windows: [] }));
   const service = new PlanUsageService(
     logger as unknown as Logger,
     ledger,
@@ -149,14 +149,14 @@ function harness(storageOverride?: IStateStorage) {
       resolveRequestCredential: async () => ({ kind: 'apiKey', apiKey: 'kimi-shared' }),
       forceRefresh: async () => false,
     },
-    oauthReader,
+    cliReader,
   );
   return {
     service,
     ledger,
     logger,
     readPlanUsage,
-    oauthReader,
+    cliReader,
     getAccountUsage,
     resolve,
     advance: (ms: number) => {
@@ -200,7 +200,7 @@ describe('PlanUsageService', () => {
     expect(JSON.stringify(lines)).not.toContain(CODEX_A.key);
     expect(JSON.stringify(lines)).not.toContain(CLAUDE_A.key);
   });
-  it('backs off failed OAuth reads per owner while preserving each live no-session result', async () => {
+  it('backs off failed CLI probe reads per owner while preserving each live no-session result', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
     const first = await h.service.getOwnerSnapshot(claudeTarget());
@@ -208,33 +208,33 @@ describe('PlanUsageService', () => {
     expect(first).toMatchObject({ unavailableReason: 'no-open-session' });
     expect(second).toMatchObject({ unavailableReason: 'no-open-session' });
     expect(h.readPlanUsage).toHaveBeenCalledTimes(2);
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
     const otherOwner = { ...claudeTarget(), ownerRef: quotaOwnerRefFromKey(accountOwnerKey('anthropic', 'other@fixture.test\0')) };
     await h.service.getOwnerSnapshot(otherOwner);
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
     await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
-    expect(h.oauthReader).toHaveBeenCalledTimes(3);
-    h.advance(60_000);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
+    h.advance(30_000);
     await h.service.getOwnerSnapshot(claudeTarget());
-    expect(h.oauthReader).toHaveBeenCalledTimes(4);
+    expect(h.cliReader).toHaveBeenCalledTimes(3);
   });
-  it('falls back to OAuth for a named route whose live reader has no open session', async () => {
+  it('falls back to CLI probe for a named route whose live reader has no open session', async () => {
     const h = harness();
     const { sessionHandle: _noSession, ...sessionless } = claudeTarget();
     const named: PlanOwnerTarget = { ...sessionless, claudeRoute: { kind: 'named' } as PlanOwnerTarget['claudeRoute'] };
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const snapshot = await h.service.getOwnerSnapshot(named);
     // Without a session handle the named live read never asks the probe.
     expect(h.readPlanUsage).not.toHaveBeenCalled();
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
-    expect(h.oauthReader).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ claudeRoute: { kind: 'named' } }) }));
-    expect(snapshot.status).toBe('available');
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ claudeRoute: { kind: 'named' } }) }));
+    expect(snapshot).toMatchObject({ status: 'available', source: 'provider-cli' });
   });
-  it('takes a separate flight from the default account and passes the snapshotted profile to OAuth', async () => {
+  it('takes a separate flight from the default account and passes the snapshotted profile to the CLI probe', async () => {
     const h = harness();
     const live = deferred<ClaudePlanUsage>();
     h.readPlanUsage.mockReturnValueOnce(live.promise);
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const claudeUsageDir = {
       kind: 'stored-profile-usage' as const, profileId: 'fixture', canonicalConfigDir: '/fixture/original',
     };
@@ -247,13 +247,13 @@ describe('PlanUsageService', () => {
     const [, storedSnapshot] = await Promise.all([ambient, stored]);
 
     expect(h.readPlanUsage).toHaveBeenCalledTimes(1);
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
-    expect(h.oauthReader).toHaveBeenCalledWith(expect.objectContaining({
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledWith(expect.objectContaining({
       target: expect.objectContaining({ claudeUsageDir: { ...claudeUsageDir, canonicalConfigDir: '/fixture/original' } }),
     }));
     expect(storedSnapshot.windows[0]?.used).toEqual({ kind: 'percent', percent: 17 });
   });
-  it('keeps the OAuth failure of a stored-directory target, also during the cooldown', async () => {
+  it('keeps the CLI probe failure of a stored-directory target, also during the cooldown', async () => {
     const h = harness();
     const target: PlanOwnerTarget = {
       providerId: 'anthropic', ownerRef: CLAUDE_A,
@@ -261,42 +261,43 @@ describe('PlanUsageService', () => {
     };
     const first = await h.service.getOwnerSnapshot(target);
     const cooled = await h.service.getOwnerSnapshot(target);
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
     expect(h.readPlanUsage).not.toHaveBeenCalled();
     for (const snapshot of [first, cooled]) {
       expect(snapshot.status).toBe('no-usage-source');
       expect(snapshot.unavailableReason).not.toBe('no-open-session');
     }
-    h.oauthReader.mockRejectedValueOnce(new Error('network'));
+    h.advance(30_000);
+    h.cliReader.mockRejectedValueOnce(new Error('network'));
     const thrown = await h.service.getOwnerSnapshot(target, { refresh: true });
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
     expect(thrown.status).toBe('service-unavailable');
     expect(thrown.unavailableReason).not.toBe('no-open-session');
   });
-  it('keeps a separate OAuth cooldown for a stored directory of the same account', async () => {
+  it('keeps a separate CLI probe cooldown for a stored directory of the same account', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
-    // The default account's OAuth read fails and cools down this owner key.
+    // The default account's CLI probe read fails and cools down this owner key.
     await h.service.getOwnerSnapshot(claudeTarget());
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const stored = await h.service.getOwnerSnapshot({
       providerId: 'anthropic', ownerRef: CLAUDE_A,
       claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
     });
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
     expect(stored.status).toBe('available');
   });
-  it('keeps a separate OAuth cooldown for each named route of the same owner', async () => {
+  it('keeps a separate CLI probe cooldown for each named route of the same owner', async () => {
     const h = harness();
     const { sessionHandle: _noSession, ...sessionless } = claudeTarget();
     const route = (profileId: string) =>
       ({ ...sessionless, claudeRoute: { kind: 'named', profileId } as PlanOwnerTarget['claudeRoute'] }) as PlanOwnerTarget;
-    h.oauthReader.mockResolvedValueOnce({ status: 'service-unavailable', statusReason: 'cli-unavailable', windowSetEstablished: false, windows: [], retryAfterMs: 120_000 });
+    h.cliReader.mockResolvedValueOnce({ status: 'service-unavailable', statusReason: 'cli-unavailable', windowSetEstablished: false, windows: [] });
     await h.service.getOwnerSnapshot(route('profile-a'));
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const other = await h.service.getOwnerSnapshot(route('profile-b'));
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
     expect(other.status).toBe('available');
   });
   it('does not answer a stored-directory target from the owner cache of another source', async () => {
@@ -304,92 +305,122 @@ describe('PlanUsageService', () => {
     // The ambient session caches a reading for this owner.
     const ambient = await h.service.getOwnerSnapshot(claudeTarget());
     expect(ambient.status).toBe('available');
-    h.oauthReader.mockResolvedValue({ status: 'service-unavailable', statusReason: 'account-unverified', sourceInvalid: true, windowSetEstablished: false, windows: [] });
+    h.cliReader.mockResolvedValue({ status: 'service-unavailable', statusReason: 'account-unverified', sourceInvalid: true, windowSetEstablished: false, windows: [] });
     const target: PlanOwnerTarget = {
       providerId: 'anthropic', ownerRef: CLAUDE_A,
       claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
     };
     const stored = await h.service.getOwnerSnapshot(target);
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
     expect(stored.status).not.toBe('available');
   });
   it('serves a proven stored-directory reading from its own source cache until refresh', async () => {
     const h = harness();
-    h.oauthReader.mockResolvedValue({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    h.cliReader.mockResolvedValue({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const target: PlanOwnerTarget = {
       providerId: 'anthropic', ownerRef: CLAUDE_A,
       claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
     };
     expect((await h.service.getOwnerSnapshot(target)).status).toBe('available');
     expect((await h.service.getOwnerSnapshot(target)).status).toBe('available');
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
     await h.service.getOwnerSnapshot(target, { refresh: true });
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
   it('does not serve a proven stored-directory reading after a failed refresh', async () => {
     const h = harness();
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(17), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const target: PlanOwnerTarget = {
       providerId: 'anthropic', ownerRef: CLAUDE_A,
       claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
     };
     expect((await h.service.getOwnerSnapshot(target)).status).toBe('available');
-    h.oauthReader.mockRejectedValueOnce(new Error('network'));
+    h.cliReader.mockRejectedValueOnce(new Error('network'));
     // The failed refresh shows the old reading as stale; a later snapshot never reports it as fresh.
     expect((await h.service.getOwnerSnapshot(target, { refresh: true })).status).toBe('stale');
     expect((await h.service.getOwnerSnapshot(target)).status).not.toBe('available');
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
-  it('honors a rate limit cooldown even on refresh', async () => {
+  it('doubles the failure cooldown and resets it after a successful CLI probe', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
-    h.oauthReader.mockResolvedValueOnce({ status: 'service-unavailable', statusReason: 'cli-unavailable', windowSetEstablished: false, windows: [], retryAfterMs: 120_000 });
-    await h.service.getOwnerSnapshot(claudeTarget());
-    await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
-    h.advance(120_000);
-    await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    const refresh = () => h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
+    await refresh();
+    h.advance(30_000);
+    await refresh();
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
+    h.advance(59_999);
+    await refresh();
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
+    h.cliReader.mockResolvedValueOnce({
+      ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as unknown as Logger),
+      source: 'provider-cli',
+    });
+    h.advance(1);
+    expect(await refresh()).toMatchObject({ status: 'available', source: 'provider-cli' });
+    await refresh();
+    h.advance(30_000);
+    await refresh();
+    expect(h.cliReader).toHaveBeenCalledTimes(5);
   });
-  it.each(['result', 'throw'])('does not cool down an OAuth read cancelled before its %s', async outcome => {
+
+  it('expires the CLI cache and prefers a live reading whenever a session opens', async () => {
+    const h = harness();
+    h.readPlanUsage.mockResolvedValue(null);
+    h.cliReader.mockResolvedValue({
+      ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as unknown as Logger),
+      source: 'provider-cli',
+    });
+    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'provider-cli' });
+    h.advance(29_999);
+    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'provider-cli' });
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+    h.advance(1);
+    await h.service.getOwnerSnapshot(claudeTarget());
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
+    h.readPlanUsage.mockResolvedValue(claudeUsage());
+    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'session-sdk' });
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
+  });
+  it.each(['result', 'throw'])('does not cool down a CLI probe read cancelled before its %s', async outcome => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
     let finish: ((reading: PlanUsageReading) => void) | undefined;
     let fail: ((error: Error) => void) | undefined;
-    h.oauthReader.mockImplementationOnce(() => new Promise<PlanUsageReading>((resolve, reject) => {
+    h.cliReader.mockImplementationOnce(() => new Promise<PlanUsageReading>((resolve, reject) => {
       finish = resolve;
       fail = reject;
     }));
     const controller = new AbortController();
     const pending = h.service.getOwnerSnapshot(claudeTarget(), { signal: controller.signal });
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     if (outcome === 'result') finish?.({ status: 'service-unavailable', windowSetEstablished: false, windows: [] });
     else fail?.(new Error('cancelled'));
     await new Promise(resolve => setTimeout(resolve, 0));
     await h.service.getOwnerSnapshot(claudeTarget());
-    expect(h.oauthReader).toHaveBeenCalledTimes(2);
+    expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
-  it('does not cache an OAuth account identity mismatch', async () => {
+  it('does not cache a CLI probe account identity mismatch', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
-    h.oauthReader.mockResolvedValue({ status: 'service-unavailable', statusReason: 'account-unverified', windowSetEstablished: false, windows: [], sourceInvalid: true });
+    h.cliReader.mockResolvedValue({ status: 'service-unavailable', statusReason: 'account-unverified', windowSetEstablished: false, windows: [], sourceInvalid: true });
     const first = await h.service.getOwnerSnapshot(claudeTarget());
     const second = await h.service.getOwnerSnapshot(claudeTarget());
     expect(first).toMatchObject({ statusReason: 'account-unverified', windows: [] });
-    // The cooldown skips OAuth; the mismatched reading was not cached.
+    // The cooldown skips CLI probe; the mismatched reading was not cached.
     expect(second).toMatchObject({ unavailableReason: 'no-open-session', windows: [] });
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
   });
-  it('drops an earlier cached owner reading after an OAuth identity mismatch', async () => {
+  it('drops an earlier cached owner reading after a CLI probe identity mismatch', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
     const cached = await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
     expect(cached.windows.length).toBeGreaterThan(0);
-    h.oauthReader.mockResolvedValueOnce({ status: 'service-unavailable', statusReason: 'account-unverified', windowSetEstablished: false, windows: [], sourceInvalid: true });
+    h.cliReader.mockResolvedValueOnce({ status: 'service-unavailable', statusReason: 'account-unverified', windowSetEstablished: false, windows: [], sourceInvalid: true });
     await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
     const liveReads = h.readPlanUsage.mock.calls.length;
     // Not a cache hit: the live source is read again and the result is not the cached reading.
@@ -398,19 +429,20 @@ describe('PlanUsageService', () => {
     expect(h.readPlanUsage).toHaveBeenCalledTimes(liveReads + 1);
     expect(after.status).not.toBe('available');
   });
-  it('uses OAuth windows after one live no-session read and preserves live data when OAuth fails', async () => {
+  it('uses CLI probe windows after one live no-session read and preserves live data when CLI probe fails', async () => {
     const h = harness();
     h.readPlanUsage.mockResolvedValue(null);
     const live = await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
     expect(live).toMatchObject({ status: 'service-unavailable', unavailableReason: 'no-open-session' });
     expect(h.readPlanUsage).toHaveBeenCalledTimes(1);
-    expect(h.oauthReader).toHaveBeenCalledTimes(1);
-    h.oauthReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as Partial<Logger> as Logger), source: 'provider-api' });
-    const oauth = await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
-    expect(oauth.status).toBe('available');
-    expect(oauth.windows.map(w => w.key)).toEqual(['five_hour']);
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+    h.advance(30_000);
+    h.cliReader.mockResolvedValueOnce({ ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as Partial<Logger> as Logger), source: 'provider-cli' });
+    const snapshot = await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
+    expect(snapshot).toMatchObject({ status: 'available', source: 'provider-cli' });
+    expect(snapshot.windows.map(w => w.key)).toEqual(['five_hour']);
     expect(h.readPlanUsage).toHaveBeenCalledTimes(2);
-    h.oauthReader.mockRejectedValueOnce(new Error('offline'));
+    h.cliReader.mockRejectedValueOnce(new Error('offline'));
     const failed = await h.service.getOwnerSnapshot(claudeTarget(), { refresh: true });
     expect(failed).toMatchObject({ status: 'service-unavailable', unavailableReason: 'no-open-session' });
   });

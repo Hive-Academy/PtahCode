@@ -1,0 +1,21 @@
+﻿## Decisions
+
+- Use the Claude Agent SDK's bundled Claude Code subprocess for idle account reads. The repository pins SDK 0.3.329. Its installed declarations specify `query({ prompt: string | AsyncIterable<SDKUserMessage>, options?: Options })`, `Options.maxTurns?: number`, `Query.supportedCommands()`, and the optional `SlashCommand.builtin` marker. Launch with an input stream held open and `maxTurns: 0`. Send exactly one `/usage` message only after the child identifies it as built-in and `accountInfo()` matches the expected account. The SDK reference describes discovery of commands available without an interactive terminal. [Agent SDK command discovery](https://code.claude.com/docs/en/agent-sdk/skills#discover-available-commands)
+- Require a successful SDK result with explicit `num_turns: 0` and zero `total_cost_usd` when supplied. A positive turn count or cost disables further probes for the service lifetime. In a local SDK smoke run the built-in command returned `subtype: "success"`, `num_turns: 0`, and `total_cost_usd: 0`.
+- Read the structured quota payload from the same child with `Query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })` after the result check. The control reply includes the typed rate-limit windows and session costs. It has no `num_turns` field, so a control-only probe cannot satisfy the explicit result check. The SDK declares the control method experimental, so the probe checks that it exists and rejects missing or unrecognized responses. The slash command's experimental `usage_report` appeared in the smoke run, but its `limits` rows were absent. The control call returned the typed plan windows and completed about 6 ms after the zero-turn result in the bundled SDK smoke run. [Anthropic SDK release notes](https://github.com/anthropics/claude-agent-sdk-typescript/releases/tag/v0.3.169)
+- Reject bare `claude -p /usage --output-format json` for automation. The installed Claude Code 2.1.332 `claude --help` and `claude -p --help` list print mode and JSON output, but provide no preflight to distinguish a built-in command from a model prompt in that invocation. The SDK preflight supplies that distinction before input is sent. The Claude Code command reference lists `/cost` as an alias of `/usage`, so the probe uses the canonical name. [Claude Code command reference](https://code.claude.com/docs/en/commands)
+- `claude auth status --help` confirms that `claude auth status --json` reports authentication status. Use SDK `accountInfo()` for the identity preflight in the same child that reads quota. Compare the existing normalized email and organization owner key. For a named route or stored profile, pass its own absolute `CLAUDE_CONFIG_DIR` directly to the child and refuse a missing or conflicting directory.
+- Keep the live reader first and use the SDK subprocess only for account owners with `no-open-session`. Label accepted readings `provider-cli`. Bound the read to nine seconds including initialization, cache successful reads for 30 seconds, and back off consecutive failures at 30, 60, 120, 240, then at most 300 seconds per source. Refresh skips successful cached readings and respects failure cooldowns. The local SDK smoke run for the slash result and control reply took about 7.8 seconds.
+
+## Proposed Removals
+
+- Remove the Claude OAuth quota reader, its private usage and profile requests, and Ptah's reads of Claude credential and account metadata for quota.
+- Retire raw account and organization UUID alias matching. The official SDK account metadata provides email and organization for the existing owner key. Raw UUID alias binding has no equivalent on the selected surface.
+- Follow-up for finding 16 covers `CLAUDE_SECURESTORAGE_CONFIG_DIR` and `CLAUDE_CONFIG_DIR` isolation.
+
+## Files changed
+
+- `auth-providers/src/lib/di/register.ts` wires the SDK-backed reader through the existing module loader.
+- `auth-providers/src/lib/quota/plan-usage.service.ts` and its spec cover fallback routing, cache expiry, and backoff.
+- `auth-providers/src/lib/quota/readers/claude-cli-plan-usage.reader.ts` and its spec replace the deleted `claude-oauth-plan-usage.reader.ts` and its spec.
+- `auth-providers/src/lib/quota/readers/plan-usage-reader.types.ts` describes the CLI usage directory.
