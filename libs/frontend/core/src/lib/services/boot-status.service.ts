@@ -203,6 +203,7 @@ export class BootStatusService implements MessageHandler {
 
   /** Epoch ms after which unsettled host steps stop being re-pulled. */
   private stepPullDeadline: number | null = null;
+  private finalStepPullPending = false;
 
   private readonly isElectron: boolean;
 
@@ -285,6 +286,14 @@ export class BootStatusService implements MessageHandler {
       // A host with no `boot:` namespace (VS Code) or a rejected call leaves
       // the ready default — deliberately indistinguishable from a settled boot.
     } finally {
+      // The RPC can settle after the deadline but before the next tick.
+      if (
+        this.watchdog !== null &&
+        this.stepPullDeadline !== null &&
+        Date.now() >= this.stepPullDeadline
+      ) {
+        this.syncWatchdog();
+      }
       this.pullInFlight = false;
     }
   }
@@ -330,6 +339,7 @@ export class BootStatusService implements MessageHandler {
   private syncWatchdog(): void {
     if (this._status().readiness === 'warming') {
       this.stepPullDeadline = null;
+      this.finalStepPullPending = false;
       this.startWatchdog();
       return;
     }
@@ -343,7 +353,12 @@ export class BootStatusService implements MessageHandler {
     }
     this.stepPullDeadline ??= Date.now() + HOST_STEP_PULL_WINDOW_MS;
     if (Date.now() >= this.stepPullDeadline) {
-      this.stopWatchdog();
+      // Let the outstanding RPC reach its own timeout before issuing one
+      // final retry. An expired window never starts a new watchdog.
+      if (this.watchdog !== null && this.pullInFlight) {
+        this.finalStepPullPending = true;
+      }
+      if (!this.finalStepPullPending) this.stopWatchdog();
       return;
     }
     this.startWatchdog();
@@ -353,11 +368,17 @@ export class BootStatusService implements MessageHandler {
     if (!this.isElectron || this.watchdog !== null) return;
     this.watchdog = setInterval(() => {
       this.syncWatchdog();
-      if (this.watchdog !== null) void this.pullReadiness();
+      if (this.watchdog === null) return;
+      if (this.finalStepPullPending) {
+        if (this.pullInFlight) return;
+        this.stopWatchdog();
+      }
+      void this.pullReadiness();
     }, DEFAULT_READINESS_RETRY_AFTER_MS);
   }
 
   private stopWatchdog(): void {
+    this.finalStepPullPending = false;
     if (this.watchdog === null) return;
     clearInterval(this.watchdog);
     this.watchdog = null;

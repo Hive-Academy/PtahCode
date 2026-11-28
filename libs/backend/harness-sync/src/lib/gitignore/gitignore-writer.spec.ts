@@ -422,7 +422,7 @@ describe('HarnessGitignoreWriter (E23)', () => {
     const SYNCED = ['.claude/skills/vitest', '.claude/skills/angular-developer'];
 
     const skillWriter = (
-      tracked: ReadonlySet<string> | null = new Set(),
+      tracked: ReadonlySet<string> | null | Promise<ReadonlySet<string> | null> = new Set(),
     ): { writer: HarnessGitignoreWriter; calls: string[][] } => {
       const calls: string[][] = [];
       const instance = new HarnessGitignoreWriter(fakeLogger(), {
@@ -457,7 +457,7 @@ describe('HarnessGitignoreWriter (E23)', () => {
 
     it('never adds a rule for a skill git tracks (project-owned)', async () => {
       writeFileSync(join(ws, '.gitignore'), REINCLUDED);
-      const { writer: w } = skillWriter(new Set(['.claude/skills/vitest']));
+      const { writer: w } = skillWriter(Promise.resolve(new Set(['.claude/skills/vitest'])));
 
       const result = await w.apply(ws, DIRS, SYNCED);
 
@@ -474,6 +474,19 @@ describe('HarnessGitignoreWriter (E23)', () => {
       expect(
         result.patterns.filter((p) => p.startsWith('.claude/skills/')),
       ).toEqual([]);
+    });
+
+    it('adds no per-skill rule when the async tracked-path lookup rejects', async () => {
+      writeFileSync(join(ws, '.gitignore'), REINCLUDED);
+      const w = new HarnessGitignoreWriter(fakeLogger(), {
+        listTrackedPaths: async () => {
+          throw new Error('git unavailable');
+        },
+      });
+
+      const result = await w.apply(ws, DIRS, SYNCED);
+
+      expect(result.patterns.filter((p) => p.startsWith('.claude/skills/'))).toEqual([]);
     });
 
     it('removes the rule when the skill is no longer synced', async () => {

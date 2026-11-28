@@ -153,9 +153,6 @@ export function createHeavyServicesBooter(
   let gateOpened = false;
   let installScopeMigrationStarted = false;
 
-  /** `whenClear` lane name; it only labels the governor's ceiling log line. */
-  const INSTALL_SCOPE_MIGRATION_GOVERNOR_LANE = 'install-scope-migration';
-
   /** The governor, or `null` when this container has none (a spec, a bare host). */
   const resolveInstallScopeMigrationGovernor = (): BackgroundWorkAdmission | null => {
     if (!container.isRegistered(TOKENS.BACKGROUND_WORK_GOVERNOR, true)) {
@@ -182,37 +179,20 @@ export function createHeavyServicesBooter(
    * a partial run itself, so a second workspace boot has nothing to add, and
    * a failed pass is retried on the next app start.
    *
-   * Never awaited BY THE CALLER: it walks every recent workspace, and
-   * neither the window (already on screen when this runs) nor the
-   * user-layer pass after it may wait for that. `run()` is documented never
-   * to reject; the guards below keep a broken resolution or a future
-   * rejection from becoming an unhandled rejection or stopping the boot.
-   *
-   * The migration itself is held behind {@link BackgroundWorkGovernor.whenClear}
-   * (the same gate `admitUserLayerPass` uses) so its synchronous fs work
-   * (`reconciler.reconcile`, `execFile`/`Atomics.wait` retries) does not run
-   * in the same event-loop turn as the rest of the startup boot path right
-   * after the window loads (TASK startup-rpc-timeouts). The outcome follows
-   * `admitUserLayerPass`'s own rule exactly: skip ONLY on `AbortError` (the
-   * governor is disposed, i.e. the host is shutting down — `run()` resumes
-   * from its ledger on the next start, same as before this fix); any other
-   * `whenClear` rejection, or no governor at all, fails open and runs the
-   * migration ungoverned.
+   * Heavy boot calls this after its phases settle. Governor admission skips
+   * the migration during shutdown and fails open on other admission errors.
    */
   const startInstallScopeMigration = (): void => {
-    if (installScopeMigrationStarted) return;
+    if (installScopeMigrationStarted || signal.aborted) return;
     installScopeMigrationStarted = true;
     void (async (): Promise<void> => {
       try {
         const governor = resolveInstallScopeMigrationGovernor();
-        if (governor !== null && !governor.isClear()) {
-          console.log(
-            '[Ptah Electron] Install-scope migration deferred until background work clears',
-          );
+        if (governor !== null) {
           try {
             await governor.whenClear({
               signal,
-              lane: INSTALL_SCOPE_MIGRATION_GOVERNOR_LANE,
+              lane: 'install-scope-migration',
             });
           } catch (error: unknown) {
             // degradation-audit: optional-capability - skipped only when the
@@ -329,11 +309,7 @@ export function createHeavyServicesBooter(
     // behind a per-root coalescer (TASK_2026_345). The three separate calls
     // that used to stand here ran the catalog sync twice on their own and
     // raced the folder listener's propagation for the other two.
-    //
-    // The install-scope migration is STARTED just before it (plan D-6) and
-    // never awaited: only its start is ordered, not its completion, so this
-    // pass and the window never wait for the migration.
-    startInstallScopeMigration();
+
     await refreshUserLayer(container, workspaceRoot, 'activation');
     emitActivity('harness', 'user-layer', 'User layer refreshed');
     contentDownload
@@ -633,7 +609,9 @@ export function createHeavyServicesBooter(
           PERSISTENCE_TOKENS.SQLITE_INTEGRITY_SERVICE,
         )
       : null;
-    // All heavy boot phases have settled; governor admission follows in the service.
+    // Start background maintenance after the startup phases have settled.
+    // Yield so the coordinator can publish readiness before migration work runs.
+    setImmediate(startInstallScopeMigration);
     if (!signal.aborted && thoth.sqliteConnection?.isOpen) {
       startTableSizeReportAfterMigrations(container, signal);
     }

@@ -411,7 +411,7 @@ export class PlanLimitsSnapshotService {
     const metadata = this.metadata;
     const ownerResolver = this.ownerResolver;
     // Deduplicated: a repeated sessionId would otherwise launch a redundant
-    // concurrent `metadata.get()` call and timer per repeat.
+    // concurrent `metadata.get()` call per repeat.
     const pending = [...new Set(sessionIds)].filter(
       (sessionId) => !result[sessionId]?.ownerKey,
     );
@@ -426,20 +426,26 @@ export class PlanLimitsSnapshotService {
         });
         onFallback?.();
       } else {
-        await Promise.all(
-          pending.map(async (sessionId) => {
-            let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = Symbol('session owner lookup deadline');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<typeof timedOut>((resolve) => {
+          timer = setTimeout(() => {
+            this.logger.warn('[PlanLimitsSnapshot] native session owner lookups timed out', {
+              pending: pending.length,
+            });
+            onFallback?.();
+            resolve(timedOut);
+          }, remainingMs);
+          timer.unref?.();
+        });
+        try {
+          await Promise.all(pending.map(async (sessionId) => {
             try {
-              const timeout = new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => {
-                  reject(new Error('Session owner lookup deadline'));
-                }, remainingMs);
-                timer.unref?.();
-              });
               const sessionMetadata = await Promise.race([
                 metadata.get(sessionId),
-                timeout,
+                deadline,
               ]);
+              if (sessionMetadata === timedOut) return;
               const execution = sessionMetadata?.codexExecution;
               if (execution?.runtime === 'codex-app-server') {
                 const owner = ownerResolver.ownerForCodexHome(execution.codex.normalizedHome);
@@ -460,11 +466,11 @@ export class PlanLimitsSnapshotService {
                 errorName: error instanceof Error ? error.name : typeof error,
               });
               onFallback?.();
-            } finally {
-              if (timer !== undefined) clearTimeout(timer);
             }
-          }),
-        );
+          }));
+        } finally {
+          clearTimeout(timer);
+        }
       }
     }
     for (const sessionId of sessionIds) {

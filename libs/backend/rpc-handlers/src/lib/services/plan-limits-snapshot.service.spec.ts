@@ -357,9 +357,10 @@ describe('PlanLimitsSnapshotService', () => {
   });
 
   it('warns when native metadata lookup fails and leaves the session unresolved', async () => {
-    const s = build({ get: jest.fn(async () => {
-      throw new Error('metadata unavailable');
-    }) }, { ownerForCodexHome: jest.fn(() => CODEX) });
+    const metadata = { get: jest.fn()
+      .mockRejectedValueOnce(new Error('metadata unavailable'))
+      .mockResolvedValue(null) };
+    const s = build(metadata, { ownerForCodexHome: jest.fn(() => CODEX) });
     await expect(s.service.snapshot({ sessionIds: ['native-session'] }))
       .resolves.toMatchObject({ sessionOwners: {
         'native-session': { ownerKey: null },
@@ -368,6 +369,8 @@ describe('PlanLimitsSnapshotService', () => {
       '[PlanLimitsSnapshot] native session owner lookup failed',
       { errorName: 'Error' },
     );
+    await s.service.snapshot({ sessionIds: ['native-session'] });
+    expect(metadata.get).toHaveBeenCalledTimes(2);
   });
 
   it('links only a persisted native Codex session on the discovered home to its plan owner', async () => {
@@ -437,13 +440,26 @@ describe('PlanLimitsSnapshotService', () => {
       };
       const s = build(metadata, { ownerForCodexHome: jest.fn(() => CODEX) });
 
-      const pending = s.service.snapshot({ sessionIds: ['stuck-session'] });
-      await jest.advanceTimersByTimeAsync(24_000);
+      s.discoverTargets.mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve([]), 6_000)),
+      );
+      const request = { sessionIds: ['stuck-session', 'another-stuck-session'] };
+      const pending = s.service.snapshot(request);
+      await jest.advanceTimersByTimeAsync(6_000);
+      expect(metadata.get).toHaveBeenCalledTimes(2);
+      expect(jest.getTimerCount()).toBe(1);
+      await jest.advanceTimersByTimeAsync(18_000);
 
       await expect(pending).resolves.toMatchObject({ sessionOwners: {
         'stuck-session': { ownerKey: null },
+        'another-stuck-session': { ownerKey: null },
       } });
+      expect(s.logger.warn).toHaveBeenCalledTimes(1);
       expect(jest.getTimerCount()).toBe(0);
+
+      metadata.get.mockResolvedValue(null);
+      await s.service.snapshot(request);
+      expect(metadata.get).toHaveBeenCalledTimes(4);
     } finally {
       jest.useRealTimers();
     }
