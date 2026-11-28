@@ -94,13 +94,16 @@ export function normalizeOutputStyleSelection(
  */
 export function readOutputStyleSelection(
   ctx: OutputStyleSelectionContext,
+  workspacePath?: string,
 ): string | null {
   const key = OUTPUT_STYLE_SELECTED_NAME_DEF.key;
   let raw: unknown;
   try {
     raw =
       ctx.scopeResolver !== undefined
-        ? ctx.scopeResolver.read<unknown>(key)
+        ? workspacePath === undefined
+          ? ctx.scopeResolver.read<unknown>(key)
+          : ctx.scopeResolver.readForPath<unknown>(key, workspacePath)
         : ctx.settingsStore.readGlobal<unknown>(key);
   } catch (error: unknown) {
     // degradation-audit: reported - logged at warn here; null means "no style
