@@ -26,7 +26,7 @@ function harness() {
       return { status: 'available', usage: USAGE as never };
     },
   );
-  const reader = createClaudeCliPlanUsageReader(createMockLogger() as unknown as Logger, { probe }, () => NOW);
+  const reader = createClaudeCliPlanUsageReader(createMockLogger() as unknown as Logger, () => ({ probe }), () => NOW);
   return { reader, probe };
 }
 

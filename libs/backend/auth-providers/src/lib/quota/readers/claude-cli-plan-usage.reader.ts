@@ -32,7 +32,10 @@ function probeConfigDir(target: PlanOwnerTarget): string | undefined | false {
 
 export function createClaudeCliPlanUsageReader(
   logger: Logger,
-  probe: ClaudeIdleUsageProbe,
+  // A getter, not the resolved port: the DI container registers agent-sdk's
+  // tokens after auth-providers', so this must stay unresolved until the
+  // reader actually runs (never at `PlanUsageService` construction time).
+  getProbe: () => ClaudeIdleUsageProbe,
   now: () => number = Date.now,
 ): PlanUsageReader {
   return async ({ target, signal }) => {
@@ -40,7 +43,7 @@ export function createClaudeCliPlanUsageReader(
     if (configDir === false) return unavailable('account-unverified');
 
     try {
-      const outcome = await probe.probe({
+      const outcome = await getProbe().probe({
         configDir,
         signal,
         verifyAccount: (account) => claudeAccountOwnerKey(account) === target.ownerRef.key,

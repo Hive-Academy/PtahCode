@@ -423,7 +423,7 @@ function registerPlanLimitServices(container: DependencyContainer): void {
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH),
           createClaudeCliPlanUsageReader(
             c.resolve(TOKENS.LOGGER),
-            c.resolve<ClaudeIdleUsageProbe>(SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE),
+            () => c.resolve<ClaudeIdleUsageProbe>(SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE),
           ),
         ),
     ),
