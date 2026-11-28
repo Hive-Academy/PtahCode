@@ -78,9 +78,8 @@ type Cell = [SetupRunWorkflow, SetupRunStatus, string];
  *
  * Agent generation follows D7: `analyze/generate` for running, failed,
  * interrupted and needs-input (preview-required); `analyze/done` for
- * completed; `analyze/skills` (the redirect target of `analyze/agents`) for
- * cancelled. A completed skill review lands on `analyze/skills`, where the
- * plan's `analyze/agents` redirects.
+ * completed; `analyze/skills` for cancelled. Skill reviews continue to open
+ * at `analyze/skills`.
  */
 const CELLS: Cell[] = [
   ['analysis', 'running', 'analyze'],

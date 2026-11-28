@@ -6,11 +6,8 @@ import type {
   EnhancedPromptsGetStatusResponse,
   MultiPhaseAnalysisResponse,
   SavedAnalysisMetadata,
-  GenerationTargetChoice,
   SetupGenerationRejection,
   WizardGetResumableRunResponse,
-  WizardPreviewGenerationParams,
-  WizardPreviewGenerationResponse,
   SetupGenerationTabBinding,
   SetupGenerationRunBinding,
   SetupGenerationRunState,
@@ -21,7 +18,6 @@ import type {
   WizardGetSkillReviewResult,
   WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
-import { AgentSelection } from './setup-wizard-state.service';
 
 /**
  * Centralized RPC timeout budget for wizard backend calls. The values
@@ -244,68 +240,6 @@ export class WizardRpcService {
       throw guidanceFailure(error, code, 'Regeneration unconfirmed');
     }
     return result.data;
-  }
-
-  /**
-   * Read-only target preview; failure must not prevent generation.
-   *
-   * @param target - Root to compare against; absent = the harness root.
-   */
-  public async previewGeneration(
-    selectedAgentIds: string[],
-    target?: GenerationTargetChoice,
-    tabBinding?: SetupGenerationTabBinding,
-  ): Promise<WizardPreviewGenerationResponse> {
-    const params: WizardPreviewGenerationParams = {
-      selectedAgentIds,
-      ...(target !== undefined ? { target } : {}),
-      ...(tabBinding !== undefined ? { tabBinding } : {}),
-    };
-    const result = await this.rpcService.call(
-      'wizard:preview-generation',
-      params,
-      { timeout: WIZARD_RPC_TIMEOUTS.LIST_MS },
-    );
-    if (result.isSuccess() && result.data) {
-      return result.data as WizardPreviewGenerationResponse;
-    }
-    throw new Error(result.error || 'Failed to preview generation');
-  }
-
-  /**
-   * Submit agent selection (Step 4 -> Step 5 transition).
-   * Triggers agent generation with selected agents.
-   *
-   * Returns acknowledgment response to verify backend received the selection.
-   * The caller should check response.success before transitioning to generation step.
-   *
-   * Uses a 5-minute timeout since agent generation is a long-running operation.
-   *
-   * @param selections - Agent selections from the wizard
-   * @param analysisDir - Multi-phase analysis directory path
-   * @param decisions - Token, Replace entries and target of the confirmed
-   *   preview; absent for "Generate without preview" (create-only).
-   */
-  public async submitAgentSelection(
-    selections: AgentSelection[],
-    analysisDir?: string,
-    decisions?: BoundAgentDecisions,
-  ): Promise<AgentSelectionResponse> {
-    const selectedIds = selections.filter((s) => s.selected).map((s) => s.id);
-    const result = await this.rpcService.call(
-      'wizard:submit-selection',
-      {
-        selectedAgentIds: selectedIds,
-        analysisDir,
-        ...boundDecisionFields(decisions),
-      },
-      { timeout: WIZARD_RPC_TIMEOUTS.GENERATION_MS },
-    );
-
-    if (result.isSuccess()) {
-      return (result.data as AgentSelectionResponse) ?? { success: true };
-    }
-    throw new Error(result.error || 'Failed to submit agent selection');
   }
 
   /**

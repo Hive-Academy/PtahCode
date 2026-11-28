@@ -32,7 +32,6 @@ function createStatusStore() {
     error: signal<string | null>(null),
     scanError: signal<string | null>(null),
     scanReady: signal<boolean | null>(null),
-    agentsReady: signal<boolean | null>(null),
     refresh: jest.fn().mockResolvedValue(undefined),
     retry: jest.fn().mockResolvedValue(undefined),
     openFolder: jest.fn().mockResolvedValue(undefined),
@@ -293,15 +292,6 @@ describe('OnboardingHomeComponent', () => {
       byTestId<HTMLAnchorElement>('onboarding-link-skills')?.textContent,
     ).toContain('Analyze and review skills');
     expect(
-      byTestId<HTMLAnchorElement>('onboarding-link-agents-only'),
-    ).toBeNull();
-    expect(
-      [...el().querySelectorAll('a')].some((link) =>
-        link.getAttribute('href')?.includes('/analyze/agents'),
-      ),
-    ).toBe(false);
-
-    expect(
       byTestId<HTMLAnchorElement>(
         'onboarding-link-guidance-only',
       )?.getAttribute('href'),
@@ -333,16 +323,21 @@ describe('OnboardingHomeComponent', () => {
     ).toHaveLength(0);
   });
 
-  it('shows status chips with state text once the checks are known', () => {
+  it('shows only scan status even when the workspace has configured agents', () => {
     store.status.set(CONFIGURED);
-    store.agentsReady.set(true);
     store.scanReady.set(false);
     render();
 
     const chips = [
       ...el().querySelectorAll('[data-testid="onboarding-status-chips"] li'),
     ].map((chip) => chip.textContent?.trim());
-    expect(chips).toEqual(['Not analyzed yet', '4 agents set up']);
+    expect(chips).toEqual(['Not analyzed yet']);
+
+    store.scanReady.set(true);
+    fixture.detectChanges();
+    expect(byTestId('onboarding-status-chips')?.textContent?.trim()).toBe(
+      'Workspace analyzed',
+    );
   });
 
   it('shows no chip for an unknown check', () => {
@@ -351,7 +346,7 @@ describe('OnboardingHomeComponent', () => {
   });
 
   it('replaces only the chips when the status read fails, and Retry retries', () => {
-    store.error.set('Could not check agent setup. Please try again.');
+    store.error.set('Could not check workspace status. Please try again.');
     store.scanReady.set(true);
     render();
 
@@ -369,7 +364,6 @@ describe('OnboardingHomeComponent', () => {
     render();
 
     expect(el().querySelectorAll('h2 a')).toHaveLength(0);
-    expect(byTestId('onboarding-link-agents-only')).toBeNull();
     for (const id of ['analyze', 'new-project', 'team-builder']) {
       expect(
         byTestId(`onboarding-path-${id}`)?.getAttribute('aria-disabled'),

@@ -2466,62 +2466,55 @@ describe('SetupRunStore', () => {
       });
     });
 
-    it.each([
-      ['agents', 'agent-generation', 'startBoundAgents'],
-      ['guidance', 'project-guidance', 'startBoundGuidance'],
-    ] as const)(
-      'keeps an initial %s start running across null polls and records the accepted run',
-      async (kind, workflow, startMethod) => {
-        rpc['getBoundRunState'].mockResolvedValue(null);
-        const store = await create();
-        const record = store.start(workflow, WS, { step: 'generating' });
-        const tabBinding = record && store.bindingFor(record);
-        if (!record || !tabBinding) throw new Error('Expected a bound run');
-        const view = TestBed.inject(GenerationWorkflowStore);
-        view.bindRecord(record);
-        await flush();
-        rpc['getBoundRunState'].mockClear();
+    it('keeps an initial guidance start running across null polls and records the accepted run', async () => {
+      rpc['getBoundRunState'].mockResolvedValue(null);
+      const store = await create();
+      const record = store.start('project-guidance', WS, {
+        step: 'generating',
+      });
+      const tabBinding = record && store.bindingFor(record);
+      if (!record || !tabBinding) throw new Error('Expected a bound run');
+      const view = TestBed.inject(GenerationWorkflowStore);
+      view.bindRecord(record);
+      await flush();
+      rpc['getBoundRunState'].mockClear();
 
-        const running = runState('running', {
-          binding: { ...tabBinding, runId: 'accepted-run' },
-        });
-        const accepted = {
-          runId: running.binding.runId,
-          status: 'starting' as const,
-          source: running.source,
-          effectiveProvider: running.effectiveProvider,
-          effectiveModel: running.effectiveModel,
-        };
-        let resolveStart!: (response: { accepted: typeof accepted }) => void;
-        rpc[startMethod].mockReturnValue(
-          new Promise((resolve) => {
-            resolveStart = resolve;
-          }),
-        );
-        const start =
-          kind === 'agents'
-            ? view.startAgents(['agent'])
-            : view.startGuidance();
+      const running = runState('running', {
+        binding: { ...tabBinding, runId: 'accepted-run' },
+      });
+      const accepted = {
+        runId: running.binding.runId,
+        status: 'starting' as const,
+        source: running.source,
+        effectiveProvider: running.effectiveProvider,
+        effectiveModel: running.effectiveModel,
+      };
+      let resolveStart!: (response: { accepted: typeof accepted }) => void;
+      rpc['startBoundGuidance'].mockReturnValue(
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+      );
+      const start = view.startGuidance();
 
-        for (let poll = 1; poll <= 4; poll++) {
-          await jest.advanceTimersByTimeAsync(SETUP_RUN_POLL_INTERVAL_MS);
-          expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(poll);
-          expect(store.get(record.id)).toMatchObject({
-            status: 'running',
-            backendRunId: null,
-          });
-        }
-
-        rpc['getBoundRunState'].mockResolvedValue(running);
-        resolveStart({ accepted });
-        await start;
-        expect(view.state()).toBe('running');
+      for (let poll = 1; poll <= 4; poll++) {
+        await jest.advanceTimersByTimeAsync(SETUP_RUN_POLL_INTERVAL_MS);
+        expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(poll);
         expect(store.get(record.id)).toMatchObject({
           status: 'running',
-          backendRunId: accepted.runId,
+          backendRunId: null,
         });
-      },
-    );
+      }
+
+      rpc['getBoundRunState'].mockResolvedValue(running);
+      resolveStart({ accepted });
+      await start;
+      expect(view.state()).toBe('running');
+      expect(store.get(record.id)).toMatchObject({
+        status: 'running',
+        backendRunId: accepted.runId,
+      });
+    });
 
     it('interrupts only after a fresh grace when an initial start resolves without run evidence', async () => {
       rpc['getBoundRunState'].mockResolvedValue(null);
@@ -2553,53 +2546,43 @@ describe('SetupRunStore', () => {
       });
     });
 
-    it.each(['agents', 'guidance'] as const)(
-      'attaches the same-ID owner after an initial %s start is blocked',
-      async (workflow) => {
-        const isAgent = workflow === 'agents';
-        const owner = binding(
-          'setup-owned',
-          isAgent ? 'setup-agent-generation' : 'setup-project-prompt',
-        );
-        const store = await create();
-        const view = TestBed.inject(GenerationWorkflowStore);
-        rpc['getBoundRunState'].mockResolvedValue(null);
-        view.bind(owner);
-        await flush();
-        const startRpc =
-          rpc[isAgent ? 'startBoundAgents' : 'startBoundGuidance'];
-        startRpc.mockResolvedValue({
-          rejection: { reason: 'blocked', ownerTabId: owner.tabId },
-        });
-        mockBoundStatus('running');
-        rpc['getBoundRunState'].mockClear();
+    it('attaches the same-ID owner after an initial guidance start is blocked', async () => {
+      const owner = binding('setup-owned', 'setup-project-prompt');
+      const store = await create();
+      const view = TestBed.inject(GenerationWorkflowStore);
+      rpc['getBoundRunState'].mockResolvedValue(null);
+      view.bind(owner);
+      await flush();
+      rpc['startBoundGuidance'].mockResolvedValue({
+        rejection: { reason: 'blocked', ownerTabId: owner.tabId },
+      });
+      mockBoundStatus('running');
+      rpc['getBoundRunState'].mockClear();
 
-        if (isAgent) await view.startAgents(['agent']);
-        else await view.startGuidance();
+      await view.startGuidance();
 
-        expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(1);
-        expect(rpc['getBoundRunState']).toHaveBeenCalledWith(owner, undefined);
-        expect(view.state()).toBe('running');
-        expect(view.rejection()).toBeNull();
-        expect(store.get(owner.tabId)).toMatchObject({
-          status: 'running',
-          backendRunId: 'run-1',
-        });
-        expect(store.runs()).toHaveLength(1);
-      },
-    );
+      expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(1);
+      expect(rpc['getBoundRunState']).toHaveBeenCalledWith(owner, undefined);
+      expect(view.state()).toBe('running');
+      expect(view.rejection()).toBeNull();
+      expect(store.get(owner.tabId)).toMatchObject({
+        status: 'running',
+        backendRunId: 'run-1',
+      });
+      expect(store.runs()).toHaveLength(1);
+    });
 
     it('interrupts an initial same-ID blocked owner after two poll intervals of null lookups', async () => {
       rpc['getBoundRunState'].mockResolvedValue(null);
       const store = await create();
-      const owner = binding('setup-owned');
+      const owner = binding('setup-owned', 'setup-project-prompt');
       const view = TestBed.inject(GenerationWorkflowStore);
       view.bind(owner);
       await flush();
-      rpc['startBoundAgents'].mockResolvedValue({
+      rpc['startBoundGuidance'].mockResolvedValue({
         rejection: { reason: 'blocked', ownerTabId: owner.tabId },
       });
-      await view.startAgents(['agent']);
+      await view.startGuidance();
       expect(view.state()).toBe('idle');
       view.unbind();
 

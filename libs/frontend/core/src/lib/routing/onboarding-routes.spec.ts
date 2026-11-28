@@ -65,7 +65,6 @@ describe('onboarding routes', () => {
 
     it.each([
       [['onboarding', 'analyze', 'skills'], 'setup-agent-generation'],
-      [['onboarding', 'analyze', 'agents'], 'setup-agent-generation'],
       [['onboarding', 'analyze', 'generate'], 'setup-agent-generation'],
       [['onboarding', 'analyze', 'guidance'], 'setup-project-prompt'],
       [['onboarding', 'guidance'], 'setup-project-prompt'],
@@ -79,6 +78,8 @@ describe('onboarding routes', () => {
     it.each([
       ['Home', ['onboarding']],
       ['Analyze workspace', ['onboarding', 'analyze']],
+      ['the team builder redirect', ['onboarding', 'analyze', 'agents']],
+      ['AI team builder', ['onboarding', 'team-builder']],
       ['Done', ['onboarding', 'analyze', 'done']],
       ['an unknown analyze step', ['onboarding', 'analyze', 'nope']],
       ['an extra segment', ['onboarding', 'analyze', 'agents', 'x']],
@@ -180,4 +181,3 @@ describe('onboarding routes', () => {
     });
   });
 });
-

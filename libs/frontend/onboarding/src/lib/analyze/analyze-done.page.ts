@@ -130,6 +130,9 @@ const STEPS: readonly OnboardingStep[] = [
         <button ptahButton variant="primary" type="button" (click)="openChat()">
           Open chat
         </button>
+        <button ptahButton type="button" (click)="buildTeam()">
+          Build a team
+        </button>
         <button ptahButton type="button" (click)="runAgain()">
           Run setup again
         </button>
@@ -163,7 +166,10 @@ export class AnalyzeDonePage implements OnInit {
   private readonly routedRun = computed(() => {
     const id = this.params().get(ONBOARDING_QUERY.tab);
     const record = isOnboardingIdentityValue(id) ? this.runs.get(id) : null;
-    return sameSetupWorkspacePath(record?.workspacePath, this.runs.workspacePath())
+    return sameSetupWorkspacePath(
+      record?.workspacePath,
+      this.runs.workspacePath(),
+    )
       ? record
       : null;
   });
@@ -269,6 +275,10 @@ export class AnalyzeDonePage implements OnInit {
       },
     });
   }
+  protected async buildTeam(): Promise<void> {
+    await this.router.navigate(['/onboarding', 'team-builder']);
+  }
+
   protected async runAgain(): Promise<void> {
     await this.router.navigate(['/onboarding/analyze']);
   }

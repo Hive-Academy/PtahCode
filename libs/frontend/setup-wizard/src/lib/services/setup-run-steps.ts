@@ -41,13 +41,9 @@ const TEAM_BUILDER: SubPath = ['team-builder'];
  *
  * Agent generation (D7): `analyze/generate` hosts the live run, its errors,
  * retry and resume, and the preview-required state (`needs-input`). A
- * cancelled run goes back to `analyze/skills`, where generation starts again
- * (the redirect target of the retired `analyze/agents`).
+ * cancelled run returns to its skills review.
  *
- * Skill review: every status stays on `analyze/skills`. A completed review
- * (selection confirmed) is where agent generation is launched from; the plan's
- * `analyze/agents` final step redirects there, so the table names the landing
- * route instead of a redirect.
+ * Skill review: every status stays on `analyze/skills`.
  */
 const RE_ENTRY: Record<
   Exclude<SetupRunWorkflow, 'project-guidance'>,
@@ -99,7 +95,7 @@ function guidanceSubPath(record: SetupRunRecord): SubPath {
   return chained ? ANALYZE_GUIDANCE : GUIDANCE;
 }
 
-/** The route a workflow starts at; `chained` guidance starts inside analysis. */
+/** The default route for a run; `chained` guidance opens inside analysis. */
 export function entrySubPathFor(
   workflow: SetupRunWorkflow,
   chained = false,
@@ -117,7 +113,7 @@ export function entrySubPathFor(
   }
 }
 
-/** The route a workflow starts at; also the fallback for an unknown step. */
+/** The fallback for a run with an unknown step. */
 function entrySubPath(record: SetupRunRecord): SubPath {
   return entrySubPathFor(record.workflow, record.parentId !== null);
 }

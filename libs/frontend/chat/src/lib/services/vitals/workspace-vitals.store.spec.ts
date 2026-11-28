@@ -92,7 +92,6 @@ describe('WorkspaceVitalsStore', () => {
   let setup: {
     skillsReady: WritableSignal<boolean | null>;
     scanReady: WritableSignal<boolean | null>;
-    agentsReady: WritableSignal<boolean | null>;
     allReady: WritableSignal<boolean>;
     nextAction: WritableSignal<SetupNextAction | null>;
     scanProjectType: WritableSignal<string | null>;
@@ -102,7 +101,6 @@ describe('WorkspaceVitalsStore', () => {
     refresh: jest.Mock;
     retry: jest.Mock;
     launchWizard: jest.Mock;
-    launchGeneration: jest.Mock;
   };
   let catalogError: WritableSignal<string | null>;
   let openMarketplace: jest.Mock;
@@ -176,7 +174,6 @@ describe('WorkspaceVitalsStore', () => {
     setup = {
       skillsReady: signal<boolean | null>(true),
       scanReady: signal<boolean | null>(true),
-      agentsReady: signal<boolean | null>(false),
       allReady: signal(true),
       nextAction: signal<SetupNextAction | null>(null),
       scanProjectType: signal<string | null>('Angular monorepo'),
@@ -186,7 +183,6 @@ describe('WorkspaceVitalsStore', () => {
       refresh: jest.fn(async () => undefined),
       retry: jest.fn(async () => undefined),
       launchWizard: jest.fn(async () => undefined),
-      launchGeneration: jest.fn(async () => undefined),
     };
     catalogError = signal<string | null>(null);
     openMarketplace = jest.fn();
@@ -540,7 +536,6 @@ describe('WorkspaceVitalsStore', () => {
       });
       setup.error.set(null);
       setup.workspaceNotOpen.set(true);
-      setup.agentsReady.set(null);
       expect(store.readiness().unavailable).toBe(true);
       await store.retryReadiness();
       expect(setup.retry).toHaveBeenCalled();
@@ -555,8 +550,6 @@ describe('WorkspaceVitalsStore', () => {
       });
       await store.runReadinessAction('run-setup');
       expect(setup.launchWizard).toHaveBeenCalled();
-      await store.runReadinessAction('generate-agents');
-      expect(setup.launchGeneration).not.toHaveBeenCalled();
       await store.runReadinessAction('toString');
       expect(openMarketplace).toHaveBeenCalledTimes(1);
     });

@@ -378,6 +378,32 @@ describe('SetupRunsListComponent', () => {
     });
   });
 
+  it('opens an existing agent-generation row on the live run page', () => {
+    setRecords([
+      record({
+        id: 'saved-agent-run',
+        workflow: 'agent-generation',
+        step: 'generating',
+        analysisRunId: 'saved-analysis',
+      }),
+    ]);
+    const navigate = jest
+      .spyOn(TestBed.inject(Router), 'navigate')
+      .mockResolvedValue(true);
+    render();
+
+    const open = byTestId<HTMLButtonElement>('setup-run-open');
+    expect(open?.getAttribute('aria-label')).toBe(
+      `Open: Agent generation (${STARTED_LABEL})`,
+    );
+    open?.click();
+    expect(runs.markSeen).toHaveBeenCalledWith('saved-agent-run');
+    expect(navigate).toHaveBeenCalledWith(
+      ['/onboarding', 'analyze', 'generate'],
+      { queryParams: { tab: 'saved-agent-run', analysis: 'saved-analysis' } },
+    );
+  });
+
   it('labels a completed analysis without a child run Review skills', () => {
     setRecords([record({ status: 'completed', analysisRunId: 'run-1' })]);
     render();

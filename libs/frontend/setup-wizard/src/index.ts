@@ -4,8 +4,6 @@ export {
   WizardRpcService,
 } from './lib/services/wizard-rpc.service';
 export type { BoundAgentDecisions } from './lib/services/wizard-rpc.service';
-export { GenerationPreviewStore } from './lib/services/generation-preview.store';
-export type { PreviewConfirmation } from './lib/services/generation-preview.store';
 export { WizardAnalysisRunner } from './lib/services/wizard-analysis-runner.service';
 export { SetupRunStore } from './lib/services/setup-run.store';
 export {
@@ -37,7 +35,6 @@ export {
 export { provideWizardInternalState } from './lib/services/wizard-internal-state.provider';
 export { GenerationSourceStatusComponent } from './lib/components/generation-source-status.component';
 export { GenerationModelPickerComponent } from './lib/components/generation-model-picker.component';
-export { AgentPreviewDialogComponent } from './lib/components/agent-preview-dialog.component';
 export { AgentNextStepsComponent } from './lib/components/agent-next-steps.component';
 export { OutcomeSummaryComponent } from './lib/components/completion/outcome-summary.component';
 export { GradeExpectationComponent } from './lib/components/completion/grade-expectation.component';

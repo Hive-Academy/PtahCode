@@ -10,8 +10,7 @@ import {
 
 const CHECKS: readonly ReadinessCheck[] = [
   { id: 'skills', label: 'Skills', ready: true },
-  { id: 'scan', label: 'Project scan', ready: true },
-  { id: 'agents', label: 'Agents', ready: false },
+  { id: 'scan', label: 'Project scan', ready: false },
 ];
 
 describe('ReadinessRingComponent', () => {
@@ -41,13 +40,13 @@ describe('ReadinessRingComponent', () => {
 
   afterEach(() => fixture.destroy());
 
-  it('reads "2/3 ready" on a large gold ring', () => {
+  it('reads "1/2 ready" on a large gold ring', () => {
     render(CHECKS);
 
     expect(ring().getAttribute('data-size')).toBe('lg');
     expect(ring().getAttribute('data-tone')).toBe('gold');
     expect(host.querySelector('.ptah-ring__value')?.textContent?.trim()).toBe(
-      '2/3',
+      '1/2',
     );
     expect(host.querySelector('.ptah-ring__sub')?.textContent?.trim()).toBe(
       'ready',
@@ -59,7 +58,7 @@ describe('ReadinessRingComponent', () => {
     render(CHECKS);
 
     expect(ring().getAttribute('aria-label')).toBe(
-      'Workspace readiness: 2 of 3 ready. Skills ready, Project scan ready, Agents not ready',
+      'Workspace readiness: 1 of 2 ready. Skills ready, Project scan not ready',
     );
   });
 
@@ -100,13 +99,13 @@ describe('ReadinessRingComponent', () => {
     fixture.componentInstance.actionRequested.subscribe((id) =>
       emitted.push(id),
     );
-    render(CHECKS, { id: 'agents', label: 'Generate agents' });
+    render(CHECKS, { id: 'run-setup', label: 'Run setup' });
 
     const link = host.querySelector('button') as HTMLButtonElement;
     expect(link.type).toBe('button');
-    expect(link.textContent?.trim()).toBe('Generate agents');
+    expect(link.textContent?.trim()).toBe('Run setup');
     link.click();
-    expect(emitted).toEqual(['agents']);
+    expect(emitted).toEqual(['run-setup']);
   });
 
   it('declares a visible focus ring and binds no raw HTML', () => {

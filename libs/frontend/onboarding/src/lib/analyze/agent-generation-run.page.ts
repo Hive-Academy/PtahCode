@@ -164,26 +164,20 @@ import { LiveRunLayoutComponent } from '../shared/live-run-layout.component';
               </button>
             }
             @case ('needs-input') {
-              <section aria-labelledby="agent-preview-title">
-                <h2 id="agent-preview-title" class="text-lg font-semibold">
-                  Preview required
+              <section aria-labelledby="agent-start-title">
+                <h2 id="agent-start-title" class="text-lg font-semibold">
+                  Build a team
                 </h2>
                 <p>
-                  Review and confirm the agent file changes before generation
-                  can start.
+                  Use the AI team builder to design agents for your workspace.
                 </p>
-                @if (previewTarget(); as target) {
-                  <a
-                    ptahButton
-                    [routerLink]="['/onboarding', ...target.subPath]"
-                    [queryParams]="target.queryParams"
-                    >Return to Review skills</a
-                  >
-                }
+                <a ptahButton routerLink="/onboarding/team-builder"
+                  >Open AI team builder</a
+                >
               </section>
             }
             @case ('cancelled') {
-              @if (previewTarget(); as target) {
+              @if (skillsTarget(); as target) {
                 <a
                   ptahButton
                   [routerLink]="['/onboarding', ...target.subPath]"
@@ -226,9 +220,9 @@ export class AgentGenerationRunPage {
   });
 
   private readonly shownId = computed(() => this.record()?.id);
-  protected readonly previewTarget = computed(() => {
+  protected readonly skillsTarget = computed(() => {
     const record = this.record();
-    return record?.status === 'needs-input' || record?.status === 'cancelled'
+    return record?.status === 'cancelled'
       ? this.runs.targetOf(record, 'entry')
       : null;
   });
@@ -254,7 +248,7 @@ export class AgentGenerationRunPage {
       case 'interrupted':
         return 'Agent generation was interrupted.';
       case 'needs-input':
-        return 'Agent generation is waiting for your confirmation.';
+        return 'Agent generation did not start.';
       case 'completed':
         return 'Agent generation complete.';
       case 'cancelled':

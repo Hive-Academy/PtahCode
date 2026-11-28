@@ -11,15 +11,10 @@ import {
   ClaudeRpcService,
   ElectronLayoutService,
   PluginCatalogService,
-  SETUP_RUN_ENTRY,
-  SurfaceRouterService,
   VSCodeService,
   WorkspaceScopeService,
 } from '@ptah-extension/core';
-import type {
-  SetupGenerationWorkflow,
-  SetupStatusGetResponse,
-} from '@ptah-extension/shared';
+import type { SetupStatusGetResponse } from '@ptah-extension/shared';
 import { z } from 'zod';
 
 /**
@@ -73,7 +68,6 @@ function toScanFacts(data: unknown): Omit<ScanSnapshot, 'key'> | null {
 
 /**
  * Workspace readiness for canvas and single-chat counts Skills and Scan.
- * Agent configuration is reported separately for Setup Home.
  *
  * The scan check is `wizard:list-analyses` (any saved analysis). This lib must
  * not reach the indexing lib, so the scan caption here is the project type
@@ -83,13 +77,10 @@ function toScanFacts(data: unknown): Omit<ScanSnapshot, 'key'> | null {
 export class SetupStatusStore {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly router = inject(Router);
-  private readonly surfaceRouter = inject(SurfaceRouterService);
   private readonly catalog = inject(PluginCatalogService);
   private readonly scope = inject(WorkspaceScopeService);
   private readonly vscode = inject(VSCodeService);
   private readonly electronLayout = inject(ElectronLayoutService);
-  // Hosts without the entry provider can still open Setup Home for guidance.
-  private readonly setupEntry = inject(SETUP_RUN_ENTRY, { optional: true });
 
   private readonly snapshot = signal<{
     key: string;
@@ -118,11 +109,6 @@ export class SetupStatusStore {
     !this.catalog.isLoaded() || this.catalog.error()
       ? null
       : this.catalog.hasEnabledPlugins(),
-  );
-  readonly agentsReady = computed<boolean | null>(() =>
-    this.workspaceNotOpen() || !this.status()
-      ? null
-      : this.status()!.isConfigured,
   );
   private readonly scan = computed(() => {
     const snapshot = this.scanSnapshot();
@@ -231,13 +217,13 @@ export class SetupStatusStore {
         this.workspaceNotOpen.set(true);
       } else {
         this.snapshot.set(null);
-        this.error.set('Could not check agent setup. Please try again.');
+        this.error.set('Could not check workspace status. Please try again.');
       }
     } catch {
       // degradation-audit: reported - the failure is published on error() as fixed copy beside a Retry button; the thrown detail is withheld so backend text never reaches the card. The stale-scope early return is intentional: a newer read owns the state.
       if (id !== this.requestId || key !== this.scope.scopeKey()) return;
       this.snapshot.set(null);
-      this.error.set('Could not check agent setup. Please try again.');
+      this.error.set('Could not check workspace status. Please try again.');
     } finally {
       if (id === this.requestId && key === this.scope.scopeKey())
         this.pendingKey.set(null);
@@ -282,31 +268,6 @@ export class SetupStatusStore {
       this.launchError.set('Could not launch setup. Please try again.');
     } finally {
       await this.refresh();
-      this.launching.set(false);
-    }
-  }
-
-  async launchGeneration(workflow: SetupGenerationWorkflow): Promise<void> {
-    if (
-      this.launching() ||
-      (workflow === 'setup-agent-generation' && !this.setupEntry)
-    )
-      return;
-    this.launching.set(true);
-    this.launchError.set(null);
-    try {
-      // The port reopens existing agent runs and handles the guidance entry.
-      // Guidance can still fall back to Setup Home on hosts without the port.
-      const outcome = this.setupEntry
-        ? await this.setupEntry.openWorkflow(workflow, 'independent-start')
-        : await this.surfaceRouter.navigateToSurface('onboarding');
-      // `cancelled` belongs to the newer navigation that superseded this
-      // click; only a typed `failed` outcome is this launch's failure.
-      if (outcome === 'failed')
-        this.launchError.set('Could not open generation. Please try again.');
-    } catch {
-      this.launchError.set('Could not open generation. Please try again.');
-    } finally {
       this.launching.set(false);
     }
   }

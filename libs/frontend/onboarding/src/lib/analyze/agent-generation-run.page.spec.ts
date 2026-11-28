@@ -100,7 +100,7 @@ describe('AgentGenerationRunPage', () => {
   const params = new BehaviorSubject(convertToParamMap({ tab: binding.tabId }));
   const runs = {
     get: jest.fn((id: string) => (id === record()?.id ? record() : null)),
-    workspacePath: signal(binding.workspacePath),
+    workspacePath: signal<string>(binding.workspacePath),
     attach: jest.fn(),
     release: jest.fn(),
     bindingFor: jest.fn(() => ({
@@ -300,7 +300,7 @@ describe('AgentGenerationRunPage', () => {
     expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
   });
 
-  it('links the preview-required state to the run entry with its analysis identity', async () => {
+  it('offers the AI team builder for a saved record that never started', async () => {
     record.set({
       ...initialRecord,
       status: 'needs-input',
@@ -308,10 +308,9 @@ describe('AgentGenerationRunPage', () => {
       backendRunId: null,
     });
     const { page } = await render();
-    expect(page.querySelector('h2')?.textContent).toContain('Preview required');
-    expect(runs.targetOf).toHaveBeenCalledWith(record(), 'entry');
+    expect(page.textContent).toContain('Agent generation did not start.');
     expect(page.querySelector('a')?.getAttribute('href')).toBe(
-      '/onboarding/analyze/skills?tab=setup-agent-1&analysis=analysis-1',
+      '/onboarding/team-builder',
     );
     expect(rpc.getBoundRunState).not.toHaveBeenCalled();
   });

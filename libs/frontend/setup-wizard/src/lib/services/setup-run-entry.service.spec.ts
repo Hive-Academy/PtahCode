@@ -120,18 +120,22 @@ describe('SetupRunEntryService', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it('declines a new agent-generation start without navigating', async () => {
-    records.set([{ ...agent, status: 'cancelled' }]);
+  it.each([null, 'cancelled'] as const)(
+    'opens the AI team builder for an agent setup request with no live run (%s)',
+    async (status) => {
+      records.set(status === null ? [] : [{ ...agent, status }]);
+      const result = await TestBed.inject(SETUP_RUN_ENTRY).openWorkflow(
+        'setup-agent-generation',
+        'host',
+      );
 
-    const result = await TestBed.inject(SETUP_RUN_ENTRY).openWorkflow(
-      'setup-agent-generation',
-      'host',
-    );
-
-    expect(result).toBe('failed');
-    expect(navigateToSurface).not.toHaveBeenCalled();
-    expect(start).not.toHaveBeenCalled();
-  });
+      expect(result).toBe('navigated');
+      expect(navigateToSurface).toHaveBeenCalledWith('onboarding', [
+        'team-builder',
+      ]);
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
 
   it('opens an existing agent-generation run on the live route', async () => {
     records.set([{ ...agent, status: 'running', step: 'generating' }]);

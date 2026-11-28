@@ -7,6 +7,7 @@ import {
   SETUP_RUN_ENTRY,
   SurfaceRouterService,
   VSCodeService,
+  onboardingHarnessTarget,
   type MessageHandler,
 } from '@ptah-extension/core';
 import {
@@ -16,6 +17,8 @@ import {
 } from '@ptah-extension/shared';
 
 const OPEN_FAILURE_NOTICE = 'Setup could not open. Try Continue again.';
+const AGENT_OPEN_FAILURE_NOTICE =
+  'Could not open Setup. Try the AI team builder or open a saved run from Setup.';
 
 @Injectable({ providedIn: 'root' })
 export class SetupGenerationOpenHandler implements MessageHandler {
@@ -52,21 +55,23 @@ export class SetupGenerationOpenHandler implements MessageHandler {
 
   private async open(workflow: SetupGenerationWorkflow): Promise<void> {
     this.launchNotice.set(null);
-    if (workflow === 'setup-agent-generation' && !this.entry) return;
+    const isAgentWorkflow = workflow === 'setup-agent-generation';
+    const failureNotice = isAgentWorkflow
+      ? AGENT_OPEN_FAILURE_NOTICE
+      : OPEN_FAILURE_NOTICE;
 
     try {
-      const result = await (this.entry
-        ? this.entry.openWorkflow(workflow, 'host')
-        : this.router.navigateToSurface('onboarding'));
-      if (result === 'failed') {
-        this.launchNotice.set(
-          workflow === 'setup-agent-generation'
-            ? 'Could not open agent generation. Open Setup to find saved runs.'
-            : OPEN_FAILURE_NOTICE,
-        );
-      }
+      const result = this.entry
+        ? await this.entry.openWorkflow(workflow, 'host')
+        : isAgentWorkflow
+          ? await this.router.navigateToSurface(
+              'onboarding',
+              onboardingHarnessTarget('configure-harness').subPath,
+            )
+          : await this.router.navigateToSurface('onboarding');
+      if (result === 'failed') this.launchNotice.set(failureNotice);
     } catch {
-      this.launchNotice.set(OPEN_FAILURE_NOTICE);
+      this.launchNotice.set(failureNotice);
     }
   }
 
