@@ -662,6 +662,7 @@ export class SetupRunStore {
     const sequence = ++this.reconcileSequence;
     const workspace = this.workspacePath();
     if (!workspace) return;
+    // degradation-audit: optional-capability - an unread run means nothing to reconcile now
     const resumable = await this.rpc
       .getResumableRun(workspace, { throwOnError: true })
       .catch(() => null);

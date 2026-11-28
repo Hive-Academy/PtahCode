@@ -565,7 +565,7 @@ Edge cases:
   collaborators, not in the store facade. Minors 2–4 (method order, `@internal` marks, a widened
   type) are open.
 
-## Batch 16: SetupRunStore discovery, dismissal and disk adoption — PENDING
+## Batch 16: SetupRunStore discovery, dismissal and disk adoption — IMPLEMENTED (7920ac82d7, fixes 0beb9223eb; review 9/10)
 
 - Source: Batch 11 review Majors 1–3 (`code-logic-review-batch11.md`) and the user decision on
   removal A (Batch 11 note).
@@ -603,7 +603,7 @@ Edge cases:
     workspace invalidation, analyze-skills hides confirmed names on save failure + missing specs,
     unguarded malformed late reply, Windows path normalization asymmetry.
 
-## Batch 14: App wiring, validator switch and cleanup — PENDING
+## Batch 14: App wiring, validator switch and cleanup — IMPLEMENTED (7920ac82d7, fixes 0beb9223eb; review 9/10)
 
 - Shape: logic
 - Estimated weight (tokens): ~25k
@@ -634,8 +634,8 @@ Edge cases:
 - Phase: D | Phase review: code-logic (closes Phase D), then Electron visual review: nav badge,
   Home runs list, leave during generation and return to `analyze/generate`.
 
-### Task 14.1: App config token and validator switch — PENDING
-### Task 14.2: Remove `onboardingGenerationTarget`, `bound-generation-tab.ts`, dead WorkflowKind members — PENDING
+### Task 14.1: App config token and validator switch — DONE
+### Task 14.2: Remove `onboardingGenerationTarget`, `bound-generation-tab.ts`, dead WorkflowKind members — DONE
 
 ### Batch verification (every batch)
 

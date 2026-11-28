@@ -248,6 +248,7 @@ export class SetupRunAnalysisCoordinator {
     } else {
       await this.rpc.cancelAnalysis();
     }
+    // degradation-audit: optional-capability - an unread run keeps the record live (returns false)
     const resumable = await this.rpc
       .getResumableRun(record.workspacePath, { throwOnError: true })
       .catch(() => null);
