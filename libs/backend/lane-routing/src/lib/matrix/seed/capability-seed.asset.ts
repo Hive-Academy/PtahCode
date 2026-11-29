@@ -284,7 +284,8 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'antigravity',
-          model: 'gemini-4-hydrogen-high'
+          model: 'gemini-4-hydrogen-high',
+          effort: 'high'
         }
       ],
       evidenceRef: 'https://antigravity.google/docs/models?app=cli (vendor id form and Hydrogen effort levels); live Antigravity CLI id: gemini-4-hydrogen-high'

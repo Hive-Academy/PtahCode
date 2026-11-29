@@ -31,13 +31,22 @@ describe('packaged capability seed', () => {
       'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6-luna',
       'gemini-4-hydrogen-high',
     ].sort());
-    for (const target of targets) {
-      if (target.model === 'gemini-4-hydrogen-high') {
-        expect(target.family).toBe('antigravity');
-      } else {
-        expect(target).toMatchObject({ family: 'codex', effort: 'max' });
+    for (const alias of asset.aliases) {
+      const row = asset.rows.find(candidate =>
+        candidate.benchmarkModel === alias.benchmarkModel &&
+        candidate.benchmarkEffort === alias.benchmarkEffort
+      );
+      expect(row).toBeDefined();
+      for (const target of alias.targets) {
+        expect(target).toHaveProperty('effort', row?.benchmarkEffort);
+        expect(target.family).toBe(target.model === 'gemini-4-hydrogen-high' ? 'antigravity' : 'codex');
       }
     }
+  });
+
+  it('compiles only effort-specific profiles', () => {
+    const { profiles } = parseSeedDocument(asset, file, FIXED_NOW).matrix;
+    expect(profiles.map(profile => profile.effort ?? '*')).not.toContain('*');
   });
 
   it('records unmatched ids, provider and tier gaps, and unmeasured tasks', () => {
