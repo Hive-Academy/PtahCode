@@ -32,6 +32,7 @@ export interface ParentDeliveryEventSink {
 export type ParentRetryTickListener = () => void | Promise<void>;
 
 const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000] as const;
+const PARENT_OFFLINE_RECHECK_MS = 30_000;
 /** A child report whose binding never comes back is cancelled after this long. */
 const BINDING_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -271,7 +272,7 @@ export class ParentDeliveryDrainerService {
     if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
     const id = SessionId.safeParse(parentSessionId);
     if (!id || !this.adapter?.isSessionActive(id)) {
-      await this.store.markWaiting(parentSessionId);
+      await this.waitForParent(parentSessionId);
       return;
     }
     for (const pending of this.store.list(parentSessionId).filter((entry) =>
@@ -284,7 +285,7 @@ export class ParentDeliveryDrainerService {
         continue;
       }
       if (!this.adapter.isSessionActive(id)) {
-        await this.store.markWaiting(parentSessionId);
+        await this.waitForParent(parentSessionId);
         return;
       }
       if (pending.originKind === 'session') {
@@ -607,6 +608,15 @@ export class ParentDeliveryDrainerService {
     if (!next) return;
     this.emitSafely(next);
     if (next.nextRetryAt !== undefined) this.schedule(next.nextRetryAt - Date.now());
+  }
+
+  private async waitForParent(parentSessionId: string): Promise<void> {
+    await this.store.markWaiting(parentSessionId);
+    if (!this.store.isParentFrozen(parentSessionId) &&
+      this.store.list(parentSessionId).some((entry) => entry.waitingReason === 'parent-offline' &&
+        (entry.state === 'pending' || entry.state === 'blocked-retryable'))) {
+      this.schedule(PARENT_OFFLINE_RECHECK_MS);
+    }
   }
 
   /** The earliest due row; a retry floor after a failed write moves a row's due time later. */

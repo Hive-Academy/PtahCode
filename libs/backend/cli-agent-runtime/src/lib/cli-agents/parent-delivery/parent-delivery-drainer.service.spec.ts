@@ -126,6 +126,42 @@ describe('ParentDeliveryDrainerService', () => {
     expect(h.store.find('tab')?.parentSessionId).toBe(parent);
   });
 
+  it('delivers once when an offline parent becomes active without an activity event', async () => {
+    jest.useFakeTimers();
+    const h = await harness();
+    h.state.active = false;
+    await h.drainer.enqueue(report('reactivated'));
+    await h.drainer.drain(parent);
+    expect(h.store.find('reactivated')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+    expect(h.send).not.toHaveBeenCalled();
+
+    h.state.active = true;
+    await jest.advanceTimersByTimeAsync(29_999);
+    expect(h.send).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.store.find('reactivated')?.state).toBe('delivered');
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('rearms one timer for multiple offline parents and clears it on dispose', async () => {
+    jest.useFakeTimers();
+    const h = await harness();
+    h.state.active = false;
+    await h.drainer.enqueue(report('offline-first'));
+    await h.drainer.enqueue(report('offline-second', other));
+    await h.drainer.drain(parent);
+    await h.drainer.drain(other);
+    expect(jest.getTimerCount()).toBe(1);
+
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(jest.getTimerCount()).toBe(1);
+    expect(h.send).not.toHaveBeenCalled();
+    h.drainer.dispose();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('never calls the adapter when the sending write fails', async () => {
     const h = await harness();
     h.state.active = false;
@@ -185,7 +221,7 @@ describe('ParentDeliveryDrainerService', () => {
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps no timer for a blocked entry whose parent goes offline', async () => {
+  it('uses the offline recheck for a blocked entry whose parent goes offline', async () => {
     jest.useFakeTimers();
     const h = await harness();
     h.send.mockRejectedValueOnce(new SdkError(`Session not found: ${parent}`));
@@ -196,7 +232,7 @@ describe('ParentDeliveryDrainerService', () => {
     await jest.advanceTimersByTimeAsync(6_000);
     expect(h.store.find('gone')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
     expect(h.store.find('gone')?.nextRetryAt).toBeUndefined();
-    expect(jest.getTimerCount()).toBe(0);
+    expect(jest.getTimerCount()).toBe(1);
     expect(h.send).toHaveBeenCalledTimes(1);
   });
 

@@ -10,6 +10,14 @@ const base: LaneCompletionSignal = {
   reportsDelivered: 0, cliSessionId: 'real-cli-session',
 };
 
+it('renders a known unattached state without optional warning text', () => {
+  const text = buildLaneCompletionEnvelope({
+    ...base,
+    mcpAttachment: 'not-attached',
+  });
+  expect(text).toContain('MCP attachment: not attached.');
+});
+
 describe('lane completion envelope budget stops', () => {
   it('tells the parent about a held warning when the lane ends', () => {
     const text = buildLaneCompletionEnvelope({ ...base, status: 'completed', heldBudgetWarning: true });
