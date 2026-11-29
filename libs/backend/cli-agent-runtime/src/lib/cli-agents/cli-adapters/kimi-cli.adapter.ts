@@ -100,14 +100,21 @@ export class KimiCliAdapter implements CliAdapter {
   }
 
   /**
-   * Permission modes are not advertised as native CLI flags: whether `kimi
-   * acp` accepts an approval-bypass flag was never verified against a live
-   * binary (see `kimi-acp-profile.ts`), so every mode — including yolo —
-   * answers through the ACP `session/request_permission` round trip instead.
+   * Permission modes are not a native CLI flag: `kimi acp` takes no
+   * approval-bypass argument (confirmed against `kimi acp --help`). A live
+   * `session/new` capture instead showed `modes.availableModes` with ids
+   * `default`, `plan`, `auto`, `yolo` (also mirrored as the `mode`
+   * `configOptions` entry), the standard ACP session-mode mechanism the
+   * runtime already drives generically (`createAcpSession`'s `setMode`,
+   * `session/set_mode`). `plan`/`auto-edit`/`yolo` map 1:1 to Kimi's
+   * `plan`/`auto`/`yolo` ids. `ask` stays unsupported for the same reason
+   * `antigravityAcpProfile` keeps it unsupported: a lane has no approval
+   * route, so Kimi's `default` mode ("manual approvals") would send
+   * `session/request_permission` calls nothing ever answers.
    */
   capabilities(): CliAdapterManifest {
-    const unverified = (reason: string) => ({ state: 'unsupported' as const, reason, networkModes: [] });
-    const reason = 'Kimi Code CLI exposes no verified native approval-bypass flag for `kimi acp`.';
+    const promptReason =
+      'A lane has no approval route; mid-turn approvals and questions are unsupported.';
     return {
       messaging: {
         steer: { state: 'unsupported', reason: 'ACP messages begin the next turn.' },
@@ -117,10 +124,14 @@ export class KimiCliAdapter implements CliAdapter {
       },
       roleChannel: this.roleChannel,
       permissionModes: {
-        plan: unverified(reason),
-        ask: unverified(reason),
-        'auto-edit': unverified(reason),
-        yolo: unverified(reason),
+        plan: { state: 'supported', nativeMode: 'ACP mode plan', networkModes: ['allow'] },
+        ask: {
+          state: 'unsupported',
+          reason: 'A lane has no approval route; tool approvals are decided headlessly.',
+          networkModes: [],
+        },
+        'auto-edit': { state: 'supported', nativeMode: 'ACP mode auto', networkModes: ['allow'] },
+        yolo: { state: 'supported', nativeMode: 'ACP mode yolo', networkModes: ['allow'] },
       },
       networkModes: {
         allow: { state: 'supported' },
@@ -128,7 +139,7 @@ export class KimiCliAdapter implements CliAdapter {
       },
       limitReader: { state: 'no-reliable-source' },
       mcp: { state: 'supported' },
-      ...acpLaneManifestSections(kimiAcpProfile, reason),
+      ...acpLaneManifestSections(kimiAcpProfile, promptReason),
     };
   }
 

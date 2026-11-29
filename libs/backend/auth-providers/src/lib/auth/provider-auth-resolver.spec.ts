@@ -259,6 +259,26 @@ describe('ProviderAuthResolver.resolve', () => {
     expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
   });
 
+  it('refuses to inherit when the SAVED ACTIVE provider itself is a retired id', async () => {
+    // P1's finding (TASK_2026_2337_6d89): the two `return null` ("ride the
+    // active provider") branches sit ABOVE the registry check, so a session
+    // whose saved anthropicProviderId is a retired id (here kimi-code) must
+    // still refuse on an inherit call, not silently answer "usable".
+    const { resolver, authSecrets } = createHarness({
+      activeProviderId: 'kimi-code',
+      providerKeys: { 'kimi-code': 'stale-kimi-code-key' },
+    });
+    const inherited = resolver.resolve('');
+    await expect(inherited).rejects.toBeInstanceOf(ProviderAuthError);
+    await expect(inherited).rejects.toThrow(
+      "Provider 'kimi-code' is not available in this version of Ptah. Choose a provider in Settings.",
+    );
+
+    const namedActive = resolver.resolve('kimi-code');
+    await expect(namedActive).rejects.toBeInstanceOf(ProviderAuthError);
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
   it('third-party api-key honors a provider.<id>.baseUrl override', async () => {
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',

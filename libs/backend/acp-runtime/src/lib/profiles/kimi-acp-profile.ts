@@ -4,24 +4,26 @@
  * TASK_2026_2350.
  *
  * Unlike `grokAcpProfile` and `antigravityAcpProfile`, this profile was
- * written from Kimi Code CLI's public documentation only (no live probe
- * fixtures were available in this phase — see `kimi-acp-profile.spec.ts` and
- * the program task's `context.md` for the verification gap). It is
- * deliberately minimal:
+ * mostly written from Kimi Code CLI's public documentation (no recorded
+ * fixtures the way `grok-acp-profile.ts` has). One live `kimi acp` capture
+ * during TASK_2026_2350_e21a did confirm `kimi acp --help` takes no
+ * approval-bypass flag, and that `session/new` advertises
+ * `modes.availableModes` (`default`, `plan`, `auto`, `yolo`) — the standard
+ * ACP mode mechanism the runtime drives generically through `session/
+ * set_mode`, so `KimiCliAdapter.capabilities()` marks `plan`/`auto-edit`/
+ * `yolo` supported with no profile-level code needed here. It stays
+ * deliberately minimal everywhere else:
  * - `buildSpawn` passes only `acp` (the CLI's documented ACP entry point).
- *   No permission flag is threaded through: whether `kimi acp` accepts a
- *   native approval-bypass flag at all was never verified, so every
- *   permission mode (including yolo) is left to answer through the ACP
- *   `session/request_permission` round trip instead of a guessed CLI flag.
  * - No `sessionConfig` (model / effort `session/set_config_option` ids) and
- *   no usage/notification `extensions`: Kimi's ACP notification shapes are
- *   undocumented, and a wrong guess here is worse than reporting nothing.
+ *   no usage/notification `extensions`: Kimi's ACP notification shapes
+ *   beyond the mode list are undocumented, and a wrong guess here is worse
+ *   than reporting nothing.
  * - Kimi manages its own login (`kimi login`, run by the user in a
  *   terminal); this profile reads no credential file.
  *
  * A follow-up phase with a live `kimi` binary should replace this comment
- * (and backfill `sessionConfig`/`extensions`/`describeError`) once probed,
- * the same way `grok-acp-profile.ts` documents measured fixtures.
+ * (and backfill `sessionConfig`/`extensions`/`describeError`) once probed
+ * further, the same way `grok-acp-profile.ts` documents measured fixtures.
  */
 import type { McpServer } from '@agentclientprotocol/sdk';
 import { toAcpMcpServer } from '../acp-mcp-servers';

@@ -486,9 +486,6 @@ export class PlanLimitOwnerDiscoveryService {
       case 'grok':
         return this.owners.ownerForCliStore('grok');
       case 'kimi':
-        // Kimi has no usage source (NO_USAGE_SOURCE_CLIS): the CLI-store
-        // owner still identifies the account, so the UI shows "no usage
-        // source" for that owner instead of an unknown-owner placeholder.
         return this.owners.ownerForCliStore('kimi');
       case 'opencode':
         return this.owners.ownerForOpenCode();

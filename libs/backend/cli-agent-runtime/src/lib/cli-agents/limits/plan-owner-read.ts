@@ -132,6 +132,8 @@ export function planOwnerRead(
   context: PlanOwnerReadContext = {},
 ): PlanOwnerReadPlan | null {
   switch (owner.providerId) {
+    case 'kimi':
+      return { kind: 'known', status: 'no-usage-source' };
     case 'anthropic':
       if (owner.identityKind === 'credential') {
         return { kind: 'known', status: 'unsupported-auth' };

@@ -64,6 +64,9 @@ const mockGrokCtor = jest.fn((_spawner?: unknown, _logger?: unknown) =>
 jest.mock('./cli-adapters/grok-cli.adapter', () => ({
   GrokCliAdapter: mockGrokCtor,
 }));
+jest.mock('./cli-adapters/kimi-cli.adapter', () => ({
+  KimiCliAdapter: jest.fn(() => mockAdapterFor('kimi')),
+}));
 const currentPath = (): string => process.env['PATH'] ?? '';
 const mockFixPathReady = jest.fn<Promise<string>, []>(() =>
   Promise.resolve(currentPath()),
@@ -84,6 +87,7 @@ const CHANNELS: ReadonlyArray<[CliType, AgentRoleChannel]> = [
   ['opencode', 'task-prompt'],
   ['pi', 'task-prompt'],
   ['grok', 'task-prompt'],
+  ['kimi', 'task-prompt'],
 ];
 
 function createAdapter(

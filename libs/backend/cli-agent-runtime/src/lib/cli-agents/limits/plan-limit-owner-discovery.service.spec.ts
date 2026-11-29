@@ -741,18 +741,17 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     expect(h.owners.ownerForProviderKey).not.toHaveBeenCalledWith('antigravity-cli');
   });
 
-  it('reads a provider-session main Kimi session as its CLI-store account, never "owner unknown" (TASK_2026_2350_e21a)', async () => {
+  it('lists the main Kimi CLI-store account with no usage source (TASK_2026_2350_e21a)', async () => {
     const h = createHarness(THIRD_PARTY('kimi-cli'));
     h.owners.ownerForCliStore.mockReturnValue(KIMI);
 
     const [first] = await h.service.discoverTargets({});
 
-    // Same CLI-store owner a Kimi CLI lane's dashboard card reads, so a
-    // main-chat Kimi session and a Kimi CLI lane never disagree on who the
-    // quota meter is for.
-    expect(first).toEqual(
-      expect.objectContaining({ kind: 'read', origin: 'selected-provider' }),
-    );
+    expect(first).toMatchObject({
+      kind: 'known',
+      origin: 'selected-provider',
+      snapshot: { owner: KIMI, status: 'no-usage-source', windows: [] },
+    });
     expect(h.owners.ownerForCliStore).toHaveBeenCalledWith('kimi');
     expect(ownerKeyOf(first)).toBe(KIMI.key);
     expect(providerOf(first)).toBe('kimi');

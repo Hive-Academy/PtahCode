@@ -3,6 +3,7 @@
  * provider-session lane handle with the official `kimi acp` profile.
  */
 import { kimiAcpProfile } from '@ptah-extension/acp-runtime';
+import { resolveCliLaneDefaultPair } from '@ptah-extension/shared';
 import type { ProviderSessionLaneHandleConfig } from './provider-session/provider-session-lane-handle';
 
 const mockResolveCliPath = jest.fn();
@@ -100,15 +101,33 @@ describe('KimiCliAdapter', () => {
   });
 
   describe('capabilities', () => {
-    it('declares no usage source and no native permission flags', () => {
+    it('declares no usage source and no native permission-bypass flag', () => {
       const manifest = new KimiCliAdapter().capabilities();
 
       expect(manifest.limitReader).toEqual({ state: 'no-reliable-source' });
       expect(manifest.mcp).toEqual({ state: 'supported' });
-      for (const mode of ['plan', 'ask', 'auto-edit', 'yolo'] as const) {
-        expect(manifest.permissionModes[mode]?.state).toBe('unsupported');
-      }
       expect(manifest.networkModes.deny.state).toBe('unsupported');
+    });
+
+    it('supports plan, auto-edit and yolo through the ACP session mode, not ask', () => {
+      const manifest = new KimiCliAdapter().capabilities();
+
+      for (const mode of ['plan', 'auto-edit', 'yolo'] as const) {
+        expect(manifest.permissionModes[mode]).toMatchObject({
+          state: 'supported',
+          networkModes: ['allow'],
+        });
+      }
+      expect(manifest.permissionModes.ask?.state).toBe('unsupported');
+    });
+
+    it('resolves a built-in default pair with no saved choice, so the lane can spawn', () => {
+      const manifest = new KimiCliAdapter().capabilities();
+
+      const resolved = resolveCliLaneDefaultPair(manifest);
+
+      expect(resolved).not.toHaveProperty('unsupported');
+      expect(resolved).toMatchObject({ permission: 'yolo', network: 'allow' });
     });
   });
 

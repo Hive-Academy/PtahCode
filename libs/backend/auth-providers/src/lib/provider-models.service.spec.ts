@@ -2046,8 +2046,8 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
     // it into all three tier env vars — and the old guard then returned early
     // for exactly that state, so the default survived the pick that proved it
     // absent. Z.AI's opus default (`glm-5.3`) is retired from the
-    // warmed catalogue; the derivation names a replacement from that same
-    // catalogue, and the re-apply must write it.
+    // warmed catalogue. The surviving same-family model takes precedence
+    // over the explicitly named Opus candidate.
     const { service, authEnv } = makeService({
       configValues: {
         authMethod: 'thirdParty',
@@ -2085,11 +2085,11 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
     await service.fetchModels('z-ai', null);
     service.reapplyTiersForWarmedCatalog('z-ai');
 
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('glm-opus-next');
+    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('glm-5.2');
     // Defaults the catalog still contains are left exactly as they were.
     expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('glm-5.2');
     expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('glm-5.3-flash');
-    expect(process.env[ENV_OPUS]).toBe('glm-opus-next');
+    expect(process.env[ENV_OPUS]).toBe('glm-5.2');
     await settle();
   });
 });
