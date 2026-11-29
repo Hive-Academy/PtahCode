@@ -289,7 +289,11 @@ export class GatewayServerSources {
           } else if (userKeys.has(candidate.key)) {
             projectFiles.push({ ...candidate, mergeOnly: true });
           } else {
-            this.skippedUnapproved(candidate.serverName, candidate.origin);
+            this.skippedUnapproved(
+              candidate.serverName,
+              candidate.origin,
+              workspaceRoot,
+            );
           }
         }
       }
@@ -492,7 +496,7 @@ export class GatewayServerSources {
         return this.configCandidate(name, config, file.origin, cwd);
       }
       if (referencesEnv(config)) {
-        this.skippedUnapproved(name, file.origin);
+        this.skippedUnapproved(name, file.origin, cwd);
         return [];
       }
       // No variable to expand: the empty env changes nothing. The caller
@@ -612,12 +616,15 @@ export class GatewayServerSources {
   private skippedUnapproved(
     serverName: string,
     origin: GatewayServerOrigin,
+    workspaceRoot: string,
   ): void {
     this.deps.logger?.debug(
       'MCP gateway skipped an unapproved project server',
       {
         serverName,
         origin,
+        workspaceRoot,
+        reason: 'project-connector-approval-required',
       },
     );
   }

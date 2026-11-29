@@ -3,7 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import { INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS } from '@ptah-extension/platform-core';
+import {
+  INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+  type IMcpCallerCredentials,
+} from '@ptah-extension/platform-core';
 import {
   PTAH_UI_HINT_CODEX,
   UNROUTABLE_PERMISSION_TIMEOUT_MS,
@@ -125,7 +128,7 @@ describe('Codex chat host ports', () => {
       .mockReturnValue('ask');
     const drained: FlatStreamEventUnion[] = [];
     const mcpCredentials = {
-      issue: jest.fn(() => mcpToken),
+      issue: jest.fn<string, Parameters<IMcpCallerCredentials['issue']>>(() => mcpToken),
       revokeSubject: jest.fn(),
     };
     const streamEventsToWebview = jest.fn(
@@ -506,18 +509,22 @@ describe('Codex chat host ports', () => {
     const h = harness();
     const prepared = await h.ports.profile({
       ...config(),
-      tabId: 'tab-1',
+      tabId: chatTab,
       mcpServerRunning: true,
     });
 
     expect(h.mcpCredentials.issue).toHaveBeenCalledWith(
       {
         kind: 'session',
-        sessionId: 'tab-1',
+        sessionId: chatTab,
         workspaceRoot: prepared.profile.cwd,
         capability: 'privileged',
+        gatewayApproval: {
+          mode: 'per-call-callback',
+          prompt: expect.any(Function),
+        },
       },
-      'tab-1',
+      chatTab,
       INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
     );
     expect(prepared.secrets).toEqual(
@@ -548,6 +555,113 @@ describe('Codex chat host ports', () => {
     });
     return profile;
   }
+  it.each(['open', 'resume'] as const)('routes a one-call connector prompt after %s', async (mode) => {
+    const h = harness();
+    if (mode === 'resume') await resumable(h);
+    await h.ports.profile(
+      { ...(mode === 'resume' ? noTab() : { ...config(), tabId: chatTab }), mcpServerRunning: true },
+      mode === 'resume' ? id : undefined,
+    );
+    const approval = h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
+    if (approval?.mode !== 'per-call-callback') {
+      throw new Error('Missing connector approval callback');
+    }
+    const { prompt } = approval;
+
+    const args = { query: 'benign' };
+    const ask = () => prompt('sample__lookup', args);
+    const answer = async (
+      decision: 'allow' | 'deny',
+      modifiedInput?: Record<string, unknown>,
+    ) => {
+      await Promise.resolve();
+      const payload = parsePermissionRequest(h.broadcastMessage.mock.lastCall?.[1]);
+      if (!payload) throw new Error('Missing connector permission request');
+      expect(payload).toMatchObject({
+        toolName: 'sample__lookup',
+        toolInput: args,
+        canAlwaysAllow: false,
+        ...(mode === 'resume' ? { sessionId: id } : { tabId: chatTab }),
+      });
+      if (mode === 'resume') expect(payload.tabId).toBeUndefined();
+      expect(h.ports.handlePermissionResponse({ id: payload.id, decision, modifiedInput })).toBe(true);
+      expect(h.ports.handlePermissionResponse({ id: payload.id, decision })).toBe(false);
+    };
+    const approved = ask();
+    await answer('allow');
+    await expect(approved).resolves.toBe(true);
+    const refused = ask();
+    await answer('deny');
+    await expect(refused).resolves.toBe(false);
+    const modified = ask();
+    await answer('allow', { query: 'changed' });
+    await expect(modified).resolves.toBe(false);
+  });
+
+  it('withholds the gateway attestation for an unroutable session', async () => {
+    const h = harness();
+    await h.ports.profile({ ...config(), mcpServerRunning: true });
+    const binding = h.mcpCredentials.issue.mock.calls[0]?.[0];
+    expect(binding?.gatewayApproval).toBeUndefined();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ code: 'codex-gateway-approval-unavailable' }),
+    );
+  });
+
+  it('settles connector approval when the request is cancelled or prompt delivery fails', async () => {
+    const h = harness();
+    await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    const approval = h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
+    if (approval?.mode !== 'per-call-callback') {
+      throw new Error('Missing connector approval callback');
+    }
+    const { prompt } = approval;
+
+    const controller = new AbortController();
+    const pending = prompt('sample__lookup', {}, controller.signal);
+    await Promise.resolve();
+    const payload = parsePermissionRequest(h.broadcastMessage.mock.lastCall?.[1]);
+    if (!payload) throw new Error('Missing connector permission request');
+    controller.abort();
+    await expect(pending).resolves.toBe(false);
+    expect(h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' })).toBe(false);
+
+    h.broadcastMessage.mockRejectedValueOnce(new Error('No renderer'));
+    await expect(prompt('sample__lookup', {})).resolves.toBe('unavailable');
+  });
+  it('times out connector approval, resolves attention, and ignores a late answer', async () => {
+    const h = harness();
+    await h.ports.profile({ ...config(), tabId: chatTab, mcpServerRunning: true });
+    const approval = h.mcpCredentials.issue.mock.calls[0]?.[0].gatewayApproval;
+    if (approval?.mode !== 'per-call-callback') {
+      throw new Error('Missing connector approval callback');
+    }
+
+    jest.useFakeTimers();
+    try {
+      const pending = approval.prompt('sample__lookup', {});
+      await Promise.resolve();
+      const payload = parsePermissionRequest(h.broadcastMessage.mock.lastCall?.[1]);
+      if (!payload) throw new Error('Missing connector permission request');
+
+      jest.advanceTimersByTime(UNROUTABLE_PERMISSION_TIMEOUT_MS);
+      await expect(pending).resolves.toBe('timed-out');
+      expect(h.ports.handlePermissionResponse({ id: payload.id, decision: 'allow' }))
+        .toBe(false);
+      expect(h.resolveAttention).toHaveBeenCalledWith(
+        attentionRequestKey('permission', payload.id),
+        payload.timestamp,
+      );
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ code: 'codex-gateway-approval-timed-out' }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('routes a resume without a tab id by the session id and still resumes', async () => {
     const h = harness();
     await resumable(h);

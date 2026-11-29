@@ -2642,7 +2642,9 @@ export class SdkQueryOptionsBuilder {
         // allow rules, in `PreToolUse` (permission/cron-approval-gate.ts).
         cronWriteApproval: true,
         // A bound gateway means the gateway gate is installed (see above).
-        ...(this.mcpGateway ? { gatewayApproval: true } : {}),
+        ...(this.mcpGateway && {
+          gatewayApproval: { mode: 'host-prompted' },
+        }),
       },
       subject,
       INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
