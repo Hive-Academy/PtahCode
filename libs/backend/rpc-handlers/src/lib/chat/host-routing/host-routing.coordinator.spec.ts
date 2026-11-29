@@ -36,6 +36,7 @@ import {
   PreflightReuseCache,
   type LaneRoutingLogger,
   type PreflightResult,
+  type RankReminderInput,
   type RouteCandidateSource,
   type RouteDecideResult,
   type ScopeAssessment,
@@ -259,12 +260,19 @@ function harness(options: { readonly model?: boolean } = {}) {
     ]),
   };
 
-  const clearRouteRecords = jest.fn();
-  const rankReminderRoster = jest.fn(async (): Promise<RouteRef | null> => ({
-    routeId: 'rt_test',
-    phases: REMINDER_PHASES.map(([phaseId, kind]) => ({ phaseId, kind, laneLabel: 'codex' })),
-    lanes: ['codex', 'grok'],
-  }));
+  const records = new Map<string, RankReminderInput['calibration']>();
+  const clearRouteRecords = jest.fn((sessionId?: string) => {
+    if (sessionId === undefined) records.clear();
+    else records.delete(sessionId);
+  });
+  const rankReminderRoster = jest.fn(async (input: RankReminderInput): Promise<RouteRef | null> => {
+    records.set(input.sessionId, input.calibration);
+    return {
+      routeId: 'rt_test',
+      phases: REMINDER_PHASES.map(([phaseId, kind]) => ({ phaseId, kind, laneLabel: 'codex' })),
+      lanes: ['codex', 'grok'],
+    };
+  });
   const endCallbacks = new Set<SessionEndCallback>();
   const sessionEnds = {
     register(callback: SessionEndCallback) {
@@ -299,6 +307,7 @@ function harness(options: { readonly model?: boolean } = {}) {
     decide,
     agent,
     clearRouteRecords,
+    records,
     endSession(sessionId: string) {
       for (const callback of endCallbacks) void callback({ sessionId, workspaceRoot: '/ws', cause: 'tab-close' });
     },
@@ -366,6 +375,9 @@ describe('HostRoutingCoordinator', () => {
     expect(h.queue.take(SDK)).toMatch(/taskType=BUGFIX \(rules\); depth=\w+ \(rules\)/);
     expect(h.queue.take(SDK)).toBeNull();
     expect(h.decide).not.toHaveBeenCalled();
+    expect(h.records.get(SDK)).toEqual({
+      taskType: 'BUGFIX', depth: 'Minimal', proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
+    });
   });
 
   it.each(['model-cold', 'low-confidence'] as const)('fills missing %s answers with rules', async (cause) => {
@@ -373,12 +385,22 @@ describe('HostRoutingCoordinator', () => {
     h.nextAnswer({ e: 'yes', s: 'yes' });
     const result = preflight();
     const fallback = { value: null, source: 'skill-table', confidence: null, fallbackCause: cause, modelProposal: null } as const;
-    h.deferDecide().resolve({ ...result, taskType: fallback, depth: cause === 'model-cold' ? fallback : result.depth });
+    const cold = cause === 'model-cold';
+    h.deferDecide().resolve({
+      ...result,
+      taskType: { ...fallback, modelProposal: cold ? null : { option: 'FEATURE', confidence: 0.4 } },
+      depth: { ...fallback, modelProposal: cold ? null : { option: 'Full', confidence: 0.3 } },
+      overallConfidence: cold ? null : 0.3,
+    });
     h.turn('fix the bug');
     await flush();
     const reminder = h.queue.take(SDK);
     expect(reminder).toContain('taskType=BUGFIX (rules)');
-    expect(reminder).toMatch(cause === 'model-cold' ? /depth=\w+ \(rules\)/ : /depth=Full \(model, 0.80\)/);
+    expect(reminder).toContain('depth=Minimal (rules)');
+    expect(h.records.get(SDK)).toEqual({
+      taskType: 'BUGFIX', depth: 'Minimal', proposalTaskType: cold ? null : 'FEATURE',
+      proposalDepth: cold ? null : 'Full', proposalConfidence: cold ? null : 0.3,
+    });
     expect(h.queue.take(SDK)).toBeNull();
   });
 
@@ -401,6 +423,29 @@ describe('HostRoutingCoordinator', () => {
     await flush();
     expect(h.clearRouteRecords).toHaveBeenCalledWith(SDK);
     expect(h.queue.take(SDK)).toBeNull();
+  });
+
+  it('drops a roster ranked across alias resolution and clears all tab keys at session end', async () => {
+    const h = harness();
+    const finish = deferred<void>();
+    h.rankReminderRoster.mockImplementationOnce(async (input) => {
+      await finish.promise;
+      h.records.set(input.sessionId, input.calibration);
+      return { routeId: 'rt_old', phases: [], lanes: [] };
+    });
+    h.turn('fix the bug', null);
+    await flush();
+    expect(h.rankReminderRoster.mock.calls[0][0].sessionId).toBe(TAB);
+    h.registry.fire({ tabId: TAB, realSessionId: SDK, timestamp: 1 });
+    finish.resolve();
+    await flush();
+    expect(h.records.has(TAB)).toBe(false);
+    expect(h.queue.take(SDK)).toBeNull();
+
+    h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
+    h.clearRouteRecords.mockClear();
+    h.endSession('final');
+    expect(h.clearRouteRecords.mock.calls.flat().sort()).toEqual([TAB, SDK, 'final'].sort());
   });
 
   it.each(['Disable', 'epoch change', 'model change'])('clears route records and discards pending ranking on %s', async (reset) => {

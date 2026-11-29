@@ -184,11 +184,16 @@ export class HostRoutingCoordinator {
     }
     if (sessionEnds) {
       this.releases.push(sessionEnds.register(({ sessionId }) => {
-        this.routeDecide.clearRouteRecords(sessionId);
         const tabId = this.aliases.get(sessionId) ?? sessionId;
-        this.aliases.delete(sessionId);
+        this.routeDecide.clearRouteRecords(tabId);
+        for (const [alias, owner] of this.aliases) {
+          if (owner !== tabId) continue;
+          if (alias !== tabId) this.routeDecide.clearRouteRecords(alias);
+          this.queue.discard(alias, REMINDER_OWNER);
+          this.aliases.delete(alias);
+        }
         const state = this.tabs.get(tabId);
-        if (state?.latestSessionKey === sessionId) {
+        if (state) {
           this.discardQueued(tabId, state);
           this.cache?.markUnknown(tabId);
           this.tabs.delete(tabId);
@@ -504,24 +509,35 @@ export class HostRoutingCoordinator {
     const labels = reminderLabels(result, classifyByRules(request));
     if (!labels) return;
     state.reminderGeneration = generation;
+    const rosterSessionKey = state.latestSessionKey;
     let route: RouteRef | null = null;
     try {
       route = await this.routeDecide.rankReminderRoster({
-        sessionId: state.latestSessionKey,
+        sessionId: rosterSessionKey,
         request,
         taskType: labels.taskType.value,
         depth: labels.depth.value,
-        calibration: null,
+        calibration: {
+          taskType: labels.taskType.value,
+          depth: labels.depth.value,
+          proposalTaskType: result?.taskType.modelProposal?.option ?? null,
+          proposalDepth: result?.depth.modelProposal?.option ?? null,
+          proposalConfidence: result?.overallConfidence ?? null,
+        },
       }, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE);
     } catch (error: unknown) {
       this.reportFailure(tabId, 'candidates', error);
     }
     try {
+      if (state.latestSessionKey !== rosterSessionKey) {
+        this.routeDecide.clearRouteRecords(rosterSessionKey);
+        return;
+      }
       this.syncConfig();
       if (this.tabs.get(tabId) !== state || state.epoch !== epoch ||
           state.generation !== generation || !this.setting.isEnabled() ||
           this.setting.getConfigurationGeneration() !== configGeneration) return;
-      this.queue.put(state.latestSessionKey, formatRoutingReminder(labels, route), REMINDER_OWNER, configGeneration);
+      this.queue.put(rosterSessionKey, formatRoutingReminder(labels, route), REMINDER_OWNER, configGeneration);
     } catch (error: unknown) {
       this.reportFailure(tabId, 'pre-flight', error);
     }
