@@ -456,6 +456,7 @@ export class DecisionGuard {
       });
       return true;
     } catch (error: unknown) {
+      // degradation-audit: reported - a failed reachability probe is logged; the target counts as unreachable, so no request is sent.
       this.logProbeFailure(OPENAI_MODELS_PATH, error);
       return false;
     }
@@ -492,6 +493,7 @@ export class DecisionGuard {
         ? value
         : null;
     } catch {
+      // degradation-audit: optional-capability - missing free-memory evidence is null, which forbids a local model load (R20).
       return null;
     }
   }

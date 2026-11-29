@@ -262,6 +262,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       this.routeRecords.store(routeId, result.roster, null, { sessionId: input.sessionId, calibration: input.calibration });
       return { routeId, phases, lanes: [...lanes] };
     } catch (error: unknown) {
+      // degradation-audit: reported - a failed roster ranking is logged; the reminder then states that no roster is available.
       this.logSummary(() => ({ stage: 'gate-0.1', outcome: 'error', name: errorFacts(error).name }));
       return null;
     }
