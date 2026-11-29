@@ -613,6 +613,7 @@ export class ProvidersSettingsStateService {
                 host?.keyUnreadable === true ||
                 customIds.has(entry.id) ||
                 savedSetupIds.has(entry.id) ||
+                sessionRow?.authenticationCheckedOnOpen === true ||
                 authenticated,
               custom: customIds.has(entry.id),
               defaultsResolvable: !!entry.defaultTiers,

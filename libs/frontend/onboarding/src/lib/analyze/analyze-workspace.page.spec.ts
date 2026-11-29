@@ -9,9 +9,15 @@ import {
 } from '@ptah-extension/core';
 import type { SetupPairState } from '@ptah-extension/shared';
 import {
+  SetupRunStore,
   SetupWizardStateService,
   WizardAnalysisRunner,
   WizardRpcService,
+  stepTarget,
+  type SetupRunRecord,
+  type SetupRunReport,
+  type SetupRunStartOptions,
+  type SetupRunWorkflow,
 } from '@ptah-extension/setup-wizard';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
 import { AnalysisStepStore } from './analysis-step.store';
@@ -20,7 +26,12 @@ import { AnalyzeWorkspacePage } from './analyze-workspace.page';
 describe('AnalyzeWorkspacePage', () => {
   const selected = signal<string | null>(null);
   const loaded = signal<{
-    manifest: { slug: string; totalDurationMs: number; model?: string };
+    manifest: {
+      slug: string;
+      runId?: string;
+      totalDurationMs: number;
+      model?: string;
+    };
     phaseContents: Record<string, string>;
   } | null>(null);
   const saved = signal<
@@ -50,6 +61,7 @@ describe('AnalyzeWorkspacePage', () => {
     streamCounts: signal(null),
     listAnalyses: jest.fn(),
     selectAnalysis: jest.fn(),
+    useAnalysis: jest.fn(),
     clearSelection: jest.fn(),
     hideAnalysis: jest.fn(),
     attachStream: jest.fn(),
@@ -75,6 +87,7 @@ describe('AnalyzeWorkspacePage', () => {
   const runner = {
     isRunning: signal(false),
     isCanceling: signal(false),
+    isBusy: jest.fn(() => runner.isRunning() || runner.isCanceling()),
     startedAt: runnerStartedAt,
     errorMessage: signal<string | null>(null),
     statusText: signal(''),
@@ -119,10 +132,136 @@ describe('AnalyzeWorkspacePage', () => {
     phaseStatuses: signal([]),
   };
   const navigate = jest.fn();
+  const setupRunRecords = signal<SetupRunRecord[]>([]);
+  let nextSetupRunSeq = 0;
+  interface FakeSetupRunStore {
+    workspacePath: ReturnType<typeof signal<string>>;
+    runsFor: jest.Mock<SetupRunRecord[], [string | null | undefined]>;
+    get: jest.Mock<SetupRunRecord | null, [string]>;
+    start: jest.Mock<
+      SetupRunRecord | null,
+      [SetupRunWorkflow, string | null | undefined, SetupRunStartOptions?]
+    >;
+    rerun: jest.Mock<SetupRunRecord | null, [string]>;
+    report: jest.Mock<SetupRunRecord | null, [string, SetupRunReport]>;
+    attach: jest.Mock<SetupRunRecord | null, [string]>;
+    release: jest.Mock<void, [string]>;
+    cancel: jest.Mock<Promise<boolean>, [string]>;
+    isCancelling: jest.Mock<boolean, [string]>;
+    targetOf: jest.Mock<ReturnType<typeof stepTarget>, [SetupRunRecord]>;
+  }
+  const setupRuns: FakeSetupRunStore = {
+    workspacePath: signal('/workspace'),
+    runsFor: jest.fn((workspace: string | null | undefined) =>
+      workspace
+        ? setupRunRecords()
+            .filter((record) => record.workspacePath === workspace)
+            .sort(
+              (a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt,
+            )
+        : [],
+    ),
+    get: jest.fn(
+      (id: string) =>
+        setupRunRecords().find((record) => record.id === id) ?? null,
+    ),
+    start: jest.fn(
+      (
+        workflow: SetupRunWorkflow,
+        workspace: string | null | undefined,
+        options: SetupRunStartOptions = {},
+      ): SetupRunRecord | null => {
+        if (!workspace) return null;
+        const live = setupRunRecords().find(
+          (record) =>
+            record.workspacePath === workspace &&
+            record.workflow === workflow &&
+            (record.status === 'running' || record.status === 'needs-input'),
+        );
+        if (live) return live;
+        const now = Date.now() + ++nextSetupRunSeq;
+        const record: SetupRunRecord = {
+          id: `setup-analysis-${nextSetupRunSeq}`,
+          workspacePath: workspace,
+          workflow,
+          status: options.status ?? 'running',
+          step: options.step ?? 'analyzing',
+          backendRunId: null,
+          analysisRunId: options.analysisRunId ?? null,
+          parentId: options.parentId ?? null,
+          unseen: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        setupRunRecords.update((list) => [...list, record]);
+        return record;
+      },
+    ),
+    rerun: jest.fn((id: string): SetupRunRecord | null => {
+      const previous = setupRunRecords().find((record) => record.id === id);
+      if (
+        !previous ||
+        (previous.status !== 'completed' && previous.status !== 'cancelled')
+      ) {
+        return null;
+      }
+      const live = setupRunRecords().find(
+        (record) =>
+          record.workspacePath === previous.workspacePath &&
+          record.workflow === previous.workflow &&
+          (record.status === 'running' || record.status === 'needs-input'),
+      );
+      if (live) return live;
+      const next = setupRuns.start(previous.workflow, previous.workspacePath, {
+        parentId: previous.parentId,
+        analysisRunId: previous.analysisRunId,
+      });
+      if (next && next.workflow === 'analysis') {
+        void runner.startFreshAnalysis(next.workspacePath);
+      }
+      return next;
+    }),
+    report: jest.fn((id: string, update: SetupRunReport) => {
+      let updated: SetupRunRecord | null = null;
+      setupRunRecords.update((list) =>
+        list.map((record) => {
+          if (record.id !== id) return record;
+          const next: SetupRunRecord = {
+            ...record,
+            ...(update.status !== undefined ? { status: update.status } : {}),
+            ...(update.step !== undefined ? { step: update.step } : {}),
+            ...(update.backendRunId !== undefined
+              ? { backendRunId: update.backendRunId }
+              : {}),
+            ...(update.analysisRunId !== undefined
+              ? { analysisRunId: update.analysisRunId }
+              : {}),
+            updatedAt: record.updatedAt + 1,
+          };
+          if (update.error === null) delete next.error;
+          else if (update.error !== undefined) next.error = update.error;
+          updated = next;
+          return next;
+        }),
+      );
+      return updated;
+    }),
+    attach: jest.fn((id: string): SetupRunRecord | null => setupRuns.get(id)),
+    release: jest.fn(),
+    cancel: jest.fn(async (id: string) => {
+      await runner.cancel();
+      setupRuns.report(id, { status: 'cancelled' });
+      return true;
+    }),
+    isCancelling: jest.fn<boolean, [string]>(() => false),
+    targetOf: jest.fn((record: SetupRunRecord) => stepTarget(record)),
+  };
   let setupStateResponse: SetupPairState;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    setupRunRecords.set([]);
+    nextSetupRunSeq = 0;
     selected.set(null);
     loaded.set(null);
     saved.set([
@@ -177,6 +316,7 @@ describe('AnalyzeWorkspacePage', () => {
           useValue: { currentView, requestSettingsTab, setCurrentView },
         },
         { provide: WizardAnalysisRunner, useValue: runner },
+        { provide: SetupRunStore, useValue: setupRuns },
         { provide: SetupWizardStateService, useValue: wizard },
         { provide: Router, useValue: { navigate } },
       ],
@@ -238,13 +378,39 @@ describe('AnalyzeWorkspacePage', () => {
     it('[CR6] retry re-checks a lost backend run instead of resuming it', async () => {
       const retry = jest.fn().mockResolvedValue(undefined);
       TestBed.overrideProvider(WizardAnalysisRunner, {
-        useValue: { ...runner, backendStatusUnknown: signal(true), retry },
+        useValue: {
+          ...runner,
+          backendStatusUnknown: signal(true),
+          isResultForWorkspace: (path: string | null) => path === '/workspace',
+          retry,
+        },
       });
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       await fixture.componentInstance['retry']();
 
       expect(retry).toHaveBeenCalledWith('/workspace');
       expect(runner.resumeAnalysis).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('resumes the current workspace when a different workspace owns the unknown backend run', async () => {
+      const retry = jest.fn().mockResolvedValue(undefined);
+      activePath.set('/other');
+      TestBed.overrideProvider(WizardAnalysisRunner, {
+        useValue: {
+          ...runner,
+          backendStatusUnknown: signal(true),
+          isResultForWorkspace: (path: string | null) => path === '/workspace',
+          retry,
+        },
+      });
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await fixture.componentInstance['retry']();
+
+      expect(retry).not.toHaveBeenCalled();
+      expect(runner.resumeAnalysis).toHaveBeenCalledWith('/other');
       fixture.destroy();
     });
 
@@ -276,7 +442,21 @@ describe('AnalyzeWorkspacePage', () => {
       fixture.destroy();
     });
 
-    it('consumes a Re-run intent and starts a fresh analysis without loading the saved one', async () => {
+    it('consumes a Re-run intent via SetupRunStore.rerun, creates a new record, and keeps the old completed record', async () => {
+      const completed: SetupRunRecord = {
+        id: 'setup-old-complete',
+        workspacePath: '/workspace',
+        workflow: 'analysis',
+        status: 'completed',
+        step: 'analyzing',
+        backendRunId: 'run-old',
+        analysisRunId: 'run-old',
+        parentId: null,
+        unseen: false,
+        createdAt: 1000,
+        updatedAt: 1000,
+      };
+      setupRunRecords.set([completed]);
       selected.set('saved');
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       fixture.componentRef.setInput('rerun', '1');
@@ -288,16 +468,113 @@ describe('AnalyzeWorkspacePage', () => {
           replaceUrl: true,
         }),
       );
-      expect(wizard.reset).toHaveBeenCalledTimes(1);
-      expect(runner.reset).toHaveBeenCalledTimes(1);
+      expect(setupRuns.rerun).toHaveBeenCalledWith('setup-old-complete');
+      expect(wizard.reset).not.toHaveBeenCalled();
+      expect(runner.reset).not.toHaveBeenCalled();
       expect(store.clearSelection).toHaveBeenCalledTimes(1);
-      expect(runner.startFreshAnalysis).toHaveBeenCalledTimes(1);
+      expect(runner.startFreshAnalysis).toHaveBeenCalledWith('/workspace');
       expect(store.selectAnalysis).not.toHaveBeenCalled();
       expect(rpc.getResumableRun).not.toHaveBeenCalled();
+      const all = setupRunRecords();
+      expect(all).toHaveLength(2);
+      expect(all.find((r) => r.id === 'setup-old-complete')?.status).toBe(
+        'completed',
+      );
+      expect(all.find((r) => r.id !== 'setup-old-complete')?.status).toBe(
+        'running',
+      );
       fixture.destroy();
     });
 
+    it('shows the busy notice when rerunning while another workspace owns the runner', async () => {
+      activePath.set('/other');
+      runnerActiveWorkspace.set('/workspace');
+      runner.isRunning.set(true);
+      const completed: SetupRunRecord = {
+        id: 'setup-other-complete',
+        workspacePath: '/other',
+        workflow: 'analysis',
+        status: 'completed',
+        step: 'analyzing',
+        backendRunId: 'run-old',
+        analysisRunId: 'run-old',
+        parentId: null,
+        unseen: false,
+        createdAt: 1000,
+        updatedAt: 1000,
+      };
+      setupRunRecords.set([completed]);
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('rerun', '1');
+      await fixture.componentInstance.ngOnInit();
+
+      expect(fixture.componentInstance['rerunNotice']()).toBe(
+        'Another analysis is in progress. Try again when it finishes.',
+      );
+      expect(setupRuns.rerun).not.toHaveBeenCalled();
+      expect(setupRunRecords()).toEqual([completed]);
+      expect(navigate).toHaveBeenCalledWith(
+        [],
+        expect.objectContaining({ queryParams: { rerun: null } }),
+      );
+      fixture.destroy();
+    });
+
+    it('never resets a live run when startFresh is called while active or when a running record exists', async () => {
+      runnerActiveWorkspace.set('/workspace');
+      runner.isRunning.set(true);
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      await fixture.componentInstance.ngOnInit();
+      await fixture.componentInstance['startFresh']();
+      expect(wizard.reset).not.toHaveBeenCalled();
+      expect(runner.reset).not.toHaveBeenCalled();
+      expect(runner.startFreshAnalysis).not.toHaveBeenCalled();
+      fixture.destroy();
+
+      runner.isRunning.set(false);
+      runnerActiveWorkspace.set(null);
+      setupRunRecords.set([
+        {
+          id: 'setup-live-1',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'running',
+          step: 'analyzing',
+          backendRunId: null,
+          analysisRunId: null,
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
+      const fixture2 = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture2.componentRef.setInput('rerun', '1');
+      await fixture2.componentInstance.ngOnInit();
+      await fixture2.componentInstance['startFresh']();
+      expect(setupRuns.rerun).not.toHaveBeenCalled();
+      expect(wizard.reset).not.toHaveBeenCalled();
+      expect(runner.reset).not.toHaveBeenCalled();
+      expect(runner.startFreshAnalysis).not.toHaveBeenCalled();
+      fixture2.destroy();
+    });
+
     it('preserves the selection and Re-run intent until a valid Setup read settles', async () => {
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
       selected.set('saved');
       let settleSetup!: (value: unknown) => void;
       claudeRpcCall.mockImplementationOnce(
@@ -353,6 +630,21 @@ describe('AnalyzeWorkspacePage', () => {
             settleSetup = resolve;
           }),
       );
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       fixture.componentRef.setInput('rerun', '1');
       const init = fixture.componentInstance.ngOnInit();
@@ -430,6 +722,7 @@ describe('AnalyzeWorkspacePage', () => {
             useValue: { currentView, requestSettingsTab, setCurrentView },
           },
           { provide: WizardAnalysisRunner, useValue: runner },
+          { provide: SetupRunStore, useValue: setupRuns },
           {
             provide: SetupWizardStateService,
             useValue: {
@@ -450,6 +743,21 @@ describe('AnalyzeWorkspacePage', () => {
 
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       const realStore = TestBed.inject(AnalysisStepStore);
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
       fixture.componentRef.setInput('rerun', '1');
       const init = fixture.componentInstance.ngOnInit();
 
@@ -497,6 +805,21 @@ describe('AnalyzeWorkspacePage', () => {
           return secondReply;
         });
 
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       fixture.componentRef.setInput('rerun', '1');
       const init = fixture.componentInstance.ngOnInit();
@@ -511,6 +834,184 @@ describe('AnalyzeWorkspacePage', () => {
       rejectInitial(new Error('late initial failure'));
       await init;
       expect(fixture.componentInstance['savedError']()).toBe(false);
+      fixture.destroy();
+    });
+
+    it('consumes rerun=1 without calling start or runner when no eligible record exists or when the explicit source failed', async () => {
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('rerun', '1');
+      await fixture.componentInstance.ngOnInit();
+
+      expect(setupRuns.rerun).not.toHaveBeenCalled();
+      expect(setupRuns.start).not.toHaveBeenCalled();
+      expect(runner.startFreshAnalysis).not.toHaveBeenCalled();
+      expect(fixture.componentInstance['rerunNotice']()).toContain(
+        'No completed or cancelled analysis',
+      );
+      expect(navigate).toHaveBeenCalledWith(
+        [],
+        expect.objectContaining({
+          queryParams: { rerun: null },
+          replaceUrl: true,
+        }),
+      );
+      fixture.destroy();
+
+      jest.clearAllMocks();
+      setupRunRecords.set([
+        {
+          id: 'setup-failed-1',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'failed',
+          step: 'analyzing',
+          backendRunId: null,
+          analysisRunId: null,
+          parentId: null,
+          error: 'boom',
+          unseen: true,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
+      const fixture2 = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture2.componentRef.setInput('tab', 'setup-failed-1');
+      fixture2.componentRef.setInput('rerun', '1');
+      await fixture2.componentInstance.ngOnInit();
+
+      expect(setupRuns.rerun).not.toHaveBeenCalled();
+      expect(setupRuns.start).not.toHaveBeenCalled();
+      expect(runner.startFreshAnalysis).not.toHaveBeenCalled();
+      expect(fixture2.componentInstance['rerunNotice']()).toBeTruthy();
+      fixture2.destroy();
+    });
+
+    it('hydrates a backend-active analysis on cold mount even when a persisted running record already exists', async () => {
+      const startedAtIso = new Date(192_000).toISOString();
+      clockNow.set(200_000);
+      setupRunRecords.set([
+        {
+          id: 'setup-persisted-running',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'running',
+          step: 'analyzing',
+          backendRunId: 'run-live-1',
+          analysisRunId: null,
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
+      rpc.getResumableRun.mockResolvedValue({
+        analysis: { manifest: { lifecycle: 'running', runId: 'run-live-1' } },
+        generation: null,
+        analysisActive: true,
+        activeAnalysisStartedAt: startedAtIso,
+      });
+
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      await fixture.componentInstance.ngOnInit();
+
+      expect(rpc.getResumableRun).toHaveBeenCalledTimes(1);
+      expect(runner.syncBackendActive).toHaveBeenCalledWith(true, {
+        startedAt: startedAtIso,
+        workspacePath: '/workspace',
+      });
+      expect(store.attachStream).toHaveBeenCalledTimes(1);
+      expect(fixture.componentInstance['elapsedSeconds']()).toBe(8);
+      fixture.destroy();
+    });
+
+    it('scopes record lookups to the active workspace so a stale foreign tab id cannot trigger rerun across workspaces', async () => {
+      setupRunRecords.set([
+        {
+          id: 'setup-ws-a-complete',
+          workspacePath: '/workspace-a',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-a',
+          analysisRunId: 'run-a',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
+      activePath.set('/workspace-b');
+
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('tab', 'setup-ws-a-complete');
+      fixture.componentRef.setInput('rerun', '1');
+      await fixture.componentInstance.ngOnInit();
+
+      expect(fixture.componentInstance['activeRecord']()).toBeNull();
+      expect(setupRuns.rerun).not.toHaveBeenCalled();
+      expect(setupRuns.start).not.toHaveBeenCalled();
+      expect(runner.startFreshAnalysis).not.toHaveBeenCalled();
+      fixture.destroy();
+    });
+
+    it('rebinds URL tab on explicit-id rerun and navigates Review skills to the newly completed analysis', async () => {
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
+
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('tab', 'setup-old-complete');
+      fixture.componentRef.setInput('rerun', '1');
+      await fixture.componentInstance.ngOnInit();
+
+      expect(setupRuns.rerun).toHaveBeenCalledWith('setup-old-complete');
+      expect(navigate).toHaveBeenCalledWith(
+        [],
+        expect.objectContaining({
+          queryParams: { rerun: null, tab: 'setup-analysis-1' },
+          replaceUrl: true,
+        }),
+      );
+      expect(fixture.componentInstance['activeRecord']()?.id).toBe(
+        'setup-analysis-1',
+      );
+
+      // Simulate the new run finishing with a fresh analysisRunId while the URL input still had old tab before router update.
+      setupRuns.report('setup-analysis-1', {
+        status: 'completed',
+        backendRunId: 'run-new',
+        analysisRunId: 'run-new',
+      });
+      loaded.set({
+        manifest: {
+          slug: 'fresh-analysis',
+          runId: 'run-new',
+          totalDurationMs: 2000,
+        },
+        phaseContents: { 'project-profile': 'Fresh' },
+      });
+
+      navigate.mockClear();
+      await fixture.componentInstance['reviewSkills']();
+      expect(navigate).toHaveBeenCalledWith(
+        ['/onboarding', 'analyze', 'skills'],
+        expect.objectContaining({
+          queryParams: { tab: 'setup-analysis-1', analysis: 'run-new' },
+          state: { explicitBack: false },
+        }),
+      );
       fixture.destroy();
     });
   });
@@ -533,6 +1034,21 @@ describe('AnalyzeWorkspacePage', () => {
           return result;
         }),
       );
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       fixture.componentRef.setInput('rerun', '1');
       fixture.detectChanges();
@@ -1033,9 +1549,9 @@ describe('AnalyzeWorkspacePage', () => {
       expect(useWorkspace).not.toBeNull();
 
       const retryButton = () =>
-        Array.from(element.querySelectorAll('ptah-run-panel button')).find(
-          (button) => button.textContent?.trim() === 'Retry',
-        );
+        Array.from(
+          element.querySelectorAll<HTMLButtonElement>('ptah-run-panel button'),
+        ).find((button) => button.textContent?.trim() === 'Retry');
       retryButton()?.click();
       await fixture.whenStable();
       expect(runner.resumeAnalysis).not.toHaveBeenCalled();
@@ -1104,6 +1620,21 @@ describe('AnalyzeWorkspacePage', () => {
         generation: null,
       });
 
+      setupRunRecords.set([
+        {
+          id: 'setup-old-complete',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'completed',
+          step: 'analyzing',
+          backendRunId: 'run-old',
+          analysisRunId: 'run-old',
+          parentId: null,
+          unseen: false,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ]);
       const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
       fixture.componentRef.setInput('rerun', '1');
       fixture.detectChanges();
@@ -1171,6 +1702,87 @@ describe('AnalyzeWorkspacePage', () => {
       expect(fixture.componentInstance['interrupted']()).toBe(false);
       expect(store.listAnalyses).toHaveBeenCalledTimes(2);
       fixture.destroy();
+    });
+
+    it('shows the linked failure with safe copy and lets the user inspect a saved analysis', async () => {
+      setupRunRecords.set([
+        {
+          id: 'setup-failed',
+          workspacePath: '/workspace',
+          workflow: 'analysis',
+          status: 'failed',
+          step: 'analyzing',
+          backendRunId: null,
+          analysisRunId: null,
+          parentId: null,
+          unseen: true,
+          createdAt: 1,
+          updatedAt: 2,
+          error: 'Analysis failed while reading /private/workspace/config.',
+        },
+      ]);
+      loaded.set({
+        manifest: {
+          slug: 'newer-analysis',
+          totalDurationMs: 2000,
+        },
+        phaseContents: {},
+      });
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('tab', 'setup-failed');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Analysis failed');
+      expect(fixture.nativeElement.textContent).toContain(
+        'Analysis could not finish. Try again.',
+      );
+      expect(fixture.nativeElement.textContent).not.toContain(
+        '/private/workspace',
+      );
+      expect(fixture.nativeElement.textContent).not.toContain(
+        'Analysis complete',
+      );
+
+      store.selectAnalysis.mockImplementationOnce(async (filename: string) => {
+        selected.set(filename);
+        return 'loaded';
+      });
+      await fixture.componentInstance['useSaved']('newer-analysis');
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('Analysis complete');
+      expect(fixture.nativeElement.textContent).not.toContain(
+        'Analysis failed',
+      );
+    });
+
+    it('resolves a run-ID Back link when the saved list is keyed by slug', async () => {
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.componentRef.setInput('analysis', '01K77VZ3XZJ6P1GKMV4BXCS0FT');
+      await fixture.componentInstance.ngOnInit();
+      expect(store.useAnalysis).toHaveBeenCalledWith(
+        '01K77VZ3XZJ6P1GKMV4BXCS0FT',
+      );
+    });
+
+    it('uses the analysis slug in Review skills when no completed Setup record exists', async () => {
+      loaded.set({
+        manifest: {
+          runId: '01K77VZ3XZJ6P1GKMV4BXCS0FT',
+          slug: 'workspace-analysis',
+          totalDurationMs: 2000,
+        },
+        phaseContents: {},
+      });
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      await fixture.componentInstance['reviewSkills']();
+      expect(navigate).toHaveBeenCalledWith(
+        ['/onboarding', 'analyze', 'skills'],
+        {
+          queryParams: { analysis: 'workspace-analysis' },
+          state: { explicitBack: false },
+        },
+      );
     });
 
     it('surfaces a failed panel when multiPhaseResult has lifecycle failed without runner errorMessage', async () => {
@@ -1245,6 +1857,32 @@ describe('AnalyzeWorkspacePage', () => {
       fixture.destroy();
     });
 
+    it('does not publish a second workspace analysis while the first launch is pending', async () => {
+      const fixture = TestBed.createComponent(AnalyzeWorkspacePage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      let finish!: () => void;
+      runner.startFreshAnalysis.mockReturnValueOnce(
+        new Promise<void>((resolve) => (finish = resolve)),
+      );
+      const first = fixture.componentInstance['startFresh']();
+      runnerActiveWorkspace.set('/workspace');
+      runner.isRunning.set(true);
+      activePath.set('/other');
+      try {
+        await fixture.componentInstance['startFresh']();
+        await fixture.componentInstance['continuePrevious']();
+
+        expect(setupRuns.runsFor('/other')).toEqual([]);
+        expect(runner.startFreshAnalysis).toHaveBeenCalledTimes(1);
+        expect(runner.resumeAnalysis).not.toHaveBeenCalled();
+      } finally {
+        finish();
+        await first;
+      }
+    });
+
     it('passes workspacePath to startFreshAnalysis and skips loadSaved after destroy in continuePrevious', async () => {
       let finishResume!: () => void;
       runner.resumeAnalysis.mockImplementationOnce(
@@ -1259,6 +1897,10 @@ describe('AnalyzeWorkspacePage', () => {
 
       await fixture.componentInstance['startFresh']();
       expect(runner.startFreshAnalysis).toHaveBeenCalledWith('/workspace');
+      // Mark the mock store record interrupted as if the previous run ended before resuming.
+      for (const rec of setupRunRecords()) {
+        setupRuns.report(rec.id, { status: 'interrupted' });
+      }
 
       store.listAnalyses.mockClear();
       const pending = fixture.componentInstance['continuePrevious']();
@@ -1350,6 +1992,7 @@ describe('AnalyzeWorkspacePage', () => {
             useValue: { activePath },
           },
           { provide: WizardRpcService, useValue: realWizardRpc },
+          { provide: SetupRunStore, useValue: setupRuns },
           { provide: ClaudeRpcService, useValue: { call: claudeRpcCall } },
           {
             provide: AppStateManager,

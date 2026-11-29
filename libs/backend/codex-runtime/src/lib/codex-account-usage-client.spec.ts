@@ -3,7 +3,10 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
-import { CodexAccountUsageClient, usageResult } from './codex-account-usage-client';
+import {
+  CodexAccountUsageClient,
+  usageResult,
+} from './codex-account-usage-client';
 import { codexAccountIdentityDigest } from './codex-account-identity';
 import { CodexAppServerProcess } from './codex-app-server-process';
 import type {
@@ -81,7 +84,10 @@ class UsageChild extends EventEmitter implements SpawnedProcessHandle {
           )
             this.send(
               this.account === undefined
-                ? { id: frame['id'], error: { code: -1, message: 'no account' } }
+                ? {
+                    id: frame['id'],
+                    error: { code: -1, message: 'no account' },
+                  }
                 : { id: frame['id'], result: this.account },
             );
         });
@@ -132,7 +138,6 @@ describe('CodexAccountUsageClient', () => {
     disposed = jest.fn();
     auth = {
       isAuthenticated: jest.fn(async () => true),
-      ensureTokensFresh: jest.fn(async () => true),
       getUsageEligibility: jest.fn(
         async (home: string) => eligibility.get(home) ?? 'supported',
       ),
@@ -288,9 +293,9 @@ describe('CodexAccountUsageClient', () => {
     expect(client.currentAccountDigest(homeA)).not.toBe(
       client.currentAccountDigest(homeB),
     );
-    expect(JSON.stringify([a, b, client.currentAccountDigest(homeA)])).not.toContain(
-      'private-account',
-    );
+    expect(
+      JSON.stringify([a, b, client.currentAccountDigest(homeA)]),
+    ).not.toContain('private-account');
   });
 
   it('coalesces lexical home aliases and uses only the supported usage and identity requests', async () => {
@@ -313,9 +318,16 @@ describe('CodexAccountUsageClient', () => {
 
   it('names the owner from account/read when the rate-limits read has no account id', async () => {
     configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 7 } }, accountId: null };
+      child.response = {
+        rateLimits: { primary: { usedPercent: 7 } },
+        accountId: null,
+      };
       child.account = {
-        account: { type: 'chatgpt', email: 'Private@Example.test', planType: 'plus' },
+        account: {
+          type: 'chatgpt',
+          email: 'Private@Example.test',
+          planType: 'plus',
+        },
         requiresOpenaiAuth: true,
       };
     };
@@ -330,34 +342,46 @@ describe('CodexAccountUsageClient', () => {
     expect(client.currentAccountDigest(homeA)).toBe(
       codexAccountIdentityDigest(key(homeA), { email: 'private@example.test' }),
     );
-    expect(JSON.stringify([result, client.currentAccountDigest(homeA)])).not.toMatch(
-      /private@example/i,
-    );
+    expect(
+      JSON.stringify([result, client.currentAccountDigest(homeA)]),
+    ).not.toMatch(/private@example/i);
   });
 
   it('never reports an account-id owner for an id-less read and restores it with the id', async () => {
     configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 1 } }, accountId: 'acct-1' };
+      child.response = {
+        rateLimits: { primary: { usedPercent: 1 } },
+        accountId: 'acct-1',
+      };
       child.account = {
         account: { type: 'chatgpt', email: 'private@example.test' },
       };
     };
     await client.read(homeA);
     const byId = client.currentAccountDigest(homeA);
-    expect(byId).toBe(codexAccountIdentityDigest(key(homeA), { accountId: 'acct-1' }));
+    expect(byId).toBe(
+      codexAccountIdentityDigest(key(homeA), { accountId: 'acct-1' }),
+    );
     configure = (child) => {
       child.response = { rateLimits: { primary: { usedPercent: 2 } } };
       child.account = {
         account: { type: 'chatgpt', email: 'private@example.test' },
       };
     };
-    expect((await client.read(homeA, { refresh: true })).quota?.primary?.usedPercent).toBe(2);
+    expect(
+      (await client.read(homeA, { refresh: true })).quota?.primary?.usedPercent,
+    ).toBe(2);
     // The same type, email and plan cannot prove the same account.
     expect(client.currentAccountDigest(homeA)).toBeNull();
     // account/read still runs, to detect a sign-out or a switch.
-    expect(children[1].frames.map((frame) => frame['method'])).toContain('account/read');
+    expect(children[1].frames.map((frame) => frame['method'])).toContain(
+      'account/read',
+    );
     configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 3 } }, accountId: 'acct-1' };
+      child.response = {
+        rateLimits: { primary: { usedPercent: 3 } },
+        accountId: 'acct-1',
+      };
       child.account = {
         account: { type: 'chatgpt', email: 'private@example.test' },
       };
@@ -380,76 +404,114 @@ describe('CodexAccountUsageClient', () => {
   });
 
   it.each([
-    ['a different signed-in account', { account: { type: 'chatgpt', email: 'other@example.test' } }],
-    ['the same email on another plan', { account: { type: 'chatgpt', email: 'private@example.test', planType: 'team' } }],
+    [
+      'a different signed-in account',
+      { account: { type: 'chatgpt', email: 'other@example.test' } },
+    ],
+    [
+      'the same email on another plan',
+      {
+        account: {
+          type: 'chatgpt',
+          email: 'private@example.test',
+          planType: 'team',
+        },
+      },
+    ],
     ['a signed-out home', { account: null }],
-  ])('drops an account-id owner when an id-less read finds %s', async (_case, account) => {
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 1 } }, accountId: 'acct-1' };
-      child.account = {
-        account: { type: 'chatgpt', email: 'private@example.test' },
+  ])(
+    'drops an account-id owner when an id-less read finds %s',
+    async (_case, account) => {
+      configure = (child) => {
+        child.response = {
+          rateLimits: { primary: { usedPercent: 1 } },
+          accountId: 'acct-1',
+        };
+        child.account = {
+          account: { type: 'chatgpt', email: 'private@example.test' },
+        };
       };
-    };
-    await client.read(homeA);
-    expect(client.currentAccountDigest(homeA)).not.toBeNull();
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 2 } } };
-      child.account = account;
-    };
-    // The new quota publishes without an owner, never under the old one.
-    expect((await client.read(homeA, { refresh: true })).quota?.primary?.usedPercent).toBe(2);
-    expect(client.currentAccountDigest(homeA)).toBeNull();
-    expect((await client.read(homeA)).quota?.primary?.usedPercent).toBe(2);
-  });
+      await client.read(homeA);
+      expect(client.currentAccountDigest(homeA)).not.toBeNull();
+      configure = (child) => {
+        child.response = { rateLimits: { primary: { usedPercent: 2 } } };
+        child.account = account;
+      };
+      // The new quota publishes without an owner, never under the old one.
+      expect(
+        (await client.read(homeA, { refresh: true })).quota?.primary
+          ?.usedPercent,
+      ).toBe(2);
+      expect(client.currentAccountDigest(homeA)).toBeNull();
+      expect((await client.read(homeA)).quota?.primary?.usedPercent).toBe(2);
+    },
+  );
 
   it.each([
     ['fails', undefined],
     ['times out', 'hang'],
-  ])('keeps the account-id owner recorded when an id-less account/read %s', async (_case, account) => {
-    const sameAccount = {
-      account: { type: 'chatgpt', email: 'private@example.test' },
-    };
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 1 } }, accountId: 'acct-1' };
-      child.account = sameAccount;
-    };
-    await client.read(homeA);
-    const byId = client.currentAccountDigest(homeA);
-    expect(byId).not.toBeNull();
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 2 } } };
-      child.account = account;
-    };
-    // This read publishes without an owner, never under a guessed one.
-    expect((await client.read(homeA, { refresh: true })).quota?.primary?.usedPercent).toBe(2);
-    expect(client.currentAccountDigest(homeA)).toBeNull();
-    // A readable same-account id-less read still reports no owner.
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 3 } } };
-      child.account = sameAccount;
-    };
-    expect((await client.read(homeA, { refresh: true })).quota?.primary?.usedPercent).toBe(3);
-    expect(client.currentAccountDigest(homeA)).toBeNull();
-    // The next read that carries the id restores the same key.
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 3 } }, accountId: 'acct-1' };
-      child.account = sameAccount;
-    };
-    await client.read(homeA, { refresh: true });
-    expect(client.currentAccountDigest(homeA)).toBe(byId);
-    // A readable different account after that still drops it.
-    configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 4 } } };
-      child.account = { account: { type: 'chatgpt', email: 'other@example.test' } };
-    };
-    await client.read(homeA, { refresh: true });
-    expect(client.currentAccountDigest(homeA)).toBeNull();
-    // Dropped, not retained: a later id-less read names the new account by email.
-    await client.read(homeA, { refresh: true });
-    expect(client.currentAccountDigest(homeA)).toBe(
-      codexAccountIdentityDigest(key(homeA), { email: 'other@example.test' }),
-    );
-  });
+  ])(
+    'keeps the account-id owner recorded when an id-less account/read %s',
+    async (_case, account) => {
+      const sameAccount = {
+        account: { type: 'chatgpt', email: 'private@example.test' },
+      };
+      configure = (child) => {
+        child.response = {
+          rateLimits: { primary: { usedPercent: 1 } },
+          accountId: 'acct-1',
+        };
+        child.account = sameAccount;
+      };
+      await client.read(homeA);
+      const byId = client.currentAccountDigest(homeA);
+      expect(byId).not.toBeNull();
+      configure = (child) => {
+        child.response = { rateLimits: { primary: { usedPercent: 2 } } };
+        child.account = account;
+      };
+      // This read publishes without an owner, never under a guessed one.
+      expect(
+        (await client.read(homeA, { refresh: true })).quota?.primary
+          ?.usedPercent,
+      ).toBe(2);
+      expect(client.currentAccountDigest(homeA)).toBeNull();
+      // A readable same-account id-less read still reports no owner.
+      configure = (child) => {
+        child.response = { rateLimits: { primary: { usedPercent: 3 } } };
+        child.account = sameAccount;
+      };
+      expect(
+        (await client.read(homeA, { refresh: true })).quota?.primary
+          ?.usedPercent,
+      ).toBe(3);
+      expect(client.currentAccountDigest(homeA)).toBeNull();
+      // The next read that carries the id restores the same key.
+      configure = (child) => {
+        child.response = {
+          rateLimits: { primary: { usedPercent: 3 } },
+          accountId: 'acct-1',
+        };
+        child.account = sameAccount;
+      };
+      await client.read(homeA, { refresh: true });
+      expect(client.currentAccountDigest(homeA)).toBe(byId);
+      // A readable different account after that still drops it.
+      configure = (child) => {
+        child.response = { rateLimits: { primary: { usedPercent: 4 } } };
+        child.account = {
+          account: { type: 'chatgpt', email: 'other@example.test' },
+        };
+      };
+      await client.read(homeA, { refresh: true });
+      expect(client.currentAccountDigest(homeA)).toBeNull();
+      // Dropped, not retained: a later id-less read names the new account by email.
+      await client.read(homeA, { refresh: true });
+      expect(client.currentAccountDigest(homeA)).toBe(
+        codexAccountIdentityDigest(key(homeA), { email: 'other@example.test' }),
+      );
+    },
+  );
 
   it('bounds a hung identity call and still publishes the quota', async () => {
     configure = (child) => {
@@ -501,13 +563,15 @@ describe('CodexAccountUsageClient', () => {
       providerId: 'openai-codex',
       fetchedAt: 1000,
       account: { planType: 'team' },
-      buckets: [{
-        id: 'codex',
-        label: 'Codex',
-        primary: { usedPercent: 0, windowDurationMins: null },
-        secondary: { usedPercent: 40, resetsAt: 123 },
-        rateLimitReachedType: 'weekly',
-      }],
+      buckets: [
+        {
+          id: 'codex',
+          label: 'Codex',
+          primary: { usedPercent: 0, windowDurationMins: null },
+          secondary: { usedPercent: 40, resetsAt: 123 },
+          rateLimitReachedType: 'weekly',
+        },
+      ],
       quota: {
         primary: { usedPercent: 0, windowDurationMins: null },
         secondary: { usedPercent: 40, resetsAt: 123 },
@@ -516,22 +580,28 @@ describe('CodexAccountUsageClient', () => {
     });
   });
 
-  it.each([false, true, undefined])('validates ordinary usage allowed %s', async (allowed) => {
-    configure = (child) => {
-      child.response = {
-        ...(allowed !== undefined && { ordinaryUsageAllowed: allowed }),
-        rateLimits: {
-          primary: { usedPercent: 7 },
-        },
+  it.each([false, true, undefined])(
+    'validates ordinary usage allowed %s',
+    async (allowed) => {
+      configure = (child) => {
+        child.response = {
+          ...(allowed !== undefined && { ordinaryUsageAllowed: allowed }),
+          rateLimits: {
+            primary: { usedPercent: 7 },
+          },
+        };
       };
-    };
-    const result = await client.read(homeA);
-    expect(result.ordinaryUsageAllowed).toBe(allowed);
-  });
+      const result = await client.read(homeA);
+      expect(result.ordinaryUsageAllowed).toBe(allowed);
+    },
+  );
 
   it('rejects a malformed ordinary usage gate', async () => {
     configure = (child) => {
-      child.response = { rateLimits: { primary: { usedPercent: 7 } }, ordinaryUsageAllowed: 'false' };
+      child.response = {
+        rateLimits: { primary: { usedPercent: 7 } },
+        ordinaryUsageAllowed: 'false',
+      };
     };
     const result = await client.read(homeA);
     expect(result.status).toBe('service-unavailable');
@@ -552,22 +622,29 @@ describe('CodexAccountUsageClient', () => {
             rateLimitReachedType: 'workspace_owner_credits_depleted',
             spendControlReached: true,
             individualLimit: {
-              limit: '100.00', used: '25.50', remainingPercent: 74,
+              limit: '100.00',
+              used: '25.50',
+              remainingPercent: 74,
               resetsAt: 1_800_000_000,
             },
             credits: { balance: '12.50', hasCredits: true, unlimited: false },
           },
-          alpha: { limitName: 'secret@example.com', secondary: { usedPercent: 3 } },
+          alpha: {
+            limitName: 'secret@example.com',
+            secondary: { usedPercent: 3 },
+          },
         },
       };
     };
     const result = await client.read(homeA);
     expect(result.buckets?.map((entry) => entry.label)).toEqual([
-      'Codex', expect.stringMatching(/^Limit [a-f0-9]{6}$/),
+      'Codex',
+      expect.stringMatching(/^Limit [a-f0-9]{6}$/),
       expect.stringMatching(/^Limit [a-f0-9]{6}$/),
     ]);
     expect(result.buckets?.map((entry) => entry.id)).toEqual([
-      'codex', expect.stringMatching(/^bucket-[a-f0-9]{16}$/),
+      'codex',
+      expect.stringMatching(/^bucket-[a-f0-9]{16}$/),
       expect.stringMatching(/^bucket-[a-f0-9]{16}$/),
     ]);
     expect(result.buckets?.[0].individualLimit?.limit).toBe('100.00');
@@ -575,7 +652,9 @@ describe('CodexAccountUsageClient', () => {
     expect(result.buckets?.[0].spendControlReached).toBe(true);
     expect(result.resetCreditsAvailable).toBe(true);
     expect(result.upsellAvailable).toBe(true);
-    expect(JSON.stringify(result)).not.toMatch(/private-account|secret@example.com|secret\.example/);
+    expect(JSON.stringify(result)).not.toMatch(
+      /private-account|secret@example.com|secret\.example/,
+    );
   });
 
   it('preserves default windows when other limit ids omit codex', async () => {
@@ -590,7 +669,8 @@ describe('CodexAccountUsageClient', () => {
     };
     const result = await client.read(homeA);
     expect(result.buckets?.map((entry) => entry.id)).toEqual([
-      'codex', expect.stringMatching(/^bucket-/),
+      'codex',
+      expect.stringMatching(/^bucket-/),
     ]);
     expect(result.buckets?.[0].primary?.usedPercent).toBe(12);
     expect(result.buckets?.[0].secondary?.usedPercent).toBe(30);
@@ -598,48 +678,76 @@ describe('CodexAccountUsageClient', () => {
   });
 
   it('falls back to default windows when the codex limit id carries no usable fields', () => {
-    const result = usageResult({
-      rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 } },
-      rateLimitsByLimitId: { codex: { primary: 'malformed' } },
-    }, 1000);
+    const result = usageResult(
+      {
+        rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 } },
+        rateLimitsByLimitId: { codex: { primary: 'malformed' } },
+      },
+      1000,
+    );
     expect(result.buckets?.map((entry) => entry.id)).toEqual(['codex']);
     expect(result.buckets?.[0].primary?.usedPercent).toBe(12);
     expect(result.quota?.primary?.usedPercent).toBe(12);
   });
 
   it('keeps labels stable when another limit id is inserted', () => {
-    const only = usageResult({ rateLimits: {}, rateLimitsByLimitId: {
-      zeta: { primary: { usedPercent: 1 } },
-    } }, 1000);
-    const added = usageResult({ rateLimits: {}, rateLimitsByLimitId: {
-      alpha: { primary: { usedPercent: 2 } },
-      zeta: { primary: { usedPercent: 1 } },
-    } }, 1000);
+    const only = usageResult(
+      {
+        rateLimits: {},
+        rateLimitsByLimitId: {
+          zeta: { primary: { usedPercent: 1 } },
+        },
+      },
+      1000,
+    );
+    const added = usageResult(
+      {
+        rateLimits: {},
+        rateLimitsByLimitId: {
+          alpha: { primary: { usedPercent: 2 } },
+          zeta: { primary: { usedPercent: 1 } },
+        },
+      },
+      1000,
+    );
     expect(only.buckets?.[0].label).toBe(added.buckets?.[1].label);
   });
 
   it('drops malformed fields independently without inventing values or exposing native data', () => {
-    const result = usageResult({
-      rateLimits: null,
-      rateLimitsByLimitId: {
-        codex: {
-          primary: { usedPercent: 25, resetsAt: 'bad', private: 'secret' },
-          secondary: { usedPercent: 'bad' },
-          rateLimitReachedType: 'bad email@example.com',
-          individualLimit: { limit: '100', used: '10', remainingPercent: 'bad', resetsAt: 123 },
-          credits: { balance: '12.50', hasCredits: 'bad', unlimited: false },
-          spendControlReached: true,
+    const result = usageResult(
+      {
+        rateLimits: null,
+        rateLimitsByLimitId: {
+          codex: {
+            primary: { usedPercent: 25, resetsAt: 'bad', private: 'secret' },
+            secondary: { usedPercent: 'bad' },
+            rateLimitReachedType: 'bad email@example.com',
+            individualLimit: {
+              limit: '100',
+              used: '10',
+              remainingPercent: 'bad',
+              resetsAt: 123,
+            },
+            credits: { balance: '12.50', hasCredits: 'bad', unlimited: false },
+            spendControlReached: true,
+          },
+          broken: null,
         },
-        broken: null,
       },
-    }, 1000);
+      1000,
+    );
     expect(result.buckets?.[0]).toEqual({
-      id: 'codex', label: 'Codex', primary: { usedPercent: 25 },
-      spendControlReached: true, creditsUnparsed: true,
+      id: 'codex',
+      label: 'Codex',
+      primary: { usedPercent: 25 },
+      spendControlReached: true,
+      creditsUnparsed: true,
     });
     expect(result.quota?.primary).toEqual({ usedPercent: 25 });
     expect(result.buckets?.[1]?.primary).toBeUndefined();
-    expect(JSON.stringify(result)).not.toMatch(/secret|example.com|remainingPercent|hasCredits/);
+    expect(JSON.stringify(result)).not.toMatch(
+      /secret|example.com|remainingPercent|hasCredits/,
+    );
   });
 
   it.each([
@@ -650,10 +758,16 @@ describe('CodexAccountUsageClient', () => {
     [{ balance: '5', hasCredits: 'bad', unlimited: false }, true],
     [{ balance: 'bad', hasCredits: true, unlimited: false }, true],
     [{ balance: '-1', hasCredits: true, unlimited: false }, true],
-  ])('distinguishes valid, absent and malformed credits %#', (credits, unparsed) => {
-    const parsed = usageResult({ rateLimits: { primary: { usedPercent: 7 }, credits } }, 1000);
-    expect(parsed.buckets?.[0].creditsUnparsed).toBe(unparsed);
-  });
+  ])(
+    'distinguishes valid, absent and malformed credits %#',
+    (credits, unparsed) => {
+      const parsed = usageResult(
+        { rateLimits: { primary: { usedPercent: 7 }, credits } },
+        1000,
+      );
+      expect(parsed.buckets?.[0].creditsUnparsed).toBe(unparsed);
+    },
+  );
 
   it('handles the observed rate-limit notification without inventing response fields', async () => {
     configure = (child) => {

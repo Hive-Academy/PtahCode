@@ -65,17 +65,15 @@ import {
   createClaudePlanUsageReader,
   type ClaudePlanUsageProbe,
 } from './readers/claude-plan-usage.reader';
-import { createClaudeOauthPlanUsageReader } from './readers/claude-oauth-plan-usage.reader';
 import {
   createCodexPlanUsageReader,
   type CodexPlanUsageSource,
 } from './readers/codex-plan-usage.reader';
 import { disposeFallbackRuns } from './readers/fallback-usage.runner';
-import { createAntigravityPlanUsageReader } from './readers/antigravity-plan-usage.reader';
+import { createAntigravityCliUsageReader } from './readers/antigravity-cli-usage.source';
 import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-usage.reader';
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
-import { createGrokAccountPlanUsageReader } from './readers/grok-account-plan-usage.reader';
 import { createGrokSessionUsageReader } from './readers/grok-session-usage.reader';
 import { createKimiCodePlanUsageReader } from './readers/kimi-code-plan-usage.reader';
 import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
@@ -91,18 +89,17 @@ export const PLAN_USAGE_CACHE_TTL_MS = 30_000;
 export const PLAN_USAGE_MAX_OWNERS = 64;
 
 /** Providers that have an owner but no source reporting its limits. */
-const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set([]);
+const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['grok']);
 
 /** Legacy reader origins; multi-source readers will report their own winner. */
 const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   anthropic: 'session-sdk',
   'openai-codex': 'provider-api',
   'ollama-cloud': 'provider-api',
-  antigravity: 'local-rpc',
+  antigravity: 'cli-command',
   opencode: 'local-state',
   'opencode-go': 'provider-api',
   'opencode-zen': 'local-state',
-  grok: 'provider-api',
   'kimi-code': 'provider-api',
 };
 
@@ -128,6 +125,7 @@ export type PlanUsageLedger = Pick<
   | 'clearProviderOwnerEvidence'
   | 'clearOwnerEvidenceByPattern'
   | 'removeProviderWindowEvidence'
+  | 'removeAntigravityCliWindowEvidence'
 >;
 /** The credential surface the service reads secrets through. */
 export type PlanUsageCredentials = Pick<PlanCredentialSource, 'resolve'>;
@@ -149,12 +147,15 @@ interface CachedReading {
 interface Flight {
   readonly key: string;
   readonly ownerKey: string;
+  readonly sequence: number;
   readonly promise: Promise<PlanLimitOwnerSnapshot>;
   readonly controller: AbortController;
   /** Callers with a signal still waiting. */
   cancellable: number;
   /** A caller without a signal joined, so the read is never cancelled. */
   pinned: boolean;
+  replacement?: Flight;
+  readonly redirect: (replacement: Flight) => void;
 }
 
 @injectable()
@@ -169,29 +170,31 @@ export class PlanUsageService {
   private cacheHits = 0;
   private flightJoins = 0;
   private flightStarts = 0;
-  private readonly claudeOauthFailures = new Map<string, { until: number; rateLimited: boolean; reading?: PlanUsageReading }>();
-  /** Proven stored-directory readings, by source: the owner cache never answers for a directory. */
-  private readonly claudeUsageDirReadings = new Map<string, { reading: PlanUsageReading; readAt: number }>();
+  private readonly claudeProbeCache = new Map<string, {
+    reading: PlanUsageReading;
+    until: number;
+    consecutiveFailures: number;
+    seq: number;
+  }>();
+  private nextClaudeProbeSequence = 0;
 
-  private recordClaudeUsageDirReading(sourceKey: string, reading: PlanUsageReading): void {
-    this.claudeUsageDirReadings.delete(sourceKey);
-    this.claudeUsageDirReadings.set(sourceKey, { reading, readAt: this.now() });
-    if (this.claudeUsageDirReadings.size > PLAN_USAGE_MAX_OWNERS) {
-      const oldest = this.claudeUsageDirReadings.keys().next().value;
-      if (oldest !== undefined) this.claudeUsageDirReadings.delete(oldest);
-    }
-  }
-
-  private recordClaudeOauthFailure(ownerKey: string, retryAfterMs?: number, reading?: PlanUsageReading): void {
-    this.claudeOauthFailures.delete(ownerKey);
-    this.claudeOauthFailures.set(ownerKey, {
-      until: this.now() + (retryAfterMs ?? 60_000),
-      rateLimited: retryAfterMs !== undefined,
-      ...(reading && { reading }),
-    });
-    if (this.claudeOauthFailures.size > PLAN_USAGE_MAX_OWNERS) {
-      const oldest = this.claudeOauthFailures.keys().next().value;
-      if (oldest !== undefined) this.claudeOauthFailures.delete(oldest);
+  /** A stale, slower probe never clobbers a newer one's entry for the same key. */
+  private rememberClaudeProbe(
+    key: string,
+    reading: PlanUsageReading,
+    consecutiveFailures: number,
+    seq: number,
+  ): void {
+    const current = this.claudeProbeCache.get(key);
+    if (current && current.seq > seq) return;
+    const ttl = consecutiveFailures === 0
+      ? PLAN_USAGE_CACHE_TTL_MS
+      : Math.min(300_000, PLAN_USAGE_CACHE_TTL_MS * 2 ** (consecutiveFailures - 1));
+    this.claudeProbeCache.delete(key);
+    this.claudeProbeCache.set(key, { reading, until: this.now() + ttl, consecutiveFailures, seq });
+    if (this.claudeProbeCache.size > PLAN_USAGE_MAX_OWNERS) {
+      const oldest = this.claudeProbeCache.keys().next().value;
+      if (oldest !== undefined) this.claudeProbeCache.delete(oldest);
     }
   }
 
@@ -209,64 +212,56 @@ export class PlanUsageService {
     private readonly now: () => number = Date.now,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
     kimiAuth?: Pick<IKimiCodeAuthService, 'resolveRequestCredential' | 'forceRefresh'>,
-    /** Test seam; defaults to the local Claude OAuth source. */
-    claudeOauthReader: PlanUsageReader = createClaudeOauthPlanUsageReader(logger, now),
+    claudeCliReader?: PlanUsageReader,
   ) {
     const claudeLiveReader = createClaudePlanUsageReader(probe, logger, now);
     this.readers = {
       anthropic: async (request) => {
         const live = await claudeLiveReader(request);
-        // A named route falls back too: the OAuth reader reads only that route's own directory.
-        if (live.unavailableReason !== 'no-open-session' || request.target.ownerRef.identityKind !== 'account')
+        if (!claudeCliReader || live.unavailableReason !== 'no-open-session' ||
+            request.target.ownerRef.identityKind !== 'account' || request.signal?.aborted) {
           return live;
-        const ownerKey = request.target.ownerRef.key;
-        // A stored-directory target never has a session: its OAuth answer is the reading, not "no open session".
-        const usageDir = request.target.claudeUsageDir;
-        const sessionless = !!usageDir;
-        // Failures belong to one source: another directory of the same account keeps its own cooldown.
-        const failureKey = claudeOauthSourceKey(request.target);
-        const proven = sessionless ? this.claudeUsageDirReadings.get(failureKey) : undefined;
-        if (proven && !request.refresh && this.now() - proven.readAt < PLAN_USAGE_CACHE_TTL_MS) return proven.reading;
-        const failure = this.claudeOauthFailures.get(failureKey);
-        if (failure && this.now() < failure.until && (failure.rateLimited || !request.refresh))
-          return sessionless && failure.reading ? failure.reading : live;
+        }
+
+        const { target } = request;
+        const key = claudeProbeSourceKey(target);
+        const memo = this.claudeProbeCache.get(key);
+        if (memo && this.now() < memo.until) {
+          if (memo.consecutiveFailures > 0) return target.claudeUsageDir ? memo.reading : live;
+          if (!request.refresh) return memo.reading;
+        }
+
+        const probeSeq = ++this.nextClaudeProbeSequence;
+        let reading: PlanUsageReading;
         try {
-          const oauth = await claudeOauthReader(request);
-          if (request.signal?.aborted) return live;
-          if (oauth.sourceInvalid) {
-            // An unverified owner is not cached, and an earlier reading for it is dropped.
-            // The cooldown stops a re-read on each snapshot.
-            this.cache.delete(ownerKey);
-            this.failingSince.delete(ownerKey);
-            this.claudeUsageDirReadings.delete(failureKey);
-            this.recordClaudeOauthFailure(failureKey, oauth.retryAfterMs, oauth);
-            return oauth;
-          }
-          if (oauth.status === 'available' && oauth.windows.length > 0) {
-            this.claudeOauthFailures.delete(failureKey);
-            if (sessionless) this.recordClaudeUsageDirReading(failureKey, oauth);
-            return oauth;
-          }
-          // A failed read replaces the source's proven reading: a later snapshot does not hide it.
-          this.claudeUsageDirReadings.delete(failureKey);
-          this.recordClaudeOauthFailure(failureKey, oauth.retryAfterMs, oauth);
-          return sessionless ? oauth : live;
+          reading = await claudeCliReader(request);
         } catch (error: unknown) {
           if (request.signal?.aborted) return live;
-          const failed: PlanUsageReading = { status: 'service-unavailable', statusReason: 'cli-unavailable', windowSetEstablished: false, windows: [] };
-          this.claudeUsageDirReadings.delete(failureKey);
-          this.recordClaudeOauthFailure(failureKey, undefined, failed);
-          logger.warn('[PlanUsage] Claude OAuth source failed', { reason: error instanceof Error ? error.name : 'invalid' });
-          return sessionless ? failed : live;
+          logger.warn('[PlanUsage] Claude usage probe failed', { reason: errorKind(error) });
+          reading = { ...statusOnly('service-unavailable'), statusReason: 'cli-unavailable', source: 'provider-cli' };
         }
+        if (request.signal?.aborted) return live;
+        if (reading.status === 'available' && reading.windows.length > 0) {
+          this.rememberClaudeProbe(key, reading, 0, probeSeq);
+          return reading;
+        }
+
+        // Re-read the current entry: a concurrent, newer probe may have written
+        // since `memo` was captured, and its failure count is the right baseline.
+        const latest = this.claudeProbeCache.get(key);
+        this.rememberClaudeProbe(key, reading, (latest?.consecutiveFailures ?? 0) + 1, probeSeq);
+        if (reading.sourceInvalid && this.cache.get(target.ownerRef.key)?.reading.source === 'provider-cli') {
+          this.cache.delete(target.ownerRef.key);
+          this.failingSince.delete(target.ownerRef.key);
+        }
+        return reading.sourceInvalid || target.claudeUsageDir ? reading : live;
       },
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
-      antigravity: createAntigravityPlanUsageReader(logger, now),
+      antigravity: createAntigravityCliUsageReader(logger, now),
       opencode: createOpenCodeLocalUsageReader(logger, now),
       'opencode-go': createOpenCodeGoPlanUsageReader(now),
       'opencode-zen': createOpenCodeLocalUsageReader(logger, now),
-      grok: createGrokAccountPlanUsageReader(now, undefined, undefined, undefined, logger),
       ...(kimiAuth && { 'kimi-code': createKimiCodePlanUsageReader(kimiAuth, credentials, now) }),
     };
     this.localReaders = {
@@ -302,6 +297,7 @@ export class PlanUsageService {
       !target.claudeUsageDir &&
       !options.refresh &&
       cached &&
+      !(target.providerId === 'anthropic' && cached.reading.source === 'provider-cli') &&
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
       this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS
     ) {
@@ -320,7 +316,12 @@ export class PlanUsageService {
       : !cached ? 'empty'
       : options.allowCliFallback && cached.reading.status !== 'available' ? 'cli-fallback'
       : 'expired';
-    const joining = this.flights.has(flightKey(target) + (options.allowCliFallback ? ':cli' : ''));
+    const keyForFlight = flightKey(target) + (options.allowCliFallback ? ':cli' : '');
+    const antigravity = normaliseOwnerProviderId(target.providerId) === 'antigravity';
+    const refreshKey = keyForFlight + ':refresh';
+    const active = (antigravity ? this.flights.get(refreshKey) : undefined) ??
+      (!(antigravity && options.refresh) ? this.flights.get(keyForFlight) : undefined);
+    const joining = active !== undefined;
     if (joining) this.flightJoins += 1;
     else this.flightStarts += 1;
     this.logger.debug('[PlanUsage] owner snapshot request', {
@@ -329,8 +330,8 @@ export class PlanUsageService {
       hits: this.cacheHits, joins: this.flightJoins, starts: this.flightStarts,
     });
     const flight =
-      this.flights.get(flightKey(target) + (options.allowCliFallback ? ':cli' : '')) ??
-      this.startFlight(target, options.refresh === true, options.allowCliFallback === true);
+      active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
+        antigravity && options.refresh ? refreshKey : keyForFlight);
     return this.join(flight, signal);
   }
 
@@ -341,7 +342,7 @@ export class PlanUsageService {
     this.flights.clear();
     this.cache.clear();
     this.failingSince.clear();
-    this.claudeUsageDirReadings.clear();
+    this.claudeProbeCache.clear();
     try {
       await disposeFallbackRuns();
     } catch (_error: unknown) {
@@ -351,17 +352,27 @@ export class PlanUsageService {
 
   // ------------------------------------------------------- single flight
 
-  private startFlight(target: PlanOwnerTarget, refresh: boolean, allowCliFallback: boolean): Flight {
+  private startFlight(target: PlanOwnerTarget, refresh: boolean, allowCliFallback: boolean, key: string): Flight {
     const controller = new AbortController();
     const sequence = ++this.nextReadSequence;
-    const read = this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+    // Publish the refresh flight before invalidation can notify ledger listeners.
+    const startRead = () => this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+    const read = refresh && normaliseOwnerProviderId(target.providerId) === 'antigravity'
+      ? Promise.resolve().then(startRead)
+      : startRead();
+    let redirect: Flight['redirect'] = () => undefined;
+    const replaced = new Promise<Flight>((resolve) => { redirect = resolve; });
     const flight: Flight = {
-      key: flightKey(target) + (allowCliFallback ? ':cli' : ''),
+      key,
       ownerKey: target.ownerRef.key,
+      sequence,
       controller,
       cancellable: 0,
       pinned: false,
-      promise: read.finally(() => this.release(flight)),
+      redirect,
+      promise: Promise.race([read, replaced])
+        .then((result) => 'promise' in result ? result.promise : result)
+        .finally(() => this.release(flight)),
     };
     this.flights.set(flight.key, flight);
     return flight;
@@ -393,11 +404,13 @@ export class PlanUsageService {
       };
       const onAbort = () =>
         finish(() => {
-          flight.cancellable -= 1;
-          if (flight.cancellable === 0 && !flight.pinned) {
+          let active = flight;
+          while (active.replacement) active = active.replacement;
+          active.cancellable -= 1;
+          if (active.cancellable === 0 && !active.pinned) {
             // A caller arriving now starts a fresh read, not this doomed one.
-            this.release(flight);
-            flight.controller.abort();
+            this.release(active);
+            active.controller.abort();
           }
           reject(abortError());
         });
@@ -420,14 +433,14 @@ export class PlanUsageService {
   ): Promise<PlanLimitOwnerSnapshot> {
     const owner = target.ownerRef;
     const providerId = normaliseOwnerProviderId(target.providerId);
-    if (NO_USAGE_SOURCE_PROVIDERS.has(providerId)) {
-      return this.settle(owner, statusOnly('no-usage-source'), sequence);
-    }
     const reader = this.readers[providerId];
-    if (!reader) return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+    const noAccountSource = NO_USAGE_SOURCE_PROVIDERS.has(providerId);
+    if (!reader && !noAccountSource) {
+      return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+    }
 
     let credential: PlanSecret | undefined;
-    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code') {
+    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code' && providerId !== 'antigravity') {
       const resolution = await this.credentials.resolve(target.credentialRef);
       if (resolution.kind === 'unavailable') {
         return this.settle(owner, statusOnly(resolution.status), sequence);
@@ -453,6 +466,9 @@ export class PlanUsageService {
         refresh,
         signal,
         allowCliFallback,
+        ...(providerId === 'antigravity' && refresh && {
+          onRefreshInvalidated: () => this.invalidateAntigravityReading(owner, sequence),
+        }),
         ...(credential && { credential }),
       };
       const localReader = this.localReaders[providerId];
@@ -463,7 +479,7 @@ export class PlanUsageService {
                 ...statusOnly('no-usage-source'),
                 statusReason: 'api-key-no-subscription-quota' as const,
               })
-            : reader(request),
+            : reader?.(request) ?? Promise.resolve(statusOnly('no-usage-source')),
           providerId === 'grok' && !target.cliSessionId
             ? Promise.resolve(statusOnly('no-usage-source'))
             : localReader(request),
@@ -485,7 +501,7 @@ export class PlanUsageService {
           reading = { ...reading, unavailableReason: 'no-open-session' };
         }
       } else {
-        reading = await reader(request);
+        reading = await reader?.(request) ?? statusOnly('no-usage-source');
       }
       if (providerId === 'opencode' || providerId === 'opencode-zen') {
         reading = {
@@ -518,6 +534,24 @@ export class PlanUsageService {
       };
     }
     return this.settle(owner, reading, sequence);
+  }
+
+  private invalidateAntigravityReading(owner: QuotaOwnerRef, sequence: number): void {
+    const replacement = [...this.flights.values()].find((flight) => flight.sequence === sequence);
+    if (!replacement) return;
+    this.cache.delete(owner.key);
+    this.failingSince.delete(owner.key);
+    for (const flight of this.flights.values()) {
+      if (flight.ownerKey === owner.key && flight.sequence < sequence) {
+        this.flights.delete(flight.key);
+        flight.replacement = replacement;
+        flight.redirect(replacement);
+        replacement.cancellable += flight.cancellable;
+        replacement.pinned ||= flight.pinned;
+        flight.controller.abort();
+      }
+    }
+    this.ledger.removeAntigravityCliWindowEvidence(owner);
   }
 
   /** Apply the cache and stale rules to one reading. */
@@ -687,15 +721,20 @@ function errorKind(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
-/** Share settled windows by owner, but never join a different named source. */
-/**
- * The Claude OAuth source of one read. A named route and a stored directory are keyed by their
- * profile, so one directory's cooldown never blocks another directory of the same owner.
- * An ambient read keeps the owner-only key.
- */
-function claudeOauthSourceKey(target: PlanOwnerTarget): string {
-  const profileId = target.claudeRoute?.kind === 'named' ? target.claudeRoute.profileId : target.claudeUsageDir?.profileId;
-  return profileId === undefined ? target.ownerRef.key : JSON.stringify(['claude-dir', target.ownerRef.key, profileId]);
+/** Scope an idle probe to the login directory and current named route revision. */
+function claudeProbeSourceKey(target: PlanOwnerTarget): string {
+  const route = target.claudeRoute;
+  const dir = target.claudeUsageDir;
+  if (route?.kind === 'named') {
+    return JSON.stringify([
+      target.ownerRef.key, route.profileId, route.canonicalConfigDir,
+      route.routeFingerprint, route.routeRevision, route.authEpoch,
+      dir?.profileId, dir?.canonicalConfigDir,
+    ]);
+  }
+  return dir
+    ? JSON.stringify([target.ownerRef.key, dir.profileId, dir.canonicalConfigDir])
+    : JSON.stringify([target.ownerRef.key, process.env['CLAUDE_CONFIG_DIR']]);
 }
 
 function flightKey(target: PlanOwnerTarget): string {
@@ -710,6 +749,6 @@ function flightKey(target: PlanOwnerTarget): string {
         target.sessionHandle?.sessionId,
       ])
     : target.claudeUsageDir
-      ? JSON.stringify(['usage-dir', target.ownerRef.key, target.claudeUsageDir.profileId])
+      ? JSON.stringify(['usage-dir', claudeProbeSourceKey(target)])
       : target.ownerRef.key;
 }

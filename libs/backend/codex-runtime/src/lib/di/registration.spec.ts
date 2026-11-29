@@ -12,21 +12,36 @@ import { CodexAppServerProcess } from '../codex-app-server-process';
 
 function ports(): CodexRuntimeRegistrationPorts {
   const selectionSnapshot: CodexSelectionSnapshotPort = {
-    selectForOpen: jest.fn(async () => ({ selected: {
-      path: process.execPath, version: '0.165.0', source: 'installed' as const,
-      reason: 'Using installed Codex 0.165.0.',
-    } })),
+    selectForOpen: jest.fn(async () => ({
+      selected: {
+        path: process.execPath,
+        version: '0.165.0',
+        source: 'installed' as const,
+        reason: 'Using installed Codex 0.165.0.',
+      },
+    })),
     current: jest.fn(() => undefined),
     markUnsupported: jest.fn(),
-    activateFallback: jest.fn(async () => { throw new Error('No bundled fallback'); }),
+    activateFallback: jest.fn(async () => {
+      throw new Error('No bundled fallback');
+    }),
   };
   return {
-    spawner: { spawnProcess: jest.fn(() => { throw new Error('Unexpected spawn'); }) },
+    spawner: {
+      spawnProcess: jest.fn(() => {
+        throw new Error('Unexpected spawn');
+      }),
+    },
     selectionSnapshot,
     store: { persist: jest.fn(), markInactive: jest.fn(), read: jest.fn() },
     sink: { request: jest.fn() },
     clock: { now: jest.fn(() => 1), setTimeout: jest.fn() },
-    logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    logger: {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
     usage: null,
   };
 }
@@ -36,24 +51,42 @@ describe('registerCodexRuntime composition', () => {
     const scope = container.createChildContainer();
     const dependencies = ports();
     const profile: CodexExecutionProfile = {
-      normalizedHome: '/usage', contextId: 'usage', consumer: 'usage',
-      providerId: 'openai-codex', workspaceId: 'usage', cwd: process.cwd(),
-      model: 'unused', permissionLevel: 'plan', approvalPolicy: 'never',
-      sandboxPolicy: { mode: 'read-only', networkAccess: false, writableRoots: [] },
-      instructionSources: [], mcpServers: [], attachments: [], profileFingerprint: 'usage',
+      normalizedHome: '/usage',
+      contextId: 'usage',
+      consumer: 'usage',
+      providerId: 'openai-codex',
+      workspaceId: 'usage',
+      cwd: process.cwd(),
+      model: 'unused',
+      permissionLevel: 'plan',
+      approvalPolicy: 'never',
+      sandboxPolicy: {
+        mode: 'read-only',
+        networkAccess: false,
+        writableRoots: [],
+      },
+      instructionSources: [],
+      mcpServers: [],
+      attachments: [],
+      profileFingerprint: 'usage',
     };
     const original = CodexAccountUsageClient.fromProfiles;
-    let createProcess: Parameters<typeof CodexAccountUsageClient.fromProfiles>[2] | undefined;
-    const spy = jest.spyOn(CodexAccountUsageClient, 'fromProfiles').mockImplementation(
-      (auth, profileForHome, factory, now) => {
+    let createProcess:
+      Parameters<typeof CodexAccountUsageClient.fromProfiles>[2] | undefined;
+    const spy = jest
+      .spyOn(CodexAccountUsageClient, 'fromProfiles')
+      .mockImplementation((auth, profileForHome, factory, now) => {
         createProcess = factory;
         return original(auth, profileForHome, factory, now);
       });
     const withUsage: CodexRuntimeRegistrationPorts = {
       ...dependencies,
       usage: {
-        auth: { isAuthenticated: jest.fn(), ensureTokensFresh: jest.fn(),
-          getUsageEligibility: jest.fn(), watch: jest.fn() },
+        auth: {
+          isAuthenticated: jest.fn(),
+          getUsageEligibility: jest.fn(),
+          watch: jest.fn(),
+        },
         profileForHome: jest.fn(() => profile),
       },
     };
@@ -62,7 +95,8 @@ describe('registerCodexRuntime composition', () => {
       scope.resolve(CodexAccountUsageClient);
       expect(createProcess).toBeDefined();
       const child = createProcess?.(profile, {
-        onNotification: jest.fn(), onRequest: jest.fn(async () => undefined),
+        onNotification: jest.fn(),
+        onRequest: jest.fn(async () => undefined),
       });
       expect(child).toBeInstanceOf(CodexAppServerProcess);
       expect(child?.['logger']).toBe(withUsage.logger);
@@ -81,11 +115,19 @@ describe('registerCodexRuntime composition', () => {
     const runtime = scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
     expect(runtime).toBeInstanceOf(CodexRuntime);
     expect(scope.resolve(CODEX_RUNTIME_TOKENS.Runtime)).toBe(runtime);
-    expect(scope.resolve(CODEX_RUNTIME_TOKENS.SelectionSnapshot)).toBe(dependencies.selectionSnapshot);
-    expect(scope.resolve(CODEX_RUNTIME_TOKENS.ApprovalSink)).toBe(dependencies.sink);
-    expect(scope.resolve(CODEX_RUNTIME_TOKENS.ThreadIdentityStore)).toBe(dependencies.store);
+    expect(scope.resolve(CODEX_RUNTIME_TOKENS.SelectionSnapshot)).toBe(
+      dependencies.selectionSnapshot,
+    );
+    expect(scope.resolve(CODEX_RUNTIME_TOKENS.ApprovalSink)).toBe(
+      dependencies.sink,
+    );
+    expect(scope.resolve(CODEX_RUNTIME_TOKENS.ThreadIdentityStore)).toBe(
+      dependencies.store,
+    );
     expect(scope.resolve(CODEX_RUNTIME_TOKENS.Clock)).toBe(dependencies.clock);
-    expect(scope.resolve(CODEX_RUNTIME_TOKENS.Logger)).toBe(dependencies.logger);
+    expect(scope.resolve(CODEX_RUNTIME_TOKENS.Logger)).toBe(
+      dependencies.logger,
+    );
     expect(scope.resolve(CODEX_RUNTIME_TOKENS.HomeAuthReader)).toBeNull();
     expect(scope.resolve(CodexAccountUsageClient)).toBeNull();
     expect(dependencies.spawner.spawnProcess).not.toHaveBeenCalled();
@@ -97,7 +139,9 @@ describe('registerCodexRuntime composition', () => {
     const scope = container.createChildContainer();
     registerCodexRuntime(scope, ports());
     const runtime = scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
-    expect(() => registerCodexRuntime(scope, ports())).toThrow('already registered');
+    expect(() => registerCodexRuntime(scope, ports())).toThrow(
+      'already registered',
+    );
     expect(scope.resolve(CODEX_RUNTIME_TOKENS.Runtime)).toBe(runtime);
     await runtime.close();
     await scope.dispose();
@@ -110,19 +154,26 @@ describe('registerCodexRuntime composition', () => {
       ...ports(),
       usage: {
         auth: {
-          isAuthenticated: jest.fn(), ensureTokensFresh: jest.fn(),
-          getUsageEligibility: jest.fn(), watch: jest.fn(),
+          isAuthenticated: jest.fn(),
+          getUsageEligibility: jest.fn(),
+          watch: jest.fn(),
         },
-        profileForHome: jest.fn(() => { throw new Error('Unexpected profile lookup'); }),
+        profileForHome: jest.fn(() => {
+          throw new Error('Unexpected profile lookup');
+        }),
       },
     };
     registerCodexRuntime(first, dependencies);
     registerCodexRuntime(second, dependencies);
-    expect(first.resolve(CODEX_RUNTIME_TOKENS.HomeAuthReader)).toBe(dependencies.usage?.auth);
+    expect(first.resolve(CODEX_RUNTIME_TOKENS.HomeAuthReader)).toBe(
+      dependencies.usage?.auth,
+    );
     const usage = first.resolve(CodexAccountUsageClient);
     expect(usage).toBeInstanceOf(CodexAccountUsageClient);
     expect(second.resolve(CodexAccountUsageClient)).not.toBe(usage);
-    expect(first.resolve(CODEX_RUNTIME_TOKENS.Runtime)).not.toBe(second.resolve(CODEX_RUNTIME_TOKENS.Runtime));
+    expect(first.resolve(CODEX_RUNTIME_TOKENS.Runtime)).not.toBe(
+      second.resolve(CODEX_RUNTIME_TOKENS.Runtime),
+    );
     expect(dependencies.usage?.auth.watch).not.toHaveBeenCalled();
     expect(dependencies.usage?.profileForHome).not.toHaveBeenCalled();
     expect(dependencies.spawner.spawnProcess).not.toHaveBeenCalled();

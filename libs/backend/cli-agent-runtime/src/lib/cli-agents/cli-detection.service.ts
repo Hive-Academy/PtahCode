@@ -555,7 +555,7 @@ export class CliDetectionService {
    * session (TASK_2026_342). Wording now matches what actually happens.
    */
   async refreshCliTokens(): Promise<void> {
-    for (const cli of ['codex', 'cursor', 'opencode', 'pi', 'grok'] as const) {
+    for (const cli of ['codex', 'cursor', 'opencode', 'pi'] as const) {
       const adapter = this.adapters.get(cli);
       if (adapter?.ensureTokensFresh) {
         const fresh = await adapter.ensureTokensFresh();

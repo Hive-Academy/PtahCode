@@ -1269,11 +1269,24 @@ describe('terminal read reconciliation', () => {
     const result = await h.notifier.signal(createInfo({
       agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174104'),
       deliverables: ['report.md'],
+      mcpAttachment: 'not-attached',
       mcpAttachmentWarning: 'connection timed out',
     }));
     expect(result.signal?.verdict).toBe('delivered');
-    expect(h.envelope()).toContain('MCP attachment: not attached (connection timed out)');
+    expect(result.signal?.mcpAttachment).toBe('not-attached');
+    expect(h.envelope()).toContain('MCP attachment: not attached (connection timed out).');
     expect(h.envelope()).toContain('Report delivery: 0 sent; 0 failed.');
+  });
+
+  it.each([
+    ['attached', 'attached'],
+    ['not-configured', 'not configured'],
+    [undefined, 'status unavailable'],
+  ] as const)('renders MCP attachment status %s', async (mcpAttachment, label) => {
+    const h = createHarness();
+    const result = await h.notifier.signal(createInfo({ mcpAttachment }));
+    expect(result.signal?.mcpAttachment).toBe(mcpAttachment);
+    expect(h.envelope()).toContain(`MCP attachment: ${label}.`);
   });
 
   it('exit 0 with a fresh deliverable makes failed reports explicit', async () => {

@@ -1,8 +1,11 @@
 import 'reflect-metadata';
 import { container, type DependencyContainer } from 'tsyringe';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  prewarmAntigravityCliUsage,
+} from '@ptah-extension/auth-providers';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
@@ -20,6 +23,7 @@ import {
   bindElectronProviderSessionChat,
   createProviderSessionContextDeps,
   createProviderSessionControlSettings,
+  withAntigravityUsagePrewarm,
 } from './provider-session-composition';
 import { ELECTRON_PROVIDER_SESSION_BOUND_TOKENS } from './expected-resolvable';
 import { hasElectronProviderSessionBindings } from './provider-session-binding-registry';
@@ -29,6 +33,13 @@ jest.mock('@ptah-extension/acp-runtime', () => ({
     '@ptah-extension/acp-runtime',
   ),
   createAcpProviderSessionRuntime: jest.fn(() => ({ open: jest.fn() })),
+}));
+
+jest.mock('@ptah-extension/auth-providers', () => ({
+  ...jest.requireActual<typeof import('@ptah-extension/auth-providers')>(
+    '@ptah-extension/auth-providers',
+  ),
+  prewarmAntigravityCliUsage: jest.fn(),
 }));
 
 const SESSION = SessionId.from('11111111-1111-4111-8111-111111111111');
@@ -144,7 +155,8 @@ describe('Electron provider-session composition', () => {
     expect(rows.antigravity).toEqual(
       expect.objectContaining({
         installed: true,
-        authenticated: true,
+        authenticated: false,
+        authenticationCheckedOnOpen: true,
         version: '1.2.3',
         signInHint: expect.any(String),
       }),
@@ -154,19 +166,21 @@ describe('Electron provider-session composition', () => {
     await h.scope.dispose();
   });
 
-  it('reports the adapter sign-in read at probe time', async () => {
+  it('leaves the Antigravity sign-in check to ACP on open', async () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
     binding.register();
     const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
       CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
     );
-    // Added after binding: the lane is read per probe, not captured.
-    Object.assign(h.adapter, { ensureTokensFresh: jest.fn(async () => false) });
+    const ensureTokensFresh = jest.fn(async () => true);
+    Object.assign(h.adapter, { ensureTokensFresh });
     expect((await probe.probe()).antigravity).toMatchObject({
       installed: true,
       authenticated: false,
+      authenticationCheckedOnOpen: true,
     });
+    expect(ensureTokensFresh).not.toHaveBeenCalled();
     await binding.dispose();
     await h.scope.dispose();
   });
@@ -206,6 +220,38 @@ describe('Electron provider-session composition', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(hasElectronProviderSessionBindings()).toBe(false);
     await h.scope.dispose();
+  });
+});
+
+describe('Antigravity usage prewarm on open', () => {
+  const request = {} as never;
+  const session = {} as never;
+
+  beforeEach(() => jest.mocked(prewarmAntigravityCliUsage).mockClear());
+
+  it('passes the per-open signal to the prewarm, then opens', async () => {
+    const open = jest.fn(async () => session);
+    const logger = createMockLogger() as unknown as Logger;
+    const wrapped = withAntigravityUsagePrewarm({ open }, logger);
+    const signal = new AbortController().signal;
+
+    await expect(wrapped.open(request, signal)).resolves.toBe(session);
+    expect(prewarmAntigravityCliUsage).toHaveBeenCalledWith(logger, signal);
+    expect(open).toHaveBeenCalledWith(request, signal);
+  });
+
+  it('starts no prewarm for an open that is already aborted', async () => {
+    const open = jest.fn(async () => session);
+    const wrapped = withAntigravityUsagePrewarm(
+      { open },
+      createMockLogger() as unknown as Logger,
+    );
+    const abort = new AbortController();
+    abort.abort();
+
+    await wrapped.open(request, abort.signal);
+    expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledWith(request, abort.signal);
   });
 });
 

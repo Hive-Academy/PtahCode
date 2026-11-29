@@ -80,7 +80,8 @@ export function applyRecordedCheck(
   check: ConnectionCheckRecord | null,
   routeProbedAt: string | null,
 ): ResolvedConnectionState {
-  if (!check || check.status !== 'failed' || !CHECK_FAILED_OVERRIDES.has(state)) return state;
+  if (!check || check.status !== 'failed' || check.reason === 'authentication-deferred' ||
+    !CHECK_FAILED_OVERRIDES.has(state)) return state;
   const checkedAt = Date.parse(check.checkedAt), probedAt = routeProbedAt ? Date.parse(routeProbedAt) : Number.NaN;
   return !Number.isNaN(checkedAt) && !Number.isNaN(probedAt) && checkedAt < probedAt ? state : 'check-failed';
 }

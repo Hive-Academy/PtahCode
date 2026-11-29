@@ -63,8 +63,10 @@ export interface CodexLaneConfigInput {
   reasoningEffort?: string;
   /** Ptah MCP port. Absent or 0: no `mcp_servers.ptah.*` key is emitted. */
   mcpPort?: number;
-  /** Lane working directory; scopes the Ptah MCP URL. */
+  /** Lane working directory and fallback scope for the Ptah MCP URL. */
   workingDirectory: string;
+  /** Exact workspace root bound to the Ptah MCP lane token. */
+  mcpWorkspaceRoot?: string;
   /** Lane agent id; attributes the Ptah MCP URL. */
   agentId?: string;
   /** User MCP server names Codex would load, from `codex-user-mcp-servers`. */
@@ -141,7 +143,7 @@ export function buildCodexLaneConfig(
     if (isValidPort(input.mcpPort)) {
       const url = ptahMcpServerUrl(
         input.mcpPort,
-        input.workingDirectory,
+        input.mcpWorkspaceRoot ?? input.workingDirectory,
         input.agentId,
       );
       entries.push(

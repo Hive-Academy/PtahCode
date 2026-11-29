@@ -44,7 +44,7 @@ export interface PlanSessionHandle {
   readonly sessionId: string;
 }
 
-/** Stored Claude profile directory for OAuth usage reads. */
+/** Stored Claude profile directory for CLI usage reads. */
 export interface ClaudeUsageDirectory {
   readonly kind: 'stored-profile-usage';
   readonly profileId: string;
@@ -71,6 +71,8 @@ export interface PlanUsageReadRequest {
   readonly credential?: PlanSecret;
   readonly refresh: boolean;
   readonly allowCliFallback?: boolean;
+  /** Called when the source discards its pre-refresh account readings. */
+  readonly onRefreshInvalidated?: () => void;
   /**
    * Local CLI accounting range expressed as OpenCode's `--days` value.
    * `0` means today. Omitted leaves the CLI's default aggregation intact.

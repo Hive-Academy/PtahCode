@@ -16,6 +16,7 @@
     "@ptah-extension/codex-runtime": "0.0.1",
     "@openai/codex": "*",
     "axios": "*",
+    "smol-toml": "*",
     "zod": "*",
     "@types/vscode": "*"
   }

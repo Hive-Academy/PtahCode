@@ -245,7 +245,6 @@ describe('CodexAccountUsageService', () => {
     return new CodexAccountUsageClient(
       {
         isAuthenticated: async () => true,
-        ensureTokensFresh: async () => true,
         getUsageEligibility,
         watch: () => ({ dispose: () => undefined }),
       },
@@ -277,7 +276,9 @@ describe('CodexAccountUsageService', () => {
     const clear = jest
       .spyOn(core, 'clearCache')
       .mockImplementation(() => undefined);
-    const owner = jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
+    const owner = jest
+      .spyOn(core, 'currentAccountDigest')
+      .mockReturnValue('owner');
     const h = harness({}, core);
     expect(await h.service.getAccountUsage({ home: h.syntheticHome })).toBe(
       result,
@@ -290,8 +291,12 @@ describe('CodexAccountUsageService', () => {
       [h.syntheticHome, { refresh: undefined, signal: undefined }],
       [otherHome, { refresh: undefined, signal: undefined }],
     ]);
-    expect(h.service.currentOwnerKey()).toBe(accountOwnerKey('openai-codex', 'owner'));
-    expect(h.service.currentOwnerKey(h.syntheticHome)).toBe(accountOwnerKey('openai-codex', 'owner'));
+    expect(h.service.currentOwnerKey()).toBe(
+      accountOwnerKey('openai-codex', 'owner'),
+    );
+    expect(h.service.currentOwnerKey(h.syntheticHome)).toBe(
+      accountOwnerKey('openai-codex', 'owner'),
+    );
     h.service.clearCache(h.syntheticHome);
     expect(clear).toHaveBeenCalledWith(h.syntheticHome);
     expect(h.requests).toHaveLength(0);
@@ -319,7 +324,9 @@ describe('CodexAccountUsageService', () => {
     expect(h.service.currentOwnerKey(h.syntheticHome)).toBe(fallbackOwner);
 
     const otherHome = resolve('other-codex-home');
-    await expect(h.service.getAccountUsage({ home: otherHome })).resolves.toEqual({
+    await expect(
+      h.service.getAccountUsage({ home: otherHome }),
+    ).resolves.toEqual({
       status: 'service-unavailable',
       providerId: 'openai-codex',
     });
@@ -382,11 +389,15 @@ describe('CodexAccountUsageService', () => {
       await h.service.getAccountUsage({ home, refresh: true, signal }),
     ).toBe(result);
     expect(read).toHaveBeenCalledWith(home, { refresh: true, signal });
-    expect(h.service.currentOwnerKey(home)).toBe(accountOwnerKey('openai-codex', 'other-owner'));
+    expect(h.service.currentOwnerKey(home)).toBe(
+      accountOwnerKey('openai-codex', 'other-owner'),
+    );
     expect(owner).toHaveBeenCalledWith(home);
     h.service.clearCache(home);
     expect(clear).toHaveBeenCalledWith(home);
-    expect(h.service.currentOwnerKey()).toBe(accountOwnerKey('openai-codex', 'default-owner'));
+    expect(h.service.currentOwnerKey()).toBe(
+      accountOwnerKey('openai-codex', 'default-owner'),
+    );
     expect(await h.service.getAccountUsage()).toBe(cached);
     expect(h.requests).toHaveLength(0);
     await h.service.close();
@@ -427,9 +438,7 @@ describe('CodexAccountUsageService', () => {
     'refuses invalid homes without delegation or default-cache changes (client=%s)',
     async (hasClient) => {
       const core = client();
-      const read = jest
-        .spyOn(core, 'read')
-        .mockResolvedValue(usageResult(100));
+      const read = jest.spyOn(core, 'read').mockResolvedValue(usageResult(100));
       const owner = jest
         .spyOn(core, 'currentAccountDigest')
         .mockReturnValue('default-owner');
@@ -474,9 +483,11 @@ describe('CodexAccountUsageService', () => {
     const keyA = normalizeCodexHomeKey(homeA, process.platform);
     const ownerA = accountOwnerKey('openai-codex', 'owner-a');
     const ownerB = accountOwnerKey('openai-codex', 'owner-b');
-    jest.spyOn(core, 'read').mockImplementation(async (home, options) =>
-      usageResult(options?.refresh ? 200 : 100, home === keyA ? 20 : 80),
-    );
+    jest
+      .spyOn(core, 'read')
+      .mockImplementation(async (home, options) =>
+        usageResult(options?.refresh ? 200 : 100, home === keyA ? 20 : 80),
+      );
     jest
       .spyOn(core, 'currentAccountDigest')
       .mockImplementation((home) => (home === keyA ? 'owner-a' : 'owner-b'));
@@ -503,9 +514,7 @@ describe('CodexAccountUsageService', () => {
   it('delivers fresh evidence from the first read on a cold cache', async () => {
     const core = client();
     const read = jest.spyOn(core, 'read').mockResolvedValue(usageResult(200));
-    jest
-      .spyOn(core, 'currentAccountDigest')
-      .mockReturnValue('owner');
+    jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
     const h = harness({}, core);
     await expect(
       h.service.applyRateLimitsUpdated({
@@ -526,9 +535,7 @@ describe('CodexAccountUsageService', () => {
       .spyOn(core, 'read')
       .mockResolvedValueOnce(usageResult(100))
       .mockResolvedValueOnce(usageResult(120));
-    jest
-      .spyOn(core, 'currentAccountDigest')
-      .mockReturnValue('owner');
+    jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
     const h = harness({}, core);
     await expect(
       h.service.applyRateLimitsUpdated({
@@ -549,7 +556,9 @@ describe('CodexAccountUsageService', () => {
       .mockImplementation(async (_home, options) =>
         usageResult(options?.refresh ? 200 : 100),
       );
-    const owner = jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner-a');
+    const owner = jest
+      .spyOn(core, 'currentAccountDigest')
+      .mockReturnValue('owner-a');
     const h = harness({}, core);
     await expect(
       h.service.applyRateLimitsUpdated({
@@ -588,9 +597,7 @@ describe('CodexAccountUsageService', () => {
       .spyOn(core, 'read')
       .mockResolvedValueOnce(usageResult(100))
       .mockReturnValueOnce(refreshed);
-    jest
-      .spyOn(core, 'currentAccountDigest')
-      .mockReturnValue('owner');
+    jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
     const h = harness({}, core);
     const update = {
       contextId: 'context',
@@ -615,9 +622,7 @@ describe('CodexAccountUsageService', () => {
       .mockResolvedValueOnce(usageResult(100))
       .mockResolvedValueOnce(usageResult(200, 70))
       .mockResolvedValueOnce(usageResult(200, 70));
-    jest
-      .spyOn(core, 'currentAccountDigest')
-      .mockReturnValue('owner');
+    jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
     const h = harness({}, core);
     const update = {
       contextId: 'context',
@@ -661,9 +666,7 @@ describe('CodexAccountUsageService', () => {
       .mockImplementation(async (_home, options) =>
         usageResult(options?.refresh ? 200 : 100),
       );
-    jest
-      .spyOn(core, 'currentAccountDigest')
-      .mockReturnValue('owner');
+    jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
     const h = harness({}, core);
     const update = {
       contextId: 'context',
@@ -705,9 +708,7 @@ describe('CodexAccountUsageService', () => {
       .mockResolvedValueOnce(cached)
       .mockResolvedValueOnce(refreshed)
       .mockResolvedValueOnce(refreshed);
-    jest
-      .spyOn(core, 'currentAccountDigest')
-      .mockReturnValue('owner');
+    jest.spyOn(core, 'currentAccountDigest').mockReturnValue('owner');
     const h = harness({}, core);
     const live = await h.service.applyRateLimitsUpdated({
       contextId: 'context',
@@ -758,12 +759,21 @@ describe('CodexAccountUsageService', () => {
   it('uses the Electron selection snapshot while retaining the selected auth home', async () => {
     const h = harness();
     mockResolveCodexNativeBinaryPath.mockClear();
-    const selected = { path: '/installed/codex', version: '0.166.0',
-      source: 'installed' as const, reason: 'Supported installed Codex' };
+    const selected = {
+      path: '/installed/codex',
+      version: '0.166.0',
+      source: 'installed' as const,
+      reason: 'Supported installed Codex',
+    };
     const selectForOpen = jest.fn(async () => ({ selected }));
-    h.service.setSelectionSnapshot({ selectForOpen, current: () => selected,
+    h.service.setSelectionSnapshot({
+      selectForOpen,
+      current: () => selected,
       markUnsupported: jest.fn(),
-      activateFallback: async () => { throw new Error('Unexpected fallback'); } });
+      activateFallback: async () => {
+        throw new Error('Unexpected fallback');
+      },
+    });
     await h.service.getAccountUsage();
     expect(selectForOpen).toHaveBeenCalledTimes(1);
     expect(h.requests[0].command).toBe(selected.path);
@@ -1458,7 +1468,9 @@ describe('CodexAccountUsageService', () => {
           h.syntheticHome,
           process.platform,
         );
-        expect(resolver.ownerForCodexHome(sessionHome).key).toBe(discovered.key);
+        expect(resolver.ownerForCodexHome(sessionHome).key).toBe(
+          discovered.key,
+        );
         expect(h.requests).toHaveLength(0);
       });
     });

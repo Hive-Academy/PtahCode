@@ -247,6 +247,25 @@ export class PlanLimitLedgerService {
     this.changed(owner.key);
   }
 
+  /** Discard quota readings whose CLI store may now belong to another account. */
+  removeAntigravityCliWindowEvidence(owner: QuotaOwnerRef): void {
+    const state = this.owners.get(owner.key);
+    if (!state) return;
+    let removed = false;
+    for (const [id, { window }] of state.windows) {
+      if (window.usedSource !== 'provider-unofficial' && window.resetSource !== 'provider-unofficial') continue;
+      if (window.exhaustion && window.exhaustion.source !== 'provider-unofficial') {
+        const { key, kind, label, group, modelScope, exhaustion } = window;
+        state.windows.set(id, { window: { key, kind, label, group, modelScope, exhaustion,
+          observedAt: exhaustion.observedAt }, stale: false });
+      } else {
+        state.windows.delete(id);
+      }
+      removed = true;
+    }
+    if (removed) this.changed(owner.key);
+  }
+
   /** A newer provider table can omit a window that no longer gates use. */
   removeProviderWindowEvidence(
     owner: QuotaOwnerRef,

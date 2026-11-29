@@ -25,6 +25,7 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
 }));
 
 import {
+  WizardCancelSkillInstallParamsSchema,
   WizardDeepAnalyzeParamsSchema,
   WizardRecommendAnalysisSkillsParamsSchema,
   WizardGetResumableRunParamsSchema,
@@ -33,10 +34,21 @@ import {
 } from './setup-rpc.schema';
 
 describe('setup-rpc.schema', () => {
-  it('requires a bounded runId and rejects paths', () => {
-    expect(WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: 'run-1' }).success).toBe(true);
-    expect(WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: '' }).success).toBe(false);
-    expect(WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: 'run-1', workspacePath: '/tmp' }).success).toBe(false);
+  it('requires a bounded runId and accepts an optional workspace path', () => {
+    expect(
+      WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: 'run-1' })
+        .success,
+    ).toBe(true);
+    expect(
+      WizardRecommendAnalysisSkillsParamsSchema.safeParse({ runId: '' })
+        .success,
+    ).toBe(false);
+    expect(
+      WizardRecommendAnalysisSkillsParamsSchema.safeParse({
+        runId: 'run-1',
+        workspacePath: '/tmp',
+      }).success,
+    ).toBe(true);
   });
   describe('WizardDeepAnalyzeParamsSchema', () => {
     it('accepts an empty object (backend root, fresh run)', () => {
@@ -94,6 +106,29 @@ describe('setup-rpc.schema', () => {
     });
   });
 
+  describe('WizardCancelSkillInstallParamsSchema', () => {
+    it('accepts an install run ID', () => {
+      expect(
+        WizardCancelSkillInstallParamsSchema.safeParse({
+          installRunId: 'install-1',
+        }).success,
+      ).toBe(true);
+    });
+
+    it.each([
+      undefined,
+      {},
+      { installRunId: ' ' },
+      { installRunId: 1 },
+      { installRunId: 'a'.repeat(201) },
+      { installRunId: 'install-1', workspacePath: '/ws' },
+    ])('rejects invalid cancel params %p', (params) => {
+      expect(
+        WizardCancelSkillInstallParamsSchema.safeParse(params).success,
+      ).toBe(false);
+    });
+  });
+
   describe('WizardLoadAnalysisParamsSchema', () => {
     it('requires a non-empty filename', () => {
       expect(WizardLoadAnalysisParamsSchema.safeParse({}).success).toBe(false);
@@ -105,5 +140,4 @@ describe('setup-rpc.schema', () => {
       ).toBe(true);
     });
   });
-
 });
