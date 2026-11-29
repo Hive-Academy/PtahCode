@@ -53,7 +53,7 @@ function setup() {
           },
         ],
         totalCount: 1,
-        isStatic: true,
+        source: 'live' as const,
       })),
     },
     secrets: { getProviderKey: jest.fn(async () => 'private-key') },
