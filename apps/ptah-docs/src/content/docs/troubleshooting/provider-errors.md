@@ -12,8 +12,10 @@ description: API key rejection, quota, rate limits, and network problems.
 ---
 
 **Symptom:** A sign-in provider (Claude Code, Codex, Copilot, Kimi Code) stops working.
+
 **Likely cause:** The sign-in expired.
-**Fix:** Sign in again from the connection in **Settings → Providers**. For Claude Code, sign in in a terminal.
+
+**Fix:** For Copilot, launch `copilot` in a terminal and run `/login`. Then open the Copilot credentials in Ptah and choose **Check again**. For Claude Code, sign in from its terminal. For Codex and Kimi Code, open the provider connection in **Settings → Providers** and sign in again. See [GitHub Copilot](/providers/copilot/).
 
 ---
 
