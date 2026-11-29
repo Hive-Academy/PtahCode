@@ -22,6 +22,21 @@ export type WorktreeNodeModulesState =
   | { readonly status: 'source-absent'; readonly linkPath: string }
   | { readonly status: 'removed'; readonly linkPath: string };
 
+/**
+ * Windows only: the native real path, so an 8.3 short name (RUNNER~1)
+ * and Git's long name compare equal. A missing path keeps its spelling.
+ */
+async function realPathOnWindows(value: string): Promise<string> {
+  if (process.platform !== 'win32') return value;
+  try {
+    const real = await fs.realpath(value);
+    return (await isCanonicalWorktreePath(value, real)) ? real : value;
+  } catch (error: unknown) {
+    if (isMissing(error)) return value;
+    throw error;
+  }
+}
+
 async function isCanonicalWorktreePath(value: string, real: string): Promise<boolean> {
   if (worktreePathKey(value) === worktreePathKey(real)) return true;
   if (process.platform !== 'win32') return false;
@@ -304,12 +319,18 @@ export async function removeManagedWorktree(
         throw new Error(`Checkout requires reconciliation: ${target}`);
       }
       const entries = await readManagedWorktrees(root, run);
-      const entry = entries
-        .slice(1)
-        .find(
-          (candidate) =>
-            worktreePathKey(candidate.path) === worktreePathKey(target),
-        );
+      const targetKey = worktreePathKey(await realPathOnWindows(target));
+      const secondaries = entries.slice(1);
+      const realKeys = await Promise.all(
+        secondaries.map(async (candidate) =>
+          worktreePathKey(await realPathOnWindows(candidate.path)),
+        ),
+      );
+      const entry = secondaries.find(
+        (candidate, index) =>
+          worktreePathKey(candidate.path) === worktreePathKey(target) ||
+          realKeys[index] === targetKey,
+      );
       if (!entry)
         throw new Error(`Not a registered secondary worktree: ${target}`);
       if (entry.locked)

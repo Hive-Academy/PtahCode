@@ -1311,10 +1311,10 @@ export class TaskWriterService {
         .filter((e) => e.type === FileType.Directory)
         .map((e) => e.name);
     } catch (error: unknown) {
-      if (isCreateTimeout(error)) throw error;
       // degradation-audit: reported - logged at warn here; the id allocator
       // sees no existing folders, and an id that collides fails with EEXIST
       // and is retried with a fresh suffix.
+      if (isCreateTimeout(error)) throw error;
       this.logger.warn('[task-specs] specs folder listing failed', {
         error: error instanceof Error ? error.message : String(error),
       });

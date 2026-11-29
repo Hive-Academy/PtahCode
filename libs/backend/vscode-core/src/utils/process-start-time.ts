@@ -27,6 +27,8 @@ export async function readProcessStartTime(pid: number): Promise<string | undefi
     });
     return stdout.trim() ? `posix:${stdout.trim()}` : undefined;
   } catch {
+    // degradation-audit: optional-capability — undefined means the identity is
+    // unknown; callers treat that as liveness-unknown, never as a dead owner.
     return undefined;
   }
 }

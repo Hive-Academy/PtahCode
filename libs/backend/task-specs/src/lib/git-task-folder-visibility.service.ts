@@ -451,6 +451,9 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         );
         return null;
       } catch (error: unknown) {
+        // degradation-audit: reported — task-visibility.worktree-list-failed; git
+        // is absent or this workspace is not a repository, so no cross-checkout
+        // view exists and allocation falls back to the local folder scan.
         if (isVisibilityTimeout(error)) throw error;
         if (
           options && error instanceof Error && 'code' in error &&
@@ -458,9 +461,6 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         ) {
           throw visibilityTimeout(options, 'gitDiscovery');
         }
-        // degradation-audit: reported — task-visibility.worktree-list-failed; git
-        // is absent or this workspace is not a repository, so no cross-checkout
-        // view exists and allocation falls back to the local folder scan.
         this.degrade(
           'task-visibility.worktree-list-failed',
           'Could not list git worktrees; task ids see this checkout only.',
@@ -498,13 +498,13 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
           `exit ${result.exitCode}: ${result.stderr.trim()}`,
         );
       } catch (error: unknown) {
+        // degradation-audit: reported — task-visibility.fetch-failed; offline, no
+        // `origin`, or a credential prompt timed the fetch out. The `ls-tree`
+        // that follows still reads the ref this checkout already has.
         if (isVisibilityTimeout(error)) throw error;
         if (options && Date.now() >= options.preClaimDeadlineMs) {
           throw visibilityTimeout(options, 'gitFetch');
         }
-        // degradation-audit: reported — task-visibility.fetch-failed; offline, no
-        // `origin`, or a credential prompt timed the fetch out. The `ls-tree`
-        // that follows still reads the ref this checkout already has.
         this.degrade(
           'task-visibility.fetch-failed',
           'Could not refresh origin/main; reading the task folders it last pointed at.',
@@ -540,6 +540,9 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         );
         return [];
       } catch (error: unknown) {
+        // degradation-audit: reported — task-visibility.ls-tree-failed; there is
+        // no `origin/main` ref in this repository, so the remote half of the
+        // union contributes nothing and allocation uses the worktrees alone.
         if (isVisibilityTimeout(error)) throw error;
         if (
           options && error instanceof Error && 'code' in error &&
@@ -547,9 +550,6 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         ) {
           throw visibilityTimeout(options, 'gitTree');
         }
-        // degradation-audit: reported — task-visibility.ls-tree-failed; there is
-        // no `origin/main` ref in this repository, so the remote half of the
-        // union contributes nothing and allocation uses the worktrees alone.
         this.degrade(
           'task-visibility.ls-tree-failed',
           'Could not read the task folders on origin/main.',
@@ -581,10 +581,10 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         .filter((entry) => entry.type === FileType.Directory)
         .map((entry) => entry.name);
     } catch (error: unknown) {
-      if (isVisibilityTimeout(error)) throw error;
       // degradation-audit: reported — task-visibility.worktree-scan-failed; a
       // listed-but-deleted worktree or an unreadable directory contributes
       // nothing while every other worktree in the list is unaffected.
+      if (isVisibilityTimeout(error)) throw error;
       this.degrade(
         'task-visibility.worktree-scan-failed',
         'Could not read a sibling worktree\u2019s task folders.',

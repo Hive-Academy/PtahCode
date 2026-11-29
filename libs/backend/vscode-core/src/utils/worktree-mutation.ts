@@ -329,6 +329,8 @@ export async function reconcilePendingWorktreeCheckout(
     // Completion additionally requires that Git released its initialization
     // lock and produced a verified index and working tree.
   }
+  // degradation-audit: optional-capability — a failed completeness check
+  // counts as not complete, so the checkout stays incomplete or unknown.
   if (await isManagedCheckoutComplete(checkout, run).catch(() => false)) {
     return { kind: 'complete', checkout };
   }
