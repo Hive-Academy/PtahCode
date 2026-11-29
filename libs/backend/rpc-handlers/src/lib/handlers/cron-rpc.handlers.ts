@@ -24,6 +24,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
+  requiredOutputsSchema,
   CRON_TOKENS,
   CronJobValidationError,
   type CronJobService,
@@ -132,6 +133,9 @@ export class CronRpcHandlers {
               timezone: params.timezone,
               prompt: params.prompt,
               workspaceRoot: params.workspaceRoot,
+              requiredOutputs: requiredOutputsSchema
+                .optional()
+                .parse(params.requiredOutputs),
               enabled: params.enabled,
             },
             { kind: 'user' },
@@ -147,7 +151,12 @@ export class CronRpcHandlers {
           throw new Error('cron:update requires id');
         }
         return withRpcErrors(() => ({
-          job: this.jobs.update(params.id, params.patch ?? {}),
+          job: this.jobs.update(params.id, {
+            ...params.patch,
+            requiredOutputs: requiredOutputsSchema
+              .optional()
+              .parse(params.patch?.requiredOutputs),
+          }),
         }));
       },
     );

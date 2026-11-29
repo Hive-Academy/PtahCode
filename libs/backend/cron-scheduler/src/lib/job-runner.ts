@@ -19,8 +19,8 @@
  *     written to the run row once, so run history can name the SDK session.
  *
  * Abort: every run is wrapped in an `AbortController` linked to the optional
- * caller `signal`. Aborts are recorded as `skipped` with the reason carried
- * forward (`shutdown`, `runNow-cancelled`, …).
+ * caller `signal`. Aborts are recorded as `skipped` with reason `aborted`
+ * and the source of the cancellation.
  *
  * Outcome: a handler that returns `{ outcome: 'skipped', reason }` is recorded
  * as `skipped` too — it ran and deliberately did nothing (see
@@ -29,6 +29,8 @@
  * happened), `skipped` (a gate closed, nothing to retry) and `failed` (it
  * threw).
  */
+import { realpath, stat } from 'node:fs/promises';
+import * as path from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { CRON_TOKENS } from './di/tokens';
@@ -135,6 +137,63 @@ function readSessionId(msg: unknown): string | undefined {
   return typeof sessionId === 'string' && sessionId.length > 0
     ? sessionId
     : undefined;
+}
+
+function inside(root: string, file: string): boolean {
+  const relative = path.relative(root, file);
+  return (
+    relative !== '..' &&
+    !relative.startsWith('..' + path.sep) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+async function hasOutputFile(
+  root: string | null,
+  file: string,
+): Promise<boolean> {
+  if (!root || path.win32.parse(file).root || path.posix.isAbsolute(file)) {
+    return false;
+  }
+  const candidate = path.resolve(root, file);
+  if (!inside(root, candidate)) return false;
+  try {
+    const [actualRoot, actualFile] = await Promise.all([
+      realpath(root),
+      realpath(candidate),
+    ]);
+    if (!inside(actualRoot, actualFile)) return false;
+    const info = await stat(actualFile);
+    return info.isFile() && info.size > 0;
+  } catch {
+    // degradation-audit: reported - unavailable files are named in the failed run.
+    return false;
+  }
+}
+
+class MissingOutputsError extends Error {
+  constructor(readonly outputs: string[]) {
+    super('missing required outputs: ' + outputs.join(', '));
+  }
+}
+
+async function verifyOutputs(job: ScheduledJob, text: string): Promise<void> {
+  const missing: string[] = [];
+  for (const output of job.requiredOutputs ?? []) {
+    if (output.kind === 'file') {
+      if (!(await hasOutputFile(job.workspaceRoot, output.path)))
+        missing.push(output.path);
+    } else if (!text.includes(output.marker)) {
+      missing.push(output.marker);
+    }
+  }
+  if (missing.length) throw new MissingOutputsError(missing);
+}
+
+function terminalText(value: unknown): string | null {
+  return typeof value === 'string'
+    ? redactMcpErrorText(value).slice(0, SUMMARY_CAP)
+    : null;
 }
 
 function extractHandlerName(prompt: string): string | undefined {
@@ -263,7 +322,9 @@ export class JobRunner {
     this.runs.markStarted(runId);
 
     try {
+      localCtl.signal.throwIfAborted();
       const result = await this.dispatch(job, scheduledFor, localCtl, runId);
+      localCtl.signal.throwIfAborted();
       // A handler that ran to completion and deliberately did nothing is not a
       // success. `markSucceeded` used to be unconditional here, so a skill
       // drain that stopped at its daily token budget wrote "succeeded" into
@@ -302,13 +363,22 @@ export class JobRunner {
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       if (localCtl.signal.aborted) {
-        this.runs.markSkipped(runId, 'aborted');
+        this.runs.markSkipped(
+          runId,
+          'aborted',
+          undefined,
+          opts.signal?.aborted ? 'caller-signal' : 'runner-abort',
+        );
         this.logger.info('[cron-scheduler] run aborted', {
           jobId: job.id,
           runId,
         });
       } else {
-        this.runs.markFailed(runId, error.message);
+        if (error instanceof MissingOutputsError) {
+          this.runs.markFailed(runId, error.message, undefined, error.outputs);
+        } else {
+          this.runs.markFailed(runId, error.message);
+        }
         if (!opts.suppressJobTimestamps) {
           this.jobs.update(job.id, { lastRunAt: Date.now() });
         }
@@ -343,7 +413,11 @@ export class JobRunner {
       if (!handler) {
         throw new Error(`No handler registered under '${name}'`);
       }
-      return handler({ job, scheduledFor, signal: ctl.signal });
+      const result = await handler({ job, scheduledFor, signal: ctl.signal });
+      if (job.requiredOutputs?.length && result.outcome !== 'skipped') {
+        await verifyOutputs(job, result.summary ?? '');
+      }
+      return result;
     }
     // Provider and model of ONE snapshot for the job's workspace: the job runs
     // on that workspace's files, so it runs on that workspace's provider too,
@@ -369,6 +443,7 @@ export class JobRunner {
       abortController: ctl,
     });
 
+    let sawResult = false;
     let summary: string | undefined;
     let sessionRecorded = false;
     const unavailable: UnavailableMcpServer[] = [];
@@ -388,12 +463,38 @@ export class JobRunner {
           typeof msg === 'object' &&
           (msg as { type?: unknown }).type === 'result'
         ) {
-          const r = msg as { result?: unknown; subtype?: unknown };
+          sawResult = true;
+          const r = msg as {
+            subtype?: unknown;
+            result?: unknown;
+            num_turns?: unknown;
+            stop_reason?: unknown;
+          };
+          const subtype = terminalText(r.subtype);
+          const turns =
+            typeof r.num_turns === 'number' &&
+            Number.isSafeInteger(r.num_turns) &&
+            r.num_turns >= 0
+              ? r.num_turns
+              : null;
+          try {
+            this.runs.setTerminalFacts(
+              runId,
+              subtype,
+              turns,
+              terminalText(r.stop_reason),
+            );
+          } catch (error) {
+            // degradation-audit: reported - metadata failures are logged without changing the verdict.
+            this.logger.warn(
+              '[cron-scheduler] could not record terminal facts',
+              { runId, error: terminalText(String(error)) },
+            );
+          }
+          if (typeof r.subtype === 'string' && r.subtype.startsWith('error')) {
+            throw new Error(`SDK reported ${subtype}`);
+          }
           if (typeof r.result === 'string') summary = r.result;
-          else if (r.subtype === 'error_max_turns')
-            throw new Error('SDK reported max-turns exceeded');
-          else if (r.subtype === 'error_during_execution')
-            throw new Error('SDK reported execution error');
         }
       }
     } catch (err) {
@@ -404,6 +505,12 @@ export class JobRunner {
       handle.close();
     }
     this.addGatewayUnavailable(job, runId, cwd, unavailable);
+    ctl.signal.throwIfAborted();
+    if (!sawResult)
+      throw new Error(
+        withMcpWarning('stream ended without a terminal result', unavailable),
+      );
+    if (job.requiredOutputs?.length) await verifyOutputs(job, summary ?? '');
     return { summary: withMcpWarning(summary ?? 'ok', unavailable) };
   }
 

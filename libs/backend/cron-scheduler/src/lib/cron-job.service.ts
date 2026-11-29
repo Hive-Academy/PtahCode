@@ -15,6 +15,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   JobId,
+  type RequiredOutput,
   type JobRunDto,
   type ScheduledJobDto,
 } from '@ptah-extension/shared';
@@ -51,6 +52,7 @@ export interface CronJobCreateInput {
   prompt: string;
   /** Absolute path, or `null` / `undefined` for no workspace. */
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
 }
 
@@ -61,6 +63,7 @@ export interface CronJobUpdatePatch {
   prompt?: string;
   /** Absent = unchanged, `null` = clear, string = replace. */
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
 }
 
@@ -265,6 +268,7 @@ function toJobDto(job: ScheduledJob): ScheduledJobDto {
     timezone: job.timezone,
     prompt: job.prompt,
     workspaceRoot: job.workspaceRoot,
+    requiredOutputs: job.requiredOutputs,
     enabled: job.enabled,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
@@ -282,6 +286,11 @@ function toRunDto(run: JobRun): JobRunDto {
     scheduledFor: run.scheduledFor,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
+    terminalSubtype: run.terminalSubtype,
+    numTurns: run.numTurns,
+    stopReason: run.stopReason,
+    cancelSource: run.cancelSource,
+    missingOutputs: run.missingOutputs,
     status: run.status,
     resultSummary: run.resultSummary,
     errorMessage: run.errorMessage,
@@ -337,6 +346,7 @@ export class CronJobService {
       timezone,
       prompt: input.prompt,
       workspaceRoot,
+      requiredOutputs: input.requiredOutputs,
       enabled: input.enabled,
       createdBy: creator,
     });
@@ -362,6 +372,8 @@ export class CronJobService {
     }
     assertSafePrompt(patch.prompt);
     const next: UpdateJobPatch = {};
+    if (patch.requiredOutputs !== undefined)
+      next.requiredOutputs = patch.requiredOutputs;
     if (patch.name !== undefined) next.name = patch.name;
     if (patch.cronExpr !== undefined) next.cronExpr = patch.cronExpr;
     if (patch.timezone !== undefined) next.timezone = patch.timezone;

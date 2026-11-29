@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { JobId } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { CronJobService } from './cron-job.service';
 import type { CronScheduler } from './cron-scheduler';
 import { CronJobValidationError, type CronJobValidationField } from './errors';
@@ -149,15 +150,17 @@ describe('CronJobService', () => {
 
     it("passes a 'session' creator through with its sessionId", () => {
       const creator = { kind: 'session', sessionId: 'session-42' } as const;
-      const workspaceRoot = path.resolve('/home/user/project');
+      const workspaceRoot = normalizeWorkspaceRoot(path.resolve('/home/user/project'));
+      const requiredOutputs = [{ kind: 'file', path: 'report.md' } as const];
       scheduler.create.mockReturnValue(
-        makeJob({ createdBy: creator, workspaceRoot, lastRunStatus: 'failed' }),
+        makeJob({ createdBy: creator, workspaceRoot, requiredOutputs, lastRunStatus: 'failed' }),
       );
 
       const dto = service.create(
         {
           ...validInput,
           timezone: 'America/New_York',
+          requiredOutputs,
           workspaceRoot,
           enabled: false,
         },
@@ -167,6 +170,7 @@ describe('CronJobService', () => {
       expect(scheduler.create).toHaveBeenCalledWith(
         expect.objectContaining({
           timezone: 'America/New_York',
+          requiredOutputs,
           workspaceRoot,
           enabled: false,
           createdBy: { kind: 'session', sessionId: 'session-42' },
@@ -176,6 +180,7 @@ describe('CronJobService', () => {
         kind: 'session',
         sessionId: 'session-42',
       });
+      expect(dto.requiredOutputs).toEqual(requiredOutputs);
       expect(dto.lastRunStatus).toBe('failed');
       expect(dto.workspaceRoot).toBe(workspaceRoot);
     });

@@ -73,6 +73,7 @@ interface Harness {
     markSucceeded: jest.Mock;
     markFailed: jest.Mock;
     markSkipped: jest.Mock;
+    setTerminalFacts: jest.Mock;
     setSessionId: jest.Mock;
     list: jest.Mock;
     get: jest.Mock;
@@ -108,6 +109,7 @@ function makeHarness(
     markSucceeded: jest.fn(),
     markFailed: jest.fn(),
     markSkipped: jest.fn(),
+    setTerminalFacts: jest.fn(),
     setSessionId: jest.fn(),
     list: jest.fn(() => []),
     get: jest.fn(() => null),
@@ -273,7 +275,12 @@ describe('JobRunner skips the RUNNER owns (unchanged by the handler channel)', (
 
     await runner.run(drainJob(), 1_700_000_000_000, { signal: ctl.signal });
 
-    expect(runs.markSkipped).toHaveBeenCalledWith(RUN_ID, 'aborted');
+    expect(runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'caller-signal',
+    );
     expect(runs.markFailed).not.toHaveBeenCalled();
     // An abort is not evidence the job ran, so the timestamp stays put.
     expect(jobs.update).not.toHaveBeenCalled();
@@ -358,6 +365,119 @@ describe('JobRunner prompt jobs — run session id', () => {
       workspaceRoot: '/ws/a',
     };
   }
+
+  it('records an internal abort when the SDK stream ends quietly', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockImplementation(
+      async ({ abortController }: { abortController: AbortController }) => {
+        abortController.abort();
+        return handleOf([]);
+      },
+    );
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'runner-abort',
+    );
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('fails an exhausted stream without a result', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(handleOf([]));
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'stream ended without a terminal result',
+    );
+  });
+
+  it('persists error facts and gives the subtype precedence over prose', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'result',
+          subtype: 'error_budget',
+          result: 'done',
+          num_turns: 7,
+          stop_reason: 'limit',
+        },
+      ]),
+    );
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
+      RUN_ID,
+      'error_budget',
+      7,
+      'limit',
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'SDK reported error_budget',
+    );
+  });
+
+  it('records missing files and verdicts', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', result: 'done' }]),
+    );
+    await h.runner.run(
+      {
+        ...promptJob(),
+        requiredOutputs: [
+          { kind: 'file', path: '../outside' },
+          { kind: 'file', path: 'absent-report.md' },
+          { kind: 'verdict', marker: 'PASS' },
+        ],
+      },
+      0,
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'missing required outputs: ../outside, absent-report.md, PASS',
+      undefined,
+      ['../outside', 'absent-report.md', 'PASS'],
+    );
+  });
+
+  it('checks the full result and a nonempty workspace file despite a metadata write failure', async () => {
+    const h = makeHarness(null);
+    h.runs.setTerminalFacts.mockImplementation(() => {
+      throw new Error('write failed');
+    });
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'result',
+          subtype: 'success',
+          num_turns: 3,
+          result: 'x'.repeat(500) + 'PASS',
+        },
+      ]),
+    );
+    await h.runner.run(
+      {
+        ...promptJob(),
+        workspaceRoot: __dirname,
+        requiredOutputs: [
+          { kind: 'file', path: 'job-runner.spec.ts' },
+          { kind: 'verdict', marker: 'PASS' },
+        ],
+      },
+      0,
+    );
+    expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
+      RUN_ID,
+      'success',
+      3,
+      null,
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'x'.repeat(500));
+  });
 
   it('records the SDK session id once, from the first message that carries it', async () => {
     const h = makeHarness(null);
@@ -664,7 +784,7 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
 
     expect(h.runs.markFailed).toHaveBeenCalledWith(
       RUN_ID,
-      'SDK reported max-turns exceeded\n[warning] MCP unavailable: ' +
+      'SDK reported error_max_turns\n[warning] MCP unavailable: ' +
         'linear(needs-auth), slow-server(pending: tools/list timed out after 12s)',
     );
     expect(h.runs.markSucceeded).not.toHaveBeenCalled();
@@ -673,7 +793,7 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
       ([, message]) => message === '[cron-scheduler] run failed',
     );
     expect((logged?.[2] as { error: Error }).error.cause).toEqual(
-      new Error('SDK reported max-turns exceeded'),
+      new Error('SDK reported error_max_turns'),
     );
   });
 
@@ -690,7 +810,7 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
 
     expect(h.runs.markFailed).toHaveBeenCalledWith(
       RUN_ID,
-      'SDK reported execution error',
+      'SDK reported error_during_execution',
     );
   });
 
@@ -717,7 +837,12 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
       signal: caller.signal,
     });
 
-    expect(h.runs.markSkipped).toHaveBeenCalledWith(RUN_ID, 'aborted');
+    expect(h.runs.markSkipped).toHaveBeenCalledWith(
+      RUN_ID,
+      'aborted',
+      undefined,
+      'caller-signal',
+    );
     expect(h.runs.markFailed).not.toHaveBeenCalled();
   });
 

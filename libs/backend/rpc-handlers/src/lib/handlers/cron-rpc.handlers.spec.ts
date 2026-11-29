@@ -175,6 +175,41 @@ describe('cron:list', () => {
 });
 
 describe('cron:create', () => {
+  it.each(
+    [
+      Array.from({ length: 21 }, () => ({ kind: 'file', path: 'f' })),
+      [{ kind: 'file', path: 'x'.repeat(501) }],
+      [{ kind: 'verdict', marker: 'x'.repeat(201) }],
+    ].map((outputs) => ({ outputs })),
+  )(
+    'rejects invalid required outputs on both write paths',
+    async ({ outputs }) => {
+      const { rpc, scheduler } = buildSuite();
+      await expect(
+        getHandler(
+          rpc,
+          'cron:create',
+        )({
+          name: 'job',
+          cronExpr: '0 * * * *',
+          prompt: 'work',
+          requiredOutputs: outputs,
+        }),
+      ).rejects.toThrow();
+      await expect(
+        getHandler(
+          rpc,
+          'cron:update',
+        )({
+          id: 'job',
+          patch: { requiredOutputs: outputs },
+        }),
+      ).rejects.toThrow();
+      expect(scheduler.create).not.toHaveBeenCalled();
+      expect(scheduler.update).not.toHaveBeenCalled();
+    },
+  );
+
   it('stores the canonical (normalized) workspaceRoot', async () => {
     const { rpc, scheduler } = buildSuite();
     const handler = getHandler(rpc, 'cron:create');

@@ -108,6 +108,7 @@ import { sql as sql0076CronJobCreator } from './0076_cron_job_creator';
 import { sql as sql0077CodeSymbolFiles } from './0077_code_symbol_files';
 import { sql as sql0078LaneOutcomeChoiceKeys } from './0078_lane_outcome_choice_keys';
 import { sql as sql0079LaneOutcomeCalibration } from './0079_lane_outcome_calibration';
+import { sql as sql0081CronRunTerminalDetail } from './0081_cron_run_terminal_detail';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -537,4 +538,5 @@ export const MIGRATIONS: readonly Migration[] = [
     name: '0079_lane_outcome_calibration',
     sql: sql0079LaneOutcomeCalibration,
   },
+  { version: 81, name: '0081_cron_run_terminal_detail', sql: sql0081CronRunTerminalDetail },
 ];
