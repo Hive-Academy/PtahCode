@@ -233,9 +233,6 @@ export class SessionStreamPump {
           ) {
             const turn = session.messageQueue.shift();
             if (turn) {
-              if (
-                turn.automaticContinuation && !turn.automaticContinuation.isCurrent()
-              ) continue;
               if (turn.recordToken && turn.recordToken !== session.token) {
                 if (turn.followUp && turn.sessionId)
                   emit({
@@ -246,6 +243,7 @@ export class SessionStreamPump {
                   });
                 continue;
               }
+              if (turn.automaticContinuation && !turn.automaticContinuation.admit()) continue;
               // Claim the turn BEFORE yielding: this both ends the drain loop
               // after one message and blocks any message that arrives while
               // the SDK is generating (TASK_2026_294).
@@ -461,19 +459,6 @@ export class SessionStreamPump {
       }
       throw new SdkError(`Session not found: ${sessionId}`);
     }
-    if (
-      !options?.background && !options?.automaticContinuation &&
-      (!options?.origin || options.origin.kind === 'human')
-    ) {
-      this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
-    }
-    if (requireIdle) {
-      // Fail fast before building the message. Not sufficient on its own: the
-      // await below yields, so the same check runs again before the push.
-      this.assertAdmissible(sessionId, session);
-    } else {
-      markActive();
-    }
     const fingerprint = JSON.stringify([content, files ?? [], images ?? []]);
     const laneDeliveryId = options?.clientMessageId?.startsWith(
       'lane-delivery:',
@@ -511,7 +496,22 @@ export class SessionStreamPump {
           );
         return;
       }
+    }
+    if (requireIdle) {
+      // Fail fast before building the message. Not sufficient on its own: the
+      // await below yields, so the same check runs again before the push.
+      this.assertAdmissible(sessionId, session);
+    } else {
+      markActive();
+    }
+    if (options?.queueIntent) {
       receipts.set(options.clientMessageId!, { fingerprint, state: 'queued' });
+    }
+    if (
+      !options?.background && !options?.automaticContinuation &&
+      (!options?.origin || options.origin.kind === 'human')
+    ) {
+      this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
     }
 
     this.logger.info(`[SessionLifecycle] Sending message to ${sessionId}`, {
@@ -582,7 +582,7 @@ export class SessionStreamPump {
       automaticContinuation &&
       (this.registry.find(sessionId as string) !== session ||
         session.ending || session.abortController.signal.aborted ||
-        session.messageQueue.length > 0 || !automaticContinuation.admit())
+        session.messageQueue.length > 0 || !automaticContinuation.isCurrent())
     ) return;
     session.messageQueue.push(queuedTurn);
     if (laneDeliveryId) {

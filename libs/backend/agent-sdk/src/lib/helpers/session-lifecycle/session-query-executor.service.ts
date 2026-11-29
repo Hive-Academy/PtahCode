@@ -103,6 +103,10 @@ import type {
   Query,
 } from '../session-lifecycle-manager';
 import type { SessionRecord, SessionRegistry } from './session-registry.service';
+import {
+  classifyInterruptedResult,
+  type ResultUserMessageIdentity,
+} from './interrupted-result';
 import type { SessionStreamPump } from './session-stream-pump.service';
 import { PERMISSION_MODE_MAP } from './permission-mode-map';
 import type { SdkQueryRunner } from '../sdk-query-runner.service';
@@ -1821,9 +1825,9 @@ export class SessionQueryExecutor {
         includeHookEvents: true,
       };
       const cancellationGuard = this.registry.falseCancellation;
-      const guardEnabled = rec.capacityRoute?.kind === 'native';
+      // Claude Code emits the cancellation text locally for every API route.
       const canUseTool = sdkOptions.canUseTool;
-      if (guardEnabled && canUseTool) {
+      if (canUseTool) {
         sdkOptions.canUseTool = async (toolName, input, options) => {
           let allowed = false;
           try {
@@ -1911,7 +1915,10 @@ export class SessionQueryExecutor {
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
-          const automaticContinuation = guardEnabled
+          const lateInterruptResult = message.type === 'result' &&
+            rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
+            classifyInterruptedResult(rec, message as typeof message & ResultUserMessageIdentity).isInterruptedResult;
+          const automaticContinuation = !lateInterruptResult
             ? cancellationGuard.observe(rec, message)
             : undefined;
           const compaction = compactionTap.observe(message, rec.capacityRoute);

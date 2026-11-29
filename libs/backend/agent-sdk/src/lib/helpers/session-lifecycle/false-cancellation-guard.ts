@@ -99,12 +99,12 @@ export class FalseCancellationGuard {
   }
 
   recordHostTurn(query: object, trigger: SDKMessageOrigin['kind']): void {
-    this.state(query).turn.trigger = trigger;
+    this.state(query).turn = { ...newTurn(), trigger };
   }
 
   /**
    * Return a single-use admission check on result. The pump calls it immediately
-   * before enqueue, after asynchronous message construction.
+   * before yielding the continuation, after checking that it is still eligible.
    */
   observe(query: object, message: SDKMessage): ContinuationAdmission | undefined {
     const state = this.state(query);

@@ -205,13 +205,15 @@ function makeHarness(
   // caller-supplied `permissionMode` straight into `options.permissionMode`
   // (sdk-query-options-builder.ts:609,641) — the seam this test asserts on.
   const buildSpy = jest.fn().mockImplementation(
-    async (input: { permissionMode?: string }) =>
+    async (input: { permissionMode?: string; authEnvOverride?: AuthEnv }) =>
       ({
         options: {
           model: 'test-model',
           cwd: '/tmp/test',
           permissionMode: input.permissionMode,
           canUseTool: compaction.canUseTool,
+          settingSources: ['project', 'local'],
+          env: { ...authEnv, ...input.authEnvOverride },
         },
         prompt: emptyAsyncIterable<SDKUserMessage>(),
         ...(compaction.subagentCacheTtl
@@ -294,10 +296,67 @@ describe('hosted Claude runtime cancellation', () => {
   } as SDKMessage;
   const result = { type: 'result', subtype: 'success', session_id } as SDKMessage;
 
+  it.each([false, true])(
+    'recovers the next yielded turn after an interrupt (identified late result: %s)',
+    async (lateResult) => {
+      const h = makeHarness('ask');
+      const run = await h.executor.executeQuery(makeConfig(tab));
+      const rec = h.registry.find(tab);
+      if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
+
+      const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+      await h.streamPump.sendMessage(tab, 'First turn');
+      await input.next();
+      rec.currentTurnUserMessageUuid = 'interrupted-uuid';
+      const control = new SessionControl(
+        makeLogger(), h.registry, {} as ISdkPermissionHandler,
+        {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+      );
+      await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
+
+      await h.streamPump.sendMessage(tab, 'Follow-up turn');
+      await input.next();
+      rec.currentTurnUserMessageUuid = 'follow-up-uuid';
+      await run.onMessage(assistant);
+      await run.onMessage(cancellation);
+      if (lateResult) {
+        await run.onMessage({ ...result, user_message_uuid: 'interrupted-uuid' } as SDKMessage);
+        expect(rec.messageQueue).toHaveLength(0);
+      }
+      await run.onMessage({ ...result, user_message_uuid: 'follow-up-uuid' } as SDKMessage);
+      expect(rec.messageQueue).toHaveLength(1);
+      expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+      await input.return?.();
+    },
+  );
+
+  it.each([
+    { kind: 'native', authEnvOverride: {} },
+    { kind: 'proxy', authEnvOverride: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:418' } },
+  ] as const)('recovers with standard settings tiers on a $kind route', async ({ kind, authEnvOverride }) => {
+    const h = makeHarness('ask');
+    const run = await h.executor.executeQuery(makeConfig(tab, { authEnvOverride }));
+    if (!run.onMessage) throw new Error('Expected a hosted stream');
+    expect(run.capacityRoute?.kind).toBe(kind);
+    expect(h.queryRunner.invokeWithLoadedQuery).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        settingSources: ['project', 'local'],
+        env: authEnvOverride,
+      }),
+    );
+
+    await run.onMessage(cancellation);
+    await run.onMessage(result);
+    expect(h.registry.find(tab)?.messageQueue).toHaveLength(1);
+    expect(h.registry.find(tab)?.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+  });
+
   it.each([
     'false cancellation', 'human turn', 'Ptah deny', 'AskUserQuestion decline',
     'permission failure', 'permission signal aborted', 'host interrupt',
-    'user input', 'stop', 'non-native route',
+    'user input', 'stop',
   ] as const)(
     'handles %s through the hosted stream and input queue',
     async (scenario) => {
@@ -310,9 +369,7 @@ describe('hosted Claude runtime cancellation', () => {
           return { behavior: 'deny', message: toolName === 'AskUserQuestion' ? 'Declined question' : 'Declined' };
         },
       });
-      const run = await h.executor.executeQuery(makeConfig(tab, scenario === 'non-native route'
-        ? { authEnvOverride: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:418' } }
-        : undefined));
+      const run = await h.executor.executeQuery(makeConfig(tab));
       const rec = h.registry.find(tab);
       if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
       h.registry.markTurnStarted(rec);
