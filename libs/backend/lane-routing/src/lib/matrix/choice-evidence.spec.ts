@@ -4,7 +4,6 @@ import { ANY_EFFORT, deriveChoiceEvidence, type ChoiceKey } from './choice-evide
 import { AUTOMATIC_MATRIX_MODEL, deriveLocalMatrix } from './local-derivation';
 import { FAMILY_PROFILE_MODEL, type MatrixProfile } from './matrix.types';
 import { outcomeFiguresFrom } from './outcome-figures';
-import { buildSeedMatrix } from './seed-matrix';
 
 const NOW = Date.parse('2026-10-15T00:00:00.000Z');
 
@@ -205,7 +204,7 @@ describe('deriveChoiceEvidence', () => {
   });
 
   it('uses a matching effort seed and falls back to the model-wide seed', () => {
-    const [modelSeed] = buildSeedMatrix(NOW).profiles;
+    const [modelSeed] = GLM5_SEED;
     const implement = modelSeed?.cells.implement;
     if (implement?.kind !== 'value') throw new Error('expected an implementation seed');
     const evidence = deriveChoiceEvidence([
@@ -222,7 +221,7 @@ describe('deriveChoiceEvidence', () => {
   });
 
   it('uses the model-wide seed for a task kind missing from the effort profile', () => {
-    const [seed] = buildSeedMatrix(NOW).profiles;
+    const [seed] = GLM5_SEED;
     const implement = seed?.cells.implement;
     if (implement?.kind !== 'value') throw new Error('expected an implementation seed');
     const rows = [row('high', { verdict: 'failed', effort: 'high' })];

@@ -1,3 +1,5 @@
+import { OUTCOME_TASK_KINDS } from '@ptah-extension/shared';
+import { CapabilityMatrixSchema } from '../matrix.schema';
 import { parseSeedDocument } from '../seed-document';
 import { CAPABILITY_SEED_ASSET as asset } from './capability-seed.asset';
 
@@ -40,6 +42,20 @@ describe('packaged capability seed', () => {
       for (const target of alias.targets) {
         expect(target).toHaveProperty('effort', row?.benchmarkEffort);
         expect(target.family).toBe(target.model === 'gemini-4-hydrogen-high' ? 'antigravity' : 'codex');
+      }
+    }
+  });
+
+  it('compiles valid model profiles with unknown cells for unmeasured tasks', () => {
+    const { matrix } = parseSeedDocument(asset, file, FIXED_NOW);
+    expect(CapabilityMatrixSchema.safeParse(matrix).success).toBe(true);
+    expect(matrix.profiles.length).toBeGreaterThan(0);
+    for (const profile of matrix.profiles) {
+      expect(asset.aliases.some(alias => alias.targets.some(target =>
+        target.family === profile.family && target.model === profile.model
+      ))).toBe(true);
+      for (const kind of OUTCOME_TASK_KINDS) {
+        if (kind !== 'implement') expect(profile.cells[kind]).toEqual({ kind: 'unknown' });
       }
     }
   });
