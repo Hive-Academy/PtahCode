@@ -807,14 +807,14 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   </div>
                 }
                 @case ('cli') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
+                   <div class="ptah-motion-panel mt-3" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
                   @if (selectedEntry()?.providerSession && signInState() !== 'signed-in') {
                     @if (selectedEntry()?.providerSession === 'copilot') {
-                      <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                      <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
                         Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.
                       </p>
                     } @else {
-                      <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                      <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
                         Install the {{ displayName() }} CLI or sign in through it.
                       </p>
                     }
@@ -825,7 +825,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     </button>
                   } @else if (cliInstalled() === false) {
                     <p
-                      class="mt-3 text-sm text-base-content"
+                      class="text-sm text-base-content"
                       role="alert"
                       data-testid="wizard-cli-not-installed"
                     >
@@ -841,11 +841,11 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       Check again
                     </button>
                   } @else if (signInState() === 'signed-in') {
-                    <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-in">
+                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-in">
                       Signed in
                     </p>
                   } @else {
-                    <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
                       Sign in to {{ displayName() }}, then verify this connection.
                     </p>
                     <button
