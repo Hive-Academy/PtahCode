@@ -2438,6 +2438,18 @@ describe('TranslationProxyBase Responses terminal parity', () => {
 });
 
 // These probes invoke the production hook without needing unrelated auth services.
+class OpenRouterLaneProbe extends OpenRouterTranslationProxy {
+  static lane(model: string) {
+    return this.prototype.resolveUpstreamProtocol(model);
+  }
+}
+
+class LocalLaneProbe extends LocalModelTranslationProxy {
+  static lane(model: string) {
+    return this.prototype.resolveUpstreamProtocol(model);
+  }
+}
+
 describe('existing provider protocol lanes', () => {
   it('pins OpenRouter to Chat Completions for every model', () => {
     for (const model of ['openai/gpt-5', 'anthropic/claude-sonnet-4.5']) {

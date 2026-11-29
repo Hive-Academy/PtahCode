@@ -978,6 +978,9 @@ describe('Electron DI — trusted host kind', () => {
       path.join(os.tmpdir(), 'ptah-host-kind-'),
     );
 
+    // Phase 1 schedules SQLite usage finalization. This registration-only
+    // test keeps the timer from opening the store during Jest teardown.
+    jest.useFakeTimers();
     try {
       registerPhase1Infra(
         c,
@@ -998,6 +1001,8 @@ describe('Electron DI — trusted host kind', () => {
 
       expect(c.resolve(PLATFORM_TOKENS.HOST_KIND)).toBe('electron');
     } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
       fs.rmSync(userDataPath, { recursive: true, force: true });
     }
   });

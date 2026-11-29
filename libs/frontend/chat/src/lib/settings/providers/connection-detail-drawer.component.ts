@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal, untracked } from '@angular/core';
 import type { ProvidersConnection, ProvidersConnectionDraft } from '@ptah-extension/core';
-import type { ConnectionCheckRecord } from '@ptah-extension/shared';
+import { isProviderSessionProviderId, type ConnectionCheckRecord } from '@ptah-extension/shared';
 import { NativeDrawerComponent, NativeTabGroupComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import type { UsedBy } from './connection-usage';
 import {
@@ -170,7 +170,7 @@ export class ConnectionDetailDrawerComponent {
   readonly usageError = input(false);
   /** Wire protocol of a custom entry; `null` for a catalog connection or while it is unknown. */
   readonly customProtocol = input<CustomProtocol | null>(null);
-  /** The host serves named Claude accounts (account state not inert); otherwise the Accounts tab is absent. */
+  /** Whether the host supports named Claude accounts. */
   readonly accountsAvailable = input(false);
   /**
    * The tab the drawer opens on each time the connection changes (e.g. the main agent's "Sign in" opens
@@ -201,10 +201,13 @@ export class ConnectionDetailDrawerComponent {
     const current = this.connection();
     return current ? connectionKind(current) : 'api-key';
   });
-  /** Accounts only where the host serves named accounts (the parent gates on a non-inert account state). */
+  /** Provider sessions share CLI auth with Claude but have their own credentials. */
   protected readonly tabs = computed(() => {
     const tabs = connectionDrawerTabs(this.kind());
-    return this.accountsAvailable() ? tabs : tabs.filter((tab) => tab.id !== 'accounts');
+    const connection = this.connection();
+    return this.accountsAvailable() && connection && !isProviderSessionProviderId(connection.id)
+      ? tabs
+      : tabs.filter((tab) => tab.id !== 'accounts');
   });
   /** The bound id when it is one of this connection's tabs, otherwise Overview. */
   protected readonly activeTabId = computed<ConnectionDrawerTabId>(() =>

@@ -1711,7 +1711,11 @@ export const REACHABILITY_TABLE: readonly ReachabilityEntry[] = [
  * Model Roles section and the CLI matrix below them show the same data): 138.
  * TASK_2026_853 added ADV-25 for the Claude Code tools & skills card: 139.
  * TASK_2026_2335 removed ADV-1..4 with the deleted membership card; #80 now checks the Import & export card: 135.
- * Official Copilot ACP retired the legacy sign-out, inline OAuth, and auto-approve controls (#12, #47, #63): 132.
+ * Official Copilot ACP reduced the count to 132:
+ * - #12: Legacy sign-out was removed. Copilot CLI manages its own credentials.
+ * - #47: Inline OAuth was removed. Users sign in with Copilot CLI's /login command.
+ * - #63: The old Copilot auto-approve control was removed with the legacy runner.
+ *   This was the only retired control in the frozen present baseline.
  */
 export const EXPECTED_CAPABILITY_COUNT = 132;
 
