@@ -4,7 +4,10 @@
  * Anything not re-exported here is internal to the library and may change
  * without notice.
  */
-export { requiredOutputsSchema } from './lib/output-schema';
+export {
+  requiredOutputsSchema,
+  parseRequiredOutputs,
+} from './lib/output-schema';
 export { CronScheduler } from './lib/cron-scheduler';
 export {
   CronJobService,

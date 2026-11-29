@@ -538,5 +538,9 @@ export const MIGRATIONS: readonly Migration[] = [
     name: '0079_lane_outcome_calibration',
     sql: sql0079LaneOutcomeCalibration,
   },
-  { version: 81, name: '0081_cron_run_terminal_detail', sql: sql0081CronRunTerminalDetail },
+  {
+    version: 81,
+    name: '0081_cron_run_terminal_detail',
+    sql: sql0081CronRunTerminalDetail,
+  },
 ];

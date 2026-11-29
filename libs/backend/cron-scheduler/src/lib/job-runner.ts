@@ -151,6 +151,7 @@ function inside(root: string, file: string): boolean {
 async function hasOutputFile(
   root: string | null,
   file: string,
+  runStartedAt: number,
 ): Promise<boolean> {
   if (!root || path.win32.parse(file).root || path.posix.isAbsolute(file)) {
     return false;
@@ -164,7 +165,9 @@ async function hasOutputFile(
     ]);
     if (!inside(actualRoot, actualFile)) return false;
     const info = await stat(actualFile);
-    return info.isFile() && info.size > 0;
+    return (
+      info.isFile() && info.size > 0 && info.mtimeMs >= runStartedAt - 2000
+    );
   } catch {
     // degradation-audit: reported - unavailable files are named in the failed run.
     return false;
@@ -177,13 +180,18 @@ class MissingOutputsError extends Error {
   }
 }
 
-async function verifyOutputs(job: ScheduledJob, text: string): Promise<void> {
+async function verifyOutputs(
+  job: ScheduledJob,
+  text: string,
+  runStartedAt: number,
+): Promise<void> {
+  const lines = new Set(text.split(/\r?\n/).map((line) => line.trim()));
   const missing: string[] = [];
   for (const output of job.requiredOutputs ?? []) {
     if (output.kind === 'file') {
-      if (!(await hasOutputFile(job.workspaceRoot, output.path)))
+      if (!(await hasOutputFile(job.workspaceRoot, output.path, runStartedAt)))
         missing.push(output.path);
-    } else if (!text.includes(output.marker)) {
+    } else if (!lines.has(output.marker)) {
       missing.push(output.marker);
     }
   }
@@ -319,11 +327,18 @@ export class JobRunner {
     }
 
     this.inFlight += 1;
+    const runStartedAt = Date.now();
     this.runs.markStarted(runId);
 
     try {
       localCtl.signal.throwIfAborted();
-      const result = await this.dispatch(job, scheduledFor, localCtl, runId);
+      const result = await this.dispatch(
+        job,
+        scheduledFor,
+        localCtl,
+        runId,
+        runStartedAt,
+      );
       localCtl.signal.throwIfAborted();
       // A handler that ran to completion and deliberately did nothing is not a
       // success. `markSucceeded` used to be unconditional here, so a skill
@@ -403,7 +418,10 @@ export class JobRunner {
     scheduledFor: number,
     ctl: AbortController,
     runId: RunId,
+    runStartedAt: number,
   ): Promise<JobHandlerResult> {
+    if (job.requiredOutputsInvalid)
+      throw new Error('required outputs unreadable');
     if (job.prompt.startsWith(HANDLER_PREFIX)) {
       const name = job.prompt.slice(HANDLER_PREFIX.length).trim();
       if (!name) {
@@ -415,7 +433,7 @@ export class JobRunner {
       }
       const result = await handler({ job, scheduledFor, signal: ctl.signal });
       if (job.requiredOutputs?.length && result.outcome !== 'skipped') {
-        await verifyOutputs(job, result.summary ?? '');
+        await verifyOutputs(job, result.summary ?? '', runStartedAt);
       }
       return result;
     }
@@ -467,6 +485,8 @@ export class JobRunner {
           const r = msg as {
             subtype?: unknown;
             result?: unknown;
+            errors?: unknown;
+            is_error?: unknown;
             num_turns?: unknown;
             stop_reason?: unknown;
           };
@@ -492,7 +512,26 @@ export class JobRunner {
             );
           }
           if (typeof r.subtype === 'string' && r.subtype.startsWith('error')) {
-            throw new Error(`SDK reported ${subtype}`);
+            const detail = Array.isArray(r.errors)
+              ? r.errors
+                  .filter((entry: unknown) => typeof entry === 'string')
+                  .join('\n')
+              : '';
+            const message = terminalText(detail || r.result);
+            throw new Error(
+              'SDK reported ' + subtype + (message ? ': ' + message : ''),
+            );
+          }
+          if (r.is_error === true) {
+            throw new Error(
+              'SDK reported error result: ' + (terminalText(r.result) ?? ''),
+            );
+          }
+          if (r.subtype !== 'success') {
+            throw new Error(
+              'SDK reported unknown terminal subtype ' +
+                (subtype ?? '<missing>'),
+            );
           }
           if (typeof r.result === 'string') summary = r.result;
         }
@@ -510,7 +549,8 @@ export class JobRunner {
       throw new Error(
         withMcpWarning('stream ended without a terminal result', unavailable),
       );
-    if (job.requiredOutputs?.length) await verifyOutputs(job, summary ?? '');
+    if (job.requiredOutputs?.length)
+      await verifyOutputs(job, summary ?? '', runStartedAt);
     return { summary: withMcpWarning(summary ?? 'ok', unavailable) };
   }
 

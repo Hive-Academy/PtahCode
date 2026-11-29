@@ -264,8 +264,10 @@ function mapRunRow(row: JobRunRow, logger: Logger): JobRun {
     missingOutputs: readOutputJson(
       row.missing_outputs,
       missingOutputsSchema,
-      logger,
-      'missing_outputs',
+      () =>
+        logger.warn('[cron-scheduler] invalid stored output JSON', {
+          column: 'missing_outputs',
+        }),
     ),
     sessionId: row.session_id ?? null,
   };

@@ -27,6 +27,9 @@
  * same reason `run.store.spec.ts` and `job.store.spec.ts` fake the driver.
  */
 import 'reflect-metadata';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { JobId, RunId } from '@ptah-extension/shared';
 import type {
@@ -416,14 +419,60 @@ describe('JobRunner prompt jobs — run session id', () => {
     );
     expect(h.runs.markFailed).toHaveBeenCalledWith(
       RUN_ID,
-      'SDK reported error_budget',
+      'SDK reported error_budget: done',
     );
+  });
+
+  it.each([
+    [
+      {
+        subtype: 'success',
+        is_error: true,
+        result: 'API Error: ' + 'x'.repeat(600),
+      },
+      'SDK reported error result: ' +
+        ('API Error: ' + 'x'.repeat(600)).slice(0, 500),
+    ],
+    [
+      { subtype: 'future', result: 'done' },
+      'SDK reported unknown terminal subtype future',
+    ],
+    [{}, 'SDK reported unknown terminal subtype <missing>'],
+    [
+      {
+        subtype: 'error_budget',
+        errors: [1, 'first', 'Bearer secret-value ' + 'x'.repeat(600)],
+        result: 'ignored',
+      },
+      'SDK reported error_budget: ' +
+        ('first\nBearer ***redacted*** ' + 'x'.repeat(600)).slice(0, 500),
+    ],
+  ])('fails ambiguous and error terminal results', async (fields, message) => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', ...fields }]),
+    );
+    await h.runner.run(promptJob(), 0);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(RUN_ID, message);
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+  });
+
+  it('fails before dispatch when stored outputs are unreadable', async () => {
+    const h = makeHarness(null);
+    await h.runner.run({ ...promptJob(), requiredOutputsInvalid: true }, 0);
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'required outputs unreadable',
+    );
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
   });
 
   it('records missing files and verdicts', async () => {
     const h = makeHarness(null);
     h.internalQuery.execute.mockResolvedValue(
-      handleOf([{ type: 'result', result: 'done' }]),
+      handleOf([
+        { type: 'result', subtype: 'success', result: 'could not emit PASS' },
+      ]),
     );
     await h.runner.run(
       {
@@ -455,28 +504,47 @@ describe('JobRunner prompt jobs — run session id', () => {
           type: 'result',
           subtype: 'success',
           num_turns: 3,
-          result: 'x'.repeat(500) + 'PASS',
+          result: 'x'.repeat(500) + '\n  PASS  \r\n',
         },
       ]),
     );
-    await h.runner.run(
-      {
+    const root = await mkdtemp(join(tmpdir(), 'cron-output-'));
+    const file = join(root, 'report');
+    try {
+      await writeFile(file, 'complete');
+      const job = {
         ...promptJob(),
-        workspaceRoot: __dirname,
+        workspaceRoot: root,
         requiredOutputs: [
-          { kind: 'file', path: 'job-runner.spec.ts' },
-          { kind: 'verdict', marker: 'PASS' },
+          { kind: 'file' as const, path: 'report' },
+          { kind: 'verdict' as const, marker: 'PASS' },
         ],
-      },
-      0,
-    );
-    expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
-      RUN_ID,
-      'success',
-      3,
-      null,
-    );
-    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'x'.repeat(500));
+      };
+      await h.runner.run(job, 0);
+      expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
+        RUN_ID,
+        'success',
+        3,
+        null,
+      );
+      expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+        RUN_ID,
+        'x'.repeat(500),
+      );
+      await utimes(file, new Date(0), new Date(0));
+      h.internalQuery.execute.mockResolvedValue(
+        handleOf([{ type: 'result', subtype: 'success', result: 'PASS' }]),
+      );
+      await h.runner.run(job, 1);
+      expect(h.runs.markFailed).toHaveBeenCalledWith(
+        RUN_ID,
+        'missing required outputs: report',
+        undefined,
+        ['report'],
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('records the SDK session id once, from the first message that carries it', async () => {

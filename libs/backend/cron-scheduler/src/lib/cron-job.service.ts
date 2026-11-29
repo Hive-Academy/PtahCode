@@ -22,6 +22,7 @@ import {
 import type { CronScheduler } from './cron-scheduler';
 import { loadCron } from './croner-loader';
 import { CRON_TOKENS } from './di/tokens';
+import { parseRequiredOutputs } from './output-schema';
 import { CronJobValidationError } from './errors';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import type {
@@ -236,6 +237,19 @@ function assertTimezone(timezone: unknown): asserts timezone is string {
   throw new CronJobValidationError('timezone', message);
 }
 
+function validateOutputs(
+  outputs: RequiredOutput[] | null | undefined,
+  root: string | null | undefined,
+): void {
+  const parsed = parseRequiredOutputs(outputs ?? undefined);
+  if (!root && parsed?.some((output) => output.kind === 'file')) {
+    throw new CronJobValidationError(
+      'requiredOutputs',
+      'file outputs require a workspaceRoot',
+    );
+  }
+}
+
 /** Validate an expression + timezone pair and return its next fire times. */
 function validateSchedule(
   cronExpr: unknown,
@@ -339,6 +353,7 @@ export class CronJobService {
     const workspaceRoot =
       validateAndNormalizeWorkspaceRoot(input.workspaceRoot) ?? null;
     const timezone = input.timezone ?? DEFAULT_TIMEZONE;
+    validateOutputs(input.requiredOutputs, workspaceRoot);
     validateSchedule(input.cronExpr, timezone, 1);
     const job = this.scheduler.create({
       name: input.name,
@@ -383,6 +398,24 @@ export class CronJobService {
       next.workspaceRoot = validateAndNormalizeWorkspaceRoot(
         patch.workspaceRoot,
       );
+    }
+    if (
+      patch.requiredOutputs !== undefined ||
+      patch.workspaceRoot !== undefined
+    ) {
+      const existing = this.scheduler.get(jobId);
+      // An unknown id is reported as not found by `scheduler.update` below,
+      // not as a missing-workspace error: only the patch shape is checked.
+      if (!existing) {
+        parseRequiredOutputs(patch.requiredOutputs ?? undefined);
+      } else {
+        validateOutputs(
+          patch.requiredOutputs ?? existing.requiredOutputs,
+          patch.workspaceRoot === undefined
+            ? existing.workspaceRoot
+            : next.workspaceRoot,
+        );
+      }
     }
     if (patch.cronExpr !== undefined || patch.timezone !== undefined) {
       // An unknown id is reported by `scheduler.update` below.

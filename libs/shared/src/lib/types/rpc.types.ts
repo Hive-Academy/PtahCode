@@ -3558,6 +3558,7 @@ export interface VoiceTestConnectionParams {
 export type VoiceTestConnectionResult =
   { ok: true } | { ok: false; error: string; category?: string };
 
+/** A verdict marker must equal a whole trimmed line of the terminal result. */
 export type RequiredOutput =
   | { kind: 'file'; path: string }
   | { kind: 'verdict'; marker: string };

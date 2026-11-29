@@ -741,8 +741,17 @@ it('round trips output metadata and warns on corrupt JSON', () => {
       { kind: 'verdict', marker: 'OK' },
     ]);
     db.exec("UPDATE scheduled_jobs SET required_outputs = 'invalid'");
-    expect(store.get(job.id)?.requiredOutputs).toBeNull();
-    expect(logger.warn).toHaveBeenCalled();
+    expect(store.get(job.id)).toMatchObject({
+      requiredOutputs: null,
+      requiredOutputsInvalid: true,
+    });
+    store.update(job.id, { lastRunAt: 10 });
+    expect(store.list()[0].requiredOutputsInvalid).toBe(true);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(
+      store.update(job.id, { requiredOutputs: [] }).requiredOutputsInvalid,
+    ).toBeUndefined();
+    expect(store.get(job.id)?.requiredOutputs).toEqual([]);
   } finally {
     db.close();
   }

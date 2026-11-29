@@ -44,6 +44,7 @@ export type CronJobCreator =
 /** Persisted scheduled job row (returned by {@link IJobStore}). */
 export interface ScheduledJob {
   requiredOutputs?: RequiredOutput[] | null;
+  requiredOutputsInvalid?: boolean;
   id: JobId;
   name: string;
   /** Croner-compatible expression (5- or 6-field). */
