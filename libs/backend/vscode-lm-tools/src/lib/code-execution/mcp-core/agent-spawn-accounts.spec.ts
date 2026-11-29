@@ -27,7 +27,7 @@ import { AgentToolDispatcher } from '../mcp-stdio/agent-tool.dispatcher';
 import { buildAgentNamespace } from '../namespace-builders/agent-namespace.builder';
 import type { MCPRequest, MCPResponse, PtahAPI } from '../types';
 
-const ORIGINAL_SEVEN = [
+const NON_CLAUDE_SYSTEM_CLIS = [
   'codex',
   'copilot',
   'cursor',
@@ -35,6 +35,7 @@ const ORIGINAL_SEVEN = [
   'opencode',
   'pi',
   'grok',
+  'kimi',
 ] as const;
 
 interface Harness {
@@ -159,8 +160,8 @@ async function spawnOver(
 const TRANSPORTS: readonly Transport[] = ['http', 'stdio'];
 
 describe('agent spawn CLI selector (D31 drift)', () => {
-  it('accepts the original seven system CLIs plus claude, in tuple order', () => {
-    expect([...SYSTEM_CLI_TYPES]).toEqual([...ORIGINAL_SEVEN, 'claude']);
+  it('accepts the eight system CLIs plus claude, in tuple order', () => {
+    expect([...SYSTEM_CLI_TYPES]).toEqual([...NON_CLAUDE_SYSTEM_CLIS, 'claude']);
     for (const cli of SYSTEM_CLI_TYPES) {
       expect(AgentSpawnArgsSchema.safeParse({ task: 't', cli }).success).toBe(
         true,
@@ -258,7 +259,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     });
   });
 
-  it.each(ORIGINAL_SEVEN)(
+  it.each(NON_CLAUDE_SYSTEM_CLIS)(
     'refuses a named selection on cli %s before spawn',
     async (cli) => {
       const run = await spawnOver(transport, {
