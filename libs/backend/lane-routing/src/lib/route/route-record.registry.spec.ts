@@ -72,6 +72,7 @@ describe('RouteRecordRegistry', () => {
 
   it('evicts the oldest inserted route as a unit, even after a lookup', () => {
     const registry = new RouteRecordRegistry();
+    registry.store('pinned', [chosen], null, { sessionId: 'session', calibration: null });
     registry.store('route-0', [chosen, { ...chosen, phaseId: 'review' }], null);
     for (let i = 1; i < ROUTE_RECORD_CAP; i += 1) {
       registry.store(`route-${i}`, [chosen], null);
@@ -80,6 +81,7 @@ describe('RouteRecordRegistry', () => {
 
     registry.store(`route-${ROUTE_RECORD_CAP}`, [chosen], null);
 
+    expect(registry.spawnFacts('pinned', 'implement')).toMatchObject({ calibration: null });
     expect(registry.spawnFacts('route-0', 'implement')).toBeNull();
     expect(registry.spawnFacts('route-0', 'review')).toBeNull();
     expect(registry.spawnFacts('route-1', 'implement')).not.toBeNull();

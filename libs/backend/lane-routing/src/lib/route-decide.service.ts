@@ -40,7 +40,7 @@ import type { LaneModelListing } from './lane-model-listing.port';
 import type { LaneRoutingLogger } from './lane-routing-logger';
 import type { OutcomeFigureLookup } from './matrix/outcome-figures';
 import type { RouteCandidateSource } from './route-candidate-source.port';
-import type { RankForSpawnInput, RankForSpawnResult } from './route-spawn.types';
+import { REMINDER_PHASES, type RankForSpawnInput, type RankForSpawnResult, type RankReminderInput, type RouteRef } from './route-spawn.types';
 import type { PhaseDefinitionReader } from './phase-definition-reader.port';
 import type { RotationPick } from './ranking/rotation.store';
 import { assembleGateResult } from './pipeline/assemble-gate';
@@ -232,6 +232,44 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         durationMs: this.nowMs - started,
       }));
       throw error;
+    }
+  }
+
+  clearRouteRecords(sessionId?: string): void {
+    if (sessionId === undefined) this.routeRecords.clearAll();
+    else this.routeRecords.clearSession(sessionId);
+  }
+
+  async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RouteRef | null> {
+    const started = this.nowMs;
+    const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const end = Math.min(now() + ROUTE_DEADLINE_MS['gate-0.1'], input.deadlineAtMs ?? Infinity);
+    const ioEnd = end - ROUTE_RETURN_RESERVE_MS;
+    if (now() >= ioEnd) return null;
+    const parsed = RouteDecideArgsSchema.safeParse({
+      stage: 'gate-0.1', request: input.request.slice(0, 8000), taskType: input.taskType, depth: input.depth,
+      phases: REMINDER_PHASES.map(([id, kind]) => ({ id, kind })),
+    });
+    if (!parsed.success || parsed.data.stage !== 'gate-0.1') return null;
+    try {
+      const { result, plans, routeId } = await this.runGate(
+        parsed.data, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
+      );
+      if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
+      const lanes = new Set<string>();
+      const phases = REMINDER_PHASES.map(([phaseId, kind]) => {
+        const plan = plans.get(phaseId);
+        for (const { candidate } of plan?.ranked ?? []) {
+          if (candidate.kind === 'lane' && candidate.limitState !== 'at-limit') lanes.add(candidate.id);
+        }
+        const row = result.roster.find((entry) => entry.phaseId === phaseId);
+        return { phaseId, kind, laneLabel: row?.status === 'chosen' ? row.executor.id : null };
+      });
+      this.routeRecords.store(routeId, result.roster, null, { sessionId: input.sessionId, calibration: input.calibration });
+      return { routeId, phases, lanes: [...lanes] };
+    } catch (error: unknown) {
+      this.logSummary(() => ({ stage: 'gate-0.1', outcome: 'error', name: errorFacts(error).name }));
+      return null;
     }
   }
 

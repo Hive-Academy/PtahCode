@@ -11,12 +11,14 @@ export interface RouteRecordReader {
 export class RouteRecordRegistry implements RouteRecordReader {
   private readonly routes = new Map<string, ReadonlyMap<string, RouteSpawnFacts>>();
 
+  private readonly sessionRoutes = new Map<string, Map<string, ReadonlyMap<string, RouteSpawnFacts>>>();
+
   store(
     routeId: string,
     roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
       'status' | 'phaseId' | 'executor' | 'model' | 'effort' | 'source' | 'modelProposal'>)[],
     decisionModel: string | null,
-    options?: { readonly calibration: RouteCalibration | null },
+    options?: { readonly sessionId?: string; readonly calibration: RouteCalibration | null },
   ): void {
     const phases = new Map<string, RouteSpawnFacts>();
     const modelId = decisionModel?.slice(0, MAX_DECISION_MODEL_ID_LENGTH) ?? null;
@@ -34,6 +36,12 @@ export class RouteRecordRegistry implements RouteRecordReader {
         proposalConfidence: entry.modelProposal?.confidence ?? null,
       });
     }
+    if (options?.sessionId !== undefined) {
+      const routes = this.sessionRoutes.get(options.sessionId) ?? new Map<string, ReadonlyMap<string, RouteSpawnFacts>>();
+      routes.set(routeId, phases);
+      this.sessionRoutes.set(options.sessionId, routes);
+      return;
+    }
     this.routes.set(routeId, phases);
     if (this.routes.size > ROUTE_RECORD_CAP) {
       const oldest = this.routes.keys().next();
@@ -42,6 +50,18 @@ export class RouteRecordRegistry implements RouteRecordReader {
   }
 
   spawnFacts(routeId: string, phaseId: string): RouteSpawnFacts | null {
+    for (const routes of this.sessionRoutes.values()) {
+      const phases = routes.get(routeId);
+      if (phases) return phases.get(phaseId) ?? null;
+    }
     return this.routes.get(routeId)?.get(phaseId) ?? null;
+  }
+
+  clearSession(sessionId: string): void {
+    this.sessionRoutes.delete(sessionId);
+  }
+
+  clearAll(): void {
+    this.sessionRoutes.clear();
   }
 }
