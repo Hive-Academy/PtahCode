@@ -43,6 +43,7 @@ describe('BootStatusService', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
     jest.clearAllMocks();
+    jest.useRealTimers();
   });
 
   it('defaults to ready/settled before any RPC resolves', () => {
@@ -362,6 +363,56 @@ describe('BootStatusService', () => {
     await flushMicrotasks();
 
     expect(call).toHaveBeenCalledTimes(callsAtSettle);
+    jest.useRealTimers();
+  });
+
+  it('does not pile up a second pull while one is still on the wire (TASK startup-rpc-timeouts)', async () => {
+    jest.useFakeTimers();
+    let rejectSecond: ((error: Error) => void) | undefined;
+    const call = jest
+      .fn()
+      // Pull #1: resolves immediately with `warming`, which arms the watchdog.
+      .mockResolvedValueOnce(
+        new RpcResult(true, {
+          readiness: 'warming',
+          phase: 'database',
+          startedAt: 1,
+        }),
+      )
+      // Pull #2: the watchdog's first re-pull. Held open to simulate a
+      // main-process stall that outlives one 2 s watchdog period.
+      .mockImplementationOnce(
+        () =>
+          new Promise<RpcResult<unknown>>((_resolve, reject) => {
+            rejectSecond = reject;
+          }),
+      )
+      .mockResolvedValue(
+        new RpcResult(true, { readiness: 'ready', phase: 'settled', startedAt: 1 }),
+      );
+    configure({ isElectron: true, rpc: { call } });
+
+    await flushMicrotasks();
+    expect(call).toHaveBeenCalledTimes(1);
+
+    // Watchdog tick #1 dispatches pull #2, which stays pending.
+    jest.advanceTimersByTime(2000);
+    await flushMicrotasks();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // Watchdog tick #2 lands while pull #2 is still on the wire: without the
+    // in-flight guard this would dispatch a third, overlapping RPC.
+    jest.advanceTimersByTime(2000);
+    await flushMicrotasks();
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // A failed pull also releases the guard.
+    rejectSecond?.(new Error('RPC timeout'));
+    await flushMicrotasks();
+
+    jest.advanceTimersByTime(2000);
+    await flushMicrotasks();
+    expect(call).toHaveBeenCalledTimes(3);
     jest.useRealTimers();
   });
 
@@ -695,6 +746,61 @@ describe('BootStatusService', () => {
       await flushMicrotasks();
       expect(call).toHaveBeenCalledTimes(afterWindow);
       jest.useRealTimers();
+    });
+
+    it('makes one bounded retry after a pull spans the step deadline', async () => {
+      jest.useFakeTimers();
+      const active = new RpcResult(true, {
+        readiness: 'ready',
+        phase: 'settled',
+        startedAt: 1,
+        steps: [step('agents', 'active')],
+      });
+      const timeout = () => new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error('RPC timeout')), 15_000);
+      });
+      const call = jest.fn().mockResolvedValue(active);
+      const { service } = configure({ isElectron: true, rpc: { call } });
+      await jest.advanceTimersByTimeAsync(56_000);
+      call.mockImplementation(timeout);
+
+      await jest.advanceTimersByTimeAsync(2_000);
+      const beforeDeadline = call.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(15_000);
+      expect(call).toHaveBeenCalledTimes(beforeDeadline);
+
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(call).toHaveBeenCalledTimes(beforeDeadline + 1);
+      expect(call).toHaveBeenLastCalledWith('boot:getReadiness', {}, { timeout: 15_000 });
+      expect(service.hostSteps()?.find(({ stepId }) => stepId === 'agents')?.state)
+        .toBe('active');
+
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(call).toHaveBeenCalledTimes(beforeDeadline + 1);
+    });
+
+    it('retries a pull that times out between the deadline and the next tick', async () => {
+      jest.useFakeTimers();
+      const call = jest.fn().mockResolvedValue(new RpcResult(true, {
+        readiness: 'warming',
+        phase: 'database',
+        startedAt: 1,
+        steps: [step('agents', 'active')],
+      }));
+      const { service } = configure({ isElectron: true, rpc: { call } });
+      await jest.advanceTimersByTimeAsync(500);
+      push(service, { readiness: 'ready', phase: 'settled', startedAt: 1 });
+      await jest.advanceTimersByTimeAsync(44_500);
+      call.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error('RPC timeout')), 15_000);
+      }));
+
+      // The pull at 46s times out at 61s, between the 60.5s deadline and the 62s tick.
+      await jest.advanceTimersByTimeAsync(16_000);
+      const beforeRetry = call.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      expect(call).toHaveBeenCalledTimes(beforeRetry + 1);
     });
 
     it('does not re-pull after ready when no host step is known', async () => {

@@ -44,7 +44,7 @@ export interface PlanSessionHandle {
   readonly sessionId: string;
 }
 
-/** Stored Claude profile directory for OAuth usage reads. */
+/** Stored Claude profile directory for CLI usage reads. */
 export interface ClaudeUsageDirectory {
   readonly kind: 'stored-profile-usage';
   readonly profileId: string;
