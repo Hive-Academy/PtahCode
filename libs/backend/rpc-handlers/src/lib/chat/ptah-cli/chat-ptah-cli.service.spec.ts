@@ -80,7 +80,7 @@ function makeSuite(): Suite {
   const logger = createMockLogger();
 
   const profile: ProviderProfile = {
-    providerId: 'kimi-code',
+    providerId: 'z-ai',
     authEnv: {
       ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
       ANTHROPIC_AUTH_TOKEN: 'sk-test',
@@ -106,7 +106,7 @@ function makeSuite(): Suite {
         id: AGENT_ID,
         name: 'Test CLI Agent',
         providerName: 'Kimi Code',
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         hasApiKey: true,
         hasStoredKey: true,
         status: 'available',

@@ -457,14 +457,14 @@ describe('AnalysisStorageService', () => {
     it('round-trips analysisPair and phase.input.provider and rejects secret/extra fields', async () => {
       const manifest = manifestV4({
         model: 'kimi-k2',
-        analysisPair: { provider: 'kimi-code', model: 'kimi-k2' },
+        analysisPair: { provider: 'z-ai', model: 'kimi-k2' },
       });
       for (const phase of Object.values(manifest.phases)) {
         if (phase.input) {
           phase.input = {
             ...phase.input,
             model: 'kimi-k2',
-            provider: 'kimi-code',
+            provider: 'z-ai',
           };
         }
       }
@@ -474,7 +474,7 @@ describe('AnalysisStorageService', () => {
       expect(read).toEqual({ kind: 'current', manifest });
       expect(
         read?.kind === 'current' ? read.manifest.analysisPair : undefined,
-      ).toEqual({ provider: 'kimi-code', model: 'kimi-k2' });
+      ).toEqual({ provider: 'z-ai', model: 'kimi-k2' });
 
       expect(
         MultiPhaseManifestV4Schema.safeParse({
@@ -485,7 +485,7 @@ describe('AnalysisStorageService', () => {
       expect(
         MultiPhaseManifestV4Schema.safeParse({
           ...manifest,
-          setupSnapshot: { providerId: 'kimi-code', model: 'kimi-k2' },
+          setupSnapshot: { providerId: 'z-ai', model: 'kimi-k2' },
         }).success,
       ).toBe(false);
       expect(

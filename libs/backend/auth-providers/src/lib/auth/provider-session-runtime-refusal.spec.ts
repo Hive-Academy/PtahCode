@@ -163,7 +163,6 @@ function providerAuthResolver(activeProviderId: string): {
     {} as never,
     {} as never,
     new ProviderQuotaStore(),
-    {} as never,
   );
   return { resolver, ensureProxy };
 }
@@ -193,13 +192,12 @@ describe('ProviderAuthResolver refuses provider-session ids', () => {
 
 describe('CuratorProxyManager refuses provider-session ids', () => {
   it('never starts a curator proxy', async () => {
-    const proxies = [proxy(), proxy(), proxy(), proxy()];
+    const proxies = [proxy(), proxy(), proxy()];
     const manager = new CuratorProxyManager(
       logger(),
       proxies[0],
       proxies[1],
       proxies[2],
-      proxies[3],
     );
     expectRefusal(await manager.ensureProxy(PROVIDER).catch((e: unknown) => e));
     for (const p of proxies) expect(p.start).not.toHaveBeenCalled();
@@ -213,7 +211,6 @@ describe('ProviderProxyPool refuses provider-session ids', () => {
       logger(),
       { get: jest.fn() } as unknown as ConfigManager,
       { getProviderKey } as unknown as IAuthSecretsService,
-      {} as never,
       {} as never,
       {} as never,
     );
@@ -301,13 +298,6 @@ function oauthStrategy() {
     stopWatchingAuthFile: jest.fn(),
     clearCache: jest.fn(),
   };
-  const kimiCodeAuth = {
-    startWatching: jest.fn(),
-    stopWatching: jest.fn(),
-    ensureFresh: jest.fn(),
-    getStatus: jest.fn(),
-    clearCache: jest.fn(),
-  };
   const strategy = new OAuthProxyStrategy(
     logger(),
     copilotAuth as never,
@@ -315,16 +305,13 @@ function oauthStrategy() {
     codexAuth as never,
     {} as ProviderModelsService,
     { captureException: jest.fn() } as unknown as SentryService,
-    kimiCodeAuth as never,
-    proxy(),
   );
-  return { strategy, copilotAuth, copilotProxy, kimiCodeAuth };
+  return { strategy, copilotAuth, copilotProxy };
 }
 
 describe('OAuthProxyStrategy with a provider-session id', () => {
   it('returns an unconfigured, native-owned result before the Copilot branch', async () => {
-    const { strategy, copilotAuth, copilotProxy, kimiCodeAuth } =
-      oauthStrategy();
+    const { strategy, copilotAuth, copilotProxy } = oauthStrategy();
     const authEnv: AuthEnv = {};
     const result = await strategy.configure({ providerId: PROVIDER, authEnv });
     expect(result).toEqual({
@@ -333,7 +320,6 @@ describe('OAuthProxyStrategy with a provider-session id', () => {
     });
     expect(copilotAuth.isAuthenticated).not.toHaveBeenCalled();
     expect(copilotProxy.start).not.toHaveBeenCalled();
-    expect(kimiCodeAuth.startWatching).not.toHaveBeenCalled();
     expect(authEnv).toEqual({});
   });
 });

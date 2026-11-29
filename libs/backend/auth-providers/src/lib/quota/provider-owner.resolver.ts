@@ -24,10 +24,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
-import {
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-  OLLAMA_CLOUD_DIRECT_BASE_URL,
-} from '@ptah-extension/shared';
+import { OLLAMA_CLOUD_DIRECT_BASE_URL } from '@ptah-extension/shared';
 import {
   Logger,
   TOKENS,
@@ -59,8 +56,6 @@ import {
 import { OPENCODE_PROXY_TOKEN_PLACEHOLDER } from '../providers/opencode/opencode-provider.types';
 import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from '../providers/openrouter/openrouter-provider.types';
 import { SAKANA_PROXY_TOKEN_PLACEHOLDER } from '../providers/sakana/sakana-provider.types';
-import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
-import { KimiCodeHomeResolver } from '../providers/kimi-code/kimi-code-home-resolver';
 
 const FINGERPRINT_DOMAIN = 'ptah-quota-owner\0';
 const FINGERPRINT_LENGTH = 16;
@@ -85,7 +80,6 @@ const PLACEHOLDER_CREDENTIALS: ReadonlySet<string> = new Set([
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   COPILOT_PROXY_TOKEN_PLACEHOLDER,
   CUSTOM_PROXY_TOKEN_PLACEHOLDER,
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   LOCAL_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   OPENCODE_PROXY_TOKEN_PLACEHOLDER,
@@ -98,12 +92,12 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   [CLAUDE_PROVIDER_ID]: 'Claude',
   [CODEX_PROVIDER_ID]: 'Codex',
   'ollama-cloud': 'Ollama Cloud',
-  'kimi-code': 'Kimi Code',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode',
   'opencode-zen': 'OpenCode',
   antigravity: 'Antigravity',
   grok: 'Grok',
+  kimi: 'Kimi Code',
 };
 
 const KIND_LABEL_SUFFIX: Readonly<Record<QuotaOwnerIdentityKind, string>> = {
@@ -144,7 +138,7 @@ export function claudeOwnerKeyFromIdentityReference(ref: string): string | null 
 }
 
 /** CLIs whose quota owner is the CLI's own credential store. */
-export type CliStoreOwner = 'opencode' | 'antigravity' | 'grok';
+export type CliStoreOwner = 'opencode' | 'antigravity' | 'grok' | 'kimi';
 
 /** Live discovery metadata; never persisted on the strict owner reference. */
 export interface OwnerResolutionDetails {
@@ -503,7 +497,6 @@ function realCredential(raw: string | undefined): string | null {
  */
 @injectable()
 export class ProviderOwnerResolver {
-  private readonly kimiHome = new KimiCodeHomeResolver();
   // Metadata follows this exact owner object; copying it loses the WeakMap entry.
   private readonly details = new WeakMap<
     QuotaOwnerRef,
@@ -531,32 +524,7 @@ export class ProviderOwnerResolver {
     private readonly codexAccountUsage: ICodexAccountUsageService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER)
     private readonly codexHome: CodexHomeResolver,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    private readonly kimiAuth?: Pick<IKimiCodeAuthService, 'getStatus'>,
   ) {}
-
-  /** Shared Kimi login or provider key; no credentials are returned. */
-  async ownerForKimiCode(): Promise<QuotaOwnerRef> {
-    try {
-      const status = await this.kimiAuth?.getStatus();
-      if (status?.credentialSource === 'cli-login') {
-        return quotaOwnerRefFromKey(
-          cliStoreOwnerKey('kimi-code', this.kimiHome.path),
-        );
-      }
-      if (status?.credentialSource === 'api-key') {
-        return this.ownerForProviderKey('kimi-code');
-      }
-    } catch {
-      // degradation-audit: reported - status failure yields an unknown owner.
-      this.logger.warn('[ProviderOwnerResolver] Kimi auth status failed', {
-        providerId: 'kimi-code',
-      });
-    }
-    return quotaOwnerRefFromKey(
-      unknownOwnerKey('kimi-code', 'shared-connection'),
-    );
-  }
 
   /**
    * The owner of the key stored for a provider. A main session routed through
@@ -598,13 +566,6 @@ export class ProviderOwnerResolver {
       usesOllamaSignInFallback(raw)
     ) {
       return this.ownerForProviderKey('ollama-cloud');
-    }
-    if (
-      raw !== null &&
-      normaliseOwnerProviderId(providerId) === 'kimi-code' &&
-      !realCredential(raw)
-    ) {
-      return this.ownerForKimiCode();
     }
     const credential = raw === null ? null : realCredential(raw);
     const owner = quotaOwnerRefFromKey(
@@ -734,8 +695,8 @@ export class ProviderOwnerResolver {
    *
    * - `native` — the Claude account of that session's own `Query`.
    * - `direct-key` — the stored key of the route's provider.
-   * - `proxy` — Codex resolves through its account home, Kimi through its
-   *   shared connection, and other providers through their stored key.
+   * - `proxy` — Codex resolves through its account home, other providers
+   *   through their stored key.
    * - no record, no route, or a proxy without a provider id — unknown, keyed
    *   by the session.
    */
@@ -822,9 +783,6 @@ export class ProviderOwnerResolver {
         if (normaliseOwnerProviderId(route.providerId) === CODEX_PROVIDER_ID) {
           return this.ownerForCodexHome();
         }
-        if (route.providerId === 'kimi-code') {
-          return this.ownerForKimiCode();
-        }
         return this.ownerForProviderKey(route.providerId);
     }
   }
@@ -865,6 +823,7 @@ function cliStorePath(cli: CliStoreOwner): string {
   if (cli === 'grok') {
     return process.env['GROK_HOME']?.trim() || join(homedir(), '.grok');
   }
+  if (cli === 'kimi') return join(homedir(), '.kimi-code');
   if (cli === 'opencode') return openCodeDataDir();
   return join(homedir(), '.gemini');
 }

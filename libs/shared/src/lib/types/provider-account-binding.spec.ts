@@ -181,6 +181,7 @@ describe('provider account binding transport', () => {
       'opencode',
       'pi',
       'grok',
+      'kimi',
       'claude',
     ]);
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');

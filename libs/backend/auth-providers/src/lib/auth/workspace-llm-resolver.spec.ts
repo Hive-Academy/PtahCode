@@ -31,7 +31,6 @@ import type { AuthManager } from './auth-manager';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import type { ICopilotAuthService } from '../providers/copilot';
-import type { IKimiCodeAuthService } from '../providers/kimi-code';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { ProviderQuotaStore } from './provider-quota.store';
 
@@ -350,7 +349,6 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     acquireImpl?: jest.Mock;
     copilotAuth?: Partial<ICopilotAuthService>;
     openRouterAuth?: Partial<IOpenRouterAuthService>;
-    kimiCodeAuth?: Partial<IKimiCodeAuthService>;
     cooldowns?: Record<string, number>;
   }) {
     const store = makeBatchStore({ ...(opts.global ?? {}) });
@@ -413,7 +411,6 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       { read: ambientRead },
       opts.copilotAuth as ICopilotAuthService | undefined,
       opts.openRouterAuth as IOpenRouterAuthService | undefined,
-      opts.kimiCodeAuth as IKimiCodeAuthService | undefined,
     );
     const resolver = new WorkspaceLlmResolver(
       logger,

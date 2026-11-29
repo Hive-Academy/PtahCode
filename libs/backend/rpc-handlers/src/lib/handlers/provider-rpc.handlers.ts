@@ -9,7 +9,7 @@
  * - provider:getAccountUsage - The selected provider's plan usage
  * - provider:getPlanLimits - Every in-scope quota owner's plan limits
  *
- * Supports all Anthropic-compatible providers (OpenRouter, Kimi Code, Z.AI).
+ * Supports all Anthropic-compatible providers (OpenRouter, Z.AI).
  */
 
 import { injectable, inject } from 'tsyringe';
@@ -59,7 +59,6 @@ import {
   AUTH_PROVIDERS_TOKENS,
   ProviderModelsService,
   CODEX_PROVIDER_ENTRY,
-  KimiCodeAuthUnavailableError,
   ModelListError,
   ClaudeAmbientLoginStatusReader,
   classifyModelListFailure,
@@ -67,7 +66,6 @@ import {
   OllamaModelDiscoveryService,
   CopilotAuthService,
   CodexAuthService,
-  type IKimiCodeAuthService,
   type ICodexAccountUsageService,
 } from '@ptah-extension/auth-providers';
 import { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
@@ -98,10 +96,8 @@ import {
   getModelPricingDescription,
   getModelContextWindow,
   isDirectAnthropic,
-  parseKimiCodeModels,
   modelListErrorText,
   modelListNoticeText,
-  getAnthropicProvider,
   getPtahCliLaneProvider,
   getProviderSessionProfile,
   PROVIDER_SESSION_PROVIDER_IDS,
@@ -183,8 +179,6 @@ export class ProviderRpcHandlers {
     },
     @inject(ClaudeAmbientLoginStatusReader)
     private readonly ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    private readonly kimiAuth?: IKimiCodeAuthService,
     /**
      * The host's admitted runtimes. The Electron bootstrap registers the final
      * value before the RPC surface (and so this handler) is resolved; absent in
@@ -200,7 +194,6 @@ export class ProviderRpcHandlers {
   register(): void {
     this.registerCopilotDynamicFetcher();
     this.registerCodexDynamicFetcher();
-    this.registerKimiCodeDynamicFetcher();
     this.registerProviderSessionDynamicFetchers();
     this.registerAnthropicDirectFetcher();
     this.registerOllamaDynamicFetchers();
@@ -558,93 +551,6 @@ export class ProviderRpcHandlers {
   }
 
   /**
-   * Live Kimi Code catalog (`/coding/v1/models`), parsed by
-   * `parseKimiCodeModels`. Every failure throws a `ModelListError`, never a
-   * list: `ProviderModelsService` caches and persists any non-empty answer as
-   * a live catalog, so a failure reported as rows would poison both.
-   *
-   * - No auth service or no base URL -> `no-live-source`.
-   * - No CLI login and no stored key -> `not-signed-in`.
-   * - HTTP 401/403 -> `auth-rejected`; any other non-OK status -> `http-error`.
-   * - A payload the parser cannot read (`null`) -> `bad-response`.
-   * - A thrown fetch (timeout, network) -> its classified reason.
-   */
-  private registerKimiCodeDynamicFetcher(): void {
-    this.providerModels.registerDynamicFetcher('kimi-code', async () => {
-      if (!this.kimiAuth) throw new ModelListError('no-live-source');
-      const baseUrl = getAnthropicProvider('kimi-code')?.baseUrl;
-      if (!baseUrl) throw new ModelListError('no-live-source');
-      let credential: Awaited<
-        ReturnType<IKimiCodeAuthService['resolveRequestCredential']>
-      >;
-      try {
-        credential = await this.kimiAuth.resolveRequestCredential();
-      } catch (error) {
-        if (error instanceof KimiCodeAuthUnavailableError) {
-          throw new ModelListError('not-signed-in');
-        }
-        throw error;
-      }
-      const headers: Record<string, string> =
-        credential.kind === 'oauth'
-          ? {
-              Authorization: `Bearer ${credential.accessToken}`,
-              'x-api-key': credential.accessToken,
-            }
-          : { 'x-api-key': credential.apiKey };
-      let response: Response;
-      try {
-        response = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/models`, {
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        });
-      } catch (error) {
-        // degradation-audit: reported - rethrown as a classified ModelListError; the raw message stays in the debug log.
-        this.logger.debug('[ProviderRpc] Kimi Code model catalog unavailable', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw new ModelListError(classifyModelListFailure(error));
-      }
-      if (!response.ok) {
-        this.logger.debug('[ProviderRpc] Kimi Code model catalog unavailable', {
-          status: response.status,
-        });
-        throw new ModelListError(
-          response.status === 401 || response.status === 403
-            ? 'auth-rejected'
-            : 'http-error',
-        );
-      }
-      const payload: unknown = await response.json().catch((error: unknown) => {
-        // degradation-audit: reported - an unreadable body is reported as bad-response by the parse below.
-        this.logger.debug('[ProviderRpc] Kimi Code model catalog is not JSON', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return undefined;
-      });
-      const models = parseKimiCodeModels(payload);
-      if (models === null) {
-        // The live row shape is not confirmed. Record the shape (never the
-        // content) so that a wrong schema is visible in the log.
-        this.logger.debug(
-          '[ProviderRpc] Kimi Code model catalog has an unknown shape',
-          {
-            payloadType: Array.isArray(payload) ? 'array' : typeof payload,
-            keys:
-              payload !== null &&
-              typeof payload === 'object' &&
-              !Array.isArray(payload)
-                ? Object.keys(payload).slice(0, 10)
-                : [],
-          },
-        );
-        throw new ModelListError('bad-response');
-      }
-      return models;
-    });
-  }
-
-  /**
    * Register a dynamic model fetcher for direct Anthropic auth (oauth/apiKey/claudeCli).
    *
    * 'anthropic' is a virtual provider ID for direct Claude auth
@@ -667,9 +573,9 @@ export class ProviderRpcHandlers {
    */
   private registerAnthropicDirectFetcher(): void {
     const fetcher = async (): Promise<ProviderModelInfo[]> => {
-      // Only a key bound for api.anthropic.com may list Anthropic models. A
-      // third-party provider that authenticates with ANTHROPIC_API_KEY (Kimi
-      // Code) would otherwise send its key to its own host's /v1/models.
+      // Only a key bound for api.anthropic.com may list Anthropic models. An
+      // ANTHROPIC_API_KEY set beside a third-party ANTHROPIC_BASE_URL would
+      // otherwise be sent to that host's /v1/models.
       const hasApiKey =
         !!this.authEnv.ANTHROPIC_API_KEY && isDirectAnthropic(this.authEnv);
 
@@ -755,7 +661,7 @@ export class ProviderRpcHandlers {
     // spawns with an EMPTY auth env (see CLAUDE_CLI_PROVIDER_ENTRY /
     // PtahCliRegistry.buildAuthEnv), so it always talks to the host's real
     // Claude login. The fetcher above reads the PROCESS-GLOBAL AuthEnv — when a
-    // third-party provider is active (Codex, Copilot, Kimi Code, …) its proxy
+    // third-party provider is active (Codex, Copilot, …) its proxy
     // owns ANTHROPIC_BASE_URL and the SDK reports THAT catalog instead. Ask the
     // SDK under the native login so this list always matches what the agent
     // actually runs on, whatever the active provider happens to be.

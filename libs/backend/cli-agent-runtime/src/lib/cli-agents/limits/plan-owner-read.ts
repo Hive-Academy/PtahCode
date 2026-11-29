@@ -176,17 +176,6 @@ export function planOwnerRead(
             : { kind: 'provider-key', providerId: 'ollama-cloud' },
         },
       };
-    case 'kimi-code':
-      return {
-        kind: 'read',
-        target: {
-          providerId: 'kimi-code',
-          ownerRef: owner,
-          ...(context.ptahCliId && {
-            credentialRef: { kind: 'ptah-cli-key' as const, ptahCliId: context.ptahCliId },
-          }),
-        },
-      };
     case 'grok':
       return {
         kind: 'read',

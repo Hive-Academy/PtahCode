@@ -72,6 +72,7 @@ const CLI_LABELS: Readonly<Record<CliLabelKey, string>> = {
   opencode: 'OpenCode',
   pi: 'Pi',
   grok: 'Grok',
+  kimi: 'Kimi Code',
   'ptah-cli': 'Ptah CLI',
 };
 

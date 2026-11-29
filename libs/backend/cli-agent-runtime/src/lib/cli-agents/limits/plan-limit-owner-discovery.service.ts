@@ -152,7 +152,6 @@ export type SelectedProviderDiscovery =
 export type DiscoveryOwnerSource = Pick<
   ProviderOwnerResolver,
   | 'ownerForProviderKey'
-  | 'ownerForKimiCode'
   | 'ownerForPtahCli'
   | 'ownerForClaudeAccount'
   | 'ownerForCodexHome'
@@ -458,9 +457,6 @@ export class PlanLimitOwnerDiscoveryService {
         origin,
       );
     }
-    if (driver === 'kimi-code') {
-      return this.entryFor(await this.owners.ownerForKimiCode(), origin);
-    }
     if (STORED_KEY_PROVIDERS.has(driver)) {
       return this.entryFor(
         await this.owners.ownerForProviderKey(driver),
@@ -489,6 +485,11 @@ export class PlanLimitOwnerDiscoveryService {
         return this.owners.ownerForAntigravity();
       case 'grok':
         return this.owners.ownerForCliStore('grok');
+      case 'kimi':
+        // Kimi has no usage source (NO_USAGE_SOURCE_CLIS): the CLI-store
+        // owner still identifies the account, so the UI shows "no usage
+        // source" for that owner instead of an unknown-owner placeholder.
+        return this.owners.ownerForCliStore('kimi');
       case 'opencode':
         return this.owners.ownerForOpenCode();
     }
@@ -511,6 +512,11 @@ export class PlanLimitOwnerDiscoveryService {
     if (isInstalled(detected, 'grok')) {
       entries.push(
         this.entryFor(this.owners.ownerForCliStore('grok'), 'cli-store'),
+      );
+    }
+    if (isInstalled(detected, 'kimi')) {
+      entries.push(
+        this.entryFor(this.owners.ownerForCliStore('kimi'), 'cli-store'),
       );
     }
     return entries;
@@ -650,7 +656,7 @@ export class PlanLimitOwnerDiscoveryService {
   }
 
   /**
-   * Enabled Ptah CLI agents on Ollama Cloud or Kimi Code, each under its own
+   * Enabled Ptah CLI agents on Ollama Cloud, each under its own
    * key or the shared provider connection. A Ptah
    * CLI Claude lane has no owner until its run reads its own account, so it
    * is listed through that run's `ownerKeys` entry instead.
@@ -659,7 +665,7 @@ export class PlanLimitOwnerDiscoveryService {
     Array<DiscoveredPlanOwner | undefined>
   > {
     const agents = (await this.ptahCliAgents.listAgents()).filter(
-      (agent) => agent.enabled && (agent.providerId === 'ollama-cloud' || agent.providerId === 'kimi-code'),
+      (agent) => agent.enabled && agent.providerId === 'ollama-cloud',
     );
     return Promise.all(
       agents.map(async (agent) =>

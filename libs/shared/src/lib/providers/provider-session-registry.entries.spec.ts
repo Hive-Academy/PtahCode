@@ -7,12 +7,15 @@ import {
 const entries: readonly AnthropicProvider[] = ANTHROPIC_PROVIDERS;
 
 describe('built-in provider-session entries', () => {
-  it('admits only Antigravity so far', () => {
+  it('admits Antigravity and Kimi so far', () => {
     expect(
       entries
         .filter((provider) => provider.providerSession !== undefined)
         .map((provider) => [provider.id, provider.providerSession]),
-    ).toEqual([['antigravity-cli', 'antigravity']]);
+    ).toEqual([
+      ['antigravity-cli', 'antigravity'],
+      ['kimi-cli', 'kimi'],
+    ]);
   });
 
   it('gives every provider-session entry a reserved id', () => {

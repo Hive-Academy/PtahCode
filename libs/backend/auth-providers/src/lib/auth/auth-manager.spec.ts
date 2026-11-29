@@ -445,7 +445,7 @@ describe('AuthManager', () => {
       expect(strategies.cli.configure).not.toHaveBeenCalled();
     });
 
-    it.each(['github-copilot', 'openai-codex', 'kimi-code'])(
+    it.each(['github-copilot', 'openai-codex'])(
       "routes 'thirdParty' + %s to oauth-proxy",
       async (providerId) => {
         const { manager, strategies } = makeManager({

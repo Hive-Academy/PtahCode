@@ -92,10 +92,10 @@ describe('Electron provider-session composition', () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
 
-    expect(binding.profiles).toEqual(['antigravity']);
-    expect(ELECTRON_PROVIDER_SESSION_PROFILES).toEqual(['antigravity']);
+    expect(binding.profiles).toEqual(['antigravity', 'kimi']);
+    expect(ELECTRON_PROVIDER_SESSION_PROFILES).toEqual(['antigravity', 'kimi']);
     const [deps] = jest.mocked(createAcpProviderSessionRuntime).mock.calls.at(-1) ?? [];
-    expect(deps?.profiles.map((profile) => profile.vendor)).toEqual(['antigravity']);
+    expect(deps?.profiles.map((profile) => profile.vendor)).toEqual(['antigravity', 'kimi']);
     for (const token of ELECTRON_PROVIDER_SESSION_BOUND_TOKENS)
       expect(h.scope.isRegistered(token)).toBe(false);
     expect(hasElectronProviderSessionBindings()).toBe(false);

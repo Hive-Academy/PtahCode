@@ -32,7 +32,6 @@ import type {
   SubagentPromptCacheTtl,
   PhaseDispatchV1,
 } from '@ptah-extension/shared';
-import { KIMI_CODE_PROXY_TOKEN_PLACEHOLDER } from '@ptah-extension/shared';
 
 import { SessionControl } from './session-control.service';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
@@ -349,7 +348,7 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     const { executor, registry } = makeHarness('ask');
     const authEnvOverride = {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
-      ANTHROPIC_AUTH_TOKEN: 'kimi-code-proxy-managed',
+      ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
     };
     const result = await executor.executeQuery(
       makeConfig('capacity-profile', { authEnvOverride }),
@@ -357,7 +356,7 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     authEnvOverride.ANTHROPIC_AUTH_TOKEN = 'openrouter-proxy-token';
     expect(result.capacityRoute).toEqual({
       kind: 'proxy',
-      providerId: 'kimi-code',
+      providerId: 'github-copilot',
     });
     expect(registry.find('capacity-profile')?.capacityRoute).toBe(
       result.capacityRoute,
@@ -371,14 +370,14 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     // capacity route from the provider the SDK query actually talks to.
     const globalAuthEnv: AuthEnv = {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
-      ANTHROPIC_AUTH_TOKEN: 'kimi-code-proxy-managed',
+      ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
     };
     const { executor, buildSpy } = makeHarness('ask', globalAuthEnv);
     buildSpy.mockImplementationOnce(
       async (input: { authEnvOverride?: AuthEnv }) => {
         expect(input.authEnvOverride).toEqual({
           ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
-          ANTHROPIC_AUTH_TOKEN: 'kimi-code-proxy-managed',
+          ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
         });
         return {
           options: { model: 'test-model', cwd: '/tmp/test' },
@@ -400,17 +399,8 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     expect(Object.isFrozen(buildInput.authEnvOverride)).toBe(true);
     expect(result.capacityRoute).toEqual({
       kind: 'proxy',
-      providerId: 'kimi-code',
+      providerId: 'github-copilot',
     });
-  });
-
-  it('attributes a local Kimi Code proxy route to kimi-code', () => {
-    expect(
-      resolveCapacityRoute({
-        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4242',
-        ANTHROPIC_AUTH_TOKEN: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-      }),
-    ).toEqual({ kind: 'proxy', providerId: 'kimi-code' });
   });
 
   it('rejects route substrings and remote proxy-token impersonation for capacity', () => {
@@ -432,7 +422,7 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
       expect(
         resolveCapacityRoute({
           ANTHROPIC_BASE_URL: url,
-          ANTHROPIC_AUTH_TOKEN: 'kimi-code-proxy-managed',
+          ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
         }),
       ).toEqual({ kind: 'proxy', providerId: null });
     }
@@ -830,7 +820,7 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
     const proxyRun = await proxy.executor.executeQuery(makeConfig('proxy-route', {
       authEnvOverride: {
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
-        ANTHROPIC_AUTH_TOKEN: 'kimi-code-proxy-managed',
+        ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
       },
     }));
     feed(proxyRun, { type: 'system', subtype: 'init', session_id: 'proxy-sdk' } as SDKMessage);

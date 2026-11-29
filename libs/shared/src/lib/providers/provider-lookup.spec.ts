@@ -20,13 +20,10 @@ import {
   getAnthropicProvider,
   getProviderAuthEnvVar,
   getProviderBaseUrl,
-  isSubscriptionCoveredProvider,
   setCustomProviderEntries,
   CustomProviderEntrySchema,
   type AnthropicProvider,
 } from './provider-registry';
-import { findModelPricing } from '../utils/pricing.utils';
-import { resolveStrategy } from '../types/auth-strategy.types';
 
 /** The shipped registry, widened from its literal tuple type. */
 const PROVIDERS: readonly AnthropicProvider[] = ANTHROPIC_PROVIDERS;
@@ -99,57 +96,5 @@ describe('customEntryToAnthropicProvider', () => {
     );
 
     expect(provider.keyPlaceholder).toBe('API key');
-  });
-});
-
-describe('kimi-code registry entry', () => {
-  const kimi = getAnthropicProvider('kimi-code');
-
-  it('is an OAuth proxy provider on the coding endpoint with an API key fallback', () => {
-    expect(kimi).toBeDefined();
-    expect(kimi?.baseUrl).toBe('https://api.kimi.ai/coding/');
-    // The direct key paths (draft verification, connection check, Ptah CLI
-    // agents) still send the fallback key as x-api-key.
-    expect(kimi?.authEnvVar).toBe('ANTHROPIC_API_KEY');
-    expect(kimi?.authType).toBe('oauth');
-    expect(kimi?.requiresProxy).toBe(true);
-    expect(kimi?.apiKeyFallback).toBe(true);
-    expect(kimi?.supportsOptionalApiKey).toBeUndefined();
-    expect(kimi?.pricingModel).toBe('subscription');
-    expect(kimi?.modelsEndpoint).toBeUndefined();
-    expect(isSubscriptionCoveredProvider('kimi-code')).toBe(true);
-  });
-
-  it('routes third-party auth through the OAuth proxy strategy', () => {
-    expect(kimi).toBeDefined();
-    if (!kimi) return;
-    expect(resolveStrategy('thirdParty', kimi)).toBe('oauth-proxy');
-  });
-
-  it('defaults to the K3.1 Pro / K3 / Kimi for Coding tiers', () => {
-    expect(kimi?.defaultTiers).toEqual({
-      opus: 'k3.1-pro',
-      sonnet: 'k3',
-      haiku: 'kimi-for-coding',
-    });
-  });
-
-  it('declares the SDK capability allowlist for its live models', () => {
-    expect(kimi?.liveModelCapabilities).toEqual([
-      'thinking',
-      'interleaved_thinking',
-      'effort',
-      'xhigh_effort',
-      'max_effort',
-    ]);
-  });
-
-  it('has no kimi-code rate in the pricing map (cost unknown)', () => {
-    expect(findModelPricing('k3')).toBeNull();
-  });
-
-  it('replaces the moonshot entry rather than sitting beside it', () => {
-    expect(getAnthropicProvider('moonshot')).toBeUndefined();
-    expect(PROVIDERS.map((p) => p.id)).not.toContain('moonshot');
   });
 });

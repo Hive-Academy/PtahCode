@@ -65,13 +65,11 @@ import type {
   AuthCancelDraftVerificationResult,
   AuthVerifyDraftConnectionParams,
   AuthVerifyDraftConnectionResult,
-  KimiCodeLoginState,
   ProbeFailureReason,
   ProviderModelTier,
   SettingScope,
 } from '@ptah-extension/shared';
 import { injectAppScopeName, saveTargetLabels } from './app-scope-label';
-import { KimiCodeLoginProgressComponent } from './connection-drawer/kimi-code-login-progress.component';
 
 /** One of the five wizard steps. */
 export type WizardStepId = 'provider' | 'credential' | 'verify' | 'models' | 'scope';
@@ -301,7 +299,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
   standalone: true,
   imports: [
     LucideAngularModule, NativeDrawerComponent, MotionStageDirective, ProviderMarkComponent, ProviderModelPickerComponent,
-    KimiCodeLoginProgressComponent,
     NativeModalComponent,
     PtahAlertComponent,
     PtahBadgeDirective,
@@ -769,9 +766,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     >
                       Waiting for sign-in…
                     </p>
-                    <div class="mt-2">
-                      <ptah-kimi-code-login-progress [state]="signInProgress()" [installUrl]="selectedEntry()?.helpUrl ?? null" />
-                    </div>
                     <button
                       type="button"
                       ptahButton variant="ghost" class="mt-2"
@@ -797,9 +791,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       >
                         Sign-in was not completed. Try again.
                       </p>
-                      <div class="mt-2">
-                        <ptah-kimi-code-login-progress [state]="signInProgress()" [installUrl]="selectedEntry()?.helpUrl ?? null" />
-                      </div>
                     }
                     @if (keyFallbackAvailable()) {
                       <button
@@ -1508,8 +1499,6 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly contextChanged = input(false);
   readonly commitDetail = input('');
   readonly externalMessage = input<string | null>(null);
-  /** Live progress of an in-app sign-in (Kimi Code): phase, link and code. Null for other providers. */
-  readonly signInProgress = input<KimiCodeLoginState | null>(null);
   readonly initialSetup = input<{ providerId: string; baseUrl: string | null; tiers: { sonnet: string | null; opus: string | null; haiku: string | null }; customName?: string; customProtocol?: 'openai' | 'anthropic' } | null>(null);
 
   // ------------------------------------------------------------ draft state

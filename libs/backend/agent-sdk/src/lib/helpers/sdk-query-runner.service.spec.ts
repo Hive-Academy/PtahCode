@@ -1014,8 +1014,8 @@ describe('SdkQueryRunner', () => {
 
     it('builds the override identity prompt from the override env (not this.authEnv)', async () => {
       const overrideEnv: AuthEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
-        ANTHROPIC_DEFAULT_SONNET_MODEL: 'kimi-k2-curator',
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/paas/v4/',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.2-curator',
       } as AuthEnv;
       const h = makeRunner({ authEnv: {} as AuthEnv });
 
@@ -1023,7 +1023,7 @@ describe('SdkQueryRunner', () => {
       const append = (options.systemPrompt as { append?: string } | undefined)
         ?.append;
 
-      expect(append).toContain('kimi-k2-curator');
+      expect(append).toContain('glm-5.2-curator');
     });
 
     it('is byte-identical to today when input.auth is undefined (env keys + derived values)', async () => {
@@ -1334,7 +1334,7 @@ describe('SdkQueryRunner — one-shot provider submission', () => {
   it.each([
     ['ollama-cloud', 'http://127.0.0.1:11434'],
     ['ollama-cloud', 'https://ollama.com'],
-    ['kimi-code', 'https://custom-models.example.test'],
+    ['z-ai', 'https://custom-models.example.test'],
   ])('reports %s from the auth override at %s', async (providerId, baseUrl) => {
     const h = makeRunner();
     const model = 'configured-model';

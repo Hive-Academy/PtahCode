@@ -83,16 +83,16 @@ describe('decision-model-row.view: the Decision model row (TASK_2026_646 Req 1)'
       status({
         selection: {
           kind: 'structured',
-          providerId: 'kimi-code',
+          providerId: 'z-ai',
           model: 'kimi',
         },
         locality: 'remote',
         state: 'unreachable',
       }),
       'not reachable',
-      'Kimi Code · kimi',
-      /Could not reach Kimi Code/,
-      'kimi-code',
+      'Z.AI (GLM) · kimi',
+      /Could not reach Z\.AI \(GLM\)/,
+      'z-ai',
     ],
     [
       status({

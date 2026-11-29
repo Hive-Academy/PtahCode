@@ -71,11 +71,6 @@ const PROVIDER_INFO: Record<string, ProviderInfo> = {
     keyPrefix: 'sk-or-',
     minLength: 20,
   },
-  'kimi-code': {
-    displayName: 'Kimi Code',
-    envVar: 'KIMI_CODE_API_KEY',
-    minLength: 10,
-  },
   'z-ai': {
     displayName: 'Z.AI',
     envVar: 'Z_AI_API_KEY',

@@ -241,7 +241,6 @@ function ownerAccountId(owner: QuotaOwnerRef | undefined): string | null {
 const OWNER_PROVIDER_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Claude',
   'openai-codex': 'Codex',
-  'kimi-code': 'Kimi Code',
   'ollama-cloud': 'Ollama Cloud',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode',

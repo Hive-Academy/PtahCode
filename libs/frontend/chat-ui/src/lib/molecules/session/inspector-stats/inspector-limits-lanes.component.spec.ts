@@ -138,7 +138,7 @@ describe('InspectorLimitsLanesComponent dedupe (M8)', () => {
 
 describe('Plan Limits provider states', () => {
   const grok = { key: 'grok#account:abcd1234', providerId: 'grok', identityKind: 'account', label: 'Grok account' } as const;
-  const kimi = { key: 'kimi-code#account:abcd2b78', providerId: 'kimi-code', identityKind: 'account', label: 'Kimi account' } as const;
+  const ollama = { key: 'ollama-cloud#account:abcd2b78', providerId: 'ollama-cloud', identityKind: 'account', label: 'Ollama account' } as const;
   const agy = { key: 'antigravity#account:abcdc41e', providerId: 'antigravity', identityKind: 'account', label: 'Antigravity account' } as const;
   const hourly: PlanLimitWindow = {
     key: 'five_hour', kind: 'five_hour', label: '5-hour', observedAt: now - 1000,
@@ -162,9 +162,9 @@ describe('Plan Limits provider states', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it('shows Kimi limit reached with exact 100% and a zero-width 0% track', () => {
+  it('shows Ollama Cloud limit reached with exact 100% and a zero-width 0% track', () => {
     const root = render({
-      owner: kimi, status: 'available', windowSetEstablished: true, source: 'provider-api',
+      owner: ollama, status: 'available', windowSetEstablished: true, source: 'provider-api',
       ownerEvidence: [], windows: [hourly, {
         ...hourly, key: 'monthly', kind: 'monthly', label: 'Monthly allowance', used: { kind: 'percent', percent: 100 },
         resetsAt: now + 600_000, resetSource: 'provider-api',
@@ -265,7 +265,7 @@ describe('Plan Limits provider states', () => {
   });
 
   it('shows only the specific reason when there is no open session', () => {
-    const root = render({ owner: kimi, status: 'service-unavailable', unavailableReason: 'no-open-session',
+    const root = render({ owner: ollama, status: 'service-unavailable', unavailableReason: 'no-open-session',
       windowSetEstablished: false, ownerEvidence: [], windows: [] });
     for (const provider of root.querySelectorAll('ptah-provider-lane-limit-tile')) {
       const notices = provider.querySelectorAll('[data-testid="provider-limit-message"]');
@@ -277,7 +277,7 @@ describe('Plan Limits provider states', () => {
   });
 
   it('shows an amount window on its reported scale in the dock', () => {
-    const root = render({ owner: kimi, status: 'available', windowSetEstablished: true, ownerEvidence: [],
+    const root = render({ owner: ollama, status: 'available', windowSetEstablished: true, ownerEvidence: [],
       windows: [{ ...hourly, used: { kind: 'amount', amount: 12, limit: 40, unit: 'requests' } }],
     });
     const row = root.querySelector('[data-testid="plan-window-row"]');
@@ -289,7 +289,7 @@ describe('Plan Limits provider states', () => {
   });
 
   it('speaks the reason for a missing reset and shows a muted dash for unknown usage', () => {
-    const root = render({ owner: kimi, status: 'available', windowSetEstablished: true, ownerEvidence: [],
+    const root = render({ owner: ollama, status: 'available', windowSetEstablished: true, ownerEvidence: [],
       windows: [{ ...hourly, used: undefined }],
     });
     const row = root.querySelector('[data-testid="plan-window-row"]');

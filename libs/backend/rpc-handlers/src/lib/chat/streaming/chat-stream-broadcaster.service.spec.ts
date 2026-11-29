@@ -247,7 +247,7 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
     try {
       const fallbackName = `Session ${new Date().toLocaleDateString()}`;
       const profile: ProviderProfile = {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         authEnv: {},
         model: 'claude-sonnet-4-20250514',
         baseUrl: 'https://example.test',

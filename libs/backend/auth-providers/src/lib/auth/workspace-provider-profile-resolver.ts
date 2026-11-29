@@ -84,10 +84,6 @@ import { API_KEY_RECOVERY_HINT } from './auth-method.utils';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 import { OLLAMA_AUTH_TOKEN_PLACEHOLDER } from '../providers/local';
 import type { ICopilotAuthService } from '../providers/copilot';
-import {
-  KIMI_CODE_PROVIDER_ID,
-  type IKimiCodeAuthService,
-} from '../providers/kimi-code';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
@@ -228,8 +224,6 @@ export class WorkspaceProviderProfileResolver {
     private readonly copilotAuth?: ICopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
     private readonly openRouterAuth?: IOpenRouterAuthService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    private readonly kimiCodeAuth?: IKimiCodeAuthService,
   ) {
     this.credentialProbe = {
       hasAnthropicApiKey: async () =>
@@ -778,31 +772,6 @@ export class WorkspaceProviderProfileResolver {
         );
         return false;
       }
-    }
-    if (providerId === KIMI_CODE_PROVIDER_ID) {
-      if (this.kimiCodeAuth) {
-        try {
-          await this.kimiCodeAuth.ensureFresh();
-        } catch {
-          // A refresh failure is not fatal when a stored API key fallback exists.
-        }
-        try {
-          return await this.kimiCodeAuth.isAuthenticated();
-        } catch (error: unknown) {
-          // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
-          this.logger.warn(
-            '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
-            {
-              providerId: providerId,
-              error: error instanceof Error ? error.name : 'unknown',
-            },
-          );
-          return false;
-        }
-      }
-      return Boolean(
-        (await this.authSecrets.getProviderKey(providerId))?.trim(),
-      );
     }
     if (providerId === 'openrouter') {
       if (this.openRouterAuth) {

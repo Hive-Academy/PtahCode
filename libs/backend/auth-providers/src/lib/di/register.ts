@@ -51,7 +51,6 @@ import {
 import { registerProviders } from '../providers/register-providers';
 import { OpenRouterPricingService } from '../providers/openrouter';
 import { CopilotTranslationProxy } from '../providers/copilot';
-import { KimiCodeTranslationProxy } from '../providers/kimi-code';
 import { OpenRouterTranslationProxy } from '../providers/openrouter';
 import { LmStudioTranslationProxy } from '../providers/local';
 import { CuratorProxyManager } from '../auth/curator-proxy-manager';
@@ -338,11 +337,6 @@ export function registerCuratorAuthServices(
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_KIMI_CODE_PROXY,
-    { useClass: KimiCodeTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
     AUTH_PROVIDERS_TOKENS.SDK_CURATOR_OPENROUTER_PROXY,
     { useClass: OpenRouterTranslationProxy },
     { lifecycle: Lifecycle.Singleton },
@@ -364,7 +358,6 @@ export function registerCuratorAuthServices(
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_COPILOT_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_OPENROUTER_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_LM_STUDIO_PROXY),
-          c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_KIMI_CODE_PROXY),
         ),
     ),
   });
@@ -418,8 +411,6 @@ function registerPlanLimitServices(container: DependencyContainer): void {
           c.resolve(AUTH_PROVIDERS_TOKENS.PLAN_CREDENTIAL_SOURCE),
           c.resolve(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE),
-          Date.now,
-          c.resolve(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH),
         ),
     ),
   });

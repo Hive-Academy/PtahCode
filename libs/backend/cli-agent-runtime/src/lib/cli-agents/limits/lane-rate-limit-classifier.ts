@@ -23,7 +23,7 @@ const RATE_LIMIT_TEXT_CHARS = 4 * 1024;
 const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
   // "API Error: Request rejected (429)" or "API Error: 429 {…}".
   /\bAPI Error\b[^\n]{0,80}?\b429\b/i,
-  // "429 Kimi Code API rate limit".
+  // "429 <provider> API rate limit".
   /\b429\b[^\n]{0,80}?\b(?:rate[- ]?limit(?:ed)?|too many requests)\b/i,
   // "rate limited (429)".
   /\brate[- ]?limit(?:ed)?\b[^\n]{0,80}?\b429\b/i,

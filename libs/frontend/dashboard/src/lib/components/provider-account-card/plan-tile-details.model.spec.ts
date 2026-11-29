@@ -105,7 +105,7 @@ describe('plan-tile details', () => {
       expect(planLimitReasonLabel('cli-not-signed-in', 'grok')).toBe(
         'Sign in to the Grok CLI (run grok login)',
       );
-      expect(planLimitReasonLabel('cli-not-signed-in', 'kimi-code')).toBe(
+      expect(planLimitReasonLabel('cli-not-signed-in', 'z-ai')).toBe(
         'Sign in to the provider CLI',
       );
     });

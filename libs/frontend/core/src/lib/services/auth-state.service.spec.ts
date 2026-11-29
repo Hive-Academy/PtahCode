@@ -411,13 +411,13 @@ describe('AuthStateService', () => {
       rpc.call.mockResolvedValueOnce(
         rpcSuccess(makeAuthStatusResponse({ hasOpenRouterKey: true })),
       );
-      const hasKey = await service.checkProviderKeyStatus('kimi-code');
+      const hasKey = await service.checkProviderKeyStatus('z-ai');
 
       expect(rpc.call).toHaveBeenCalledWith('auth:getAuthStatus', {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
       });
       expect(hasKey).toBe(true);
-      expect(service.hasKeyForProvider('kimi-code')).toBe(true);
+      expect(service.hasKeyForProvider('z-ai')).toBe(true);
       expect(service.hasKeyForProvider('openrouter')).toBe(false);
     });
 
@@ -425,7 +425,7 @@ describe('AuthStateService', () => {
       rpc.call.mockRejectedValueOnce(new Error('net'));
       const service = createService();
 
-      const result = await service.checkProviderKeyStatus('kimi-code');
+      const result = await service.checkProviderKeyStatus('z-ai');
       expect(result).toBe(false);
     });
   });
@@ -442,8 +442,8 @@ describe('AuthStateService', () => {
 
     it('setSelectedProviderId updates the signal and resets status messages', () => {
       const service = createService();
-      service.setSelectedProviderId('kimi-code');
-      expect(service.selectedProviderId()).toBe('kimi-code');
+      service.setSelectedProviderId('z-ai');
+      expect(service.selectedProviderId()).toBe('z-ai');
       expect(service.connectionStatus()).toBe('idle');
     });
   });
@@ -1195,16 +1195,16 @@ describe('AuthStateService', () => {
       });
       const older = service.refreshAuthStatus();
 
-      statusOnce('thirdParty', 'kimi-code');
+      statusOnce('thirdParty', 'z-ai');
       await expect(service.refreshAuthStatus()).resolves.toBe(true);
       releaseOlder();
       await expect(older).resolves.toBe(true);
 
-      expect(service.persistedProviderId()).toBe('kimi-code');
-      expect(service.activeProviderId()).toBe('kimi-code');
+      expect(service.persistedProviderId()).toBe('z-ai');
+      expect(service.activeProviderId()).toBe('z-ai');
       expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
       expect(planLimits.load).toHaveBeenCalledTimes(1);
-      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'kimi-code' });
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'z-ai' });
       expect(service.isLoading()).toBe(false);
     });
 
@@ -1226,7 +1226,7 @@ describe('AuthStateService', () => {
           ? rpcSuccess(
               makeAuthStatusResponse({
                 authMethod: 'thirdParty',
-                anthropicProviderId: 'kimi-code',
+                anthropicProviderId: 'z-ai',
               }),
             )
           : rpcError('backend offline');
@@ -1238,9 +1238,9 @@ describe('AuthStateService', () => {
       releaseScope();
       await expect(older).resolves.toBe(false);
 
-      expect(service.persistedProviderId()).toBe('kimi-code');
+      expect(service.persistedProviderId()).toBe('z-ai');
       expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
-      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'kimi-code' });
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'z-ai' });
       expect(service.isLoading()).toBe(false);
     });
 
@@ -1248,7 +1248,7 @@ describe('AuthStateService', () => {
       const gates: Array<() => void> = [];
       rpc.call.mockImplementation(async (method: string) => {
         if (method !== 'auth:getAuthStatus') return rpcError('unused');
-        const provider = gates.length === 0 ? 'openai-codex' : 'kimi-code';
+        const provider = gates.length === 0 ? 'openai-codex' : 'z-ai';
         await new Promise<void>((r) => gates.push(r));
         return rpcSuccess(
           makeAuthStatusResponse({
@@ -1269,7 +1269,7 @@ describe('AuthStateService', () => {
       gates[1]();
       await Promise.all([load, refresh]);
       expect(service.isLoaded()).toBe(true);
-      expect(service.persistedProviderId()).toBe('kimi-code');
+      expect(service.persistedProviderId()).toBe('z-ai');
     });
 
     it('keeps the auth refresh successful when the re-sync fails', async () => {
@@ -1278,9 +1278,9 @@ describe('AuthStateService', () => {
       await service.loadAuthStatus();
       modelState.refreshModels.mockRejectedValueOnce(new Error('offline'));
 
-      statusOnce('thirdParty', 'kimi-code');
+      statusOnce('thirdParty', 'z-ai');
       await expect(service.refreshAuthStatus()).resolves.toBe(true);
-      expect(service.persistedProviderId()).toBe('kimi-code');
+      expect(service.persistedProviderId()).toBe('z-ai');
     });
   });
 
@@ -1561,10 +1561,10 @@ describe('AuthStateService', () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'kimi-code',
+          anthropicProviderId: 'z-ai',
         }),
       );
-      expect(service.persistedTileId()).toBe('kimi-code');
+      expect(service.persistedTileId()).toBe('z-ai');
     });
 
     it('hasAnyCredential covers apiKey, claudeCli, provider key, and copilot', async () => {
@@ -1616,33 +1616,6 @@ describe('AuthStateService', () => {
       expect(service.showProviderModels()).toBe(true);
     });
 
-    it.each<[string, Partial<AuthGetAuthStatusResponse>, boolean]>([
-      ['CLI login only', { kimiCodeAuthenticated: true, kimiCodeCredentialSource: 'cli-login' }, true],
-      ['key only', { kimiCodeCredentialSource: 'api-key', hasOpenRouterKey: true }, true],
-      ['neither', { kimiCodeCredentialSource: 'none' }, false],
-      [
-        'a stale login without a key',
-        { kimiCodeAuthenticated: false, kimiCodeTokenStale: true, kimiCodeCredentialSource: 'none' },
-        false,
-      ],
-    ])('Kimi Code credential follows its source (%s)', async (_label, fields, expected) => {
-      const service = await loadedWith(
-        makeAuthStatusResponse({
-          authMethod: 'thirdParty',
-          anthropicProviderId: 'kimi-code',
-          availableProviders: [
-            makeProvider({ id: 'kimi-code', authType: 'oauth', apiKeyFallback: true }),
-          ],
-          ...fields,
-        }),
-      );
-      expect(service.showProviderModels()).toBe(expected);
-      expect(service.hasProviderCredential()).toBe(expected);
-      expect(service.hasAnyAuth()).toBe(expected);
-      expect(service.kimiCodeCredentialSource()).toBe(fields.kimiCodeCredentialSource);
-      expect(service.kimiCodeTokenStale()).toBe(fields.kimiCodeTokenStale === true);
-    });
-
     it('showProviderModels is true for local providers without keys', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
@@ -1661,8 +1634,8 @@ describe('AuthStateService', () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'kimi-code',
-          availableProviders: [makeProvider({ id: 'kimi-code' })],
+          anthropicProviderId: 'z-ai',
+          availableProviders: [makeProvider({ id: 'z-ai' })],
           hasOpenRouterKey: true,
         }),
       );
@@ -1680,10 +1653,10 @@ describe('AuthStateService', () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'kimi-code',
+          anthropicProviderId: 'z-ai',
         }),
       );
-      expect(service.effectiveProviderId()).toBe('kimi-code');
+      expect(service.effectiveProviderId()).toBe('z-ai');
     });
 
     it('hasProviderCredential respects auth method + provider authType', async () => {

@@ -53,7 +53,7 @@ const connection = (
 const CONNECTIONS: ProvidersConnection[] = [
   connection('anthropic', 'Claude API', 'apiKey'),
   connection('claude-cli', 'Claude (Subscription)', 'cli'),
-  connection('kimi-code', 'Kimi Code', 'oauth'),
+  connection('z-ai', 'Kimi Code', 'oauth'),
   connection('requesty', 'Requesty', 'apiKey'),
   connection('ollama-cloud', 'Ollama Cloud', 'local-native'),
   connection('ollama', 'Ollama', 'local-native'),
@@ -367,32 +367,6 @@ describe('AddCliInstanceModalComponent', () => {
       expect(submit()?.disabled).toBe(false);
     });
 
-    it('makes the key optional for Kimi Code, which falls back to the shared connection (apiKeyFallback)', async () => {
-      type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
-      expect(dialog()?.textContent).toContain(
-        'API key (optional)',
-      );
-      expect(q('add-cli-instance-key-help')?.textContent?.trim()).toBe(
-        "Optional. Leave empty to use your Kimi Code connection (CLI sign-in, or the provider's stored key as fallback). A key entered here is used instead.",
-      );
-      expect(q('add-cli-instance-key')).not.toBeNull();
-      expect(submit()?.disabled).toBe(false);
-      submit()?.click();
-      await flush();
-      expect(state.saveSettings).toHaveBeenCalledWith(
-        {
-          cli: [
-            {
-              action: 'create',
-              params: { name: 'Kimi-2', providerId: 'kimi-code', apiKey: '' },
-            },
-          ],
-        },
-        CONTEXT,
-      );
-    });
-
     it.each([
       [
         'claude-cli',
@@ -422,7 +396,7 @@ describe('AddCliInstanceModalComponent', () => {
 
     it('creates through saveSettings, then closes and drops the key (no Undo for a create)', async () => {
       type('add-cli-instance-name', ' Kimi-2 ');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       submit()?.click();
       await flush();
@@ -431,7 +405,7 @@ describe('AddCliInstanceModalComponent', () => {
           cli: [
             {
               action: 'create',
-              params: { name: 'Kimi-2', providerId: 'kimi-code', apiKey: KEY },
+              params: { name: 'Kimi-2', providerId: 'z-ai', apiKey: KEY },
             },
           ],
         },
@@ -457,7 +431,7 @@ describe('AddCliInstanceModalComponent', () => {
     it('stays open with the form and key after a failed create (D15)', async () => {
       state.outcome = 'failed';
       type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       submit()?.click();
       await flush();
@@ -604,7 +578,7 @@ describe('AddCliInstanceModalComponent', () => {
 
     it('S2: switching provider drops the typed key; a hidden key field is never submitted', async () => {
       type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       choose('ollama-cloud');
       expect(q<HTMLInputElement>('add-cli-instance-key')?.value).toBe('');
@@ -671,7 +645,7 @@ describe('AddCliInstanceModalComponent', () => {
 
     it('closes from Cancel and drops the typed key; a save already running still reports through the toast', async () => {
       type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       let release: (value: boolean) => void = () => undefined;
       state.saveSettings.mockImplementationOnce(
@@ -703,7 +677,7 @@ describe('AddCliInstanceModalComponent', () => {
     const GLM: CliInstanceEditTarget = {
       id: 'glm-1',
       name: 'Glm',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       providerName: 'Kimi Code',
     };
     const COPILOT_AGENT: CliInstanceEditTarget = {

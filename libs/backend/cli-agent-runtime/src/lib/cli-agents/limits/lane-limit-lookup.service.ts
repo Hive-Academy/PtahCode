@@ -140,7 +140,7 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'kimi', 'pi']);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
@@ -265,7 +265,7 @@ export class LaneLimitLookupService {
     if (row.cli !== 'ptah-cli') {
       return this.owners.resolveOwnerForLane(row.cli, row.model);
     }
-    if ((row.providerId === 'ollama-cloud' || row.providerId === 'kimi-code') && row.ptahCliId) {
+    if (row.providerId === 'ollama-cloud' && row.ptahCliId) {
       return this.owners.ownerForPtahCliKey(row.ptahCliId, row.providerId);
     }
     // An account-bound lane reads only the owner remembered under its own

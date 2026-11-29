@@ -103,10 +103,7 @@ import {
   modelListErrorText,
   modelListNoticeText,
 } from '@ptah-extension/shared';
-import {
-  KimiCodeAuthUnavailableError,
-  ModelListError,
-} from '@ptah-extension/auth-providers';
+import { ModelListError } from '@ptah-extension/auth-providers';
 import {
   createMockLogger,
   type MockLogger,
@@ -309,7 +306,6 @@ function createMockCodexAuthService(): MockCodexAuthService {
 
 interface Harness {
   handlers: ProviderRpcHandlers;
-  kimiAuth: { resolveRequestCredential: jest.Mock };
   lmStudioProxy: { listModels: jest.Mock };
   ambientLogin: { read: jest.Mock };
   logger: MockLogger;
@@ -389,12 +385,6 @@ function makeHarness(
   const ollamaDiscovery = createMockOllamaDiscovery();
   const copilotAuthService = createMockCopilotAuthService();
   const codexAuthService = createMockCodexAuthService();
-  const kimiAuth = {
-    resolveRequestCredential: jest.fn(async () => ({
-      kind: 'oauth' as const,
-      accessToken: 'fake-access-token',
-    })),
-  };
   const codexAccountUsage = {
     getAccountUsage: jest.fn().mockResolvedValue({
       status: 'available',
@@ -472,7 +462,6 @@ function makeHarness(
     planLimitsService,
     lmStudioProxy,
     ambientLogin as never,
-    kimiAuth as never,
     opts.hostCapabilities,
   );
 
@@ -480,7 +469,6 @@ function makeHarness(
     planLimits,
     lmStudioProxy,
     handlers,
-    kimiAuth,
     ambientLogin,
     logger,
     rpcHandler,
@@ -1110,134 +1098,6 @@ describe('ProviderRpcHandlers', () => {
       await expect(entry[1]()).rejects.toEqual(new ModelListError('network'));
     });
 
-    it('uses the Kimi auth service and lists only the live catalog rows', async () => {
-      const h = makeHarness();
-      h.handlers.register();
-      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-        ([id]) => id === 'kimi-code',
-      );
-      if (!entry) throw new Error('Missing Kimi fetcher');
-      const originalFetch = global.fetch;
-      const fetchMock = jest.fn(
-        async () =>
-          new Response(JSON.stringify({ data: [{ id: 'future-kimi' }] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-      );
-      global.fetch = fetchMock;
-      try {
-        const result = await entry[1]();
-        expect(result.map((model) => model.id)).toEqual(['future-kimi']);
-        expect(fetchMock).toHaveBeenCalledWith(
-          'https://api.kimi.ai/coding/v1/models',
-          expect.objectContaining({ signal: expect.any(AbortSignal) }),
-        );
-        expect(h.kimiAuth.resolveRequestCredential).toHaveBeenCalledTimes(1);
-      } finally {
-        global.fetch = originalFetch;
-      }
-    });
-
-    it.each([
-      { status: 500, payload: {}, reason: 'http-error' as const },
-      { status: 401, payload: {}, reason: 'auth-rejected' as const },
-      {
-        status: 200,
-        payload: { data: [{ bad: true }] },
-        reason: 'bad-response' as const,
-      },
-      { status: 200, payload: [], reason: 'bad-response' as const },
-    ])(
-      'throws ModelListError($reason) on HTTP $status or an unreadable payload, never a list',
-      async ({ status, payload, reason }) => {
-        // A failure must never be reported as rows: the consumer
-        // (`ProviderModelsService.fetchModels`) caches and persists any
-        // non-empty result as a LIVE catalog.
-        const h = makeHarness();
-        h.handlers.register();
-        const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-          ([id]) => id === 'kimi-code',
-        );
-        if (!entry) throw new Error('Missing Kimi fetcher');
-        const originalFetch = global.fetch;
-        global.fetch = jest.fn(
-          async () => new Response(JSON.stringify(payload), { status }),
-        );
-        try {
-          await expect(entry[1]()).rejects.toEqual(new ModelListError(reason));
-          if (status !== 200) {
-            expect(h.logger.debug).toHaveBeenCalledWith(
-              '[ProviderRpc] Kimi Code model catalog unavailable',
-              { status },
-            );
-            expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(
-              'fake-access-token',
-            );
-          } else {
-            expect(h.logger.debug).toHaveBeenCalledWith(
-              '[ProviderRpc] Kimi Code model catalog has an unknown shape',
-              expect.objectContaining({
-                payloadType: Array.isArray(payload) ? 'array' : 'object',
-              }),
-            );
-          }
-        } finally {
-          global.fetch = originalFetch;
-        }
-      },
-    );
-
-    it('throws not-signed-in when Kimi has no CLI login and no key', async () => {
-      const h = makeHarness();
-      h.kimiAuth.resolveRequestCredential.mockRejectedValue(
-        new KimiCodeAuthUnavailableError('signed-out'),
-      );
-      h.handlers.register();
-      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-        ([id]) => id === 'kimi-code',
-      );
-      if (!entry) throw new Error('Missing Kimi fetcher');
-      const originalFetch = global.fetch;
-      const fetchMock = jest.fn();
-      global.fetch = fetchMock;
-      try {
-        await expect(entry[1]()).rejects.toEqual(
-          new ModelListError('not-signed-in'),
-        );
-        expect(fetchMock).not.toHaveBeenCalled();
-      } finally {
-        global.fetch = originalFetch;
-      }
-    });
-
-    it('logs a thrown Kimi fetch error without the credential and throws a classified reason', async () => {
-      const h = makeHarness();
-      h.handlers.register();
-      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-        ([id]) => id === 'kimi-code',
-      );
-      if (!entry) throw new Error('Missing Kimi fetcher');
-      const originalFetch = global.fetch;
-      global.fetch = jest.fn(async () => {
-        throw Object.assign(new Error('network unavailable'), {
-          code: 'ECONNREFUSED',
-        });
-      });
-      try {
-        await expect(entry[1]()).rejects.toEqual(new ModelListError('network'));
-        expect(h.logger.debug).toHaveBeenCalledWith(
-          '[ProviderRpc] Kimi Code model catalog unavailable',
-          { error: 'network unavailable' },
-        );
-        expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain(
-          'fake-access-token',
-        );
-      } finally {
-        global.fetch = originalFetch;
-      }
-    });
-
     it('eagerly registers the LM Studio fetcher, which lists through the proxy', async () => {
       const h = makeHarness();
       h.handlers.register();
@@ -1281,12 +1141,12 @@ describe('ProviderRpcHandlers', () => {
     );
 
     it('never sends a third-party ANTHROPIC_API_KEY to /v1/models when listing Anthropic models', async () => {
-      // Kimi Code authenticates with ANTHROPIC_API_KEY; the direct-Anthropic
-      // fetcher must not treat that key as an Anthropic one.
+      // A key set beside a third-party ANTHROPIC_BASE_URL belongs to that
+      // host; the direct-Anthropic fetcher must not treat it as an Anthropic one.
       const h = makeHarness({
         authEnv: {
-          ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
-          ANTHROPIC_API_KEY: 'kimi-fixture-key',
+          ANTHROPIC_BASE_URL: 'https://third-party.example/anthropic/',
+          ANTHROPIC_API_KEY: 'third-party-fixture-key',
         },
       });
       h.sdkAdapter.getLiveNativeClaudeModels.mockResolvedValue([
@@ -1901,7 +1761,7 @@ describe('ProviderRpcHandlers', () => {
     });
 
     it('resolves providerId from params override', async () => {
-      const h = makeHarness({ providerKeysSeed: { 'kimi-code': 'key-m' } });
+      const h = makeHarness({ providerKeysSeed: { 'requesty': 'key-m' } });
       h.providerModels.fetchModels.mockResolvedValue({
         models: [],
         totalCount: 0,
@@ -1909,10 +1769,10 @@ describe('ProviderRpcHandlers', () => {
       });
       h.handlers.register();
 
-      await call(h, 'provider:listModels', { providerId: 'kimi-code' });
+      await call(h, 'provider:listModels', { providerId: 'requesty' });
 
       expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'key-m',
         false,
       );
@@ -1991,7 +1851,7 @@ describe('ProviderRpcHandlers', () => {
 
     it('does not claim a warm when the provider returned no catalog at all', async () => {
       // Nothing landed, so there is nothing new to derive from.
-      const h = makeHarness({ providerKeysSeed: { 'kimi-code': 'key-m' } });
+      const h = makeHarness({ providerKeysSeed: { 'requesty': 'key-m' } });
       h.providerModels.fetchModels.mockResolvedValue({
         models: [],
         totalCount: 0,
@@ -2000,7 +1860,7 @@ describe('ProviderRpcHandlers', () => {
       });
       h.handlers.register();
 
-      await call(h, 'provider:listModels', { providerId: 'kimi-code' });
+      await call(h, 'provider:listModels', { providerId: 'requesty' });
 
       expect(
         h.providerModels.reapplyTiersForWarmedCatalog,
@@ -2140,7 +2000,7 @@ describe('ProviderRpcHandlers', () => {
 
     it('forwards cliAgent scope to the service without clearing model cache on failure', async () => {
       const h = makeHarness({
-        configSeed: { anthropicProviderId: 'kimi-code' },
+        configSeed: { anthropicProviderId: 'requesty' },
       });
       h.handlers.register();
 
@@ -2152,7 +2012,7 @@ describe('ProviderRpcHandlers', () => {
 
       expect(result.success).toBe(true);
       expect(h.providerModels.setModelTier).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'haiku',
         'kimi-k2.6:cloud',
         'cliAgent',
@@ -2269,7 +2129,7 @@ describe('ProviderRpcHandlers', () => {
 
     it('forwards cliAgent scope to the service', async () => {
       const h = makeHarness({
-        configSeed: { anthropicProviderId: 'kimi-code' },
+        configSeed: { anthropicProviderId: 'requesty' },
       });
       h.providerModels.getModelTiers.mockReturnValue({
         sonnet: null,
@@ -2286,14 +2146,14 @@ describe('ProviderRpcHandlers', () => {
 
       expect(result.haiku).toBe('kimi-k2.6:cloud');
       expect(h.providerModels.getModelTiers).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'cliAgent',
       );
     });
 
     it('scope is required — missing scope is a validation error', async () => {
       const h = makeHarness({
-        configSeed: { anthropicProviderId: 'kimi-code' },
+        configSeed: { anthropicProviderId: 'requesty' },
       });
       h.handlers.register();
 
@@ -2368,7 +2228,7 @@ describe('ProviderRpcHandlers', () => {
 
     it('forwards cliAgent scope to the service', async () => {
       const h = makeHarness({
-        configSeed: { anthropicProviderId: 'kimi-code' },
+        configSeed: { anthropicProviderId: 'requesty' },
       });
       h.handlers.register();
 
@@ -2380,7 +2240,7 @@ describe('ProviderRpcHandlers', () => {
 
       expect(result.success).toBe(true);
       expect(h.providerModels.clearModelTier).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'haiku',
         'cliAgent',
       );
@@ -2458,7 +2318,7 @@ describe('ProviderRpcHandlers', () => {
       // sub-agent, then reads tiers for the main agent.  The two scopes must
       // never bleed into each other at the RPC wiring level.
       const h = makeHarness({
-        configSeed: { anthropicProviderId: 'kimi-code' },
+        configSeed: { anthropicProviderId: 'requesty' },
       });
       h.handlers.register();
 
@@ -2468,7 +2328,7 @@ describe('ProviderRpcHandlers', () => {
         'provider:setModelTier',
         {
           scope: 'cliAgent',
-          providerId: 'kimi-code',
+          providerId: 'requesty',
           tier: 'haiku',
           modelId: 'kimi-k2.6:cloud',
         },
@@ -2477,7 +2337,7 @@ describe('ProviderRpcHandlers', () => {
       expect(setResult.success).toBe(true);
       // The service must have been called with cliAgent scope — NOT mainAgent.
       expect(h.providerModels.setModelTier).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'haiku',
         'kimi-k2.6:cloud',
         'cliAgent',
@@ -2498,7 +2358,7 @@ describe('ProviderRpcHandlers', () => {
 
       // The service must have been queried with mainAgent scope, not cliAgent.
       expect(h.providerModels.getModelTiers).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'mainAgent',
       );
     });
@@ -2508,7 +2368,7 @@ describe('ProviderRpcHandlers', () => {
       // correct scope arguments so the service can enforce independent storage.
       // It does NOT re-test the service's own scope-isolation logic.
       const h = makeHarness({
-        configSeed: { anthropicProviderId: 'kimi-code' },
+        configSeed: { anthropicProviderId: 'requesty' },
       });
       // Simulate independent storage: mainAgent returns empty, cliAgent has a value.
       h.providerModels.getModelTiers.mockImplementation(
@@ -2530,7 +2390,7 @@ describe('ProviderRpcHandlers', () => {
 
       expect(mainResult.haiku).toBeNull();
       expect(h.providerModels.getModelTiers).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'mainAgent',
       );
 
@@ -2544,7 +2404,7 @@ describe('ProviderRpcHandlers', () => {
 
       expect(cliResult.haiku).toBe('kimi-k2.6:cloud');
       expect(h.providerModels.getModelTiers).toHaveBeenCalledWith(
-        'kimi-code',
+        'requesty',
         'cliAgent',
       );
     });

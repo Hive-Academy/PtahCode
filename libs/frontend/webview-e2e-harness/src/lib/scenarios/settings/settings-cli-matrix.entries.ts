@@ -296,7 +296,7 @@ const INSTANCE_ENTRIES: readonly ReachabilityEntry[] = [
         );
         await choosePtahSelect(
           dialog.locator('[data-testid="add-cli-instance-provider"]'),
-          'Kimi Code · OAuth',
+          'Z.AI (GLM) · API key',
         );
         await visibleEnabled(
           dialog.locator('[data-testid="add-cli-instance-key"]'),
@@ -616,7 +616,7 @@ export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
             );
             await dialog.getByRole('combobox', { name: 'Provider connection' }).click();
             const options = variant.getByRole('listbox').filter({ visible: true });
-            await expect(options.getByRole('option', { name: 'Kimi Code · OAuth' })).toBeVisible();
+            await expect(options.getByRole('option', { name: 'Z.AI (GLM) · API key' })).toBeVisible();
             await expect(options.getByRole('option', { name: 'GitHub Copilot · OAuth' })).toHaveCount(0);
           },
         ),
@@ -629,7 +629,7 @@ export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
     // Batch 21 restored the drawer Credentials half (the Replace key field); Batch 32 adds the CLI-instance add form.
     reach: async (page) => {
       try {
-        await credentialsOf(page, 'Kimi Code');
+        await credentialsOf(page, 'Z.AI (GLM)');
         await page.locator('[data-testid="credentials-replace"]').click();
         const key = page.locator('[data-testid="credentials-new-key"]');
         await expect(key).toHaveAttribute('type', 'password');
@@ -646,7 +646,7 @@ export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
       try {
         await choosePtahSelect(
           dialog.locator('[data-testid="add-cli-instance-provider"]'),
-          'Kimi Code · OAuth',
+          'Z.AI (GLM) · API key',
         );
         const key = dialog.locator('[data-testid="add-cli-instance-key"]');
         await key.fill('sk-e2e-reach-key');

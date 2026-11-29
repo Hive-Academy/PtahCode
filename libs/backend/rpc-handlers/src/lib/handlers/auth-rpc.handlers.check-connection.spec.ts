@@ -53,10 +53,6 @@ import type {
   ConnectionCheckRecord,
 } from '@ptah-extension/shared';
 
-import {
-  createFakeKimiCodeAuth,
-  createFakeKimiCodeLogin,
-} from '../../test-utils/kimi-code-fakes';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import { AuthRpcHandlers } from './auth-rpc.handlers';
 import type { ProviderSessionAuthStatusProbe } from '../chat/provider-session-host/provider-session-auth-status';
@@ -99,20 +95,12 @@ function makeHarness(
     }),
   );
   const recorder = new ConnectionCheckRecorder();
-  // The stored-key fallback serves Kimi Code here, so its check is the
-  // stored-key probe like any API-key connection.
-  const kimiCodeAuth = createFakeKimiCodeAuth({
-    cliDetected: true,
-    hasApiKey: true,
-    credentialSource: 'api-key',
-  });
-  const kimiCodeLogin = createFakeKimiCodeLogin();
   const handlers = new AuthRpcHandlers(
     createMockLogger() as unknown as Logger,
     rpcHandler as unknown as RpcHandler,
     createMockConfigManager() as unknown as ConfigManager,
     createMockAuthSecretsService({
-      providerKeys: { 'kimi-code': KEY },
+      providerKeys: { 'z-ai': KEY },
     }) as unknown as IAuthSecretsService,
     { getHealth: jest.fn(), reset: jest.fn() } as unknown as SdkAgentAdapter,
     {
@@ -133,8 +121,6 @@ function makeHarness(
       })),
       clearCache: jest.fn(),
     } as unknown as ICodexAuthService,
-    kimiCodeAuth,
-    kimiCodeLogin,
     createMockPlatformCommands() as unknown as IPlatformCommands,
     createMockAuthProvider() as unknown as IPlatformAuthProvider,
     {
@@ -159,14 +145,14 @@ function makeHarness(
   rpcHandler.registerMethod('llm:getProviderStatus', async () => ({
     providers: [
       {
-        name: 'kimi-code',
+        name: 'z-ai',
         authType: 'apiKey',
         hasApiKey: true,
         isLocal: false,
         requiresProxy: false,
       },
       {
-        name: 'z-ai',
+        name: 'openrouter',
         authType: 'apiKey',
         hasApiKey: false,
         isLocal: false,
@@ -208,7 +194,7 @@ describe('auth:checkConnection — boundary validation', () => {
     ['a non-string id', { providerId: 42 }],
     [
       'an extra field',
-      { providerId: 'kimi-code', baseUrl: 'https://evil.example' },
+      { providerId: 'z-ai', baseUrl: 'https://evil.example' },
     ],
     ['an over-long id', { providerId: 'x'.repeat(129) }],
   ])(
@@ -257,7 +243,7 @@ describe('auth:checkConnection — record and read back', () => {
     const h = makeHarness();
 
     const response = await rpc(h, 'auth:checkConnection', {
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     const record = response.data as ConnectionCheckRecord;
 
@@ -268,14 +254,14 @@ describe('auth:checkConnection — record and read back', () => {
       latencyMs: 92,
       checkedAt: expect.any(String),
     });
-    expect((await routeProvider(h, 'kimi-code'))?.lastCheck).toEqual(record);
-    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
+    expect((await routeProvider(h, 'z-ai'))?.lastCheck).toEqual(record);
+    expect(await routeProvider(h, 'openrouter')).not.toHaveProperty('lastCheck');
   });
 
   it('the serialised result holds no key material and no probe detail', async () => {
     const h = makeHarness();
     const response = await rpc(h, 'auth:checkConnection', {
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     const serialised = JSON.stringify(response);
 
@@ -301,28 +287,28 @@ describe('auth:checkConnection — record and read back', () => {
   it('reading the route (even with refresh) never records a check', async () => {
     const h = makeHarness();
     await rpc(h, 'auth:getEffectiveRoute', { refresh: true });
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeUndefined();
   });
 
   it('auth:verifyDraftConnection never writes the saved connection record', async () => {
     const h = makeHarness();
     await rpc(h, 'auth:verifyDraftConnection', {
       probeId: 'draft-1',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
       credential: { kind: 'stored' },
     });
 
     expect(h.verify).toHaveBeenCalledTimes(1);
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(h.recorder.get('z-ai')).toBeUndefined();
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 
   it('two concurrent checks of one connection send one provider request', async () => {
     const h = makeHarness();
     const [a, b] = await Promise.all([
-      rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' }),
-      rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' }),
+      rpc(h, 'auth:checkConnection', { providerId: 'z-ai' }),
+      rpc(h, 'auth:checkConnection', { providerId: 'z-ai' }),
     ]);
     expect(h.verify).toHaveBeenCalledTimes(1);
     expect(a.data).toEqual(b.data);
@@ -330,21 +316,21 @@ describe('auth:checkConnection — record and read back', () => {
 });
 
 describe('a key change forgets the last check (revise round 1, S-1)', () => {
-  async function checkedKimiCode(): Promise<Harness> {
+  async function checkedZai(): Promise<Harness> {
     const h = makeHarness();
-    await rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' });
-    expect((await routeProvider(h, 'kimi-code'))?.lastCheck?.status).toBe(
+    await rpc(h, 'auth:checkConnection', { providerId: 'z-ai' });
+    expect((await routeProvider(h, 'z-ai'))?.lastCheck?.status).toBe(
       'verified',
     );
     return h;
   }
 
   it('auth:deleteStoredKey clears the record, so the route no longer reports verified', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
 
-    await rpc(h, 'auth:deleteStoredKey', { providerId: 'kimi-code' });
+    await rpc(h, 'auth:deleteStoredKey', { providerId: 'z-ai' });
 
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 
   it('auth:deleteStoredKey for the Claude API key clears the anthropic record', async () => {
@@ -358,36 +344,36 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
   });
 
   it('auth:setApiKey with a NEW key clears the record of the old key', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
 
     await rpc(h, 'auth:setApiKey', {
-      provider: 'kimi-code',
+      provider: 'z-ai',
       apiKey: 'FAKE0PROVIDER0KEY0AAA',
     });
 
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 
   it('auth:setApiKey with an empty key (clear) clears the record', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
 
-    await rpc(h, 'auth:setApiKey', { provider: 'kimi-code', apiKey: '' });
+    await rpc(h, 'auth:setApiKey', { provider: 'z-ai', apiKey: '' });
 
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeUndefined();
   });
 
   it('auth:saveSettings with a provider key or a Claude API key clears that record', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
     await rpc(h, 'auth:checkConnection', { providerId: 'anthropic' });
 
     await rpc(h, 'auth:saveSettings', {
       authMethod: 'thirdParty',
-      anthropicProviderId: 'kimi-code',
+      anthropicProviderId: 'z-ai',
       providerApiKey: 'FAKE0PROVIDER0KEY0AAA',
       anthropicApiKey: 'FAKE0ANTHROPIC0KEY0BBB',
     });
 
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeUndefined();
     expect(h.recorder.get('anthropic')).toBeUndefined();
   });
 
@@ -410,17 +396,17 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
         }),
     );
 
-    const check = rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' });
+    const check = rpc(h, 'auth:checkConnection', { providerId: 'z-ai' });
     for (let i = 0; i < 50 && h.verify.mock.calls.length === 0; i++) {
       await Promise.resolve();
     }
     expect(h.verify).toHaveBeenCalledTimes(1);
-    await rpc(h, 'auth:deleteStoredKey', { providerId: 'kimi-code' });
+    await rpc(h, 'auth:deleteStoredKey', { providerId: 'z-ai' });
     release();
     await check;
 
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(h.recorder.get('z-ai')).toBeUndefined();
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 });
 

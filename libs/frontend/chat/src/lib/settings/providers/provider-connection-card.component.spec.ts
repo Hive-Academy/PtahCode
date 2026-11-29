@@ -70,9 +70,9 @@ function buttons(
   ) as HTMLButtonElement[];
 }
 
-const KIMI_CODE = {
-  providerId: 'kimi-code',
-  providerName: 'Kimi Code',
+const Z_AI = {
+  providerId: 'z-ai',
+  providerName: 'Z.AI',
   authModality: 'apiKey',
 };
 
@@ -86,7 +86,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('whole-card trigger (RUX-4)', () => {
     it('the card-area trigger is a focusable native button for click, Enter and Space', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'connected',
         positiveProbeEvidence: true,
       });
@@ -120,7 +120,7 @@ describe('ProviderConnectionCardComponent', () => {
     });
 
     it('the inline action emits its own output, never detailsRequested', () => {
-      const fixture = createComponent({ ...KIMI_CODE, status: 'unreachable' });
+      const fixture = createComponent({ ...Z_AI, status: 'unreachable' });
       const details = jest.fn();
       const retry = jest.fn();
       fixture.componentInstance.detailsRequested.subscribe(details);
@@ -135,25 +135,25 @@ describe('ProviderConnectionCardComponent', () => {
     });
 
     it('its accessible name and tooltip carry the status and the state-table copy', () => {
-      const fixture = createComponent({ ...KIMI_CODE, status: 'unreachable' });
+      const fixture = createComponent({ ...Z_AI, status: 'unreachable' });
       expect(surface(fixture).getAttribute('aria-label')).toBe(
-        'Kimi Code: Unreachable. Could not reach Kimi Code; check the connection and retry. Open connection details.',
+        'Z.AI: Unreachable. Could not reach Z.AI; check the connection and retry. Open connection details.',
       );
       expect(
         query(fixture, 'provider-connection-card')?.getAttribute('title'),
-      ).toBe('Could not reach Kimi Code; check the connection and retry.');
+      ).toBe('Could not reach Z.AI; check the connection and retry.');
     });
 
     it('exposes status and subtitle without duplicating usage that fits', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'unreachable',
         sourceLabel: 'Key stored on this machine',
         usedByCount: 2,
         usedByLabels: ['Main agent', 'Memory curator'],
       });
       expect(surface(fixture).getAttribute('title')).toBe(
-        'Could not reach Kimi Code; check the connection and retry.\nKey stored on this machine',
+        'Could not reach Z.AI; check the connection and retry.\nKey stored on this machine',
       );
 
       const withoutSegments = createComponent({
@@ -171,7 +171,7 @@ describe('ProviderConnectionCardComponent', () => {
 
   it('keeps the provenance separator with a nonempty usage segment', () => {
     const fixture = createComponent({
-      ...KIMI_CODE,
+      ...Z_AI,
       authModality: 'cli',
       sourceLabel: 'CLI subscription',
     });
@@ -196,17 +196,17 @@ describe('ProviderConnectionCardComponent', () => {
   describe('compact layout (≤ 80 px, prototype .conn-card)', () => {
     it('renders the avatar, name, provenance and auth-modality badge on row 1', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'connected',
         positiveProbeEvidence: true,
         sourceLabel: 'Key stored on this machine',
       });
-      expect(query(fixture, 'card-avatar')?.textContent?.trim()).toBe('KC');
+      expect(query(fixture, 'card-avatar')?.textContent?.trim()).toBe('ZA');
       expect(query(fixture, 'card-avatar')?.className).toContain(
         'text-base-content',
       );
       expect(query(fixture, 'provider-name')?.textContent?.trim()).toBe(
-        'Kimi Code',
+        'Z.AI',
       );
       expect(query(fixture, 'card-subtitle')?.textContent?.trim()).toBe(
         'Key stored on this machine',
@@ -219,13 +219,13 @@ describe('ProviderConnectionCardComponent', () => {
     it('falls back to the last connected / failed time, then the full modality, for the provenance line', () => {
       expect(
         query(
-          createComponent({ ...KIMI_CODE, lastConnectedText: '2 hours ago' }),
+          createComponent({ ...Z_AI, lastConnectedText: '2 hours ago' }),
           'card-subtitle',
         )?.textContent?.trim(),
       ).toBe('Last connected 2 hours ago');
       expect(
         query(
-          createComponent({ ...KIMI_CODE, lastFailedText: '5 minutes ago' }),
+          createComponent({ ...Z_AI, lastFailedText: '5 minutes ago' }),
           'card-subtitle',
         )?.textContent?.trim(),
       ).toBe('Last check failed 5 minutes ago');
@@ -249,7 +249,7 @@ describe('ProviderConnectionCardComponent', () => {
     it('a preformatted modality (the page passes "Custom" for a custom gateway) replaces the badge text', () => {
       expect(
         query(
-          createComponent({ ...KIMI_CODE, authModalityText: 'Custom' }),
+          createComponent({ ...Z_AI, authModalityText: 'Custom' }),
           'auth-modality',
         )?.textContent?.trim(),
       ).toBe('Custom');
@@ -257,7 +257,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('never truncates the name or the modality', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         providerName: 'A very long provider name that wraps',
         status: 'connected',
       });
@@ -270,7 +270,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('row 2 holds the status dot and label, the inline action and "Used by N"', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'connected',
         positiveProbeEvidence: true,
         usedByCount: 2,
@@ -291,7 +291,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('keeps many consumers in a two-line clamp without style overrides', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         usedByCount: 40,
         usedByLabels: Array.from({ length: 40 }, (_, i) => `Consumer ${i}`),
       });
@@ -318,7 +318,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('names the consumers next to "Used by N" when labels are given, and omits them when empty', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         usedByCount: 2,
         usedByLabels: ['Main agent', 'Memory curator'],
       });
@@ -341,12 +341,12 @@ describe('ProviderConnectionCardComponent', () => {
         'Used by 2',
       );
       expect(
-        query(createComponent({ ...KIMI_CODE, usedByCount: 0 }), 'used-for'),
+        query(createComponent({ ...Z_AI, usedByCount: 0 }), 'used-for'),
       ).toBeNull();
       expect(
         query(
           createComponent({
-            ...KIMI_CODE,
+            ...Z_AI,
             usedByCount: null,
             usedByLabels: ['Main agent'],
           }),
@@ -357,7 +357,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('adds the full usage title only while the measured content overflows', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         usedByCount: 2,
         usedByLabels: ['Main agent', 'Memory curator'],
       });
@@ -391,7 +391,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('exposes full usage when the shared provenance clamp overflows', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         usedByCount: 2,
         usedByLabels: ['Main agent'],
       });
@@ -413,7 +413,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('keeps text at the 12 px floor; the card frame is the surface card own frame (no second glass frame on the host)', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'needs-key',
         sourceLabel: 'Key stored on this machine',
         usedByCount: 1,
@@ -430,7 +430,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('gives a long provider name room without wrapping the status controls', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         providerName: 'Claude (Subscription)',
       });
       const name = query(fixture, 'provider-name');
@@ -468,13 +468,13 @@ describe('ProviderConnectionCardComponent', () => {
     it('"Used by" is hidden while the count is unknown, and shows 0 when known and unused', () => {
       expect(
         query(
-          createComponent({ ...KIMI_CODE, usedByCount: null }),
+          createComponent({ ...Z_AI, usedByCount: null }),
           'used-by-count',
         ),
       ).toBeNull();
       expect(
         query(
-          createComponent({ ...KIMI_CODE, usedByCount: 0 }),
+          createComponent({ ...Z_AI, usedByCount: 0 }),
           'used-by-count',
         )?.textContent?.trim(),
       ).toBe('Used by 0');
@@ -488,28 +488,28 @@ describe('ProviderConnectionCardComponent', () => {
         {},
         'btn-add-key',
         'addKeyRequested',
-        'Add API key for Kimi Code',
+        'Add API key for Z.AI',
       ],
       [
         'unauthenticated',
         {},
         'btn-replace-key',
         'replaceKeyRequested',
-        'Replace key for Kimi Code',
+        'Replace key for Z.AI',
       ],
       [
         'unauthenticated',
         { authModality: 'oauth' },
         'btn-sign-in',
         'signInRequested',
-        'Sign in to Kimi Code',
+        'Sign in to Z.AI',
       ],
       [
         'unreachable',
         {},
         'btn-retry',
         'retryRequested',
-        'Retry connection to Kimi Code',
+        'Retry connection to Z.AI',
       ],
       [
         'not-installed',
@@ -518,25 +518,25 @@ describe('ProviderConnectionCardComponent', () => {
         'checkAgainRequested',
         'Check again for Claude CLI',
       ],
-      ['not-configured', {}, 'btn-setup', 'setupRequested', 'Set up Kimi Code'],
+      ['not-configured', {}, 'btn-setup', 'setupRequested', 'Set up Z.AI'],
       [
         'connected',
         { positiveProbeEvidence: false },
         'btn-check-connection',
         'checkConnectionRequested',
-        'Check connection for Kimi Code',
+        'Check connection for Z.AI',
       ],
       [
         'skipped',
         {},
         'btn-retry',
         'retryRequested',
-        'Retry connection to Kimi Code',
+        'Retry connection to Z.AI',
       ],
     ] as const)(
       '%s %j → %s',
       (status, extra, testId, outputName, ariaLabel) => {
-        const fixture = createComponent({ ...KIMI_CODE, status, ...extra });
+        const fixture = createComponent({ ...Z_AI, status, ...extra });
         const card = fixture.componentInstance as unknown as Record<
           string,
           { subscribe(fn: () => void): unknown }
@@ -558,7 +558,7 @@ describe('ProviderConnectionCardComponent', () => {
     it.each(['active', 'checking'] as const)(
       '%s carries no inline action',
       (status) => {
-        expect(buttons(createComponent({ ...KIMI_CODE, status }))).toHaveLength(
+        expect(buttons(createComponent({ ...Z_AI, status }))).toHaveLength(
           1,
         );
       },
@@ -571,7 +571,7 @@ describe('ProviderConnectionCardComponent', () => {
         { status: 'connected', positiveProbeEvidence: true },
         { status: 'unknown' },
       ] as const) {
-        const fixture = createComponent({ ...KIMI_CODE, ...extra });
+        const fixture = createComponent({ ...Z_AI, ...extra });
         expect(buttons(fixture)).toHaveLength(1);
         expect(fixture.nativeElement.textContent).not.toContain(
           'Use for main agent',
@@ -588,7 +588,7 @@ describe('ProviderConnectionCardComponent', () => {
         'not-checked',
       ] as const) {
         const fixture = createComponent({
-          ...KIMI_CODE,
+          ...Z_AI,
           status,
           positiveProbeEvidence: true,
         });
@@ -617,7 +617,7 @@ describe('ProviderConnectionCardComponent', () => {
       '%s (evidence %s) reads %s',
       (status, positiveProbeEvidence, label) => {
         const fixture = createComponent({
-          ...KIMI_CODE,
+          ...Z_AI,
           status,
           positiveProbeEvidence,
         });
@@ -629,7 +629,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('main agent', () => {
     it('the active card has the primary spine (prototype; Gate V 28) and "Active for main agent"', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'connected',
         positiveProbeEvidence: true,
         isActive: true,
@@ -647,7 +647,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('a blocked main route says it needs attention, with a warning tone, never the healthy label', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'unreachable',
         isActive: true,
       });
@@ -669,7 +669,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('isBlocked alone marks the card', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'connected',
         positiveProbeEvidence: true,
         isBlocked: true,
@@ -681,7 +681,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('scope badge (D16)', () => {
     it('shows an overridden scope as a badge and forwards its popover actions', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         scope: 'workspace' as SettingScopeDisplay,
         hasOverride: true,
         supportedTargets: ['global', 'workspace'],
@@ -689,7 +689,7 @@ describe('ProviderConnectionCardComponent', () => {
       const clear = jest.fn();
       fixture.componentInstance.scopeClearRequested.subscribe(clear);
       const badge = query(fixture, 'scope-badge') as HTMLButtonElement;
-      expect(badge.getAttribute('data-field')).toBe('Kimi Code');
+      expect(badge.getAttribute('data-field')).toBe('Z.AI');
       expect(surface(fixture).contains(badge)).toBe(false);
       const details = jest.fn();
       fixture.componentInstance.detailsRequested.subscribe(details);
@@ -703,7 +703,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('an inherited scope renders nothing', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         scope: 'global' as SettingScopeDisplay,
         supportedTargets: ['global', 'workspace'],
       });
@@ -714,7 +714,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('unreadable stored key (final review M-6)', () => {
     it('shows "Could not read the stored key." with Retry, never "Not set" or "Add API key", even when the route says needs-key', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'needs-key',
         keyUnreadable: true,
       });
@@ -731,7 +731,7 @@ describe('ProviderConnectionCardComponent', () => {
       expect(retry.className).toContain('btn-ghost');
       expect(retry.hasAttribute('data-ptah-button')).toBe(true);
       expect(retry.getAttribute('aria-label')).toBe(
-        'Retry reading the stored key for Kimi Code',
+        'Retry reading the stored key for Z.AI',
       );
       expect(query(fixture, 'btn-add-key')).toBeNull();
       expect(query(fixture, 'status-copy')).toBeNull();
@@ -753,7 +753,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it('Retry emits keyRetryRequested only, never detailsRequested or addKeyRequested', () => {
       const fixture = createComponent({
-        ...KIMI_CODE,
+        ...Z_AI,
         status: 'needs-key',
         keyUnreadable: true,
       });
@@ -772,7 +772,7 @@ describe('ProviderConnectionCardComponent', () => {
     });
 
     it('a readable connection renders no unreadable state', () => {
-      const fixture = createComponent({ ...KIMI_CODE, status: 'needs-key' });
+      const fixture = createComponent({ ...Z_AI, status: 'needs-key' });
       expect(query(fixture, 'card-key-unreadable')).toBeNull();
       expect(query(fixture, 'btn-add-key')).not.toBeNull();
     });

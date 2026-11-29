@@ -47,11 +47,11 @@ const DRAWERS: readonly {
   readonly tab?: string;
   readonly ready?: string;
 }[] = [
-  { card: 'Kimi Code', name: 'drawer-kimi-code' },
+  { card: 'Z.AI (GLM)', name: 'drawer-z-ai' },
   { card: 'sovereigneg', name: 'drawer-sovereigneg' },
   {
-    card: 'Kimi Code',
-    name: 'drawer-kimi-code-credentials',
+    card: 'Z.AI (GLM)',
+    name: 'drawer-z-ai-credentials',
     tab: 'Credentials',
   },
   {
@@ -61,8 +61,8 @@ const DRAWERS: readonly {
   },
   // Batch 22. `ready`: the pickers' catalogue has loaded (their tool-use summary renders).
   {
-    card: 'Kimi Code',
-    name: 'drawer-kimi-code-models',
+    card: 'Z.AI (GLM)',
+    name: 'drawer-z-ai-models',
     tab: 'Models & Tiers',
     ready:
       '[data-tier="haiku"] [data-testid="provider-model-picker-tooluse-summary"]',
@@ -544,7 +544,7 @@ async function captureMatrixPopovers(
         .fill('Glm-Secondary');
       await choosePtahSelect(
         dialog.locator('[data-testid="add-cli-instance-provider"]'),
-        'Kimi Code · OAuth',
+        'Z.AI (GLM) · API key',
       );
     } else {
       await expect(

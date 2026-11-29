@@ -68,6 +68,14 @@ const FIXED_NOTES: Readonly<
   // approves a `session/request_permission` whenever an allow option is offered: it selects the allow-once
   // option when the request offers one, and otherwise accepts the only allow option offered — a persistent
   // grant, noted with an info line. A request with no allow option gets reject-once (or is cancelled). It is an auto-approve CLI, so it carries the same warning tone as "Full auto".
+  kimi: {
+    badge: 'Auto-approve',
+    tone: 'warning',
+    detail:
+      'Ptah approves Kimi Code tool requests, shell commands and file edits included. ' +
+      'Kimi Code has no native approval-bypass flag, so every request goes through the ACP ' +
+      'permission round trip, and Ptah answers it as allow.',
+  },
   grok: {
     badge: 'Auto-approve',
     tone: 'warning',

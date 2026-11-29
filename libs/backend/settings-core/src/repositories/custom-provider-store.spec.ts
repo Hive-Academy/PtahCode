@@ -259,7 +259,7 @@ describe('CustomProviderStore.add', () => {
   it('rejects an id already taken by a built-in provider', async () => {
     const { store } = makeStore();
 
-    await expect(store.add(validInput({ id: 'kimi-code' }))).rejects.toThrow(
+    await expect(store.add(validInput({ id: 'z-ai' }))).rejects.toThrow(
       /reserved by a built-in/,
     );
     // The virtual direct-auth id is reserved too.

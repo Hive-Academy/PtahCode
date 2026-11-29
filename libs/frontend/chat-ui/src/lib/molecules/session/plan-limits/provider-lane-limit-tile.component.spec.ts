@@ -3,7 +3,7 @@ import { ProviderLaneLimitTileComponent } from './provider-lane-limit-tile.compo
 import type { PlanLimitTileModel, ProviderLaneLimitModel } from './stats-limit-view-model.types';
 
 function windowTile(label: string, used: number): PlanLimitTileModel {
-  return { id: label, kind: 'window', label, captionLead: 'Kimi account', caption: 'Kimi account · 2b78',
+  return { id: label, kind: 'window', label, captionLead: 'Ollama account', caption: 'Ollama account · 2b78',
     value: `${used}% used`, resetLine: 'resets in 2d', tone: used >= 90 ? 'error' : 'neutral',
     sourceChips: ['Provider API'], detailLines: [], window: {
       windowKey: 'monthly', label, state: used === 80 ? 'near-limit' : 'ok', usedText: `${used}% used`, percent: used,
@@ -17,7 +17,7 @@ describe('ProviderLaneLimitTileComponent', () => {
     TestBed.configureTestingModule({ imports: [ProviderLaneLimitTileComponent] });
     const fixture = TestBed.createComponent(ProviderLaneLimitTileComponent);
     fixture.componentRef.setInput('provider', {
-      id: 'provider:kimi', label: 'Kimi Code', ownerState: 'single',
+      id: 'provider:ollama-cloud', label: 'Ollama Cloud', ownerState: 'single',
       windows: [windowTile('5-hour', 41), windowTile('Monthly total', 73), windowTile('Monthly code', 80)],
       message: '', ownerDetails: [],
     } satisfies ProviderLaneLimitModel);
@@ -33,7 +33,7 @@ describe('ProviderLaneLimitTileComponent', () => {
     expect(root.textContent).not.toMatch(/Less detail|More detail/);
     expect(root.querySelectorAll('[data-ptah-badge][data-size="xs"]')).toHaveLength(1);
     const bar = rows[0].querySelector<HTMLElement>('[role="meter"]');
-    expect(bar?.getAttribute('aria-label')).toBe('Kimi Code Monthly code usage');
+    expect(bar?.getAttribute('aria-label')).toBe('Ollama Cloud Monthly code usage');
     expect(bar?.getAttribute('aria-valuenow')).toBe('80');
     expect(bar?.getAttribute('aria-valuetext')).toContain('80% used');
     expect(bar?.className).toContain('h-[0.1875rem]');

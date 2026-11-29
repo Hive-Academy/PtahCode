@@ -100,3 +100,4 @@ export {
   antigravitySkipsPermissions,
 } from './lib/profiles/antigravity-acp-profile';
 export { grokAcpProfile } from './lib/profiles/grok-acp-profile';
+export { kimiAcpProfile } from './lib/profiles/kimi-acp-profile';

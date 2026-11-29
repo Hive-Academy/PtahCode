@@ -156,7 +156,7 @@ describe('AgentRpcHandlers — ptah-cli list rows', () => {
         enabled: true,
         hasApiKey: true,
         providerName: 'Kimi Code',
-        providerId: 'kimi-code',
+        providerId: 'requesty',
       },
     ]);
 
