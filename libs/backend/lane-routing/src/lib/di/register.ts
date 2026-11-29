@@ -173,6 +173,8 @@ export function registerLaneRoutingServices(
         c.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
         c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
         structured,
+        undefined,
+        c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
       );
     }),
   });
