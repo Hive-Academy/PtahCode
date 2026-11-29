@@ -82,6 +82,14 @@ User constraints for this task:
 - The pre-flight tool returns `value: null` on fallback. The rule-based value must come
   from the host, not from the calling agent.
 
+### Lane limits hit during the task
+
+- antigravity (family `antigravity`), model `claude-opus-5-5-medium`: confirmed usage limit at
+  about 15:39Z. Lane output: "Third-party quota reached. Please switch to Gemini models or
+  upgrade your subscription to increase your limits. Resets in 1h3m50s." (reset about
+  16:43Z, the "Claude and GPT models" 5-hour window). Batch E4 did no work (skeleton report
+  only; the completion verdict "delivered" was wrong because the skeleton counted).
+
 ### Worktree environment
 
 - The worktree had no `node_modules`. 37 `vscode-lm-tools` suites failed to start because

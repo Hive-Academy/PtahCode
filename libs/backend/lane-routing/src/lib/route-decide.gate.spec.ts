@@ -16,6 +16,7 @@ import type {
 } from '@ptah-extension/shared';
 
 import { GateResultSchema } from './contracts/route-decide-result.schema';
+import { DecisionGuard } from './decision-model/decision-guard';
 import type { DecisionPayload } from './decision-model/decision-payload';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
 import {
@@ -202,6 +203,7 @@ function answersFor(
 }
 
 function harness(options: {
+  readonly guard?: DecisionGuard;
   readonly selection?: unknown;
   readonly rows?: readonly CliDetectionResult[];
   readonly roles?: readonly string[];
@@ -238,6 +240,7 @@ function harness(options: {
     tools,
   };
   const service = new RouteDecideService({
+    guard: options.guard,
     readPrefillTokensPerSecond: options.readPrefillTokensPerSecond,
     rotationSetting: { isEnabled: () => options.rotate ?? true },
     config: options.config ?? configFor(
@@ -535,6 +538,24 @@ describe('gate route budget', () => {
       expect(result.roster[0].reason.includes('route deadline reached')).toBe(timedOut === 'codex');
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('uses only guard residency for pre-flight and gate (resident=%s)', async (resident) => {
+    const body = JSON.stringify({ models: resident ? [{ name: 'nimble' }] : [] });
+    const guardFetch = jest.fn(fakeFetch({ '/api/ps': { status: 200, body } }));
+    const residencyFetch = jest.fn(warmResidency);
+    for (const args of [{ stage: 'pre-flight', request: 'describe the change' } as const, implement()]) {
+      guardFetch.mockClear();
+      const run = harness({ guard: new DecisionGuard(testLogger(), { fetch: guardFetch }), seams: { residencyFetch } });
+      const result = await run.service.decide(args, run.source);
+      const fallbackCause = resident ? null : 'model-cold';
+      expect(result).toMatchObject(args.stage === 'pre-flight'
+        ? { taskType: { fallbackCause }, depth: { fallbackCause } }
+        : { roster: [{ fallbackCause }] });
+      expect(run.calls).toHaveLength(resident ? 1 : 0);
+      expect(guardFetch).toHaveBeenCalledTimes(1);
+      expect(residencyFetch).not.toHaveBeenCalled();
     }
   });
 

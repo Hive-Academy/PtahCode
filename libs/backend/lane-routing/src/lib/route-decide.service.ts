@@ -28,7 +28,7 @@ import {
 } from '@ptah-extension/shared';
 import type { LaneCatalogRefresher, LaneCatalogSnapshotReader } from './catalog/lane-catalog.types';
 import type { DecisionModelConfig } from './decision-model/decision-model.config';
-import { DecisionCaller } from './decision-model/decision-caller';
+import { DecisionCaller, type DecisionCallerDependencies } from './decision-model/decision-caller';
 import type { StructuredDecisionCompleter } from './decision-model/structured-decision.port';
 import type { SystemOneClientOptions, SystemOneFetch } from './decision-model/system-one.client';
 import {
@@ -120,7 +120,7 @@ export interface RouteDecideSeams {
   readonly systemOne?: (options: SystemOneClientOptions) => SystemOneCaller;
 }
 
-export interface RouteDecideDependencies {
+export interface RouteDecideDependencies extends Pick<DecisionCallerDependencies, 'guard'> {
   readonly routingRulesSetting?: Pick<RoutingRulesSetting, 'read'>;
   readonly rotationSetting?: { isEnabled(): boolean };
   readonly performanceRouting?: { isEnabled(): boolean };
@@ -567,7 +567,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     run: (dispatch: ModelDispatch) => Promise<ModelRequestOutcome>,
   ): Promise<ModelRequestOutcome> {
     if (!(deadline.remainingMs() >= DECISION_MODEL_TIMEOUT_MIN_MS)) return emptyOutcome('deadline');
-    if (caller.kind === 'system-one' && caller.target.locality === 'local' && caller.target.probe === 'daemon') {
+    if (this.deps.guard === undefined && caller.kind === 'system-one' && caller.target.locality === 'local' && caller.target.probe === 'daemon') {
       const url = ollamaPsUrl(caller.target.baseUrl);
       const residency = await withinBudget(
         capRouteDeadline(deadline, SYSTEM_ONE_RESIDENCY_PROBE_TIMEOUT_MS),

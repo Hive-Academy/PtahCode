@@ -4,11 +4,14 @@ import {
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
 
+import { DECISION_MODEL_TIMEOUT_SETTING_KEY } from '@ptah-extension/shared';
+import { DecisionGuard } from '../decision-model/decision-guard';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
 import type { DecisionPayload } from '../decision-model/decision-payload';
 import type {
   SystemOneCallResult,
   SystemOneClientOptions,
+  SystemOneFetch,
 } from '../decision-model/system-one.client';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import {
@@ -32,10 +35,13 @@ const CONVERSATION: ScopeConversation = {
 
 function harness(options: {
   readonly selection?: unknown;
+  readonly guardFetch?: SystemOneFetch;
+  readonly timeoutMs?: number;
   readonly enabled?: unknown;
   readonly reply?: (payload: DecisionPayload) => SystemOneCallResult;
 }) {
   const configValues: Record<string, unknown> = {};
+  if (options.timeoutMs !== undefined) configValues[`ptah.${DECISION_MODEL_TIMEOUT_SETTING_KEY}`] = options.timeoutMs;
   if (options.selection !== undefined) {
     configValues['ptah.agentOrchestration.decisionModel'] = options.selection;
   }
@@ -62,6 +68,7 @@ function harness(options: {
     config,
     logger,
     setting,
+    guard: options.guardFetch && new DecisionGuard(logger, { fetch: options.guardFetch }),
     seams: {
       systemOne: (clientOptions) => {
         seen.push(clientOptions);
@@ -111,6 +118,22 @@ describe('ScopeCheckService', () => {
     await expect(service.assess(CONVERSATION)).resolves.toMatchObject({
       kind: 'unavailable',
     });
+    expect(calls).toHaveLength(0);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('returns unavailable without a POST when the saved budget cannot load a cold model', async () => {
+    const probe = jest.fn<ReturnType<SystemOneFetch>, Parameters<SystemOneFetch>>(async () => ({
+      ok: true, status: 200, text: async () => '{"models":[]}',
+    }));
+    const { service, calls, seen } = harness({
+      selection: { kind: 'ollama', model: 'nimble' }, timeoutMs: 3000, guardFetch: probe,
+    });
+    await expect(service.assess(CONVERSATION)).resolves.toMatchObject({
+      kind: 'unavailable', usage: { requests: 0 },
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(expect.stringContaining('/api/ps'), expect.objectContaining({ method: 'GET' }));
     expect(calls).toHaveLength(0);
     expect(seen).toHaveLength(0);
   });
