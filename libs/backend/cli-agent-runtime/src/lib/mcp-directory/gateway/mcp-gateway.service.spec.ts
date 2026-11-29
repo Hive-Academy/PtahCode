@@ -132,7 +132,7 @@ interface Harness {
   options: Map<string, UpstreamClientOptions>;
   clients: Map<string, jest.Mocked<UpstreamClient>>;
   logs: unknown[];
-  setEndpoints(next: GatewayEndpoint[], fileNames?: string[]): void;
+  setEndpoints(next: GatewayEndpoint[]): void;
   setPolicy(policy: Partial<EffectiveCapabilitySet>): void;
 }
 
@@ -141,7 +141,7 @@ function harness(
   behaviour: Record<string, FakeBehaviour> = {},
   extraDeps: Partial<McpGatewayDeps> = {},
 ): Harness {
-  let set: GatewayServerSet = { endpoints, servedFileServerNames: [] };
+  let set: GatewayServerSet = { endpoints };
   let policy: Partial<EffectiveCapabilitySet> = {
     status: 'verified',
     ptahEnabled: true,
@@ -196,8 +196,8 @@ function harness(
     options,
     clients,
     logs,
-    setEndpoints(next, fileNames = []) {
-      set = { endpoints: next, servedFileServerNames: fileNames };
+    setEndpoints(next) {
+      set = { endpoints: next };
     },
     setPolicy(next) {
       policy = { ...policy, ...next };
@@ -774,16 +774,6 @@ describe('McpGateway', () => {
     });
   });
 
-  describe('servedFileServerNames', () => {
-    it('returns the sources names without ptah', async () => {
-      const h = harness([]);
-      h.setEndpoints([], ['ptah', 'zernio-file']);
-      await expect(h.gateway.servedFileServerNames(ROOT)).resolves.toEqual([
-        'zernio-file',
-      ]);
-    });
-  });
-
   it('never logs a token, the URL or its key', async () => {
     const url = `https://zernio.example.com/mcp?api_key=${SECRET_URL_KEY}`;
     const h = harness(
@@ -1079,7 +1069,7 @@ describe('McpGateway', () => {
       // ...the install lands, and its refresh reads the new set first.
       h.setEndpoints([endpoint('zernio'), endpoint('added')]);
       await h.gateway.refresh();
-      releaseOld({ endpoints: [endpoint('zernio')], servedFileServerNames: [] });
+      releaseOld({ endpoints: [endpoint('zernio')] });
       await olderRead;
 
       const names = (await h.gateway.listTools(SESSION)).map((t) => t.name);
@@ -1100,7 +1090,7 @@ describe('McpGateway', () => {
       h.setEndpoints([endpoint('zernio'), endpoint('added')]);
       const newer = h.gateway.listTools(SESSION);
       await settle();
-      releaseOld({ endpoints: [endpoint('zernio')], servedFileServerNames: [] });
+      releaseOld({ endpoints: [endpoint('zernio')] });
 
       expect((await older).map((t) => t.name)).toEqual([
         'zernio__search',

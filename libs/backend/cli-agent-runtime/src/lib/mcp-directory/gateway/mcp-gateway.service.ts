@@ -360,27 +360,6 @@ export class McpGateway implements IMcpGateway {
     return statuses;
   }
 
-  async servedFileServerNames(root: string): Promise<string[]> {
-    if (this.disposed) return [];
-    try {
-      const set = await this.deps.sources.list(root);
-      // Never report `ptah`: the CLI must keep Ptah's own server.
-      return set.servedFileServerNames.filter(
-        (name) => name !== PTAH_MCP_SERVER_NAME,
-      );
-    } catch (error: unknown) {
-      // degradation-audit: reported - logged; suppressing nothing leaves the
-      // CLI's own copies running, which duplicates tools but loses none.
-      this.deps.logger?.warn(
-        'MCP gateway could not resolve served file names',
-        {
-          error: errorName(error),
-        },
-      );
-      return [];
-    }
-  }
-
   // ---- change notification ----------------------------------------------------
 
   onToolsChanged(listener: () => void): IDisposable {
