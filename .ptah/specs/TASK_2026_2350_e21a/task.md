@@ -1,12 +1,12 @@
 ---
 id: TASK_2026_2350_e21a
-status: in_progress
+status: in_review
 type: REFACTORING
 title: Kimi Code -- run via official kimi acp agent, remove CLI OAuth reuse
 depends_on: []
 relates_to: [TASK_2026_2337_6d89]
 created: '2026-11-29T00:00:00.000Z'
-updated: '2026-11-29T00:00:00.000Z'
+updated: '2026-11-29T19:20:00.000Z'
 description: >-
   Replace Kimi Code's reused CLI OAuth client, spoofed X-Msh-* headers, and
   credential-file rotation with the official kimi acp agent via the existing
