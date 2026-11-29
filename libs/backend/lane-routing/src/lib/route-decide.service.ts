@@ -219,7 +219,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         }
         return await this.decidePreflight(parsed.data, started, ioDeadline);
       }
-      return await this.decideGate(parsed.data, source, started, deadline, ioDeadline);
+      return await this.decideGate(parsed.data, source, started, deadline, ioDeadline, context?.sessionKey);
     } catch (error: unknown) {
       this.logSummary(() => ({
         stage, outcome: 'error', name: errorFacts(error).name,
@@ -386,11 +386,21 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     started: number,
     deadline: RouteDeadline,
     ioDeadline: RouteDeadline,
+    sessionKey?: string,
   ): Promise<GateResult> {
     const { result, routeId, caller, gathered } = await this.runGate(
       args, source, started, ioDeadline, this.openCaller(ioDeadline), false,
     );
-    this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller));
+    const preflight = sessionKey === undefined ? null
+      : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
+    this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+      calibration: {
+        taskType: args.taskType, depth: args.depth,
+        proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
+        proposalDepth: preflight?.depth.modelProposal?.option ?? null,
+        proposalConfidence: preflight?.overallConfidence ?? null,
+      },
+    });
     if (!gathered.rotationUnavailable) {
       let picks = emptyRotationState();
       for (const row of result.roster) {

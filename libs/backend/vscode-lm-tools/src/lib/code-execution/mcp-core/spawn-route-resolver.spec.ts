@@ -48,8 +48,9 @@ describe('resolveSpawnRoute', () => {
       task: 'implement', model: 'caller-model', modelTier: 'opus', effort: 'high', routingSource: 'model',
     }, deps);
     expect(deps.route.rankForSpawn).toHaveBeenCalledWith({
-      task: 'implement', phaseKind: 'implement', callerSessionId: 'caller', calibration: null,
+      task: 'implement', phaseKind: 'implement', callerSessionId: 'caller',
     });
+    expect(deps.route.rankForSpawn.mock.calls[0][0]).not.toHaveProperty('calibration');
     expect(result.spawnArgs).toMatchObject({
       cli: 'codex', model: 'caller-model', modelTier: 'opus', effort: 'high', routingSource: 'ranking',
     });
@@ -83,7 +84,9 @@ describe('resolveSpawnRoute', () => {
   });
 
   it.each([{ cli: 'codex' } as const, { ptahCliId: 'custom-cli' }])('keeps pin %o', async (pin) => {
-    const result = await resolveSpawnRoute({ task: 'work', ...pin }, ports());
+    const deps = ports();
+    const result = await resolveSpawnRoute({ task: 'work', ...pin }, deps);
+    expect(deps.route.rankForSpawn.mock.calls[0][0]).not.toHaveProperty('calibration');
     expect(result.spawnArgs).toMatchObject({ ...pin, routingSource: 'pin' });
     expect(result.routing?.alternative).toEqual({ laneId: 'cursor', total: 75 });
   });

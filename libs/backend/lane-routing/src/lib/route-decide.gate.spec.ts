@@ -17,6 +17,8 @@ import type {
 } from '@ptah-extension/shared';
 
 import { GateResultSchema } from './contracts/route-decide-result.schema';
+import { HostRoutingSetting } from './scope/host-routing-setting';
+import { PreflightReuseCache } from './scope/preflight-reuse-cache';
 import { DecisionGuard } from './decision-model/decision-guard';
 import type { DecisionPayload } from './decision-model/decision-payload';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
@@ -204,6 +206,7 @@ function answersFor(
 }
 
 function harness(options: {
+  readonly reuse?: PreflightReuseCache;
   readonly guard?: DecisionGuard;
   readonly selection?: unknown;
   readonly rows?: readonly CliDetectionResult[];
@@ -241,6 +244,7 @@ function harness(options: {
     tools,
   };
   const service = new RouteDecideService({
+    reuse: options.reuse,
     guard: options.guard ?? passThroughGuard(),
     readPrefillTokensPerSecond: options.readPrefillTokensPerSecond,
     rotationSetting: { isEnabled: () => options.rotate ?? true },
@@ -296,6 +300,27 @@ function implement(id = 'build') {
     phases: [{ id, kind: 'implement' as const }],
   };
 }
+
+it('records the gate labels and the same session pre-flight proposal', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  const { service, source } = harness({ config, reuse, reply: payload =>
+    answersFor(payload, key => ({ choice: key === 'depth' ? 'o2' : 'o1', confidence: 0.2 })),
+  });
+  const sessionKey = 'tab-1';
+  reuse.confirmRevision(sessionKey, 1);
+  const result = await service.decide({ stage: 'pre-flight', request: 'ship the change' }, source, { sessionKey });
+  if (result.stage !== 'pre-flight') throw new Error('expected pre-flight');
+  reuse.put(sessionKey, { revision: 1, modelFingerprint: JSON.stringify(config.getSelection()), result });
+  const gate = await service.decide(implement(), source, { sessionKey });
+  if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected stored gate');
+  expect(service.spawnFacts(gate.routeId, 'build')?.calibration).toEqual({
+    taskType: 'FEATURE', depth: 'Full', proposalTaskType: 'o1', proposalDepth: 'o2',
+    proposalConfidence: result.overallConfidence,
+  });
+});
 
 describe('gate route budget', () => {
   it.each([0, -1])('checks the exact request floor with offset %i', async (offset) => {
@@ -2175,7 +2200,7 @@ describe('performance-backed gate routing', () => {
       source: 'ranking',
       decisionModel: 'ollama:nimble',
       proposalConfidence: 0.2,
-      calibration: null,
+      calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
       routeId: 'route-facts-1',
@@ -2186,7 +2211,7 @@ describe('performance-backed gate routing', () => {
       source: 'pin',
       decisionModel: null,
       proposalConfidence: null,
-      calibration: null,
+      calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'missing')).toBeNull();
     expect(service.spawnFacts('route-unknown', 'build')).toBeNull();

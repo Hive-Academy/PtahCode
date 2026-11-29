@@ -668,9 +668,9 @@ async function loadMatrix(
         return {
           family: lane.family,
           modelIds: models.map(model => model.id),
-          effortsByModel: new Map(models.map(model => [
-            model.id, model.efforts && model.efforts.provenance !== 'unknown' ? model.efforts.supported : [],
-          ])),
+          effortsByModel: new Map(models.flatMap(({ id, efforts }) =>
+            efforts && efforts.provenance !== 'unknown' ? [[id, efforts.supported] as const] : [],
+          )),
         };
       }),
       nowMs,

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RouteDecideService } from '@ptah-extension/lane-routing';
-import type { RouteSpawnFacts, SpawnRoutingSummary } from '@ptah-extension/shared';
+import type { SpawnRoutingSummary } from '@ptah-extension/shared';
 import type { AgentNamespace } from '../types';
 import { AgentSpawnArgsSchema } from './agent-spawn-args.schema';
 
@@ -68,7 +68,6 @@ export async function resolveSpawnRoute(
     }
     if (!namedLane) throw new Error(`No resume record for ${input.resume_session_id}; name a CLI lane.`);
   }
-  let calibration: RouteSpawnFacts['calibration'] = null;
   if (input.route) {
     const facts = readFacts(input.route);
     if (!facts) throw new Error(
@@ -77,8 +76,8 @@ export async function resolveSpawnRoute(
     if (!namedLane || namedLane === facts.laneId) {
       return resolve(facts.laneId, { facts, alternative: null }, input.ptahCliId);
     }
-    calibration = facts.calibration ?? null;
+    return rank({ pin: namedLane, calibration: facts.calibration ?? null }, input.ptahCliId);
   }
-  if (namedLane) return rank({ pin: namedLane, calibration }, input.ptahCliId);
-  return rank({ phaseKind: input.phase?.kind ?? input.taskKind ?? 'implement', calibration: null });
+  if (namedLane) return rank({ pin: namedLane }, input.ptahCliId);
+  return rank({ phaseKind: input.phase?.kind ?? input.taskKind ?? 'implement' });
 }
