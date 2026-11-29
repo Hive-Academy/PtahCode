@@ -1,0 +1,59 @@
+import type {
+  RouteCalibration,
+  RouteSpawnFacts,
+  SpawnRoutingSummary,
+  TaskType,
+} from '@ptah-extension/shared';
+import type { PHASE_KINDS } from './contracts/route-decide-args.schema';
+
+export interface RankForSpawnInput {
+  readonly task: string;
+  readonly phaseKind?: (typeof PHASE_KINDS)[number];
+  readonly pin?: string;
+  readonly sourceOverride?: RouteSpawnFacts['source'];
+  readonly callerSessionId?: string;
+  readonly calibration?: RouteCalibration | null;
+  readonly deadlineAtMs?: number;
+}
+
+type SpawnPick = {
+  readonly facts: RouteSpawnFacts;
+  readonly executor: { readonly cli?: string; readonly ptahCliId?: string };
+  readonly alternative: SpawnRoutingSummary['alternative'];
+};
+
+export type RankForSpawnResult =
+  | ({ readonly kind: 'chosen' } & SpawnPick)
+  | ({
+      readonly kind: 'pin-held';
+      readonly reason: 'at-limit' | 'ranked-lower' | 'ineligible';
+    } & SpawnPick)
+  | { readonly kind: 'unavailable'; readonly reason: string };
+
+export const REMINDER_PHASES = [
+  ['p1', 'plan'],
+  ['p2', 'implement'],
+  ['p3', 'review'],
+  ['p4', 'research'],
+  ['p5', 'tests'],
+  ['p6', 'docs'],
+] as const;
+
+export interface RankReminderInput {
+  readonly sessionId: string;
+  readonly request: string;
+  readonly taskType: TaskType;
+  readonly depth: 'Full' | 'Partial' | 'Minimal';
+  readonly calibration: RouteCalibration | null;
+  readonly deadlineAtMs?: number;
+}
+
+export interface RouteRef {
+  readonly routeId: string;
+  readonly phases: ReadonlyArray<{
+    readonly phaseId: string;
+    readonly kind: string;
+    readonly laneLabel: string | null;
+  }>;
+  readonly lanes: readonly string[];
+}

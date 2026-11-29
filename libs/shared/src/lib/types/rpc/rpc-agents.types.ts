@@ -320,8 +320,23 @@ export type DecisionModelLocalityDto = 'local' | 'remote';
 export type DecisionModelStateDto =
   'unset' | 'ready' | 'no-credential' | 'unreachable' | 'unsupported-endpoint';
 
+export type DecisionRoutingStatusKindDto =
+  | 'loaded' | 'cold' | 'cannot-load' | 'unreachable'
+  | 'reachable' | 'configured' | 'unavailable' | 'unknown';
+
+export type DecisionRoutingTargetDto =
+  'ollama-daemon' | 'non-ollama' | 'unclassified' | 'provider';
+
+export interface DecisionRoutingStatusDto {
+  readonly kind: DecisionRoutingStatusKindDto;
+  readonly target: DecisionRoutingTargetDto;
+  /** Remaining load backoff in ms; `null` when none. Never a clock value. */
+  readonly backoffRemainingMs: number | null;
+}
+
 /** Decision-model row on `agent:getConfig`. The API key is never included. */
 export interface DecisionModelStatusDto {
+  readonly routingStatus?: DecisionRoutingStatusDto;
   readonly selection: DecisionModelSelectionDto;
   readonly locality: DecisionModelLocalityDto | null;
   /** `false` for `structured` and for `unset`. */

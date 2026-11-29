@@ -51,7 +51,18 @@ export {
   type DecisionModelSelectionInput,
   type DecisionModelState,
   type DecisionModelStatusDto,
+  type DecisionRoutingStatusKind,
+  type DecisionRoutingTarget,
+  type DecisionRoutingStatus,
 } from './lib/decision-model/decision-model.types';
+export type { RouteCalibration, RouteSpawnFacts, SpawnRoutingSummary } from '@ptah-extension/shared';
+export {
+  REMINDER_PHASES,
+  type RankForSpawnInput,
+  type RankForSpawnResult,
+  type RankReminderInput,
+  type RouteRef,
+} from './lib/route-spawn.types';
 export type {
   StructuredDecisionCompleter,
   StructuredDecisionRequest,
