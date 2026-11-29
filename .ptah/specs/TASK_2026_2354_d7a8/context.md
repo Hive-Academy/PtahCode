@@ -82,6 +82,26 @@ User constraints for this task:
 - The pre-flight tool returns `value: null` on fallback. The rule-based value must come
   from the host, not from the calling agent.
 
+### Worktree environment
+
+- The worktree had no `node_modules`. 37 `vscode-lm-tools` suites failed to start because
+  its jest config maps `marked` to `<worktree>/node_modules/marked/lib/marked.umd.js`.
+- Fixed 2026-11-29 14:20 with a junction `node_modules` -> `D:\projects\PtahCode\node_modules`
+  (git ignores it). CLEANUP RULE: before any `git worktree remove`, delete only the junction
+  (PowerShell: LinkType is Junction, then `.Delete()`), then confirm the main `node_modules`
+  still exists. Removing the worktree with the junction in place can empty the shared folder.
+- The worktree creation tool did not make this link (also reported by the child-session
+  start investigation).
+
+### Overlap with other tasks (2026-11-29)
+
+- TASK_2026_2354_c0a1 (Copilot ACP, branch `fix/copilot-acp-official`) may edit
+  `libs/shared/src/lib/types/rpc/rpc-agents.types.ts` (batch A) and
+  `cli-agent-runtime/.../agent-process-manager.service.ts` (batch B: Copilot lane
+  registration and rate-limit seam). The PR that merges second resolves conflicts.
+- The child-session-start fix (branch `fix/child-session-start`) marked this task's
+  file list as do-not-edit.
+
 ### Capability matrix
 
 - `seed-matrix.ts`: one seed row, `GLM-5 high` / `implement` / `strong`, `asOf` 2026-02-17,
