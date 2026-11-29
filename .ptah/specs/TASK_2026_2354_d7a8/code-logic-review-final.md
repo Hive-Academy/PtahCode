@@ -65,3 +65,22 @@ None.
 - Migration 0079 uses nullable `TEXT` columns and does not rewrite existing outcome values.
 
 Static review only. No tests, builds, Nx commands, Ollama requests, or `ptah_route_decide` calls were run. Uncommitted metric specs were excluded.
+
+## Fix round check
+
+| Finding | Fixed | Note |
+| --- | --- | --- |
+| Blocking 1 — unguarded failure classification | Yes | `decision-model-failure-classifier.ts:232-287` admits before the POST, returns on a skip, and settles in `finally`. `di/register.ts:337-351` supplies the shared guard. |
+| Serious 1 — alias change dropped the reminder | Yes | `host-routing.coordinator.ts:536-552` clears a displaced route and reranks once under the current key. `host-routing.coordinator.ts:489-501` leaves a twice-displaced revision retryable. |
+| Serious 2 — spawn calibration used the SDK id | Yes | `protocol-dispatcher.ts:1428-1434` maps the caller through `getSessionTabId` before `rankForSpawn`, matching the route-decide path. |
+| Serious 3 — calibration used overall confidence | Yes | `route-decide.service.ts:740-745` takes the minimum of the recorded proposal confidences. Both route writers call it. Reminders use the same rule at `host-routing.coordinator.ts:520-533`. |
+| Serious 4 — outcome rows mixed confidence stages | Yes | `lane-completion-outcome.ts:99-100` keeps gate and calibration values separate. The schema, SQLite mapping, and migration 0079 carry `calibrationProposalConfidence`. |
+| Moderate 1 — displaced alias end cleared its replacement | Yes | `host-routing.coordinator.ts:185-204` clears only the ended alias when it is not current. Tab-wide cleanup remains for the current session. |
+
+New defects: none found in the scoped fix diff.
+
+Direct System One check: the only production `new SystemOneClient` is inside `DecisionCaller` at `decision-caller.ts:143`. The other model-named `/v1/systemone` POST is the guarded classifier at `decision-model-failure-classifier.ts:234-250`. The endpoint prober still sends only `body: '{}'` at `decision-model.prober.ts:100-103`.
+
+Outcome compatibility: `LaneOutcomeSummary` still selects the old `proposalConfidence` field at `shared/src/lib/types/lane-outcome.types.ts:181-212`. Routing evidence still aggregates that field at `matrix/choice-evidence.ts:205-225`. The new calibration field does not alter ranking evidence.
+
+Final verdict: APPROVED
