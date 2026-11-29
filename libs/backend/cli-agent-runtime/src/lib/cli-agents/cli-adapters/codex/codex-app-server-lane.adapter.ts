@@ -396,6 +396,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         ],
         reasoningEffort,
         workingDirectory: resolved.lane.config.workingDirectory,
+        mcpWorkspaceRoot: options.workingDirectory,
         mcpPort: options.mcpPort,
         agentId: options.agentId,
         developerInstructions: [

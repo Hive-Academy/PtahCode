@@ -1518,6 +1518,7 @@ export class AgentProcessManager {
     let admittedSdkSessionId: string | undefined;
     let sdkHandle: SdkHandle;
     let issuedMcpToken: string | undefined;
+    const laneMcpCapability = laneMcpTokenCapability(cli);
     try {
       if (ticket) {
         const admitted = this.agents.get(agentId);
@@ -1533,7 +1534,6 @@ export class AgentProcessManager {
           routingSource: info.routingSource,
         };
       }
-      const laneMcpCapability = laneMcpTokenCapability(cli);
       const mcpToken =
         mcpPort && laneMcpCapability
           ? issueLaneMcpToken(
@@ -1681,7 +1681,11 @@ export class AgentProcessManager {
       infoWithSession,
       request.timeout,
       () => sdkHandle.getSessionId?.(),
-      { mcpPort, expectsMcp },
+      {
+        mcpPort,
+        expectsMcp,
+        missingCredential: laneMcpCapability !== null && !issuedMcpToken,
+      },
       {
         requestedModel: requestedModelForLog(request.model),
         selectedModel: resolvedModel ?? 'cli-default',
@@ -1895,7 +1899,11 @@ export class AgentProcessManager {
     info: AgentProcessInfo,
     requestedTimeout: number | undefined,
     captureSessionId?: () => string | undefined,
-    mcp?: { readonly mcpPort?: number; readonly expectsMcp?: boolean },
+    mcp?: {
+      readonly mcpPort?: number;
+      readonly expectsMcp?: boolean;
+      readonly missingCredential?: boolean;
+    },
     modelLog?: LaneModelLogState,
     admittedAgentId?: AgentId,
     externalOwner?: ExternalOwnerKey,
@@ -2065,6 +2073,8 @@ export class AgentProcessManager {
     const warnMcp = (
       cause:
         | 'no-port'
+        | 'no-credential'
+        | 'rejected'
         | 'handshake-timeout'
         | 'lane-exited-before-handshake'
         | 'config-write-failed',
@@ -2073,14 +2083,18 @@ export class AgentProcessManager {
       if (this.agents.get(agentId) !== tracked) return;
       if (tracked.info.mcpAttachmentWarning) return;
       const warning = `Ptah MCP did not connect for this lane (${cause})${detail ? `; detail: ${detail}` : ''}; report in your final message.`;
-      tracked.info = { ...tracked.info, mcpAttachmentWarning: warning };
+      tracked.info = {
+        ...tracked.info,
+        mcpAttachment: 'not-attached',
+        mcpAttachmentWarning: warning,
+      };
       this.logger.warn('[AgentProcessManager] MCP attachment warning', {
         cause,
         detail,
         cli: tracked.info.cli,
         agentId,
         port: mcp?.mcpPort,
-        configAttempted: cause !== 'no-port',
+        configAttempted: cause !== 'no-port' && cause !== 'no-credential',
       });
       if (cause !== 'no-port') {
         this.outputBuffer.appendOutput(
@@ -2093,25 +2107,37 @@ export class AgentProcessManager {
         this.flushDelta(agentId);
       }
     };
-    if (mcp?.expectsMcp && !mcp.mcpPort) warnMcp('no-port');
-    if (mcp?.expectsMcp && sdkHandle.mcpConfigWriteFailed)
+    // Without a probe a configured lane's state is unknown: leave it unset.
+    if (!mcp?.expectsMcp)
+      tracked.info = { ...tracked.info, mcpAttachment: 'not-configured' };
+    else if (!mcp.mcpPort) warnMcp('no-port');
+    else if (mcp.missingCredential) warnMcp('no-credential');
+    else if (sdkHandle.mcpConfigWriteFailed)
       warnMcp('config-write-failed');
     if (mcp?.expectsMcp && mcp.mcpPort && this.attachmentProbe) {
       const port = mcp.mcpPort;
       const probe = this.attachmentProbe;
-      const timeoutDetail = (): string => {
+      const warnUnattached = (
+        fallback: 'handshake-timeout' | 'lane-exited-before-handshake',
+      ): void => {
         const attempt = probe.getAttempt?.(agentId, port);
-        if (!attempt) return 'no-request-seen';
-        return attempt.reason === 'seen'
-          ? 'seen-but-not-initialize'
-          : `rejected:${attempt.reason}`;
+        if (attempt && attempt.reason !== 'seen') {
+          warnMcp('rejected', attempt.reason);
+        } else if (fallback === 'handshake-timeout') {
+          warnMcp(
+            fallback,
+            attempt ? 'seen-but-not-initialize' : 'no-request-seen',
+          );
+        } else {
+          warnMcp(fallback);
+        }
       };
       const clearWarning = (): void => {
         if (this.agents.get(agentId) !== tracked) return;
         if (!probe.get(agentId, port)) return;
         const { mcpAttachmentWarning: _warning, ...withoutWarning } =
           tracked.info;
-        tracked.info = withoutWarning;
+        tracked.info = { ...withoutWarning, mcpAttachment: 'attached' };
       };
       const lateWait = new AbortController();
       void probe
@@ -2120,20 +2146,26 @@ export class AgentProcessManager {
       if (sdkHandle.onMcpAttachmentTimeout) {
         sdkHandle.onMcpAttachmentTimeout(() => {
           if (!probe.get(agentId, port) && !tracked.hasExited)
-            warnMcp('handshake-timeout', timeoutDetail());
+            warnUnattached('handshake-timeout');
         });
       } else {
         void probe
-          .waitFor(agentId, port, MCP_ATTACHMENT_TIMEOUT_MS)
-          .then((entry) => {
-            if (!entry && !tracked.hasExited)
-              warnMcp('handshake-timeout', timeoutDetail());
+          .waitFor(agentId, port, MCP_ATTACHMENT_TIMEOUT_MS, lateWait.signal)
+          .then(() => {
+            if (lateWait.signal.aborted) return;
+            if (probe.get(agentId, port)) clearWarning();
+            else if (!tracked.hasExited) warnUnattached('handshake-timeout');
           });
       }
+      tracked.finalizeMcpAttachment = (): void => {
+        // A confirmed handshake stays confirmed after the probe record expires.
+        if (tracked.info.mcpAttachment === 'attached') return;
+        if (probe.get(agentId, port)) clearWarning();
+        else warnUnattached('lane-exited-before-handshake');
+      };
       const onMcpLaneExit = (): void => {
         lateWait.abort();
-        if (probe.get(agentId, port)) clearWarning();
-        else warnMcp('lane-exited-before-handshake');
+        tracked.finalizeMcpAttachment?.();
       };
       void sdkHandle.done.then(onMcpLaneExit, onMcpLaneExit);
     }
@@ -4651,6 +4683,8 @@ export class AgentProcessManager {
    * ending as the new event it is.
    */
   private signalLaneCompletion(tracked: TrackedAgent): void {
+    // A stop can signal before the exit handler settles the MCP state.
+    tracked.finalizeMcpAttachment?.();
     const modelLog = tracked.modelLog;
     const completedAt = tracked.info.completedAt;
     const outcome =
