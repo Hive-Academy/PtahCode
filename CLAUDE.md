@@ -89,6 +89,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
      links the worktree to the chat session. Otherwise run
      `git worktree add -b <type>/<short-name> .claude-worktrees/<short-name> main`.
      `.claude-worktrees/` is git-ignored. Keep `<type>` to the commit type (`fix`, `feat`, ...).
+
+     After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
   3. Create the task folder inside that worktree: `ptah_task_create { worktreePath }`, or
      `.ptah/specs/<TASK_ID>/` under the worktree by hand.
 - Never create task files (`.ptah/specs/**`) or task changes in the main checkout.
@@ -101,6 +103,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   identical (`cmp`), and only then revert them in the main checkout.
 - The worktree and its branch stay until the user says to remove them. After the PR merges
   and the user authorizes cleanup, use `git worktree remove .claude-worktrees/<short-name>`.
+
+  Before removing a worktree, verify that its `node_modules` entry is the link to the primary checkout. Remove only the link. On Windows use a nonrecursive `rmdir` on the junction without `/s`. On other platforms use `unlink` on the symlink. Stop if the entry is a real directory or the link target cannot be verified. Once the link is gone, remove the worktree with Git. Verify that the primary checkout's `node_modules/.bin` still contains its entries. Never recursively delete through the link.
+
   The setting `taskCloseOut.autoRemoveMergedWorktreeAndBranch` is explicit opt-in authorization
   (default `false`) for the host close-out workflow. It removes only a clean task worktree whose
   branch is merged; otherwise cleanup reports `pending-user-approval`. Agents never remove
