@@ -220,7 +220,10 @@ describe('OpencodeCliAdapter', () => {
       // The worker has not forwarded exit; the fake child deliberately emits no exit event.
       jest.useFakeTimers();
       const realPlatform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      Object.defineProperty(process, 'platform', {
+        value: 'linux',
+        configurable: true,
+      });
       try {
         mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
         const models = adapter.listModels();
@@ -233,12 +236,20 @@ describe('OpencodeCliAdapter', () => {
           undefined,
           { groupOnly: process.platform !== 'win32' },
         );
-        expect(mockSpawnCli.mock.calls.at(-1)?.[2]?.windowsJobPolicy ?? 'no-job').toBe('no-job');
-        expect(mockSpawnCli).toHaveBeenCalledWith('/usr/local/bin/opencode', ['models'],
-          expect.objectContaining({ detached: true }));
+        expect(
+          mockSpawnCli.mock.calls.at(-1)?.[2]?.windowsJobPolicy ?? 'no-job',
+        ).toBe('no-job');
+        expect(mockSpawnCli).toHaveBeenCalledWith(
+          '/usr/local/bin/opencode',
+          ['models'],
+          expect.objectContaining({ detached: true }),
+        );
         expect(currentChild?.kill).not.toHaveBeenCalled();
       } finally {
-        Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true });
+        Object.defineProperty(process, 'platform', {
+          value: realPlatform,
+          configurable: true,
+        });
         jest.useRealTimers();
       }
     });
@@ -522,8 +533,17 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('spawns the built-in default (yolo with network) with --auto', async () => {
-      const resolved = resolveCliLanePolicy({ cli: 'opencode', manifest: adapter.capabilities(), saved: {}, request: {} });
-      expect(resolved).toMatchObject({ permission: 'yolo', network: 'allow', permissionSource: 'built-in' });
+      const resolved = resolveCliLanePolicy({
+        cli: 'opencode',
+        manifest: adapter.capabilities(),
+        saved: {},
+        request: {},
+      });
+      expect(resolved).toMatchObject({
+        permission: 'yolo',
+        network: 'allow',
+        permissionSource: 'built-in',
+      });
       const handle = await adapter.runSdk({ ...baseOptions, ...resolved });
       collect(handle);
       currentChild?.emitClose(0);
@@ -532,16 +552,28 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('uses --auto and merges permission allow with the existing MCP config for yolo', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, permission: 'yolo', network: 'allow',
-        mcpPort: 51820, mcpToken: 'test-token' });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        permission: 'yolo',
+        network: 'allow',
+        mcpPort: 51820,
+        mcpToken: 'test-token',
+      });
       collect(handle);
       currentChild?.emitClose(0);
       await handle.done;
-      const [, args, spawnOptions] = mockSpawnCli.mock.calls[0] as [string, string[], { env?: NodeJS.ProcessEnv }];
+      const [, args, spawnOptions] = mockSpawnCli.mock.calls[0] as [
+        string,
+        string[],
+        { env?: NodeJS.ProcessEnv },
+      ];
       expect(args).toContain('--auto');
       expect(args).toContain('--standalone');
-      const config = JSON.parse(spawnOptions.env?.['OPENCODE_CONFIG_CONTENT'] ?? '{}') as {
-        permission?: string; mcp?: { ptah?: { enabled?: boolean } };
+      const config = JSON.parse(
+        spawnOptions.env?.['OPENCODE_CONFIG_CONTENT'] ?? '{}',
+      ) as {
+        permission?: string;
+        mcp?: { ptah?: { enabled?: boolean } };
       };
       expect(config.permission).toBe('allow');
       expect(config.mcp?.ptah?.enabled).toBe(true);
@@ -549,18 +581,28 @@ describe('OpencodeCliAdapter', () => {
 
     it('merges inherited inline config when yolo has no Ptah MCP token', async () => {
       const previous = process.env['OPENCODE_CONFIG_CONTENT'];
-      process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({ model: 'keep', mcp: { peer: { enabled: true } } });
+      process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({
+        model: 'keep',
+        mcp: { peer: { enabled: true } },
+      });
       try {
-        const handle = await adapter.runSdk({ ...baseOptions, permission: 'yolo', network: 'allow' });
+        const handle = await adapter.runSdk({
+          ...baseOptions,
+          permission: 'yolo',
+          network: 'allow',
+        });
         collect(handle);
         currentChild?.emitClose(0);
         await handle.done;
         const env = mockSpawnCli.mock.calls[0][2].env as NodeJS.ProcessEnv;
         expect(JSON.parse(env['OPENCODE_CONFIG_CONTENT'] ?? '{}')).toEqual({
-          model: 'keep', mcp: { peer: { enabled: true } }, permission: 'allow',
+          model: 'keep',
+          mcp: { peer: { enabled: true } },
+          permission: 'allow',
         });
       } finally {
-        if (previous === undefined) delete process.env['OPENCODE_CONFIG_CONTENT'];
+        if (previous === undefined)
+          delete process.env['OPENCODE_CONFIG_CONTENT'];
         else process.env['OPENCODE_CONFIG_CONTENT'] = previous;
       }
     });
@@ -572,15 +614,29 @@ describe('OpencodeCliAdapter', () => {
       const logger = { error: jest.fn() };
       try {
         adapter = new OpencodeCliAdapter(undefined, logger);
-        await expect(adapter.runSdk({ ...baseOptions, permission: 'yolo', network: 'allow' }))
-          .rejects.toThrow('valid OPENCODE_CONFIG_CONTENT');
-        expect(logger.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
-        const logged = JSON.stringify(logger.error.mock.calls, (_key, value: unknown) =>
-          value instanceof Error ? { message: value.message, stack: value.stack } : value);
+        await expect(
+          adapter.runSdk({
+            ...baseOptions,
+            permission: 'yolo',
+            network: 'allow',
+          }),
+        ).rejects.toThrow('valid OPENCODE_CONFIG_CONTENT');
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.any(Error),
+        );
+        const logged = JSON.stringify(
+          logger.error.mock.calls,
+          (_key, value: unknown) =>
+            value instanceof Error
+              ? { message: value.message, stack: value.stack }
+              : value,
+        );
         expect(logged).not.toContain(secret);
         expect(mockSpawnCli).not.toHaveBeenCalled();
       } finally {
-        if (previous === undefined) delete process.env['OPENCODE_CONFIG_CONTENT'];
+        if (previous === undefined)
+          delete process.env['OPENCODE_CONFIG_CONTENT'];
         else process.env['OPENCODE_CONFIG_CONTENT'] = previous;
       }
     });
@@ -591,22 +647,38 @@ describe('OpencodeCliAdapter', () => {
       const logger = { error: jest.fn() };
       try {
         adapter = new OpencodeCliAdapter(undefined, logger);
-        await expect(adapter.runSdk({ ...baseOptions, permission: 'plan', network: 'allow' }))
-          .rejects.toThrow('valid OPENCODE_CONFIG_CONTENT');
-        expect(logger.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
+        await expect(
+          adapter.runSdk({
+            ...baseOptions,
+            permission: 'plan',
+            network: 'allow',
+          }),
+        ).rejects.toThrow('valid OPENCODE_CONFIG_CONTENT');
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.any(Error),
+        );
         expect(mockSpawnCli).not.toHaveBeenCalled();
       } finally {
-        if (previous === undefined) delete process.env['OPENCODE_CONFIG_CONTENT'];
+        if (previous === undefined)
+          delete process.env['OPENCODE_CONFIG_CONTENT'];
         else process.env['OPENCODE_CONFIG_CONTENT'] = previous;
       }
     });
 
     it('leaves valid inherited config untouched for a no-MCP plan run', async () => {
       const previous = process.env['OPENCODE_CONFIG_CONTENT'];
-      const inherited = JSON.stringify({ model: 'keep', mcp: { peer: { enabled: true } } });
+      const inherited = JSON.stringify({
+        model: 'keep',
+        mcp: { peer: { enabled: true } },
+      });
       process.env['OPENCODE_CONFIG_CONTENT'] = inherited;
       try {
-        const handle = await adapter.runSdk({ ...baseOptions, permission: 'plan', network: 'allow' });
+        const handle = await adapter.runSdk({
+          ...baseOptions,
+          permission: 'plan',
+          network: 'allow',
+        });
         collect(handle);
         const env = mockSpawnCli.mock.calls[0][2].env as NodeJS.ProcessEnv;
         expect(env['OPENCODE_CONFIG_CONTENT']).toBeUndefined();
@@ -614,18 +686,25 @@ describe('OpencodeCliAdapter', () => {
         currentChild?.emitClose(0);
         await handle.done;
       } finally {
-        if (previous === undefined) delete process.env['OPENCODE_CONFIG_CONTENT'];
+        if (previous === undefined)
+          delete process.env['OPENCODE_CONFIG_CONTENT'];
         else process.env['OPENCODE_CONFIG_CONTENT'] = previous;
       }
     });
 
     it('keeps plan off --auto', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, permission: 'plan', network: 'allow' });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        permission: 'plan',
+        network: 'allow',
+      });
       collect(handle);
       currentChild?.emitClose(0);
       await handle.done;
       const args = mockSpawnCli.mock.calls[0][1] as string[];
-      expect(args).toEqual(expect.arrayContaining(['--agent', 'plan', '--standalone']));
+      expect(args).toEqual(
+        expect.arrayContaining(['--agent', 'plan', '--standalone']),
+      );
       expect(args).not.toContain('--auto');
     });
 
@@ -665,7 +744,9 @@ describe('OpencodeCliAdapter', () => {
 
     it('passes --standalone before the prompt when run --help lists it', async () => {
       const args = await runArgs({ ...baseOptions, mcpPort: 51820 });
-      expect(mockSpawnCli.mock.calls.at(-1)?.[2]).toEqual(expect.objectContaining({ windowsJobPolicy: 'job' }));
+      expect(mockSpawnCli.mock.calls.at(-1)?.[2]).toEqual(
+        expect.objectContaining({ windowsJobPolicy: 'job' }),
+      );
 
       expect(mockHelpProbe).toHaveBeenCalledWith(
         'opencode',
@@ -689,8 +770,15 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('uses legacy --auto for a built-in yolo default on older binaries', async () => {
-      mockHelpProbe.mockImplementation(() => helpProbeChild('  --print-logs  Print logs\n'));
-      const handle = await adapter.runSdk({ ...baseOptions, permission: 'yolo', network: 'allow', permissionSource: 'built-in' });
+      mockHelpProbe.mockImplementation(() =>
+        helpProbeChild('  --print-logs  Print logs\n'),
+      );
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        permission: 'yolo',
+        network: 'allow',
+        permissionSource: 'built-in',
+      });
       collect(handle);
       currentChild?.emitClose(0);
       await handle.done;
@@ -698,9 +786,41 @@ describe('OpencodeCliAdapter', () => {
       expect(handle.effectivePolicy?.permission).toBeUndefined();
     });
 
+    /**
+     * Regression (opencode lanes failing at spawn): a yolo built-in default
+     * on an older binary took BOTH the legacy fallback push in `runSdk` AND
+     * the `opencodeArgv` policy translation applied in `startTurn`, so the
+     * spawned argv carried `--auto` twice. opencode rejects that with
+     * `Invalid value for flag --auto: "2 occurrences". Expected: at most 1
+     * value`. `toContain` alone would not catch a duplicate, so this counts.
+     */
+    it('spawns --auto exactly once for a legacy built-in yolo default', async () => {
+      mockHelpProbe.mockImplementation(() =>
+        helpProbeChild('  --print-logs  Print logs\n'),
+      );
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        permission: 'yolo',
+        network: 'allow',
+        permissionSource: 'built-in',
+      });
+      collect(handle);
+      currentChild?.emitClose(0);
+      await handle.done;
+      const args = mockSpawnCli.mock.calls[0][1] as string[];
+      expect(args.filter((arg) => arg === '--auto')).toHaveLength(1);
+    });
+
     it('uses legacy --auto when the built-in policy help probe fails', async () => {
-      mockHelpProbe.mockImplementationOnce(() => helpProbeChild(V2_RUN_HELP, 1));
-      const handle = await adapter.runSdk({ ...baseOptions, permission: 'yolo', network: 'allow', permissionSource: 'built-in' });
+      mockHelpProbe.mockImplementationOnce(() =>
+        helpProbeChild(V2_RUN_HELP, 1),
+      );
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        permission: 'yolo',
+        network: 'allow',
+        permissionSource: 'built-in',
+      });
       collect(handle);
       currentChild?.emitClose(0);
       await handle.done;
@@ -709,11 +829,25 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('refuses saved yolo and plan without standalone', async () => {
-      mockHelpProbe.mockImplementation(() => helpProbeChild('  --print-logs  Print logs\n'));
-      await expect(adapter.runSdk({ ...baseOptions, permission: 'yolo', network: 'allow', permissionSource: 'saved' }))
-        .rejects.toThrow('saved yolo lane policy requires');
-      await expect(adapter.runSdk({ ...baseOptions, permission: 'plan', network: 'allow', permissionSource: 'parent-plan' }))
-        .rejects.toThrow('parent-plan plan lane policy requires');
+      mockHelpProbe.mockImplementation(() =>
+        helpProbeChild('  --print-logs  Print logs\n'),
+      );
+      await expect(
+        adapter.runSdk({
+          ...baseOptions,
+          permission: 'yolo',
+          network: 'allow',
+          permissionSource: 'saved',
+        }),
+      ).rejects.toThrow('saved yolo lane policy requires');
+      await expect(
+        adapter.runSdk({
+          ...baseOptions,
+          permission: 'plan',
+          network: 'allow',
+          permissionSource: 'parent-plan',
+        }),
+      ).rejects.toThrow('parent-plan plan lane policy requires');
     });
 
     it('omits --standalone and says so when the help probe exits non-zero', async () => {
@@ -879,51 +1013,87 @@ describe('OpencodeCliAdapter', () => {
     it('ignores interleaved events from another session', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n',
+      );
       for (const [sessionID, text] of [
-        ['ses_own', 'mine'], ['ses_other', 'foreign'], ['ses_own', ' again'],
-      ]) currentChild?.stdout.write(JSON.stringify({
-        type: 'text', sessionID, part: { id: `part_${sessionID}`, text },
-      }) + '\n');
+        ['ses_own', 'mine'],
+        ['ses_other', 'foreign'],
+        ['ses_own', ' again'],
+      ])
+        currentChild?.stdout.write(
+          JSON.stringify({
+            type: 'text',
+            sessionID,
+            part: { id: `part_${sessionID}`, text },
+          }) + '\n',
+        );
       currentChild?.emitClose(0);
       await handle.done;
       expect(handle.getSessionId?.()).toBe('ses_own');
-      expect(segments.filter((s) => s.type === 'text').map((s) => s.content))
-        .toEqual(['mine', ' again']);
+      expect(
+        segments.filter((s) => s.type === 'text').map((s) => s.content),
+      ).toEqual(['mine', ' again']);
     });
 
     it('does not bind a first-turn lane to a foreign event before its step start', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({
-        type: 'text', sessionID: 'ses_foreign', part: { id: 'foreign', text: 'foreign' },
-      }) + '\n');
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n');
-      currentChild?.stdout.write(JSON.stringify({
-        type: 'text', sessionID: 'ses_own', part: { id: 'own', text: 'mine' },
-      }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'text',
+          sessionID: 'ses_foreign',
+          part: { id: 'foreign', text: 'foreign' },
+        }) + '\n',
+      );
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n',
+      );
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'text',
+          sessionID: 'ses_own',
+          part: { id: 'own', text: 'mine' },
+        }) + '\n',
+      );
       currentChild?.emitClose(0);
       await handle.done;
       expect(handle.getSessionId?.()).toBe('ses_own');
-      expect(segments.filter((s) => s.type === 'text').map((s) => s.content)).toEqual(['mine']);
+      expect(
+        segments.filter((s) => s.type === 'text').map((s) => s.content),
+      ).toEqual(['mine']);
     });
 
     it('drops stream events with no session id', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n');
-      currentChild?.stdout.write(JSON.stringify({ type: 'text', part: { id: 'missing', text: 'leak' } }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n',
+      );
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'text',
+          part: { id: 'missing', text: 'leak' },
+        }) + '\n',
+      );
       currentChild?.emitClose(0);
       await handle.done;
       expect(segments.some((s) => s.type === 'text')).toBe(false);
     });
 
     it('fails a resume whose first event names another session', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, resumeSessionId: 'ses_expected' });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        resumeSessionId: 'ses_expected',
+      });
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({
-        type: 'text', sessionID: 'ses_foreign', part: { id: 'part_1', text: 'foreign' },
-      }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'text',
+          sessionID: 'ses_foreign',
+          part: { id: 'part_1', text: 'foreign' },
+        }) + '\n',
+      );
       await Promise.resolve();
       currentChild?.emitClose(0);
       expect(await handle.done).toBe(1);
@@ -936,13 +1106,22 @@ describe('OpencodeCliAdapter', () => {
         { groupOnly: process.platform !== 'win32' },
       );
       expect(currentChild?.kill).not.toHaveBeenCalled();
-      expect(segments.some((s) => s.type === 'error' && s.content.includes('session-mismatch'))).toBe(true);
+      expect(
+        segments.some(
+          (s) => s.type === 'error' && s.content.includes('session-mismatch'),
+        ),
+      ).toBe(true);
       expect(segments.some((s) => s.type === 'text')).toBe(false);
     });
 
     it('does not terminate a closed child for a trailing session mismatch', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, resumeSessionId: 'ses_expected' });
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_foreign' }));
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        resumeSessionId: 'ses_expected',
+      });
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_foreign' }),
+      );
       currentChild?.emitClose(0);
       expect(await handle.done).toBe(1);
       await Promise.resolve();
@@ -952,7 +1131,9 @@ describe('OpencodeCliAdapter', () => {
     it('emits only the appended delta for repeated text on the same part id', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
 
       currentChild?.stdout.write(
         JSON.stringify({
@@ -978,7 +1159,9 @@ describe('OpencodeCliAdapter', () => {
     it('maps a bash tool_use to a command segment with exit code', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
 
       currentChild?.stdout.write(
         JSON.stringify({
@@ -1012,7 +1195,9 @@ describe('OpencodeCliAdapter', () => {
     it('maps a non-bash tool_use to tool-call + tool-result segments', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
 
       currentChild?.stdout.write(
         JSON.stringify({
@@ -1044,16 +1229,21 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('emits an info usage segment on step_finish with reason stop', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, model: 'provider/model' });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        model: 'provider/model',
+      });
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
 
       currentChild?.stdout.write(
         JSON.stringify({
           type: 'step_finish',
           sessionID: 'ses_1',
-           providerID: 'billed-provider',
-           modelID: 'billed-model',
+          providerID: 'billed-provider',
+          modelID: 'billed-model',
           part: {
             type: 'step-finish',
             reason: 'stop',
@@ -1069,29 +1259,69 @@ describe('OpencodeCliAdapter', () => {
       expect(info[0].content).toContain('671 input');
       expect(info[0].content).toContain('8 output');
       // Each step's usage goes out live as a `message` increment (B9).
-      expect(info[0]).toMatchObject({ usageScope: 'message', usage: { inputTokens: 671, outputTokens: 8 } });
-      expect(info[1]).toMatchObject({ usageScope: 'turn', usage: { inputTokens: 671, outputTokens: 8 } });
-      expect(info[1].turnTelemetry).toEqual(expect.objectContaining({
-        status: 'reported', usage: expect.objectContaining({ inputTokens: 671, outputTokens: 8, modelId: 'billed-provider/billed-model' }),
-      }));
+      expect(info[0]).toMatchObject({
+        usageScope: 'message',
+        usage: { inputTokens: 671, outputTokens: 8 },
+      });
+      expect(info[1]).toMatchObject({
+        usageScope: 'turn',
+        usage: { inputTokens: 671, outputTokens: 8 },
+      });
+      expect(info[1].turnTelemetry).toEqual(
+        expect.objectContaining({
+          status: 'reported',
+          usage: expect.objectContaining({
+            inputTokens: 671,
+            outputTokens: 8,
+            modelId: 'billed-provider/billed-model',
+          }),
+        }),
+      );
       expect(handle.reportedSession?.()).toEqual({
-        model: 'billed-provider/billed-model', effort: null, efforts: { provenance: 'unknown' },
+        model: 'billed-provider/billed-model',
+        effort: null,
+        efforts: { provenance: 'unknown' },
       });
     });
 
     it('reports only complete model/provider pairs from the active session', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, model: 'requested/model' });
-      const writeEvent = (event: object) => currentChild?.stdout.write(JSON.stringify(event) + '\n');
-      const unknown = { model: null, effort: null, efforts: { provenance: 'unknown' } };
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        model: 'requested/model',
+      });
+      const writeEvent = (event: object) =>
+        currentChild?.stdout.write(JSON.stringify(event) + '\n');
+      const unknown = {
+        model: null,
+        effort: null,
+        efforts: { provenance: 'unknown' },
+      };
       expect(handle.reportedSession?.()).toEqual(unknown);
-      writeEvent({ type: 'step_start', sessionID: 'ses_1', providerID: 'provider', part: { modelID: 'model' } });
-      writeEvent({ type: 'step_start', sessionID: 'other', providerID: 'other', modelID: 'model' });
+      writeEvent({
+        type: 'step_start',
+        sessionID: 'ses_1',
+        providerID: 'provider',
+        part: { modelID: 'model' },
+      });
+      writeEvent({
+        type: 'step_start',
+        sessionID: 'other',
+        providerID: 'other',
+        modelID: 'model',
+      });
       writeEvent({ type: 'step_start', sessionID: 'ses_1', modelID: 'model' });
       expect(handle.reportedSession?.()).toEqual(unknown);
-      writeEvent({ type: 'step_start', sessionID: 'ses_1', part: { providerID: 'native', modelID: 'model' } });
+      writeEvent({
+        type: 'step_start',
+        sessionID: 'ses_1',
+        part: { providerID: 'native', modelID: 'model' },
+      });
       currentChild?.emitClose(0);
       await handle.done;
-      expect(handle.reportedSession?.()).toEqual({ ...unknown, model: 'native/model' });
+      expect(handle.reportedSession?.()).toEqual({
+        ...unknown,
+        model: 'native/model',
+      });
 
       const continuation = await handle.continue?.('next turn');
       writeEvent({ type: 'step_start', sessionID: 'ses_1' });
@@ -1101,47 +1331,97 @@ describe('OpencodeCliAdapter', () => {
     });
 
     it('charges every step of a multi-step turn', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, model: 'provider/model' });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        model: 'provider/model',
+      });
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
-      for (const [reason, input, output] of [['tool-calls', 100, 20], ['stop', 50, 10]] as const) {
-        currentChild?.stdout.write(JSON.stringify({ type: 'step_finish', sessionID: 'ses_1',
-          providerID: 'billed-provider', modelID: 'billed-model',
-          part: { type: 'step-finish', reason, tokens: { input, output }, cost: 0.1 },
-        }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
+      for (const [reason, input, output] of [
+        ['tool-calls', 100, 20],
+        ['stop', 50, 10],
+      ] as const) {
+        currentChild?.stdout.write(
+          JSON.stringify({
+            type: 'step_finish',
+            sessionID: 'ses_1',
+            providerID: 'billed-provider',
+            modelID: 'billed-model',
+            part: {
+              type: 'step-finish',
+              reason,
+              tokens: { input, output },
+              cost: 0.1,
+            },
+          }) + '\n',
+        );
       }
       currentChild?.emitClose(0);
       await handle.done;
-      const telemetry = [...segments].reverse().find((segment) => segment.turnTelemetry)?.turnTelemetry;
+      const telemetry = [...segments]
+        .reverse()
+        .find((segment) => segment.turnTelemetry)?.turnTelemetry;
       expect(telemetry).toMatchObject({
-        status: 'reported', usage: { inputTokens: 150, outputTokens: 30,
-          providerCostUsd: { status: 'reported', value: 0.2 } },
+        status: 'reported',
+        usage: {
+          inputTokens: 150,
+          outputTokens: 30,
+          providerCostUsd: { status: 'reported', value: 0.2 },
+        },
       });
     });
 
     it('keeps token totals when stream model IDs are absent', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_finish', sessionID: 'ses_1',
-        part: { type: 'step-finish', reason: 'stop', tokens: { input: 12, output: 3 } },
-      }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'step_finish',
+          sessionID: 'ses_1',
+          part: {
+            type: 'step-finish',
+            reason: 'stop',
+            tokens: { input: 12, output: 3 },
+          },
+        }) + '\n',
+      );
       currentChild?.emitClose(0);
       await handle.done;
-      expect(segments.find((item) => item.turnTelemetry)?.turnTelemetry).toMatchObject({
-        status: 'reported', usage: { inputTokens: 12, outputTokens: 3, modelId: 'opencode/unknown' },
+      expect(
+        segments.find((item) => item.turnTelemetry)?.turnTelemetry,
+      ).toMatchObject({
+        status: 'reported',
+        usage: {
+          inputTokens: 12,
+          outputTokens: 3,
+          modelId: 'opencode/unknown',
+        },
       });
     });
 
     it('records one unavailable turn when a successful run has no final usage', async () => {
-      const handle = await adapter.runSdk({ ...baseOptions, model: 'requested/alias' });
+      const handle = await adapter.runSdk({
+        ...baseOptions,
+        model: 'requested/alias',
+      });
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+      );
       currentChild?.emitClose(0);
       await handle.done;
       const records = segments.filter((segment) => segment.turnTelemetry);
       expect(records).toHaveLength(1);
-      expect(records[0]?.turnTelemetry).toMatchObject({ status: 'unavailable', reason: 'no-usage-event', modelId: 'requested/alias' });
+      expect(records[0]?.turnTelemetry).toMatchObject({
+        status: 'unavailable',
+        reason: 'no-usage-event',
+        modelId: 'requested/alias',
+      });
     });
 
     it('maps a top-level error event to an error segment', async () => {
@@ -1167,24 +1447,50 @@ describe('OpencodeCliAdapter', () => {
     it('surfaces a startup error without a session id', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'error', error: {
-        name: 'APIError', data: { message: 'HTTP 429 usage limit reached' },
-      } }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'error',
+          error: {
+            name: 'APIError',
+            data: { message: 'HTTP 429 usage limit reached' },
+          },
+        }) + '\n',
+      );
       currentChild?.emitClose(1);
       await handle.done;
-      expect(segments).toContainEqual(expect.objectContaining({ type: 'error', content: 'HTTP 429 usage limit reached' }));
+      expect(segments).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          content: 'HTTP 429 usage limit reached',
+        }),
+      );
     });
 
     it('ignores a foreign-session error after binding', async () => {
       const handle = await adapter.runSdk(baseOptions);
       const { segments } = collect(handle);
-      currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n');
-      currentChild?.stdout.write(JSON.stringify({ type: 'error', sessionID: 'ses_other', error: {
-        name: 'APIError', data: { message: 'foreign token' },
-      } }) + '\n');
+      currentChild?.stdout.write(
+        JSON.stringify({ type: 'step_start', sessionID: 'ses_own' }) + '\n',
+      );
+      currentChild?.stdout.write(
+        JSON.stringify({
+          type: 'error',
+          sessionID: 'ses_other',
+          error: {
+            name: 'APIError',
+            data: { message: 'foreign token' },
+          },
+        }) + '\n',
+      );
       currentChild?.emitClose(1);
       await handle.done;
-      expect(segments.some((segment) => segment.type === 'error' && segment.content.includes('foreign token'))).toBe(false);
+      expect(
+        segments.some(
+          (segment) =>
+            segment.type === 'error' &&
+            segment.content.includes('foreign token'),
+        ),
+      ).toBe(false);
     });
 
     it('skips non-JSON lines defensively', async () => {
@@ -1195,8 +1501,12 @@ describe('OpencodeCliAdapter', () => {
       currentChild?.emitClose(0);
       await handle.done;
 
-      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(1);
-      expect(segments.find((segment) => segment.turnTelemetry)?.turnTelemetry).toMatchObject({ status: 'unavailable' });
+      expect(segments.filter((segment) => segment.turnTelemetry)).toHaveLength(
+        1,
+      );
+      expect(
+        segments.find((segment) => segment.turnTelemetry)?.turnTelemetry,
+      ).toMatchObject({ status: 'unavailable' });
     });
 
     it('resolves done with the child exit code and reports a non-zero exit', async () => {
@@ -1589,20 +1899,35 @@ describe('OpencodeCliAdapter', () => {
 
     it('keeps inherited config and MCP peers during a plan run', async () => {
       const previous = process.env['OPENCODE_CONFIG_CONTENT'];
-      process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({ model: 'keep',
-        plugin: ['one'], mcp: { peer: { enabled: true } } });
+      process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({
+        model: 'keep',
+        plugin: ['one'],
+        mcp: { peer: { enabled: true } },
+      });
       try {
-        const handle = await adapter.runSdk({ task: 'X', workingDirectory: '/proj',
-          mcpPort: 51820, mcpToken: 'lane-token', permission: 'plan', network: 'allow' });
+        const handle = await adapter.runSdk({
+          task: 'X',
+          workingDirectory: '/proj',
+          mcpPort: 51820,
+          mcpToken: 'lane-token',
+          permission: 'plan',
+          network: 'allow',
+        });
         collect(handle);
-        const config = JSON.parse(spawnEnv()?.['OPENCODE_CONFIG_CONTENT'] ?? '{}');
-        expect(config).toMatchObject({ model: 'keep', plugin: ['one'],
-          mcp: { peer: { enabled: true }, ptah: { enabled: true } } });
+        const config = JSON.parse(
+          spawnEnv()?.['OPENCODE_CONFIG_CONTENT'] ?? '{}',
+        );
+        expect(config).toMatchObject({
+          model: 'keep',
+          plugin: ['one'],
+          mcp: { peer: { enabled: true }, ptah: { enabled: true } },
+        });
         expect(config.permission).toBeUndefined();
         currentChild?.emitClose(0);
         await handle.done;
       } finally {
-        if (previous === undefined) delete process.env['OPENCODE_CONFIG_CONTENT'];
+        if (previous === undefined)
+          delete process.env['OPENCODE_CONFIG_CONTENT'];
         else process.env['OPENCODE_CONFIG_CONTENT'] = previous;
       }
     });
@@ -1613,12 +1938,22 @@ describe('OpencodeCliAdapter', () => {
       const logger = { error: jest.fn() };
       try {
         adapter = new OpencodeCliAdapter(undefined, logger);
-        await expect(adapter.runSdk({ task: 'X', workingDirectory: '/proj',
-          mcpPort: 51820, mcpToken: 'lane-token' })).rejects.toThrow('valid OPENCODE_CONFIG_CONTENT');
-        expect(logger.error).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
+        await expect(
+          adapter.runSdk({
+            task: 'X',
+            workingDirectory: '/proj',
+            mcpPort: 51820,
+            mcpToken: 'lane-token',
+          }),
+        ).rejects.toThrow('valid OPENCODE_CONFIG_CONTENT');
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.any(Error),
+        );
         expect(mockSpawnCli).not.toHaveBeenCalled();
       } finally {
-        if (previous === undefined) delete process.env['OPENCODE_CONFIG_CONTENT'];
+        if (previous === undefined)
+          delete process.env['OPENCODE_CONFIG_CONTENT'];
         else process.env['OPENCODE_CONFIG_CONTENT'] = previous;
       }
     });
@@ -1853,8 +2188,12 @@ describe('OpencodeCliAdapter', () => {
 
   describe('capabilities() / parseOutput() / supportsMcp', () => {
     it('reports continuation (queue) only, and supportsMcp true', () => {
-      expect(adapter.capabilities().messaging.continuation.state).toBe('supported');
-      expect(adapter.capabilities().permissionModes.plan?.state).toBe('supported');
+      expect(adapter.capabilities().messaging.continuation.state).toBe(
+        'supported',
+      );
+      expect(adapter.capabilities().permissionModes.plan?.state).toBe(
+        'supported',
+      );
       expect(bestMessagingCapability(adapter.capabilities())).toBe('queue');
       expect(adapter.supportsMcp).toBe(true);
     });
@@ -1867,7 +2206,11 @@ describe('OpencodeCliAdapter', () => {
 
 describe('OpencodeCliAdapter lane turn input (B9)', () => {
   let adapter: OpencodeCliAdapter;
-  const options = { task: 'Do the thing', workingDirectory: '/proj', model: 'opencode-go/glm-5.3' };
+  const options = {
+    task: 'Do the thing',
+    workingDirectory: '/proj',
+    model: 'opencode-go/glm-5.3',
+  };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -1883,15 +2226,21 @@ describe('OpencodeCliAdapter lane turn input (B9)', () => {
     adapter = new OpencodeCliAdapter();
   });
 
-  async function firstTurn(): Promise<{ handle: SdkHandle; segments: CliOutputSegment[] }> {
+  async function firstTurn(): Promise<{
+    handle: SdkHandle;
+    segments: CliOutputSegment[];
+  }> {
     const handle = await adapter.runSdk(options);
     const { segments } = collect(handle);
-    currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
+    currentChild?.stdout.write(
+      JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+    );
     currentChild?.emitClose(0);
     await handle.done;
     return { handle, segments };
   }
-  const spawnArgs = (index: number) => (mockSpawnCli.mock.calls[index] as [string, string[]])[1];
+  const spawnArgs = (index: number) =>
+    (mockSpawnCli.mock.calls[index] as [string, string[]])[1];
 
   it('declares next-spawn model, file references, live usage and no effort or images', async () => {
     const manifest = adapter.capabilities();
@@ -1914,23 +2263,34 @@ describe('OpencodeCliAdapter lane turn input (B9)', () => {
       { id: 'opencode-go/glm-5.3', name: 'opencode-go/glm-5.3' },
       { id: 'openai/gpt-x', name: 'openai/gpt-x' },
     ]);
-    await expect(handle.applyTurnSettings?.({ model: 'openai/gpt-x' }))
-      .resolves.toEqual({ model: 'openai/gpt-x', appliesAt: 'next-spawn' });
+    await expect(
+      handle.applyTurnSettings?.({ model: 'openai/gpt-x' }),
+    ).resolves.toEqual({ model: 'openai/gpt-x', appliesAt: 'next-spawn' });
     const next = await handle.continue?.('Next', { files: ['/proj/a b.ts'] });
     currentChild?.emitClose(0);
     await next?.done;
     const args = spawnArgs(1);
     expect(args[args.indexOf('--model') + 1]).toBe('openai/gpt-x');
     expect(args).not.toContain('opencode-go/glm-5.3');
-    expect(args.slice(-5)).toEqual(['--session', 'ses_1', '--file', '/proj/a b.ts', 'Next']);
-    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({ currentModel: 'openai/gpt-x', efforts: [] });
+    expect(args.slice(-5)).toEqual([
+      '--session',
+      'ses_1',
+      '--file',
+      '/proj/a b.ts',
+      'Next',
+    ]);
+    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+      currentModel: 'openai/gpt-x',
+      efforts: [],
+    });
   });
 
   it('refuses a second attached file and spawns nothing (S2)', async () => {
     const { handle } = await firstTurn();
     const spawned = mockSpawnCli.mock.calls.length;
-    await expect(handle.continue?.('Next', { files: ['/proj/a.ts', '/proj/c.ts'] }))
-      .rejects.toThrow(OPENCODE_ONE_FILE_TEXT);
+    await expect(
+      handle.continue?.('Next', { files: ['/proj/a.ts', '/proj/c.ts'] }),
+    ).rejects.toThrow(OPENCODE_ONE_FILE_TEXT);
     expect(mockSpawnCli.mock.calls.length).toBe(spawned);
   });
 
@@ -1939,35 +2299,58 @@ describe('OpencodeCliAdapter lane turn input (B9)', () => {
     const segments: CliOutputSegment[] = [];
     handle.onSegment?.((item) => segments.push(item));
     jest.spyOn(adapter, 'listModels').mockResolvedValue([]);
-    await expect(handle.applyTurnSettings?.({ model: 'open/typo' }))
-      .resolves.toEqual({ model: 'open/typo', appliesAt: 'next-spawn' });
+    await expect(
+      handle.applyTurnSettings?.({ model: 'open/typo' }),
+    ).resolves.toEqual({ model: 'open/typo', appliesAt: 'next-spawn' });
     expect(segments).toContainEqual({
       type: 'info',
-      content: 'OpenCode lists no models, so "open/typo" was not checked. The next turn uses it.',
+      content:
+        'OpenCode lists no models, so "open/typo" was not checked. The next turn uses it.',
     });
   });
 
   it('refuses an unknown model and any effort', async () => {
     const { handle } = await firstTurn();
-    jest.spyOn(adapter, 'listModels').mockResolvedValue([{ id: 'opencode-go/glm-5.3', name: 'opencode-go/glm-5.3' }]);
-    await expect(handle.applyTurnSettings?.({ model: 'nope/model' }))
-      .rejects.toMatchObject({ field: 'model', reason: 'OpenCode has no model "nope/model".' });
-    await expect(handle.applyTurnSettings?.({ reasoningEffort: 'high' }))
-      .rejects.toMatchObject({ field: 'reasoningEffort' });
+    jest
+      .spyOn(adapter, 'listModels')
+      .mockResolvedValue([
+        { id: 'opencode-go/glm-5.3', name: 'opencode-go/glm-5.3' },
+      ]);
+    await expect(
+      handle.applyTurnSettings?.({ model: 'nope/model' }),
+    ).rejects.toMatchObject({
+      field: 'model',
+      reason: 'OpenCode has no model "nope/model".',
+    });
+    await expect(
+      handle.applyTurnSettings?.({ reasoningEffort: 'high' }),
+    ).rejects.toMatchObject({ field: 'reasoningEffort' });
   });
 
   it('streams each step usage mid-turn as a message increment', async () => {
     const handle = await adapter.runSdk(options);
     const { segments } = collect(handle);
     await new Promise((resolve) => setImmediate(resolve));
-    currentChild?.stdout.write(JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n');
-    currentChild?.stdout.write(JSON.stringify({
-      type: 'step_finish', sessionID: 'ses_1',
-      part: { type: 'step-finish', reason: 'tool-calls', tokens: { input: 40, output: 3 } },
-    }) + '\n');
+    currentChild?.stdout.write(
+      JSON.stringify({ type: 'step_start', sessionID: 'ses_1' }) + '\n',
+    );
+    currentChild?.stdout.write(
+      JSON.stringify({
+        type: 'step_finish',
+        sessionID: 'ses_1',
+        part: {
+          type: 'step-finish',
+          reason: 'tool-calls',
+          tokens: { input: 40, output: 3 },
+        },
+      }) + '\n',
+    );
     await new Promise((resolve) => setImmediate(resolve));
     expect(segments.filter((item) => item.usage)).toEqual([
-      expect.objectContaining({ usageScope: 'message', usage: { inputTokens: 40, outputTokens: 3 } }),
+      expect.objectContaining({
+        usageScope: 'message',
+        usage: { inputTokens: 40, outputTokens: 3 },
+      }),
     ]);
     currentChild?.emitClose(0);
     await handle.done;

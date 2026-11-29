@@ -1,8 +1,10 @@
 import {
   buildCodexExecutionProfile,
+  codexQuotaExhausted,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
   type ApprovalSink,
+  type CodexAccountProbeResult,
   type CodexAttachment,
   type CodexContext,
   type CodexExecutionProfile,
@@ -58,7 +60,10 @@ import { CODEX_RESUME_RESENDS_ROLE } from './codex-lane-config.builder';
 import { CodexLaneEvents } from './codex-lane-events';
 import { readCodexUserMcpServerNames } from './codex-user-mcp-servers';
 import { withCodexLaneStartupTimeout } from './codex-app-server-lane-startup';
-import { listCodexLaneSkills, readCodexLaneCatalog } from './codex-app-server-lane-catalog';
+import {
+  listCodexLaneSkills,
+  readCodexLaneCatalog,
+} from './codex-app-server-lane-catalog';
 import {
   handledRequirements,
   identitySchema,
@@ -77,13 +82,18 @@ import {
   FileCodexLaneCredentialProbe,
   type CodexLaneCredentialProbe,
 } from './codex-app-server-lane-auth';
-import { codexAdvertisedEfforts, codexLaneModels, codexUnsendableEfforts } from './codex-app-server-lane-models';
+import {
+  codexAdvertisedEfforts,
+  codexLaneModels,
+  codexUnsendableEfforts,
+} from './codex-app-server-lane-models';
 import { CodexLaneWriteDacPreflight } from './codex-lane-write-dac-preflight';
 
 /** Safety bound for app-server builds that omit a trailing usage notification. */
 export const CODEX_LANE_USAGE_DRAIN_MS = 2_000;
 /** Fixed refusal of `applyTurnSettings` (M7); the runtime's detail goes to the log. */
-export const CODEX_TURN_SETTINGS_REFUSED_TEXT = 'Codex did not accept the turn settings.';
+export const CODEX_TURN_SETTINGS_REFUSED_TEXT =
+  'Codex did not accept the turn settings.';
 
 export class CodexLaneResumeIdentityError extends Error {
   constructor() {
@@ -117,6 +127,15 @@ export interface CodexLaneRuntimeProvider {
     selection: CodexSelection | undefined,
     secrets: CodexMcpSecrets,
   ): Promise<CodexContext>;
+  /**
+   * Sign-in and quota of one Codex home, read without a model turn. Hosts
+   * that omit it skip the pre-lane account check.
+   */
+  probeAccount?(
+    binaryPath: string,
+    home: string,
+    selection?: CodexSelection,
+  ): Promise<CodexAccountProbeResult>;
 }
 
 /** Host resolves account, paths, budgets and trusted user MCP names. */
@@ -169,11 +188,20 @@ export class CodexLaneWriterCloseError extends Error {
 const CODEX_SKILLS_UNAVAILABLE = 'Codex skills are unavailable.';
 
 const CODEX_LANE_COMMANDS: LaneTurnOptionsCatalog['commands'] = [
-  { name: 'compact', group: 'command', description: 'Compact the conversation' },
+  {
+    name: 'compact',
+    group: 'command',
+    description: 'Compact the conversation',
+  },
 ];
 
-function codexLaneCommands(skills: readonly string[]): LaneTurnOptionsCatalog['commands'] {
-  return [...CODEX_LANE_COMMANDS, ...skills.map((name) => ({ name, group: 'skill' as const }))];
+function codexLaneCommands(
+  skills: readonly string[],
+): LaneTurnOptionsCatalog['commands'] {
+  return [
+    ...CODEX_LANE_COMMANDS,
+    ...skills.map((name) => ({ name, group: 'skill' as const })),
+  ];
 }
 
 /** Native lane consumer. The legacy SDK adapter remains a separate selectable adapter. */
@@ -217,10 +245,27 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       },
       roleChannel: this.roleChannel,
       permissionModes: {
-        plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] },
-        ask: { state: 'unsupported', reason: 'Codex lanes force approvalPolicy never; no Ptah approval route exists.', networkModes: [] },
-        'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow', 'deny'] },
-        yolo: { state: 'supported', nativeMode: 'danger-full-access', networkModes: ['allow'] },
+        plan: {
+          state: 'supported',
+          nativeMode: 'read-only',
+          networkModes: ['deny'],
+        },
+        ask: {
+          state: 'unsupported',
+          reason:
+            'Codex lanes force approvalPolicy never; no Ptah approval route exists.',
+          networkModes: [],
+        },
+        'auto-edit': {
+          state: 'supported',
+          nativeMode: 'workspace-write',
+          networkModes: ['allow', 'deny'],
+        },
+        yolo: {
+          state: 'supported',
+          nativeMode: 'danger-full-access',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
@@ -240,8 +285,15 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       usage: { timing: 'live' },
       // D12: approvals stay with the manifest's `ask` reason; Codex lanes run approvalPolicy never.
       prompts: {
-        approvals: { state: 'unsupported', reason: 'Codex lanes force approvalPolicy never; no Ptah approval route exists.' },
-        questions: { state: 'unsupported', reason: 'Codex lane questions do not reach Ptah.' },
+        approvals: {
+          state: 'unsupported',
+          reason:
+            'Codex lanes force approvalPolicy never; no Ptah approval route exists.',
+        },
+        questions: {
+          state: 'unsupported',
+          reason: 'Codex lane questions do not reach Ptah.',
+        },
       },
     };
   }
@@ -301,7 +353,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
    * rethrown, so the coordinator reports an error instead of a false
    * empty list.
    */
-  async stoppedLaneCatalog(workingDirectory?: string): Promise<StoppedLaneCatalog> {
+  async stoppedLaneCatalog(
+    workingDirectory?: string,
+  ): Promise<StoppedLaneCatalog> {
     try {
       const binary = await this.binary.resolve();
       if (!binary) throw new Error('Codex executable is unavailable');
@@ -317,7 +371,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         models: codexLaneModels(models),
         efforts,
         commands: codexLaneCommands(skills ?? []),
-        ...(skills === undefined ? { commandsUnavailable: true, unavailableReason: CODEX_SKILLS_UNAVAILABLE } : {}),
+        ...(skills === undefined
+          ? {
+              commandsUnavailable: true,
+              unavailableReason: CODEX_SKILLS_UNAVAILABLE,
+            }
+          : {}),
         ...(unsendableEfforts.length > 0 ? { unsendableEfforts } : {}),
       };
     } catch (error: unknown) {
@@ -337,13 +396,67 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     return stripAnsiCodes(raw).replace(/\r(?!\n)/g, '');
   }
 
+  /**
+   * Runs before the runtime opens a thread, so an unusable account is found
+   * without spending a model turn. Only a definite answer blocks the lane;
+   * a probe that fails or cannot answer lets the lane start.
+   */
+  private async assertAccountUsable(
+    binaryPath: string,
+    home: string,
+    selection: CodexSelection | undefined,
+  ): Promise<void> {
+    if (!this.runtime.probeAccount) return;
+    let result: CodexAccountProbeResult;
+    try {
+      result = await this.runtime.probeAccount(binaryPath, home, selection);
+    } catch (error: unknown) {
+      // degradation-audit: reported - the account check is advisory; the lane starts and the warning is logged.
+      this.logger.warn(
+        '[CodexAppServerLaneAdapter] Codex account check failed',
+        {
+          errorClass:
+            error instanceof Error ? error.constructor.name : typeof error,
+        },
+      );
+      return;
+    }
+    if (result.status === 'signed-out')
+      throw new Error(
+        'Codex is not signed in. Sign in to Codex before starting a lane.',
+      );
+    if (result.status === 'signed-in') {
+      if (codexQuotaExhausted(result.quota))
+        throw new Error(
+          'Codex usage limit reached. Wait for the limit to reset before starting a lane.',
+        );
+      return;
+    }
+    this.logger.warn(
+      '[CodexAppServerLaneAdapter] Codex account check gave no answer',
+      {
+        status: result.status,
+        ...(result.status === 'unavailable' ? { stage: result.stage } : {}),
+      },
+    );
+  }
+
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
-    const lanePolicy = translateLaneSpawnPolicy(this.name, this.capabilities(), options);
+    const lanePolicy = translateLaneSpawnPolicy(
+      this.name,
+      this.capabilities(),
+      options,
+    );
     const binary = await this.binary.resolve(options.binaryPath);
     if (!binary) throw new Error('Codex executable is unavailable');
     const resolved = await this.profiles.resolve(
       options,
       options.resumeSessionId ? 'resume' : 'first-turn',
+    );
+    await this.assertAccountUsable(
+      binary.path,
+      resolved.lane.identity.normalizedHome,
+      binary.selection,
     );
     const userServers = await readCodexUserMcpServerNames(
       resolved.lane.config.workingDirectory,
@@ -359,10 +472,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const requestedEffort =
       options.reasoningEffort ?? resolved.lane.config.reasoningEffort;
     const reasoningEffort = validatedEffort(requestedEffort);
-    const selectedModel = options.model || resolved.lane.identity.model || undefined;
-    const policySandboxMode = lanePolicy.cli === 'codex'
-      ? lanePolicy.sandboxMode
-      : undefined;
+    const selectedModel =
+      options.model || resolved.lane.identity.model || undefined;
+    const policySandboxMode =
+      lanePolicy.cli === 'codex' ? lanePolicy.sandboxMode : undefined;
     const codexSandboxMode: CodexSandboxMode | undefined =
       policySandboxMode === 'workspace-write'
         ? lanePolicy.cli === 'codex' && lanePolicy.networkAccess === false
@@ -373,11 +486,17 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             ? 'workspace-write-network'
             : 'workspace-write-no-network'
         : policySandboxMode;
-    if (options.network === 'allow' &&
-      (codexSandboxMode === 'read-only' || codexSandboxMode === 'workspace-write-no-network' ||
-        (!codexSandboxMode && (resolved.lane.codexSandboxMode === 'read-only' ||
-          resolved.lane.codexSandboxMode === 'workspace-write-no-network')))) {
-      throw new Error('The configured Codex sandbox cannot provide network access.');
+    if (
+      options.network === 'allow' &&
+      (codexSandboxMode === 'read-only' ||
+        codexSandboxMode === 'workspace-write-no-network' ||
+        (!codexSandboxMode &&
+          (resolved.lane.codexSandboxMode === 'read-only' ||
+            resolved.lane.codexSandboxMode === 'workspace-write-no-network')))
+    ) {
+      throw new Error(
+        'The configured Codex sandbox cannot provide network access.',
+      );
     }
     const projected = buildCodexLaneProfileSettings({
       ...resolved.lane,
@@ -533,7 +652,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       return closePromise;
     };
     const writer: LiveLaneWriter = {
-      isBusy: () => initialTurnPending || starting || compacting || active !== undefined,
+      isBusy: () =>
+        initialTurnPending || starting || compacting || active !== undefined,
       close,
     };
     abort.signal.addEventListener(
@@ -717,8 +837,11 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     }
     if (!context) throw new Error('Codex lane context did not open');
     let opened: CodexContext = context;
-    let catalogSnapshot: { context: CodexContext; models: CliModelInfo[] } | undefined;
-    const readModelCatalog = async (source: CodexContext): Promise<{
+    let catalogSnapshot:
+      { context: CodexContext; models: CliModelInfo[] } | undefined;
+    const readModelCatalog = async (
+      source: CodexContext,
+    ): Promise<{
       catalog: readonly CodexModelInfo[];
       models: CliModelInfo[];
     }> => {
@@ -728,10 +851,14 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       return { catalog, models };
     };
     const reportedSession = (): LaneReportedSession => {
-      const { model, effort } = context?.reportedSettings?.() ?? { model: null, effort: null };
-      const efforts = catalogSnapshot && catalogSnapshot.context === context
-        ? catalogSnapshot.models.find((entry) => entry.id === model)?.efforts
-        : undefined;
+      const { model, effort } = context?.reportedSettings?.() ?? {
+        model: null,
+        effort: null,
+      };
+      const efforts =
+        catalogSnapshot && catalogSnapshot.context === context
+          ? catalogSnapshot.models.find((entry) => entry.id === model)?.efforts
+          : undefined;
       return { model, effort, efforts: efforts ?? { provenance: 'unknown' } };
     };
     let fallbackUsed = false;
@@ -829,9 +956,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         return Promise.reject(new Error('Codex lane turn is already active'));
       starting = true;
       if (nextTurnWarnings.length > 0) {
-        this.logger.debug('[CodexAppServerLaneAdapter] Budget warning injected', {
-          warningId: 'agent-budget-warning',
-        });
+        this.logger.debug(
+          '[CodexAppServerLaneAdapter] Budget warning injected',
+          {
+            warningId: 'agent-budget-warning',
+          },
+        );
         text = `${nextTurnWarnings.splice(0).join('\n\n')}\n\n${text}`;
       }
       return new Promise<number>((resolve, reject) => {
@@ -846,10 +976,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
               });
             let receipt: CodexTurnReceipt;
             try {
-              receipt = await withCodexLaneStartupTimeout(
-                startTurn(),
-                abort,
-              );
+              receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             } catch (error: unknown) {
               if (
                 !(error instanceof CodexUnsupportedMethodError) ||
@@ -871,10 +998,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
                 error.method,
               );
               void pump(opened, eventAbort.signal);
-              receipt = await withCodexLaneStartupTimeout(
-                startTurn(),
-                abort,
-              );
+              receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
             }
             hasTurnHistory = true;
             // Cleared in the same synchronous step that registers the turn.
@@ -915,14 +1039,21 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     };
     const isCompactCommand = (message: string): boolean =>
       leadingLaneCommand(message)?.toLowerCase() === 'compact';
-    const resolveRawSkill = async (message: string): Promise<NonNullable<CodexTurnInput['skill']>> => {
+    const resolveRawSkill = async (
+      message: string,
+    ): Promise<NonNullable<CodexTurnInput['skill']>> => {
       let skill: CodexTurnInput['skill'];
       try {
         skill = await opened.resolveSkillCommand?.(message);
       } catch (error) {
-        throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, { cause: error });
+        throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
+          cause: error,
+        });
       }
-      if (!skill) throw new LaneTurnInputRefusal('This Codex skill is no longer available or enabled.');
+      if (!skill)
+        throw new LaneTurnInputRefusal(
+          'This Codex skill is no longer available or enabled.',
+        );
       return skill;
     };
     const runCompact = async (): Promise<number> => {
@@ -973,16 +1104,22 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       // first turn so catalog discovery cannot delay an in-flight steer or interrupt.
       const source = context;
       if (
-        code === 0 && !closed && source?.reportedSettings?.().model &&
+        code === 0 &&
+        !closed &&
+        source?.reportedSettings?.().model &&
         catalogSnapshot?.context !== source
       ) {
         try {
           await readModelCatalog(source);
         } catch (error: unknown) {
           // degradation-audit: optional-capability - session settings still report without a catalog.
-          this.logger.warn('[CodexAppServerLaneAdapter] Lane model catalog failed', {
-            errorClass: error instanceof Error ? error.constructor.name : typeof error,
-          });
+          this.logger.warn(
+            '[CodexAppServerLaneAdapter] Lane model catalog failed',
+            {
+              errorClass:
+                error instanceof Error ? error.constructor.name : typeof error,
+            },
+          );
         }
       }
       return code;
@@ -997,7 +1134,10 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       if (closed || !context)
         throw new LaneTurnSettingRefusal(field, 'The Codex lane has ended.');
       if (effort !== undefined && validatedEffort(effort) === undefined)
-        throw new LaneTurnSettingRefusal('reasoningEffort', `Codex has no effort level "${effort}".`);
+        throw new LaneTurnSettingRefusal(
+          'reasoningEffort',
+          `Codex has no effort level "${effort}".`,
+        );
       try {
         await context.updateNextTurn({
           ...(model !== undefined ? { model } : {}),
@@ -1006,11 +1146,20 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       } catch (error: unknown) {
         // Fixed text only (M7): the runtime message can name paths, so it
         // goes to the redacting log, never into the refusal.
-        this.logger.warn('[CodexAppServerLaneAdapter] Codex refused the turn settings', {
+        this.logger.warn(
+          '[CodexAppServerLaneAdapter] Codex refused the turn settings',
+          {
+            field,
+            detail:
+              error instanceof Error
+                ? error.message.slice(0, 200)
+                : String(error),
+          },
+        );
+        throw new LaneTurnSettingRefusal(
           field,
-          detail: error instanceof Error ? error.message.slice(0, 200) : String(error),
-        });
-        throw new LaneTurnSettingRefusal(field, CODEX_TURN_SETTINGS_REFUSED_TEXT);
+          CODEX_TURN_SETTINGS_REFUSED_TEXT,
+        );
       }
       if (model !== undefined) currentModel = model;
       if (effort !== undefined) currentEffort = effort;
@@ -1032,14 +1181,24 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       const unsendableEfforts = codexUnsendableEfforts(advertised);
       return {
         models,
-        efforts: advertised.length > 0
-          ? advertised
-          : CLI_REASONING_EFFORT_VALUES.filter((effort) => validatedEffort(effort) !== undefined),
+        efforts:
+          advertised.length > 0
+            ? advertised
+            : CLI_REASONING_EFFORT_VALUES.filter(
+                (effort) => validatedEffort(effort) !== undefined,
+              ),
         ...(unsendableEfforts.length > 0 ? { unsendableEfforts } : {}),
         ...(currentModel ? { currentModel } : {}),
         ...(currentEffort ? { currentEffort } : {}),
-        commands: codexLaneCommands(skills.status === 'fulfilled' ? skills.value : []),
-        ...(skills.status === 'rejected' ? { commandsUnavailable: true, unavailableReason: CODEX_SKILLS_UNAVAILABLE } : {}),
+        commands: codexLaneCommands(
+          skills.status === 'fulfilled' ? skills.value : [],
+        ),
+        ...(skills.status === 'rejected'
+          ? {
+              commandsUnavailable: true,
+              unavailableReason: CODEX_SKILLS_UNAVAILABLE,
+            }
+          : {}),
       };
     };
     const assertIdle = (): void => {
@@ -1047,12 +1206,16 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       if (active || starting || compacting)
         throw new Error('Codex lane turn is already active');
     };
-    const prepareContinuation = async (message: string, content?: LaneTurnContent): Promise<() => ContinuationOutcome> => {
+    const prepareContinuation = async (
+      message: string,
+      content?: LaneTurnContent,
+    ): Promise<() => ContinuationOutcome> => {
       assertIdle();
-      if (isCompactCommand(message)) return () => {
-        assertIdle();
-        return { done: runCompact() };
-      };
+      if (isCompactCommand(message))
+        return () => {
+          assertIdle();
+          return { done: runCompact() };
+        };
       let skill: CodexTurnInput['skill'];
       if (leadingLaneCommand(message)) {
         starting = true;
@@ -1082,10 +1245,17 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       );
       return () => {
         assertIdle();
-        return { done: runTurn(role + nextPrompt, () => {
-          markPromptDelivered();
-          if (role) roleDelivery = 'task-prompt';
-        }, codexAttachments(content), skill) };
+        return {
+          done: runTurn(
+            role + nextPrompt,
+            () => {
+              markPromptDelivered();
+              if (role) roleDelivery = 'task-prompt';
+            },
+            codexAttachments(content),
+            skill,
+          ),
+        };
       };
     };
     return {
@@ -1130,16 +1300,27 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       },
       applyTurnSettings,
       // Codex accepts image and file input items on every turn and steer.
-      turnInputSupport: () => ({ images: { state: 'supported', onSteer: true } }),
+      turnInputSupport: () => ({
+        images: { state: 'supported', onSteer: true },
+      }),
       listTurnOptions,
-      steer: async (message: string, content?: LaneTurnContent): Promise<void> => {
+      steer: async (
+        message: string,
+        content?: LaneTurnContent,
+      ): Promise<void> => {
         const expectedTurnId = active?.receipt.turnId;
         if (closed || !expectedTurnId || !context || starting)
           throw new Error('Codex active turn unavailable');
         const attachments = codexAttachments(content);
-        const skill = leadingLaneCommand(message) ? await resolveRawSkill(message) : undefined;
+        const skill = leadingLaneCommand(message)
+          ? await resolveRawSkill(message)
+          : undefined;
         const receipt = await context.steer(
-          { text: message, ...(attachments && { attachments }), ...(skill && { skill }) },
+          {
+            text: message,
+            ...(attachments && { attachments }),
+            ...(skill && { skill }),
+          },
           expectedTurnId,
         );
         if (
@@ -1153,7 +1334,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         if (nextTurnWarnings.length < 1) nextTurnWarnings.push(message);
       },
       prepareContinuation,
-      continue: async (message, content) => (await prepareContinuation(message, content))(),
+      continue: async (message, content) =>
+        (await prepareContinuation(message, content))(),
     };
   }
 
@@ -1193,7 +1375,10 @@ export function codexAttachments(
       data: image.data,
       mediaType: image.mediaType,
     })),
-    ...(content?.files ?? []).map((path): CodexAttachment => ({ type: 'file', path })),
+    ...(content?.files ?? []).map((path): CodexAttachment => ({
+      type: 'file',
+      path,
+    })),
   ];
   return items.length > 0 ? items : undefined;
 }

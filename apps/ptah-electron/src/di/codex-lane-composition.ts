@@ -39,6 +39,10 @@ import {
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  electronCodexAccountHome,
+  electronCodexAccountProbe,
+} from './codex-account-probe-composition';
 import { createElectronCodexScopeFactory } from './codex-runtime-composition';
 
 export interface ElectronCodexLaneInput {
@@ -116,7 +120,9 @@ export function registerElectronCodexLaneFactory(
   // instance on the first lane composition; read values from it on each use.
   let resolvedWorkspace: IWorkspaceProvider | undefined;
   const getWorkspace = (): IWorkspaceProvider =>
-    (resolvedWorkspace ??= container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER));
+    (resolvedWorkspace ??= container.resolve<IWorkspaceProvider>(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+    ));
   const home = async (): Promise<string> => {
     if (input.env['CODEX_HOME'] === '') throw new Error('Codex home is empty');
     return canonical(
@@ -151,9 +157,7 @@ export function registerElectronCodexLaneFactory(
       };
       return {
         lane: {
-          codexSandboxMode: codexLaneSandboxMode(
-            getWorkspace(),
-          ),
+          codexSandboxMode: codexLaneSandboxMode(getWorkspace()),
           permissionLevel: 'ask',
           identity: {
             contextId: prior?.contextId ?? randomUUID(),
@@ -204,9 +208,7 @@ export function registerElectronCodexLaneFactory(
       const catalogCwd = canonical(tmpdir());
       const profile = buildCodexExecutionProfile({
         session: {
-          codexSandboxMode: codexLaneSandboxMode(
-            getWorkspace(),
-          ),
+          codexSandboxMode: codexLaneSandboxMode(getWorkspace()),
           contextId: randomUUID(),
           consumer: 'lane',
           normalizedHome: accountHome,
@@ -221,6 +223,19 @@ export function registerElectronCodexLaneFactory(
       });
       const decline: ApprovalSink = { request: async () => 'decline' };
       return open(profile, undefined, decline, binaryPath, selection);
+    },
+    probeAccount: async (binaryPath, accountHome, selection) => {
+      const executable = (
+        selection ?? (await selectionSnapshot().selectForOpen())
+      ).selected;
+      if (executable.path !== binaryPath)
+        throw new Error(
+          'Codex executable does not match the selected executable',
+        );
+      return electronCodexAccountProbe(container, logger).probe(accountHome, {
+        includeQuota: true,
+        executable,
+      });
     },
     openFallback: async (
       profile,
@@ -337,7 +352,28 @@ export function registerElectronCodexLaneFactory(
         identities,
         logger,
         binary,
-        undefined,
+        {
+          check: async (selectedHome) => {
+            try {
+              const result = await electronCodexAccountProbe(
+                container,
+                logger,
+              ).probe(canonical(selectedHome ?? electronCodexAccountHome()));
+              if (result.status === 'signed-in') return 'fresh';
+              if (result.status === 'signed-out') return 'missing';
+              return 'unreadable';
+            } catch (error: unknown) {
+              // degradation-audit: reported - a probe that cannot run is an unknown sign-in, not a missing install.
+              logger.warn('[CodexLaneComposition] Codex account probe failed', {
+                errorClass:
+                  error instanceof Error
+                    ? error.constructor.name
+                    : typeof error,
+              });
+              return 'unreadable';
+            }
+          },
+        },
         home,
         writers,
         writeDac,
