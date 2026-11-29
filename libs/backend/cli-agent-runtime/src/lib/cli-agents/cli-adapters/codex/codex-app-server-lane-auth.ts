@@ -11,26 +11,32 @@ const authSchema = z.object({
   last_refresh: z.string().nullish(),
 });
 
-export type CodexLaneCredentialStatus = 'fresh' | 'stale' | 'missing' | 'unreadable';
+export type CodexLaneCredentialStatus =
+  'fresh' | 'stale' | 'missing' | 'unreadable';
 
 export interface CodexLaneCredentialProbe {
   check(home?: string): Promise<CodexLaneCredentialStatus>;
 }
 
-/** Reads only the selected account home; no refresh or login is possible here. */
+/** Compatibility fallback for hosts without an App Server credential probe. */
 export class FileCodexLaneCredentialProbe implements CodexLaneCredentialProbe {
   async check(selectedHome?: string): Promise<CodexLaneCredentialStatus> {
     const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    const selected = selectedHome ?? (process.env['CODEX_HOME'] !== undefined
-      ? process.env['CODEX_HOME'] : join(home, '.codex'));
+    const selected =
+      selectedHome ??
+      (process.env['CODEX_HOME'] !== undefined
+        ? process.env['CODEX_HOME']
+        : join(home, '.codex'));
     if (!selected) return 'unreadable';
     let raw: string;
     try {
       raw = await readFile(join(selected, 'auth.json'), 'utf-8');
     } catch (error: unknown) {
       // degradation-audit: reported - the status reaches the caller; ensureTokensFresh warns on 'unreadable' and fails on both
-      const code = typeof error === 'object' && error !== null && 'code' in error
-        ? error.code : undefined;
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? error.code
+          : undefined;
       return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'unreadable';
     }
     let json: unknown;
@@ -47,7 +53,10 @@ export class FileCodexLaneCredentialProbe implements CodexLaneCredentialProbe {
     const accessToken = auth.tokens?.access_token;
     if (!accessToken) return 'missing';
     return isCodexAccessTokenStale({
-      accessToken, lastRefresh: auth.last_refresh ?? undefined,
-    }) ? 'stale' : 'fresh';
+      accessToken,
+      lastRefresh: auth.last_refresh ?? undefined,
+    })
+      ? 'stale'
+      : 'fresh';
   }
 }

@@ -82,7 +82,10 @@ import {
   type SdkHandle,
 } from './cli-adapter.interface';
 import { bestMessagingCapability } from './cli-adapter.interface';
-import { applyLaneArgvPolicy, translateLaneSpawnPolicy } from '../lane-spawn-policy';
+import {
+  applyLaneArgvPolicy,
+  translateLaneSpawnPolicy,
+} from '../lane-spawn-policy';
 import {
   stripAnsiCodes,
   buildArgvTaskPrompt,
@@ -332,7 +335,11 @@ export class OpencodeCliAdapter implements CliAdapter {
    *   synchronous `CreateProcessW` that cost 300-900 ms of event-loop lag per
    *   rival-CLI launch (TASK_2026_367).
    */
-  constructor(private readonly spawner?: IProcessSpawner, private readonly logger?: Pick<Logger, 'error'>, private readonly windowsJob?: CliWindowsJobDependencies) {}
+  constructor(
+    private readonly spawner?: IProcessSpawner,
+    private readonly logger?: Pick<Logger, 'error'>,
+    private readonly windowsJob?: CliWindowsJobDependencies,
+  ) {}
 
   /** `run --help` probe result per binary; see `supportsStandalone`. */
   private readonly standaloneSupport = new Map<
@@ -384,40 +391,84 @@ export class OpencodeCliAdapter implements CliAdapter {
   capabilities(): CliAdapterManifest {
     return {
       messaging: {
-        steer: { state: 'unsupported', reason: 'OpenCode resumes on the next turn.' },
-        interrupt: { state: 'unsupported', reason: 'No run-scoped interrupt is exposed.' },
+        steer: {
+          state: 'unsupported',
+          reason: 'OpenCode resumes on the next turn.',
+        },
+        interrupt: {
+          state: 'unsupported',
+          reason: 'No run-scoped interrupt is exposed.',
+        },
         continuation: { state: 'supported' },
         resume: { state: 'supported' },
       },
       roleChannel: this.roleChannel,
       permissionModes: {
-        plan: { state: 'supported', nativeMode: '--agent plan', networkModes: ['allow'] },
-        ask: { state: 'unsupported', reason: 'No verified native approval route.', networkModes: [] },
-        'auto-edit': { state: 'unsupported', reason: 'No verified native scoped edit mode.', networkModes: [] },
-        yolo: { state: 'supported', nativeMode: '--auto with permission allow', networkModes: ['allow'] },
+        plan: {
+          state: 'supported',
+          nativeMode: '--agent plan',
+          networkModes: ['allow'],
+        },
+        ask: {
+          state: 'unsupported',
+          reason: 'No verified native approval route.',
+          networkModes: [],
+        },
+        'auto-edit': {
+          state: 'unsupported',
+          reason: 'No verified native scoped edit mode.',
+          networkModes: [],
+        },
+        yolo: {
+          state: 'supported',
+          nativeMode: '--auto with permission allow',
+          networkModes: ['allow'],
+        },
       },
       networkModes: {
         allow: { state: 'supported' },
-        deny: { state: 'unsupported', reason: 'No verified general network sandbox exists.' },
+        deny: {
+          state: 'unsupported',
+          reason: 'No verified general network sandbox exists.',
+        },
       },
       limitReader: { state: 'available', source: 'opencode-go' },
       mcp: { state: 'supported' },
       turnInput: {
         // `--model` is a spawn flag: each `opencode run` turn takes the latest one.
         model: { state: 'supported', appliesAt: 'next-spawn' },
-        effort: { state: 'unsupported', reason: 'OpenCode model variants for reasoning effort are not known to Ptah.' },
-        images: { state: 'unsupported', reason: 'OpenCode image input through --file is not confirmed.' },
+        effort: {
+          state: 'unsupported',
+          reason:
+            'OpenCode model variants for reasoning effort are not known to Ptah.',
+        },
+        images: {
+          state: 'unsupported',
+          reason: 'OpenCode image input through --file is not confirmed.',
+        },
         // One file per turn (S2): `opencode run --help` (v2.3.2) lists
         // `--file, -f string`, a single value like `--model`; whether it
         // repeats is not confirmed, so a second file is refused at send.
         files: { state: 'supported', delivery: 'reference' },
-        commands: { state: 'unsupported', reason: 'OpenCode lanes take no slash commands in run mode.' },
-        skills: { state: 'unsupported', reason: 'OpenCode lanes do not expose skills to the composer.' },
+        commands: {
+          state: 'unsupported',
+          reason: 'OpenCode lanes take no slash commands in run mode.',
+        },
+        skills: {
+          state: 'unsupported',
+          reason: 'OpenCode lanes do not expose skills to the composer.',
+        },
       },
       usage: { timing: 'live' },
       prompts: {
-        approvals: { state: 'unsupported', reason: 'No verified native approval route.' },
-        questions: { state: 'unsupported', reason: 'No verified native question route.' },
+        approvals: {
+          state: 'unsupported',
+          reason: 'No verified native approval route.',
+        },
+        questions: {
+          state: 'unsupported',
+          reason: 'No verified native question route.',
+        },
       },
     };
   }
@@ -467,7 +518,10 @@ export class OpencodeCliAdapter implements CliAdapter {
       let stdout = '';
       let settled = false;
       let childClosed = false;
-      const child = spawnCli(binary, args, { spawner: this.spawner, detached: true });
+      const child = spawnCli(binary, args, {
+        spawner: this.spawner,
+        detached: true,
+      });
 
       const finish = (outcome: {
         stdout: string;
@@ -677,10 +731,17 @@ export class OpencodeCliAdapter implements CliAdapter {
     agentId?: string,
     permission?: 'allow',
   ): string {
-    const mcp = z.record(z.string(), z.unknown()).safeParse(inherited['mcp'] ?? {});
+    const mcp = z
+      .record(z.string(), z.unknown())
+      .safeParse(inherited['mcp'] ?? {});
     if (!mcp.success) {
-      this.logger?.error('OpenCode inherited MCP config is invalid', new Error('Invalid OPENCODE_CONFIG_CONTENT mcp object'));
-      throw new Error('OpenCode requires a valid OPENCODE_CONFIG_CONTENT mcp object');
+      this.logger?.error(
+        'OpenCode inherited MCP config is invalid',
+        new Error('Invalid OPENCODE_CONFIG_CONTENT mcp object'),
+      );
+      throw new Error(
+        'OpenCode requires a valid OPENCODE_CONFIG_CONTENT mcp object',
+      );
     }
     return JSON.stringify({
       ...inherited,
@@ -708,9 +769,15 @@ export class OpencodeCliAdapter implements CliAdapter {
       const parsed: unknown = JSON.parse(inherited);
       return z.record(z.string(), z.unknown()).parse(parsed);
     } catch {
-      this.logger?.error('OpenCode inherited config is invalid; refusing spawn',
-        new Error('Inherited OPENCODE_CONFIG_CONTENT is not a valid JSON object; refusing OpenCode lane spawn'));
-      throw new Error('OpenCode requires a valid OPENCODE_CONFIG_CONTENT JSON object');
+      this.logger?.error(
+        'OpenCode inherited config is invalid; refusing spawn',
+        new Error(
+          'Inherited OPENCODE_CONFIG_CONTENT is not a valid JSON object; refusing OpenCode lane spawn',
+        ),
+      );
+      throw new Error(
+        'OpenCode requires a valid OPENCODE_CONFIG_CONTENT JSON object',
+      );
     }
   }
 
@@ -728,7 +795,11 @@ export class OpencodeCliAdapter implements CliAdapter {
    * starting a fresh session that would lose the conversation (as Pi does).
    */
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
-    const policy = translateLaneSpawnPolicy(this.name, this.capabilities(), options);
+    const policy = translateLaneSpawnPolicy(
+      this.name,
+      this.capabilities(),
+      options,
+    );
     const taskPrompt = buildArgvTaskPrompt(options, this.name);
     const abortController = new AbortController();
     let capturedSessionId: string | undefined;
@@ -746,19 +817,27 @@ export class OpencodeCliAdapter implements CliAdapter {
       binary = native;
     }
 
-    // Flags shared by the first turn and every `continue()` turn.
+    // Flags shared by the first turn and every `continue()` turn. `--auto`
+    // for a yolo permission is NOT pushed here: `startTurn` already applies
+    // it through `applyLaneArgvPolicy`/`opencodeArgv` below (same `policy`,
+    // same `permission === 'yolo'` check). Pushing it here too duplicated the
+    // flag on every spawn — opencode rejects a repeated `--auto` with
+    // "Invalid value for flag --auto: ... Expected: at most 1 value".
     const baseArgs: string[] = ['run', '--format', 'json'];
-    if (policy.requested.permission === 'yolo') {
-      baseArgs.push('--auto');
-    }
     /** The model of the next spawned turn (`applyTurnSettings`, next-spawn). */
     let turnModel = options.model;
-    const unverifiedModel = new UnverifiedLaneModel('OpenCode', (item) => segment.emit(item));
+    const unverifiedModel = new UnverifiedLaneModel('OpenCode', (item) =>
+      segment.emit(item),
+    );
     const standalone = await this.supportsStandalone(binary);
-    const legacyAutoFallback = policy.requested.permission === 'yolo'
-      && options.permissionSource === 'built-in' && !standalone;
+    const legacyAutoFallback =
+      policy.requested.permission === 'yolo' &&
+      options.permissionSource === 'built-in' &&
+      !standalone;
     if (policy.requested.permission && !standalone && !legacyAutoFallback) {
-      throw new Error(`OpenCode ${options.permissionSource ?? 'explicit'} ${policy.requested.permission} lane policy requires opencode run --standalone`);
+      throw new Error(
+        `OpenCode ${options.permissionSource ?? 'explicit'} ${policy.requested.permission} lane policy requires opencode run --standalone`,
+      );
     }
     if (standalone) {
       baseArgs.push('--standalone');
@@ -789,7 +868,10 @@ export class OpencodeCliAdapter implements CliAdapter {
         policy.requested.permission === 'yolo' ? 'allow' : undefined,
       );
     } else if (policy.requested.permission === 'yolo') {
-      env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({ ...inheritedConfig, permission: 'allow' });
+      env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify({
+        ...inheritedConfig,
+        permission: 'allow',
+      });
     }
 
     // `binary` is already the native `.exe` (from resolveOpencodeNativeBinary) or
@@ -811,7 +893,10 @@ export class OpencodeCliAdapter implements CliAdapter {
         ...spawnDescriptor.prefixArgs,
         ...applyLaneArgvPolicy(
           model ? [...baseArgs, '--model', model] : baseArgs,
-          policy.cli === 'opencode' ? policy.argv : { addArgs: [], removeArgs: [] }),
+          policy.cli === 'opencode'
+            ? policy.argv
+            : { addArgs: [], removeArgs: [] },
+        ),
       ];
       if (sessionId) {
         args.push('--session', sessionId);
@@ -824,7 +909,10 @@ export class OpencodeCliAdapter implements CliAdapter {
       assertCommandLineWithinLimit(spawnDescriptor.command, args);
       const settleModel = (code: number): number => {
         // A failed turn drops its unchecked model (M3); an aborted one proves nothing.
-        if (!abortController.signal.aborted && unverifiedModel.settle(model, code === 0))
+        if (
+          !abortController.signal.aborted &&
+          unverifiedModel.settle(model, code === 0)
+        )
           turnModel = options.model;
         return code;
       };
@@ -873,9 +961,14 @@ export class OpencodeCliAdapter implements CliAdapter {
     return {
       outcomeUsageIsTurnTotal: true,
       usageScope: 'turn',
-      ...(legacyAutoFallback ? { effectivePolicy: {
-        nativeDescription: 'legacy opencode run --auto (standalone unavailable)',
-      } } : {}),
+      ...(legacyAutoFallback
+        ? {
+            effectivePolicy: {
+              nativeDescription:
+                'legacy opencode run --auto (standalone unavailable)',
+            },
+          }
+        : {}),
       abort: abortController,
       done,
       onOutput: output.subscribe,
@@ -890,7 +983,10 @@ export class OpencodeCliAdapter implements CliAdapter {
       }),
       getPid: () => activeChild?.pid,
       supportsContinuation: () => resumableSessionId() !== undefined,
-      continue: (message: string, content?: LaneTurnContent): Promise<ContinuationOutcome> => {
+      continue: (
+        message: string,
+        content?: LaneTurnContent,
+      ): Promise<ContinuationOutcome> => {
         const sessionId = resumableSessionId();
         if (!sessionId) {
           return Promise.reject(
@@ -904,9 +1000,13 @@ export class OpencodeCliAdapter implements CliAdapter {
           return Promise.reject(new Error(OPENCODE_ONE_FILE_TEXT));
         // The session already holds the task and its context; the message is
         // the whole prompt of the new turn.
-        return Promise.resolve({ done: startTurn(message, sessionId, content?.files) });
+        return Promise.resolve({
+          done: startTurn(message, sessionId, content?.files),
+        });
       },
-      applyTurnSettings: async (settings: LaneTurnSettings): Promise<LaneTurnSettingsResult> => {
+      applyTurnSettings: async (
+        settings: LaneTurnSettings,
+      ): Promise<LaneTurnSettingsResult> => {
         if (settings.reasoningEffort !== undefined)
           throw new LaneTurnSettingRefusal(
             'reasoningEffort',
@@ -918,7 +1018,10 @@ export class OpencodeCliAdapter implements CliAdapter {
           unverifiedModel.accept(model, await this.listModels());
           turnModel = model;
         }
-        return { ...(model !== undefined ? { model } : {}), appliesAt: 'next-spawn' };
+        return {
+          ...(model !== undefined ? { model } : {}),
+          appliesAt: 'next-spawn',
+        };
       },
       listTurnOptions: async (): Promise<LaneTurnOptionsCatalog> => ({
         models: await this.listModels(),
@@ -983,43 +1086,74 @@ export class OpencodeCliAdapter implements CliAdapter {
     let sessionMismatch = false;
     let childClosed = false;
     const parseLine = (line: string): void =>
-      this.handleLine(line, emitOutput, emitSegment, state, (event) => {
-        if (event.type === 'error') {
-          if (!boundSessionId || !event.sessionID || event.sessionID === boundSessionId) return true;
-          emitSegment({ type: 'info', content: 'Ignored OpenCode event from another session' });
-          return false;
-        }
-        if (!event.sessionID) {
-          emitSegment({ type: 'info', content: 'Ignored OpenCode event without session identity' });
-          return false;
-        }
-        if (firstSessionEvent) {
-          if (!launch.expectedSessionId && event.type !== 'step_start') {
-            emitSegment({ type: 'info', content: 'Ignored OpenCode event before lane session start' });
-            return false;
-          }
-          firstSessionEvent = false;
-          if (launch.expectedSessionId && event.sessionID !== launch.expectedSessionId) {
-            sessionMismatch = true;
-            emitSegment({ type: 'error', content: 'session-mismatch: OpenCode resumed a different session' });
-            void child.whenSpawned.then((pid) => {
-              if (pid && !childClosed && !child.killed) {
-                void killProcessTree(pid, 'SIGTERM', undefined, {
-                  groupOnly: process.platform !== 'win32',
-                });
-              }
+      this.handleLine(
+        line,
+        emitOutput,
+        emitSegment,
+        state,
+        (event) => {
+          if (event.type === 'error') {
+            if (
+              !boundSessionId ||
+              !event.sessionID ||
+              event.sessionID === boundSessionId
+            )
+              return true;
+            emitSegment({
+              type: 'info',
+              content: 'Ignored OpenCode event from another session',
             });
             return false;
           }
-          boundSessionId = event.sessionID;
-          launch.onSessionId(event.sessionID);
-        }
-        if (sessionMismatch || event.sessionID !== boundSessionId) {
-          emitSegment({ type: 'info', content: 'Ignored OpenCode event from another session' });
-          return false;
-        }
-        return true;
-      }, launch.onNativeModel);
+          if (!event.sessionID) {
+            emitSegment({
+              type: 'info',
+              content: 'Ignored OpenCode event without session identity',
+            });
+            return false;
+          }
+          if (firstSessionEvent) {
+            if (!launch.expectedSessionId && event.type !== 'step_start') {
+              emitSegment({
+                type: 'info',
+                content: 'Ignored OpenCode event before lane session start',
+              });
+              return false;
+            }
+            firstSessionEvent = false;
+            if (
+              launch.expectedSessionId &&
+              event.sessionID !== launch.expectedSessionId
+            ) {
+              sessionMismatch = true;
+              emitSegment({
+                type: 'error',
+                content:
+                  'session-mismatch: OpenCode resumed a different session',
+              });
+              void child.whenSpawned.then((pid) => {
+                if (pid && !childClosed && !child.killed) {
+                  void killProcessTree(pid, 'SIGTERM', undefined, {
+                    groupOnly: process.platform !== 'win32',
+                  });
+                }
+              });
+              return false;
+            }
+            boundSessionId = event.sessionID;
+            launch.onSessionId(event.sessionID);
+          }
+          if (sessionMismatch || event.sessionID !== boundSessionId) {
+            emitSegment({
+              type: 'info',
+              content: 'Ignored OpenCode event from another session',
+            });
+            return false;
+          }
+          return true;
+        },
+        launch.onNativeModel,
+      );
 
     let lineBuf = '';
     child.stdout?.on('data', (data: string) => {
@@ -1060,30 +1194,69 @@ export class OpencodeCliAdapter implements CliAdapter {
           lineBuf = '';
         }
         const exitCode = code ?? (exitSignal ? 1 : 0);
-        const settled = sessionMismatch ? 1 : this.settleExitCode(exitCode, state, signal.aborted, launch);
+        const settled = sessionMismatch
+          ? 1
+          : this.settleExitCode(exitCode, state, signal.aborted, launch);
         if (settled === 0 && !signal.aborted) {
           const steps = state.stepUsages;
-          const complete = steps.length > 0 && steps.every(({ part }) =>
-            Number.isSafeInteger(part.tokens?.input) &&
-            Number.isSafeInteger(part.tokens?.output) &&
-            (part.tokens?.input ?? -1) >= 0 && (part.tokens?.output ?? -1) >= 0);
-          const usage = complete ? {
-            inputTokens: steps.reduce((sum, { part }) => sum + (part.tokens?.input ?? 0), 0),
-            outputTokens: steps.reduce((sum, { part }) => sum + (part.tokens?.output ?? 0), 0),
-            ...(steps.every(({ part }) => part.cost !== undefined && Number.isFinite(part.cost) && part.cost >= 0)
-              ? { costUsd: steps.reduce((sum, { part }) => sum + (part.cost ?? 0), 0) } : {}),
-            models: steps.map(({ part, modelId }) => ({
-              modelId: modelId ?? 'opencode/unknown', inputTokens: part.tokens?.input ?? 0,
-              outputTokens: part.tokens?.output ?? 0, cacheReadTokens: 0, cacheWriteTokens: 0,
-            })),
-          } : undefined;
+          const complete =
+            steps.length > 0 &&
+            steps.every(
+              ({ part }) =>
+                Number.isSafeInteger(part.tokens?.input) &&
+                Number.isSafeInteger(part.tokens?.output) &&
+                (part.tokens?.input ?? -1) >= 0 &&
+                (part.tokens?.output ?? -1) >= 0,
+            );
+          const usage = complete
+            ? {
+                inputTokens: steps.reduce(
+                  (sum, { part }) => sum + (part.tokens?.input ?? 0),
+                  0,
+                ),
+                outputTokens: steps.reduce(
+                  (sum, { part }) => sum + (part.tokens?.output ?? 0),
+                  0,
+                ),
+                ...(steps.every(
+                  ({ part }) =>
+                    part.cost !== undefined &&
+                    Number.isFinite(part.cost) &&
+                    part.cost >= 0,
+                )
+                  ? {
+                      costUsd: steps.reduce(
+                        (sum, { part }) => sum + (part.cost ?? 0),
+                        0,
+                      ),
+                    }
+                  : {}),
+                models: steps.map(({ part, modelId }) => ({
+                  modelId: modelId ?? 'opencode/unknown',
+                  inputTokens: part.tokens?.input ?? 0,
+                  outputTokens: part.tokens?.output ?? 0,
+                  cacheReadTokens: 0,
+                  cacheWriteTokens: 0,
+                })),
+              }
+            : undefined;
           emitSegment({
-            type: 'info', content: 'OpenCode turn telemetry',
+            type: 'info',
+            content: 'OpenCode turn telemetry',
             ...(usage ? { usage, usageScope: 'turn' as const } : {}),
             turnTelemetry: completedTurnTelemetry({
-              ...turnIdentity({ provider: 'opencode', turnId: state.turnId,
-                sessionId: boundSessionId ?? launch.expectedSessionId ?? `opencode:${child.pid ?? 'unknown'}`,
-                runId: launch.runId, sequence: launch.turnNumber, modelId: state.observedModelId, source: 'stream' }),
+              ...turnIdentity({
+                provider: 'opencode',
+                turnId: state.turnId,
+                sessionId:
+                  boundSessionId ??
+                  launch.expectedSessionId ??
+                  `opencode:${child.pid ?? 'unknown'}`,
+                runId: launch.runId,
+                sequence: launch.turnNumber,
+                modelId: state.observedModelId,
+                source: 'stream',
+              }),
               usage,
             }),
           });
@@ -1179,8 +1352,12 @@ export class OpencodeCliAdapter implements CliAdapter {
 
     if (!acceptSession(event)) return;
     const frame = event.modelID && event.providerID ? event : event.part;
-    if (typeof frame?.modelID === 'string' && frame.modelID &&
-        typeof frame.providerID === 'string' && frame.providerID) {
+    if (
+      typeof frame?.modelID === 'string' &&
+      frame.modelID &&
+      typeof frame.providerID === 'string' &&
+      frame.providerID
+    ) {
       turn.observedModelId = `${frame.providerID}/${frame.modelID}`;
       onNativeModel(turn.observedModelId);
     }
@@ -1196,7 +1373,11 @@ export class OpencodeCliAdapter implements CliAdapter {
         this.handleToolUse(event, emitOutput, emitSegment);
         break;
       case 'step_finish':
-        if (event.part) turn.stepUsages.push({ part: event.part, modelId: turn.observedModelId });
+        if (event.part)
+          turn.stepUsages.push({
+            part: event.part,
+            modelId: turn.observedModelId,
+          });
         if (event.part?.reason === 'stop') {
           turn.stoppedAfterLastError = true;
           turn.turnId = event.part.id;
@@ -1317,8 +1498,12 @@ export class OpencodeCliAdapter implements CliAdapter {
     const tokens = part.tokens;
     if (
       !tokens ||
-      !Number.isSafeInteger(tokens.input) || tokens.input === undefined || tokens.input < 0 ||
-      !Number.isSafeInteger(tokens.output) || tokens.output === undefined || tokens.output < 0
+      !Number.isSafeInteger(tokens.input) ||
+      tokens.input === undefined ||
+      tokens.input < 0 ||
+      !Number.isSafeInteger(tokens.output) ||
+      tokens.output === undefined ||
+      tokens.output < 0
     ) {
       return;
     }

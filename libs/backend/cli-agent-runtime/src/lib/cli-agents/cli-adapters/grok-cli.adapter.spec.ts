@@ -407,47 +407,10 @@ describe('GrokCliAdapter', () => {
     });
   });
 
-  describe('ensureTokensFresh()', () => {
-    let savedKey: string | undefined;
-    beforeEach(() => {
-      savedKey = process.env['XAI_API_KEY'];
-      delete process.env['XAI_API_KEY'];
-    });
-    afterEach(() => {
-      if (savedKey === undefined) delete process.env['XAI_API_KEY'];
-      else process.env['XAI_API_KEY'] = savedKey;
-    });
-
-    it('is true when ~/.grok/auth.json exists and parses', async () => {
-      mockReadFile.mockResolvedValue('{"provider":"grok.com"}');
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(true);
-      const [path] = mockReadFile.mock.calls[0] as [string];
-      expect(path.replace(/\\/g, '/')).toMatch(/\/\.grok\/auth\.json$/);
-    });
-
-    it('ignores XAI_API_KEY: false when auth.json is missing', async () => {
-      mockReadFile.mockRejectedValue(new Error('ENOENT'));
-      process.env['XAI_API_KEY'] = 'xai-test';
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-    });
-
-    it('is false with a malformed auth.json', async () => {
-      mockReadFile.mockResolvedValue('{not json');
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-    });
-
-    it.each(['{}', '[]', '["grok.com"]', 'null', '"token"'])(
-      'is false when auth.json parses to %s (not a non-empty object)',
-      async (content) => {
-        mockReadFile.mockResolvedValue(content);
-        await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-      },
-    );
-
-    it('is false with no login at all', async () => {
-      mockReadFile.mockRejectedValue(new Error('ENOENT'));
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-    });
+  it('leaves Grok sign-in to ACP on open', async () => {
+    await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(mockSpawnCli).not.toHaveBeenCalled();
   });
 
   describe('runSdk() against the fake ACP agent', () => {
@@ -457,6 +420,28 @@ describe('GrokCliAdapter', () => {
         m.method === method;
     const paramsOf = (m: FakeAcpMessage | undefined): Record<string, unknown> =>
       (m?.params ?? {}) as Record<string, unknown>;
+
+    it('surfaces ACP authentication failure before sending a prompt', async () => {
+      mockFakeAgent = createFakeAcpAgent();
+      mockFakeAgent.handle('session/new', () => ({
+        error: { code: -32000, message: 'Authentication required' },
+      }));
+      const handle = await adapter.runSdk({
+        task: 't',
+        workingDirectory: process.cwd(),
+      });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+
+      await expect(handle.done).resolves.toBe(1);
+      expect(segments).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          type: 'error',
+          content: expect.stringContaining('Grok is not signed in: run `grok login`'),
+        }),
+      ]));
+      expect(mockFakeAgent.received.filter(byMethod('session/prompt'))).toHaveLength(0);
+    });
 
     it('spawns `grok agent --no-leader stdio` with no model, effort or approval flags', async () => {
       mockFakeAgent = createFakeAcpAgent({ sessionId: 'grok-sess-1' });

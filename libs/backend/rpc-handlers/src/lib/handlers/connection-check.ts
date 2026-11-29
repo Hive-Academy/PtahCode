@@ -219,8 +219,8 @@ export class ConnectionChecker {
   }
 
   /**
-   * Explicit checks let the host refresh the requested profile's sign-in.
-   * Copilot uses an ACP open and close with no model turn.
+   * A provider session may defer sign-in until ACP opens. An explicit Copilot
+   * check refreshes sign-in with a bounded ACP open and close, without a prompt.
    */
   private async probeProviderSession(
     providerId: string,

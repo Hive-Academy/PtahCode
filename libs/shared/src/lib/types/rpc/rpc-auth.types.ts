@@ -443,7 +443,7 @@ export interface EffectiveRouteProvider {
 }
 
 /**
- * Why a connection check failed: the draft-probe reasons, plus the two
+ * Why a connection check failed: the draft-probe reasons, plus the
  * verdicts of connections that sign in or run a local CLI.
  */
 export type ConnectionCheckFailureReason =

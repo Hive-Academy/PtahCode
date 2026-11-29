@@ -160,7 +160,36 @@ describe('buildCodexLaneProfileSettings', () => {
     });
   });
 
-  it('projects every requirement into typed core settings and keeps the Ptah URL', () => {
+  it('uses the token-bound workspace root in the Ptah URL and keeps the canonical cwd', () => {
+    const source = input();
+    const mcpWorkspaceRoot = 'D:/x/y';
+    const workingDirectory = 'D:\\x\\y';
+    const { settings } = acknowledgedProfile({
+      ...source,
+      config: { ...source.config, workingDirectory, mcpWorkspaceRoot },
+    });
+
+    expect(settings.cwd).toBe(workingDirectory);
+    expect(settings.mcpServers).toMatchObject([
+      {
+        name: 'ptah',
+        url: `http://localhost:51820/agent/lane%2F1/workspace/${encodeURIComponent(mcpWorkspaceRoot)}`,
+      },
+    ]);
+  });
+
+  it('omits the Ptah server without a token even when the MCP workspace root is set', () => {
+    const source = input();
+    const { settings } = acknowledgedProfile({
+      ...source,
+      mcpToken: undefined,
+      config: { ...source.config, mcpWorkspaceRoot: 'D:/x/y' },
+    });
+
+    expect(settings.mcpServers).toEqual([]);
+  });
+
+  it('projects every requirement and falls back to the working directory in the Ptah URL', () => {
     const result = acknowledgedProfile(input());
     expect(result.settings.lane).toEqual({
       suppressedTools: [

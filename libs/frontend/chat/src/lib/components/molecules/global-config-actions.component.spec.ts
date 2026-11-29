@@ -47,6 +47,65 @@ describe('GlobalConfigActionsComponent', () => {
 
   afterEach(() => fixture.destroy());
 
+  describe('Setup run hints and delegation', () => {
+    const setup = () => buttons()[ids.indexOf('onboarding')];
+
+    it('shows no hints by default and keeps the plain Setup label', () => {
+      const host = fixture.nativeElement as HTMLElement;
+      expect(
+        host.querySelector('[data-testid="setup-tab-attention"]'),
+      ).toBeNull();
+      expect(
+        host.querySelector('[data-testid="setup-tab-running"]'),
+      ).toBeNull();
+      expect(setup().getAttribute('aria-label')).toBe('Setup');
+    });
+
+    it('renders the attention badge, running dot and label on the Setup button only', () => {
+      fixture.componentRef.setInput('setupAttentionCount', 3);
+      fixture.componentRef.setInput('setupRunningCount', 1);
+      fixture.componentRef.setInput(
+        'setupLabel',
+        'Setup: 3 runs need attention',
+      );
+      fixture.detectChanges();
+      const badge = setup().querySelector(
+        '[data-testid="setup-tab-attention"]',
+      );
+      expect(badge?.textContent?.trim()).toBe('3');
+      expect(badge?.getAttribute('aria-hidden')).toBe('true');
+      expect(
+        setup().querySelector('[data-testid="setup-tab-running"]'),
+      ).not.toBeNull();
+      expect(setup().getAttribute('aria-label')).toBe(
+        'Setup: 3 runs need attention',
+      );
+      const others = buttons().filter((b) => b !== setup());
+      expect(
+        others.every(
+          (b) =>
+            b.querySelector(
+              '[data-testid="setup-tab-attention"], [data-testid="setup-tab-running"]',
+            ) === null,
+        ),
+      ).toBe(true);
+    });
+
+    it('emits setupOpen instead of a view switch while delegateSetup is on', () => {
+      const opened = jest.fn();
+      fixture.componentInstance.setupOpen.subscribe(opened);
+      fixture.componentRef.setInput('delegateSetup', true);
+      fixture.detectChanges();
+      setup().click();
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(appState.setCurrentView).not.toHaveBeenCalled();
+
+      buttons()[ids.indexOf('settings')].click();
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(appState.setCurrentView).toHaveBeenCalledWith('settings');
+    });
+  });
+
   it('always renders Thoth, Marketplace, Setup and Settings as labelled icon buttons, without a dropdown', () => {
     expect(buttons().map((b) => b.getAttribute('aria-label'))).toEqual([
       'Thoth',

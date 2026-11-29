@@ -37,6 +37,7 @@ import {
   quotaOwnerRefFromKey,
   unknownOwnerKey,
   type PlanLimitLedgerService,
+  prewarmAntigravityCliUsage,
 } from '@ptah-extension/auth-providers';
 import {
   laneAcpBaseEnv,
@@ -307,6 +308,24 @@ function authLane(
 }
 
 /**
+ * Starts the Antigravity usage prewarm with each open. The pool aborts the
+ * per-open signal only for its caller or its dispose, never after a
+ * successful open, so it stops the prewarm at shutdown without cutting a
+ * normal read; an open that is already aborted starts none.
+ */
+export function withAntigravityUsagePrewarm(
+  runtime: ProviderSessionPoolRuntime['runtime'],
+  logger: Logger,
+): ProviderSessionPoolRuntime['runtime'] {
+  return {
+    open: (request, signal) => {
+      if (!signal?.aborted) prewarmAntigravityCliUsage(logger, signal);
+      return runtime.open(request, signal);
+    },
+  };
+}
+
+/**
  * Build the provider-session binding. Registers nothing: the core finish
  * calls `register`. The identity lookup belongs to the core; this binding
  * never disposes it.
@@ -384,7 +403,9 @@ export function bindElectronProviderSessionChat(
               throw error;
             }
           },
-        } : acpRuntime,
+        } : profile === 'antigravity'
+          ? withAntigravityUsagePrewarm(acpRuntime, logger)
+          : acpRuntime,
         load: PROFILE_TABLE[profile].load,
       },
     ]),

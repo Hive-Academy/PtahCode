@@ -1,10 +1,20 @@
 import { CodexProtocolError } from './codex-protocol-validator';
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  realpathSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import type { ProcessQuery, SpawnedProcessHandle } from '@ptah-extension/platform-core';
+import type {
+  ProcessQuery,
+  SpawnedProcessHandle,
+} from '@ptah-extension/platform-core';
 import { killProcessTree } from '@ptah-extension/platform-core';
 jest.mock('@ptah-extension/platform-core', () => ({
   ...jest.requireActual('@ptah-extension/platform-core'),
@@ -61,7 +71,8 @@ const executable: CodexExecutableSource = {
 const profile: CodexExecutionProfile = {
   contextId: 'context',
   consumer: 'chat',
-  normalizedHome: process.platform === 'win32' ? 'C:\\isolated\\home' : '/isolated/home',
+  normalizedHome:
+    process.platform === 'win32' ? 'C:\\isolated\\home' : '/isolated/home',
   providerId: 'codex',
   workspaceId: 'workspace',
   cwd: '/work',
@@ -83,7 +94,8 @@ const profile: CodexExecutionProfile = {
   profileFingerprint: 'fingerprint',
 };
 const initializeResult = {
-  codexHome: process.platform === 'win32' ? 'C:\\isolated\\home' : '/isolated/home',
+  codexHome:
+    process.platform === 'win32' ? 'C:\\isolated\\home' : '/isolated/home',
   platformFamily: 'unix',
   platformOs: 'linux',
   userAgent: 'test',
@@ -143,8 +155,15 @@ describe('CodexAppServerProcess', () => {
       windowsExecutableFixture = { dir, file };
       path = realpathSync(file);
     }
-    runtime = new CodexAppServerProcess(spawner, { ...executable, path }, windowsProfile,
-      { onNotification, onRequest }, logger, undefined, orphanCleanup);
+    runtime = new CodexAppServerProcess(
+      spawner,
+      { ...executable, path },
+      windowsProfile,
+      { onNotification, onRequest },
+      logger,
+      undefined,
+      orphanCleanup,
+    );
   }
 
   beforeEach(() => {
@@ -169,46 +188,86 @@ describe('CodexAppServerProcess', () => {
       logger,
     );
   });
-  it.each(['win32', 'linux'] as const)('stops the app server on %s', async (platform) => {
-    if (process.platform === 'win32') useWindowsExecutableFixture();
-    const started = runtime.start();
-    try {
-      child.send({ id: 1, result: initializeResult });
-      await started;
-      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-      const closing = runtime.close();
-      expect(killProcessTree).not.toHaveBeenCalled();
-      expect(child.kill).not.toHaveBeenCalled();
-      jest.advanceTimersByTime(1000);
-      if (platform === 'win32') {
-        expect(killProcessTree).toHaveBeenCalledWith(42, 'SIGKILL', expect.any(Function));
-        const failure = new Error('taskkill failed');
-        const callback = jest.mocked(killProcessTree).mock.calls[0][2];
-        callback?.(failure);
-        expect(logger.error).toHaveBeenCalledWith('Codex process tree kill failed', failure);
-        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-      } else {
-        expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-        expect(killProcessTree).not.toHaveBeenCalled();
-      }
-      await closing;
-    } finally {
-      if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
-    }
+  it('never spawns after closing during executable selection', async () => {
+    let resolveExecutable!: (selection: typeof executable) => void;
+    const selection = new Promise<typeof executable>((resolve) => {
+      resolveExecutable = resolve;
+    });
+    runtime = new CodexAppServerProcess(
+      spawner,
+      () => selection,
+      profile,
+      { onNotification, onRequest },
+      logger,
+    );
+    const starting = runtime.start();
+
+    await runtime.close();
+    resolveExecutable(executable);
+
+    await expect(starting).rejects.toThrow();
+    expect(spawner.spawnProcess).not.toHaveBeenCalled();
   });
+
+  it.each(['win32', 'linux'] as const)(
+    'stops the app server on %s',
+    async (platform) => {
+      if (process.platform === 'win32') useWindowsExecutableFixture();
+      const started = runtime.start();
+      try {
+        child.send({ id: 1, result: initializeResult });
+        await started;
+        Object.defineProperty(process, 'platform', {
+          value: platform,
+          configurable: true,
+        });
+        const closing = runtime.close();
+        expect(killProcessTree).not.toHaveBeenCalled();
+        expect(child.kill).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1000);
+        if (platform === 'win32') {
+          expect(killProcessTree).toHaveBeenCalledWith(
+            42,
+            'SIGKILL',
+            expect.any(Function),
+          );
+          const failure = new Error('taskkill failed');
+          const callback = jest.mocked(killProcessTree).mock.calls[0][2];
+          callback?.(failure);
+          expect(logger.error).toHaveBeenCalledWith(
+            'Codex process tree kill failed',
+            failure,
+          );
+          expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+        } else {
+          expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+          expect(killProcessTree).not.toHaveBeenCalled();
+        }
+        await closing;
+      } finally {
+        if (platformDescriptor)
+          Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+    },
+  );
   it('does not use the root fallback when exit is observed before tree-kill failure', async () => {
     if (process.platform === 'win32') useWindowsExecutableFixture();
     const started = runtime.start();
     child.send({ id: 1, result: initializeResult });
     await started;
     const original = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     try {
-      jest.mocked(killProcessTree).mockImplementationOnce(async (_pid, _signal, onError) => {
-        child.exitCode = 1;
-        child.emit('exit', null, 'SIGTERM');
-        onError?.(new Error('taskkill failed'));
-      });
+      jest
+        .mocked(killProcessTree)
+        .mockImplementationOnce(async (_pid, _signal, onError) => {
+          child.exitCode = 1;
+          child.emit('exit', null, 'SIGTERM');
+          onError?.(new Error('taskkill failed'));
+        });
       const closing = runtime.close();
       jest.advanceTimersByTime(1000);
       expect(killProcessTree).toHaveBeenCalledTimes(1);
@@ -224,7 +283,10 @@ describe('CodexAppServerProcess', () => {
     child.send({ id: 1, result: initializeResult });
     await started;
     const original = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      configurable: true,
+    });
     try {
       child.emit('exit', null, 'SIGTERM');
       jest.advanceTimersByTime(1000);
@@ -234,49 +296,67 @@ describe('CodexAppServerProcess', () => {
     }
   });
   it('passes the original request through an optional spawn wrapper', async () => {
-    const wrapper = jest.fn(request => ({ ...request, detached: true }));
-    runtime = new CodexAppServerProcess(spawner, executable, profile,
-      { onNotification, onRequest }, logger, wrapper);
+    const wrapper = jest.fn((request) => ({ ...request, detached: true }));
+    runtime = new CodexAppServerProcess(
+      spawner,
+      executable,
+      profile,
+      { onNotification, onRequest },
+      logger,
+      wrapper,
+    );
     const started = runtime.start();
     child.send({ id: 1, result: initializeResult });
     await started;
     expect(wrapper).toHaveBeenCalledTimes(1);
-    expect(wrapper.mock.calls[0][0]).toMatchObject({ command: executable.path, args: ['app-server'] });
-    expect(spawner.spawnProcess).toHaveBeenCalledWith(expect.objectContaining({ detached: true }));
+    expect(wrapper.mock.calls[0][0]).toMatchObject({
+      command: executable.path,
+      args: ['app-server'],
+    });
+    expect(spawner.spawnProcess).toHaveBeenCalledWith(
+      expect.objectContaining({ detached: true }),
+    );
   });
 
-  it.each([0, 1])('stops linked Windows descendants after root exit code %i only once', async (code) => {
-    const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => [
-      { ProcessId: 42, ParentProcessId: 1, CreationDate: '/Date(1000)/' },
-      { ProcessId: 51, ParentProcessId: 42, CreationDate: '/Date(1010)/' },
-      { ProcessId: 52, ParentProcessId: 51, CreationDate: '/Date(1020)/' },
-      { ProcessId: 60, ParentProcessId: 99, CreationDate: '/Date(1015)/' },
-      { ProcessId: 61, ParentProcessId: 42, CreationDate: '/Date(1200)/' },
-    ]);
-    const kill = jest.fn(async (_pid: number) => undefined);
-    const now = jest.fn().mockReturnValueOnce(1000).mockReturnValueOnce(1050).mockReturnValueOnce(1100);
-    useWindowsExecutableFixture({ query, kill, now });
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    await start();
-    expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
-    expect(spawner.spawnProcess).toHaveBeenCalledWith(
-      expect.objectContaining({ windowsJobPolicy: 'job' }),
-    );
-    child.exitCode = code;
-    child.emit('exit', code, null);
-    expect(query).not.toHaveBeenCalled();
-    await flush();
-    await flush();
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(kill.mock.calls.map(([pid]) => pid)).toEqual([52, 51]);
-    child.emit('exit', code, null);
-    child.finish();
-    await runtime.close();
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(killProcessTree).not.toHaveBeenCalled();
-    expect(child.kill).not.toHaveBeenCalled();
-    expect(now).toHaveBeenCalledTimes(3);
-  });
+  it.each([0, 1])(
+    'stops linked Windows descendants after root exit code %i only once',
+    async (code) => {
+      const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => [
+        { ProcessId: 42, ParentProcessId: 1, CreationDate: '/Date(1000)/' },
+        { ProcessId: 51, ParentProcessId: 42, CreationDate: '/Date(1010)/' },
+        { ProcessId: 52, ParentProcessId: 51, CreationDate: '/Date(1020)/' },
+        { ProcessId: 60, ParentProcessId: 99, CreationDate: '/Date(1015)/' },
+        { ProcessId: 61, ParentProcessId: 42, CreationDate: '/Date(1200)/' },
+      ]);
+      const kill = jest.fn(async (_pid: number) => undefined);
+      const now = jest
+        .fn()
+        .mockReturnValueOnce(1000)
+        .mockReturnValueOnce(1050)
+        .mockReturnValueOnce(1100);
+      useWindowsExecutableFixture({ query, kill, now });
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      await start();
+      expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
+      expect(spawner.spawnProcess).toHaveBeenCalledWith(
+        expect.objectContaining({ windowsJobPolicy: 'job' }),
+      );
+      child.exitCode = code;
+      child.emit('exit', code, null);
+      expect(query).not.toHaveBeenCalled();
+      await flush();
+      await flush();
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(kill.mock.calls.map(([pid]) => pid)).toEqual([52, 51]);
+      child.emit('exit', code, null);
+      child.finish();
+      await runtime.close();
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(killProcessTree).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(now).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it('skips orphan cleanup after a successful host tree kill', async () => {
     const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => []);
@@ -289,7 +369,11 @@ describe('CodexAppServerProcess', () => {
     });
     const closing = runtime.close();
     jest.advanceTimersByTime(1000);
-    expect(killProcessTree).toHaveBeenCalledWith(42, 'SIGKILL', expect.any(Function));
+    expect(killProcessTree).toHaveBeenCalledWith(
+      42,
+      'SIGKILL',
+      expect.any(Function),
+    );
     await flush();
     await closing;
     expect(child.kill).not.toHaveBeenCalled();
@@ -306,7 +390,9 @@ describe('CodexAppServerProcess', () => {
     await start();
     const closing = runtime.close();
     jest.advanceTimersByTime(1000);
-    jest.mocked(killProcessTree).mock.calls[0][2]?.(new Error('taskkill failed'));
+    jest
+      .mocked(killProcessTree)
+      .mock.calls[0][2]?.(new Error('taskkill failed'));
     await closing;
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(query).not.toHaveBeenCalled();
@@ -328,7 +414,9 @@ describe('CodexAppServerProcess', () => {
     jest.advanceTimersByTime(1000);
     child.exitCode = 1;
     child.emit('exit', 1, null);
-    jest.mocked(killProcessTree).mock.calls[0][2]?.(new Error('taskkill failed'));
+    jest
+      .mocked(killProcessTree)
+      .mock.calls[0][2]?.(new Error('taskkill failed'));
     await closing;
     await flush();
     expect(child.kill).not.toHaveBeenCalled();
@@ -354,29 +442,44 @@ describe('CodexAppServerProcess', () => {
     child.exitCode = 1;
     child.emit('exit', 1, null);
     clock = 5000;
-    jest.mocked(killProcessTree).mock.calls[0][2]?.(new Error('taskkill failed'));
+    jest
+      .mocked(killProcessTree)
+      .mock.calls[0][2]?.(new Error('taskkill failed'));
     await closing;
     await flush();
     expect(kill.mock.calls).toEqual([[51]]);
   });
 
-  it.each([undefined, 0])('skips orphan query when the root PID is %s', async (pid) => {
-    const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => []);
-    useWindowsExecutableFixture({ query, now: () => 1000 });
-    Object.defineProperty(child, 'pid', { value: pid });
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    await start();
-    child.emit('exit', 0, null);
-    await Promise.resolve();
-    expect(query).not.toHaveBeenCalled();
-    child.finish();
-    await runtime.close();
-  });
+  it.each([undefined, 0])(
+    'skips orphan query when the root PID is %s',
+    async (pid) => {
+      const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => []);
+      useWindowsExecutableFixture({ query, now: () => 1000 });
+      Object.defineProperty(child, 'pid', { value: pid });
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      await start();
+      child.emit('exit', 0, null);
+      await Promise.resolve();
+      expect(query).not.toHaveBeenCalled();
+      child.finish();
+      await runtime.close();
+    },
+  );
 
   it('logs a Windows orphan query rejection and settles close', async () => {
-    const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => { throw new Error('CIM failed'); });
+    const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => {
+      throw new Error('CIM failed');
+    });
     const kill = jest.fn(async (_pid: number) => undefined);
-    useWindowsExecutableFixture({ query, kill, now: jest.fn().mockReturnValueOnce(1000).mockReturnValueOnce(1050).mockReturnValueOnce(1100) });
+    useWindowsExecutableFixture({
+      query,
+      kill,
+      now: jest
+        .fn()
+        .mockReturnValueOnce(1000)
+        .mockReturnValueOnce(1050)
+        .mockReturnValueOnce(1100),
+    });
     Object.defineProperty(process, 'platform', { value: 'win32' });
     await start();
     child.emit('exit', 1, null);
@@ -385,15 +488,28 @@ describe('CodexAppServerProcess', () => {
     await runtime.close();
     expect(query).toHaveBeenCalledTimes(1);
     expect(kill).not.toHaveBeenCalled();
-    expect(logger.error).toHaveBeenCalledWith('Codex orphan descendant cleanup failed', expect.any(Error));
+    expect(logger.error).toHaveBeenCalledWith(
+      'Codex orphan descendant cleanup failed',
+      expect.any(Error),
+    );
   });
 
   it('logs a Windows orphan kill rejection without rejecting close', async () => {
     const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => [
       { ProcessId: 51, ParentProcessId: 42, CreationDate: '/Date(1010)/' },
     ]);
-    const kill = jest.fn(async (_pid: number) => { throw new Error('taskkill failed'); });
-    useWindowsExecutableFixture({ query, kill, now: jest.fn().mockReturnValueOnce(1000).mockReturnValueOnce(1050).mockReturnValueOnce(1100) });
+    const kill = jest.fn(async (_pid: number) => {
+      throw new Error('taskkill failed');
+    });
+    useWindowsExecutableFixture({
+      query,
+      kill,
+      now: jest
+        .fn()
+        .mockReturnValueOnce(1000)
+        .mockReturnValueOnce(1050)
+        .mockReturnValueOnce(1100),
+    });
     Object.defineProperty(process, 'platform', { value: 'win32' });
     await start();
     child.emit('exit', 0, null);
@@ -402,13 +518,23 @@ describe('CodexAppServerProcess', () => {
     child.finish();
     await runtime.close();
     expect(kill).toHaveBeenCalledWith(51);
-    expect(logger.error).toHaveBeenCalledWith('Codex orphan descendant cleanup failed', expect.any(Error));
+    expect(logger.error).toHaveBeenCalledWith(
+      'Codex orphan descendant cleanup failed',
+      expect.any(Error),
+    );
   });
 
   it('does not query descendants on non-Windows exit', async () => {
     const query = jest.fn<ReturnType<ProcessQuery>, []>(async () => []);
-    runtime = new CodexAppServerProcess(spawner, executable, profile,
-      { onNotification, onRequest }, logger, undefined, { query });
+    runtime = new CodexAppServerProcess(
+      spawner,
+      executable,
+      profile,
+      { onNotification, onRequest },
+      logger,
+      undefined,
+      { query },
+    );
     await start();
     Object.defineProperty(process, 'platform', { value: 'linux' });
     child.emit('exit', 0, null);
@@ -461,7 +587,9 @@ describe('CodexAppServerProcess', () => {
       if (delivery === 'same chunk') {
         child.stdout.emit(
           'data',
-          Buffer.from(frames.map((frame) => JSON.stringify(frame) + '\n').join('')),
+          Buffer.from(
+            frames.map((frame) => JSON.stringify(frame) + '\n').join(''),
+          ),
         );
       } else {
         for (const frame of frames) child.send(frame);
@@ -523,7 +651,9 @@ describe('CodexAppServerProcess', () => {
     child.send({ method: 'future/Bearer secret-token' });
     expect(logger.debug).toHaveBeenCalledTimes(64);
     expect(JSON.stringify(logger.debug.mock.calls)).toContain('[REDACTED]');
-    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('secret-token');
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(
+      'secret-token',
+    );
     expect(onNotification).not.toHaveBeenCalled();
     expect(child.stdin.writableEnded).toBe(false);
   });
@@ -646,10 +776,10 @@ describe('CodexAppServerProcess', () => {
       method: 'thread/start',
     });
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn).toHaveBeenCalledWith(
-      'Codex response result rejected',
-      { method: 'thread/start', issues: JSON.stringify(error.issues) },
-    );
+    expect(logger.warn).toHaveBeenCalledWith('Codex response result rejected', {
+      method: 'thread/start',
+      issues: JSON.stringify(error.issues),
+    });
     expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(
       /PRIVATE_REQUEST_SENTINEL|PRIVATE_RESPONSE_SENTINEL/,
     );
@@ -948,8 +1078,10 @@ describe('CodexAppServerProcess', () => {
     expect(onRequest).not.toHaveBeenCalled();
     expect(child.stdin.writableEnded).toBe(true);
     if (kind === 'oversize')
-      expect(logger.debug).toHaveBeenCalledWith('Codex process failure',
-        expect.objectContaining({ byteSize: 16 * 1024 * 1024 + 1 }));
+      expect(logger.debug).toHaveBeenCalledWith(
+        'Codex process failure',
+        expect.objectContaining({ byteSize: 16 * 1024 * 1024 + 1 }),
+      );
   });
 
   it('accepts an inbound notification larger than the outbound frame cap', async () => {
@@ -967,7 +1099,8 @@ describe('CodexAppServerProcess', () => {
     await start();
     const frameBuffer = (): unknown => Reflect.get(runtime, 'frameBuffer');
     const initial = frameBuffer();
-    if (!(initial instanceof Buffer)) throw new Error('Expected a frame buffer');
+    if (!(initial instanceof Buffer))
+      throw new Error('Expected a frame buffer');
     expect(initial.length).toBe(1024 * 1024);
     const large = {
       method: 'item/agentMessage/delta',
@@ -1007,7 +1140,11 @@ describe('CodexAppServerProcess', () => {
     expect(jest.getTimerCount()).toBe(timersBeforeRequests);
     const retry = runtime.request('model/list', {});
     child.send({ id: 4, result: { data: [], nextCursor: null } });
-    await expect(retry).resolves.toEqual({ data: [], nextCursor: null, skippedCount: 0 });
+    await expect(retry).resolves.toEqual({
+      data: [],
+      nextCursor: null,
+      skippedCount: 0,
+    });
   });
 
   it('keeps concurrent and following requests alive after an invalid thread/list result', async () => {
@@ -1017,7 +1154,8 @@ describe('CodexAppServerProcess', () => {
     const concurrent = runtime.request('turn/interrupt', ids);
     child.send({ id: 2, result: { data: 'PRIVATE_HISTORY_SENTINEL' } });
     await expect(history).rejects.toMatchObject({
-      code: 'invalidResult', method: 'thread/list',
+      code: 'invalidResult',
+      method: 'thread/list',
       issues: [{ path: ['data'], code: 'invalid_type' }],
     });
     expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -1025,7 +1163,9 @@ describe('CodexAppServerProcess', () => {
       method: 'thread/list',
       issues: JSON.stringify([{ path: ['data'], code: 'invalid_type' }]),
     });
-    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('PRIVATE_HISTORY_SENTINEL');
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(
+      'PRIVATE_HISTORY_SENTINEL',
+    );
     expect(jest.getTimerCount()).toBe(timersBeforeRequests + 1);
     child.send({ id: 3, result: {} });
     await expect(concurrent).resolves.toEqual({});
@@ -1052,7 +1192,12 @@ describe('CodexAppServerProcess', () => {
 
   it('replies method-not-found and keeps the session alive', async () => {
     await start();
-    child.send({ id: 'unknown', method: 'future/request', params: {}, futureField: true });
+    child.send({
+      id: 'unknown',
+      method: 'future/request',
+      params: {},
+      futureField: true,
+    });
     expect(child.frames.at(-1)).toEqual({
       id: 'unknown',
       error: { code: -32601, message: 'Method not found' },
@@ -1064,9 +1209,14 @@ describe('CodexAppServerProcess', () => {
   it('classifies an outbound -32601 without treating it as retryable', async () => {
     await start();
     const pending = runtime.request('model/list', {});
-    child.send({ id: 2, error: { code: -32601, message: 'private server text' } });
+    child.send({
+      id: 2,
+      error: { code: -32601, message: 'private server text' },
+    });
     await expect(pending).rejects.toMatchObject({
-      method: 'model/list', version: '0.165.0', source: 'installed',
+      method: 'model/list',
+      version: '0.165.0',
+      source: 'installed',
     });
     await expect(pending).rejects.toBeInstanceOf(CodexUnsupportedMethodError);
   });
@@ -1164,15 +1314,20 @@ describe('CodexAppServerProcess', () => {
 
   it('detaches a timed-out skill request and keeps the process open for later requests', async () => {
     await start();
-    const skills = expect(runtime.request('skills/list', { cwds: ['/workspace'] }, 3_000))
-      .rejects.toThrow('Codex skill catalog timed out');
+    const skills = expect(
+      runtime.request('skills/list', { cwds: ['/workspace'] }, 3_000),
+    ).rejects.toThrow('Codex skill catalog timed out');
     await jest.advanceTimersByTimeAsync(3_000);
     await skills;
 
     await jest.advanceTimersByTimeAsync(30_000);
     child.send({ id: -1, result: { data: [] } });
     expect(child.stdin.writableEnded).toBe(false);
-    const next = runtime.request('skills/list', { cwds: ['/workspace'] }, 3_000);
+    const next = runtime.request(
+      'skills/list',
+      { cwds: ['/workspace'] },
+      3_000,
+    );
     child.send({ id: -2, result: { data: [] } });
     await expect(next).resolves.toEqual({ data: [] });
   });
@@ -1195,7 +1350,12 @@ describe('CodexAppServerProcess', () => {
     const closing = runtime.close();
     await jest.advanceTimersByTimeAsync(1000);
     await closing;
-    if (process.platform === 'win32') expect(killProcessTree).toHaveBeenCalledWith(42, 'SIGKILL', expect.any(Function));
+    if (process.platform === 'win32')
+      expect(killProcessTree).toHaveBeenCalledWith(
+        42,
+        'SIGKILL',
+        expect.any(Function),
+      );
     else expect(child.kill).toHaveBeenCalledWith('SIGKILL');
     expect(child.listenerCount('error')).toBe(1);
     expect(child.listenerCount('close')).toBe(0);
@@ -1340,7 +1500,8 @@ describe('CodexAppServerProcess', () => {
     jest.advanceTimersByTime(999);
     expect(child.kill).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
-    if (process.platform === 'win32') expect(killProcessTree).toHaveBeenCalledTimes(1);
+    if (process.platform === 'win32')
+      expect(killProcessTree).toHaveBeenCalledTimes(1);
     else expect(child.kill).toHaveBeenCalledTimes(1);
     child.emit('exit', 0, null);
     await flush();
@@ -1375,12 +1536,10 @@ describe('CodexAppServerProcess', () => {
     await starting;
     controller.abort();
     expect(child.stdin.writableEnded).toBe(true);
-    const other = new CodexAppServerProcess(
-      spawner,
-      executable,
-      profile,
-      { onNotification, onRequest },
-    );
+    const other = new CodexAppServerProcess(spawner, executable, profile, {
+      onNotification,
+      onRequest,
+    });
     await expect(other.start(controller.signal)).rejects.toThrow(
       'initialization failed',
     );

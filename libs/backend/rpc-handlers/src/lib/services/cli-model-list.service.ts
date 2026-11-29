@@ -5,10 +5,6 @@ import type {
   CliModelInfo,
 } from '@ptah-extension/cli-agent-runtime';
 import type { IModelDiscovery } from '@ptah-extension/platform-core';
-import {
-  AUTH_PROVIDERS_TOKENS,
-  type CodexAuthService,
-} from '@ptah-extension/auth-providers';
 import type {
   AgentModelEntry,
   AgentModelProvider,
@@ -34,8 +30,6 @@ export class CliModelListService {
     private readonly cliDetection: CliDetectionService,
     @inject(TOKENS.MODEL_DISCOVERY)
     private readonly modelDiscovery: IModelDiscovery,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
-    private readonly codexAuthService: CodexAuthService,
   ) {}
 
   async listAll(): Promise<CliModels> {
@@ -46,7 +40,8 @@ export class CliModelListService {
   async listForClassification(): Promise<
     Record<AgentModelProvider, AgentModelEntry[]>
   > {
-    const { models, codexReported, copilotReported } = await this.sharedModels();
+    const { models, codexReported, copilotReported } =
+      await this.sharedModels();
     const fallback = (entries: CliModelInfo[]): AgentModelEntry[] =>
       entries.map((entry) => ({ ...entry, isFallback: true }));
 
@@ -56,7 +51,10 @@ export class CliModelListService {
       copilot: copilotReported ? models.copilot : fallback(models.copilot),
       cursor: models.cursor,
       opencode: models.opencode.map((entry) =>
-        /^[^\s/]+\/\S+$/.test(entry.id) ? entry : { ...entry, isFallback: true }),
+        /^[^\s/]+\/\S+$/.test(entry.id)
+          ? entry
+          : { ...entry, isFallback: true },
+      ),
     };
   }
 
@@ -78,20 +76,12 @@ export class CliModelListService {
   private async loadModels(): Promise<LoadedCliModels> {
     const modelMap = await this.cliDetection.listModelsForAll();
 
-    // The lane runs the installed `codex`, so its own catalog (already
-    // filtered for that binary's version) comes first. The account's live
-    // menu in `~/.codex/auth.json` is next; the adapter's own `listModels()`
-    // answer (from detection) last. No source is a repository list.
-    let codex = await this.getCodexModelsFromCliCatalog();
-    if (codex.length > 0) {
-      this.cliDetection.recordNativeCatalog('codex', codex);
-    } else {
-      codex = await this.getCodexModelsFromAuth();
-    }
+    // Codex models come only from the installed CLI's App Server `model/list`
+    // catalog: `listModelsForAll()` calls `adapter.listModels()` for every
+    // installed CLI and records it as the native catalog. A non-empty list is
+    // therefore always provider-reported; there is no other Codex source.
+    const codex = modelMap['codex'] ?? [];
     const codexReported = codex.length > 0;
-    if (!codexReported) {
-      codex = modelMap['codex'] ?? [];
-    }
     // Editor hosts supply their own language model catalog. Electron and the
     // CLI host get Copilot models from the lane adapter's ACP catalog.
     const hostCopilot = await this.getCopilotModelsFromHost();
@@ -135,40 +125,6 @@ export class CliModelListService {
     } catch {
       // degradation-audit: optional-capability - the host Language Model API
       // is optional; an empty list lets the next live source answer.
-      return [];
-    }
-  }
-
-  /** The installed Codex CLI's own catalog; empty when it cannot be read. */
-  private async getCodexModelsFromCliCatalog(): Promise<CliModelInfo[]> {
-    const adapter = this.cliDetection.getAdapter('codex') as
-      | { listCatalogModels?: () => Promise<readonly CliModelInfo[]> }
-      | undefined;
-    try {
-      return [...((await adapter?.listCatalogModels?.()) ?? [])];
-    } catch {
-      // degradation-audit: optional-capability - no readable CLI catalog
-      // means the account list or the adapter's own list answers.
-      return [];
-    }
-  }
-
-  /**
-   * Codex models for the account in `~/.codex/auth.json`, as reported by the
-   * provider `/models` endpoint. Empty when unauthenticated or offline, in
-   * which case the adapter's own `listModels()` answer is used.
-   */
-  private async getCodexModelsFromAuth(): Promise<CliModelInfo[]> {
-    try {
-      const models = await this.codexAuthService.listModels();
-      return models.map((model) => ({
-        id: model.id,
-        name: model.name || this.formatModelDisplayName(model.id),
-      }));
-    } catch {
-      // degradation-audit: optional-capability - the provider /models endpoint
-      // needs an authenticated, online account; an empty list leaves the
-      // adapter's own model list as the answer.
       return [];
     }
   }

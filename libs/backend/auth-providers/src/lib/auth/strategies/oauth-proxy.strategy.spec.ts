@@ -43,11 +43,6 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
   return {
     getAccountUsageEligibility: jest.fn().mockResolvedValue('supported'),
     isAuthenticated: jest.fn<Promise<boolean>, []>().mockResolvedValue(false),
-    getHeaders: jest
-      .fn<Promise<Record<string, string>>, []>()
-      .mockResolvedValue({}),
-    getApiEndpoint: jest.fn<string, []>().mockReturnValue(''),
-    ensureTokensFresh: jest.fn<Promise<boolean>, []>().mockResolvedValue(false),
     clearCache: jest.fn<void, []>(),
     getTokenStatus: jest
       .fn<Promise<{ authenticated: boolean; stale: boolean }>, []>()
@@ -55,7 +50,6 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
     getSignInOutcome: jest.fn().mockResolvedValue('signed-out'),
     startWatchingAuthFile: jest.fn<void, []>(),
     stopWatchingAuthFile: jest.fn<void, []>(),
-    listModels: jest.fn().mockResolvedValue([]),
   };
 }
 
@@ -201,7 +195,6 @@ describe('OAuthProxyStrategy', () => {
         expect(authEnv).toEqual(authBefore);
         expect(process.env).toEqual(envBefore);
         expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
-        expect(harness.codexAuth.ensureTokensFresh).not.toHaveBeenCalled();
         expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.stopWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.clearCache).not.toHaveBeenCalled();
@@ -238,19 +231,21 @@ describe('OAuthProxyStrategy', () => {
       expect(context.authEnv).toEqual(authBefore);
       expect(process.env).toEqual(envBefore);
       expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
-      expect(harness.codexAuth.ensureTokensFresh).not.toHaveBeenCalled();
       expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
-      expect(harness.providerModels.switchActiveProvider).not.toHaveBeenCalled();
+      expect(
+        harness.providerModels.switchActiveProvider,
+      ).not.toHaveBeenCalled();
     });
 
     it('rejects Codex with no operation context', async () => {
       const harness = makeStrategy();
-      await expect(harness.strategy.configure(makeContext('openai-codex')))
-        .resolves.toMatchObject({
-          configured: false,
-          errorMessage:
-            'Codex chat requires a host with the native Codex runtime.',
-        });
+      await expect(
+        harness.strategy.configure(makeContext('openai-codex')),
+      ).resolves.toMatchObject({
+        configured: false,
+        errorMessage:
+          'Codex chat requires a host with the native Codex runtime.',
+      });
     });
   });
 
@@ -275,19 +270,23 @@ describe('OAuthProxyStrategy', () => {
 
         expect(result.configured).toBe(true);
         expect(result.details[0]).toContain(
-          source === 'cli-login' ? 'Kimi Code CLI sign-in' : 'Kimi Code API key',
+          source === 'cli-login'
+            ? 'Kimi Code CLI sign-in'
+            : 'Kimi Code API key',
         );
         expect(harness.kimiCodeAuth.startWatching).toHaveBeenCalledTimes(1);
         expect(harness.kimiCodeAuth.ensureFresh).toHaveBeenCalledTimes(1);
-        expect(context.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9400');
+        expect(context.authEnv.ANTHROPIC_BASE_URL).toBe(
+          'http://127.0.0.1:9400',
+        );
         expect(context.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
           KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
         );
         expect(context.authEnv.ANTHROPIC_API_KEY).toBe('');
         expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
-        expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
-          'kimi-code',
-        );
+        expect(
+          harness.providerModels.switchActiveProvider,
+        ).toHaveBeenCalledWith('kimi-code');
         expect(JSON.stringify(result)).not.toContain('fake-stale-direct-key');
       },
     );
@@ -308,7 +307,9 @@ describe('OAuthProxyStrategy', () => {
 
     it('names the expired CLI login when the refresh was rejected', async () => {
       const harness = makeStrategy();
-      harness.kimiCodeAuth.getStatus.mockResolvedValue(kimiStatus('none', true));
+      harness.kimiCodeAuth.getStatus.mockResolvedValue(
+        kimiStatus('none', true),
+      );
 
       const result = await harness.strategy.configure(makeContext('kimi-code'));
 
@@ -318,7 +319,9 @@ describe('OAuthProxyStrategy', () => {
     it('reports a proxy start failure with fixed copy', async () => {
       const harness = makeStrategy();
       harness.kimiCodeAuth.getStatus.mockResolvedValue(kimiStatus('cli-login'));
-      harness.kimiCodeProxy.start.mockRejectedValueOnce(new Error('EADDRINUSE'));
+      harness.kimiCodeProxy.start.mockRejectedValueOnce(
+        new Error('EADDRINUSE'),
+      );
 
       const result = await harness.strategy.configure(makeContext('kimi-code'));
 

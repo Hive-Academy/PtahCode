@@ -165,7 +165,7 @@ export function buildCodexLaneProfileSettings(
             transport: 'http',
             url: ptahMcpServerUrl(
               port,
-              config.workingDirectory,
+              config.mcpWorkspaceRoot ?? config.workingDirectory,
               config.agentId,
             ),
             headerReferences: {},

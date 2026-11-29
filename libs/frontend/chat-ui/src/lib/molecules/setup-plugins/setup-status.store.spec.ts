@@ -1,7 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { TabManagerService } from '@ptah-extension/chat-state';
 import {
   ClaudeRpcService,
   ElectronLayoutService,
@@ -9,7 +8,6 @@ import {
   VSCodeService,
   WorkspaceScopeService,
 } from '@ptah-extension/core';
-import { GenerationWorkflowLauncherService } from '../../services/generation-workflow-launcher.service';
 import { SetupStatusStore } from './setup-status.store';
 
 describe('SetupStatusStore', () => {
@@ -52,26 +50,12 @@ describe('SetupStatusStore', () => {
   const rpc = {
     call: jest.fn<Promise<unknown>, [string, ...unknown[]]>(reply),
   };
-  const tabs = { activeWorkspacePath: '/workspace' as string | null };
-  const launcher = { open: jest.fn().mockResolvedValue({ outcome: 'landed' }) };
   const navigate = jest.fn().mockResolvedValue(true);
   let store: SetupStatusStore;
   let electron = false;
   const addFolder = jest.fn().mockResolvedValue('cancelled');
 
-  beforeEach(() => {
-    electron = false;
-    jest.clearAllMocks();
-    scopeKey.set('first');
-    loaded.set(false);
-    enabled.set(false);
-    catalogError.set(null);
-    tabs.activeWorkspacePath = '/workspace';
-    analyses = [analysis];
-    statusData = status;
-    rpc.call.mockImplementation(reply);
-    launcher.open.mockResolvedValue({ outcome: 'landed' });
-    navigate.mockResolvedValue(true);
+  function mount(): void {
     TestBed.configureTestingModule({
       providers: [
         SetupStatusStore,
@@ -79,7 +63,6 @@ describe('SetupStatusStore', () => {
         { provide: PluginCatalogService, useValue: catalog },
         { provide: ClaudeRpcService, useValue: rpc },
         { provide: ElectronLayoutService, useValue: { addFolder } },
-        { provide: TabManagerService, useValue: tabs },
         {
           provide: VSCodeService,
           useValue: {
@@ -90,24 +73,38 @@ describe('SetupStatusStore', () => {
             }),
           },
         },
-        { provide: GenerationWorkflowLauncherService, useValue: launcher },
         { provide: Router, useValue: { navigate } },
       ],
     });
     store = TestBed.inject(SetupStatusStore);
+  }
+
+  beforeEach(() => {
+    electron = false;
+    jest.clearAllMocks();
+    scopeKey.set('first');
+    loaded.set(false);
+    enabled.set(false);
+    catalogError.set(null);
+    analyses = [analysis];
+    statusData = status;
+    rpc.call.mockImplementation(reply);
+    navigate.mockResolvedValue(true);
+    mount();
   });
 
-  it('counts only confirmed skills, scan and agents over three', async () => {
+  it('excludes agent configuration from readiness', async () => {
     TestBed.flushEffects();
     expect(store.readyCount()).toBeNull();
     await store.refresh();
     loaded.set(true);
     enabled.set(true);
     expect(store.readyCount()).toBe(2);
-    expect(store.allReady()).toBe(false);
+    expect(store.allReady()).toBe(true);
+    expect(store.nextAction()).toBeNull();
     statusData = { ...status, isConfigured: true, agentCount: 2 };
     await store.refresh();
-    expect(store.readyCount()).toBe(3);
+    expect(store.readyCount()).toBe(2);
     expect(store.allReady()).toBe(true);
     expect(store.nextAction()).toBeNull();
   });
@@ -244,7 +241,7 @@ describe('SetupStatusStore', () => {
     expect(store.scanReady()).toBe(false);
   });
 
-  it('maps the next action: first run, then Skills, Scan, Agents in order', async () => {
+  it('offers only actionable Skills and Scan steps', async () => {
     // Settle the mount read first, so each row below starts its own read.
     TestBed.flushEffects();
     await store.refresh();
@@ -253,10 +250,10 @@ describe('SetupStatusStore', () => {
       [false, false, false, 'run-setup'],
       [false, true, false, 'open-library'],
       [false, true, true, 'open-library'],
-      [false, false, true, 'open-library'],
+      [false, false, true, 'run-setup'],
       [true, false, false, 'run-setup'],
       [true, false, true, 'run-setup'],
-      [true, true, false, 'generate-agents'],
+      [true, true, false, null],
       [true, true, true, null],
     ];
     for (const [skills, scan, agents, expected] of matrix) {
@@ -270,9 +267,7 @@ describe('SetupStatusStore', () => {
         agents,
         expected,
       ]);
-      expect(store.readyCount()).toBe(
-        [skills, scan, agents].filter(Boolean).length,
-      );
+      expect(store.readyCount()).toBe([skills, scan].filter(Boolean).length);
     }
   });
 
@@ -322,7 +317,7 @@ describe('SetupStatusStore', () => {
     expect(catalog.refresh).toHaveBeenCalled();
   });
 
-  it('preserves wizard, folder, and independent generation actions', async () => {
+  it('opens the Setup wizard and the VS Code folder picker', async () => {
     TestBed.flushEffects();
     await store.openFolder();
     expect(rpc.call).toHaveBeenCalledWith(
@@ -332,15 +327,6 @@ describe('SetupStatusStore', () => {
     );
     await store.launchWizard();
     expect(navigate).toHaveBeenCalledWith(['/onboarding']);
-    await store.launchGeneration('setup-agent-generation');
-    expect(launcher.open).toHaveBeenCalledWith({
-      workspacePath: '/workspace',
-      workflow: 'setup-agent-generation',
-      origin: 'independent-start',
-    });
-    launcher.open.mockResolvedValue({ outcome: 'failed' });
-    await store.launchGeneration('setup-project-prompt');
-    expect(store.launchError()).toContain('Could not open generation');
   });
 
   it('uses the Electron folder picker instead of a VS Code command', async () => {
@@ -407,14 +393,13 @@ describe('SetupStatusStore', () => {
     );
     const pending = store.refresh();
     expect(store.isLoading()).toBe(true);
-    expect(store.agentsReady()).toBe(false);
     expect(store.readyCount()).toBe(2);
     resolve({
       isSuccess: () => true,
       data: { ...status, isConfigured: true, agentCount: 1 },
     });
     await pending;
-    expect(store.readyCount()).toBe(3);
+    expect(store.readyCount()).toBe(2);
   });
 
   it('dedupes simultaneous remount refreshes', async () => {
@@ -471,7 +456,8 @@ describe('SetupStatusStore', () => {
     });
     await store.refresh();
     expect(store.workspaceNotOpen()).toBe(true);
-    expect(store.agentsReady()).toBeNull();
+    expect(store.scanReady()).toBeNull();
+    expect(store.status()).toBeNull();
   });
 
   it('does not let an old failure clear the new scope request', async () => {

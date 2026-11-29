@@ -13,7 +13,7 @@ it('preserves the current Grok rejection reason on stale measurements without ca
   const target = { providerId: 'grok', ownerRef: quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/fixture')) };
   const service = new PlanUsageService(createMockLogger() as Partial<Logger> as Logger,
     { snapshotFor: () => ({ owner: target.ownerRef, windows: [window], ownerEvidence: [] }), recordWindowEvidence: jest.fn(), recordOwnerEvidence: jest.fn(),
-      clearProviderOwnerEvidence: jest.fn(), clearOwnerEvidenceByPattern: jest.fn(), removeProviderWindowEvidence: jest.fn() },
+      clearProviderOwnerEvidence: jest.fn(), clearOwnerEvidenceByPattern: jest.fn(), removeProviderWindowEvidence: jest.fn(), removeAntigravityCliWindowEvidence: jest.fn() },
     { resolve: jest.fn() }, { readPlanUsage: jest.fn() }, { getAccountUsage: jest.fn() }, () => 1);
   const readers: Record<string, PlanUsageReader> = Reflect.get(service, 'readers');
   readers['grok'] = read;

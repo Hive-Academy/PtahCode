@@ -291,17 +291,15 @@ export class ProviderRpcHandlers {
   /**
    * Register a dynamic fetcher for OpenAI Codex models.
    *
-   * Dynamic sources only, in order:
-   * 1. The selected Codex app-server's own `model/list` catalog, read through
-   *    the CLI detector's codex adapter. Nothing filters the IDs: the selected
-   *    Codex version decides what is visible, so a future model appears
-   *    without a Ptah release.
-   * 2. The account API (`CodexAuthService.listModels`), a separate dynamic
-   *    source for when no app-server catalog is available.
+   * One dynamic source: the selected Codex app-server's own `model/list`
+   * catalog, read through the CLI detector's codex adapter. Nothing filters
+   * the IDs: the selected Codex version decides what is visible, so a future
+   * model appears without a Ptah release. Ptah no longer reads the private
+   * ChatGPT account model route.
    *
-   * When neither source lists a model, the fetcher throws a `ModelListError`:
+   * When the catalog lists no model, the fetcher throws a `ModelListError`:
    * `not-signed-in` when the Codex account reports no login, else the
-   * classified reason of the last source that failed. Only when every source
+   * classified reason the catalog read failed with. Only when the catalog
    * answered with no models is the result `[]` (reported as `empty`). There is
    * no static fallback: a hardcoded ID list would hide every model that
    * shipped after it.
@@ -327,27 +325,10 @@ export class ProviderRpcHandlers {
           }));
         }
       } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below when the account API does not answer.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Codex app-server model catalog unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const authModels = await this.codexAuthService.listModels();
-        if (authModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${authModels.length} Codex models from auth service API`,
-          );
-          return authModels;
-        }
-      } catch (error) {
         // degradation-audit: reported - the classified reason is thrown below.
         lastFailure = classifyModelListFailure(error);
         this.logger.debug(
-          `[ProviderRpc] Codex auth service model listing unavailable: ${
+          `[ProviderRpc] Codex app-server model catalog unavailable: ${
             error instanceof Error ? error.message : String(error)
           }`,
         );
@@ -362,12 +343,15 @@ export class ProviderRpcHandlers {
         throw new ModelListError('not-signed-in');
       }
       if (lastFailure) {
-        this.logger.info('[ProviderRpc] No live Codex model source answered', {
-          reason: lastFailure,
-        });
+        this.logger.info(
+          '[ProviderRpc] The Codex model catalog did not answer',
+          {
+            reason: lastFailure,
+          },
+        );
         throw new ModelListError(lastFailure);
       }
-      this.logger.info('[ProviderRpc] Every Codex model source listed nothing');
+      this.logger.info('[ProviderRpc] The Codex model catalog listed nothing');
       return [];
     });
   }

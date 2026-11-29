@@ -8,29 +8,20 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import {
-  isActiveWorkspaceTabSet,
-  TabManagerService,
-} from '@ptah-extension/chat-state';
-import {
   ClaudeRpcService,
   ElectronLayoutService,
   PluginCatalogService,
   VSCodeService,
   WorkspaceScopeService,
 } from '@ptah-extension/core';
-import type {
-  SetupGenerationWorkflow,
-  SetupStatusGetResponse,
-} from '@ptah-extension/shared';
+import type { SetupStatusGetResponse } from '@ptah-extension/shared';
 import { z } from 'zod';
-import { GenerationWorkflowLauncherService } from '../../services/generation-workflow-launcher.service';
 
 /**
  * The one next step the readiness ring offers. The screen maps it to the
- * Marketplace skills page, `launchWizard()` or
- * `launchGeneration('setup-agent-generation')`.
+ * Marketplace skills page or `launchWizard()`.
  */
-export type SetupNextAction = 'open-library' | 'run-setup' | 'generate-agents';
+export type SetupNextAction = 'open-library' | 'run-setup';
 
 /** What the scan check needs from one `wizard:list-analyses` answer. */
 interface ScanSnapshot {
@@ -76,9 +67,7 @@ function toScanFacts(data: unknown): Omit<ScanSnapshot, 'key'> | null {
 }
 
 /**
- * One workspace-scoped source of readiness for canvas and single-chat: three
- * checks (Skills, Scan, Agents). A check is `null` while unknown, and every
- * count over the checks is `null` until all three are known.
+ * Workspace readiness for canvas and single-chat counts Skills and Scan.
  *
  * The scan check is `wizard:list-analyses` (any saved analysis). This lib must
  * not reach the indexing lib, so the scan caption here is the project type
@@ -90,12 +79,8 @@ export class SetupStatusStore {
   private readonly router = inject(Router);
   private readonly catalog = inject(PluginCatalogService);
   private readonly scope = inject(WorkspaceScopeService);
-  private readonly tabs = inject(TabManagerService);
   private readonly vscode = inject(VSCodeService);
   private readonly electronLayout = inject(ElectronLayoutService);
-  private readonly generationLauncher = inject(
-    GenerationWorkflowLauncherService,
-  );
 
   private readonly snapshot = signal<{
     key: string;
@@ -125,11 +110,6 @@ export class SetupStatusStore {
       ? null
       : this.catalog.hasEnabledPlugins(),
   );
-  readonly agentsReady = computed<boolean | null>(() =>
-    this.workspaceNotOpen() || !this.status()
-      ? null
-      : this.status()!.isConfigured,
-  );
   private readonly scan = computed(() => {
     const snapshot = this.scanSnapshot();
     return snapshot?.key === this.scope.scopeKey() && !this.workspaceNotOpen()
@@ -146,27 +126,19 @@ export class SetupStatusStore {
     () => this.scan()?.projectType ?? null,
   );
   readonly readyCount = computed<number | null>(() => {
-    const checks = [this.skillsReady(), this.scanReady(), this.agentsReady()];
+    const checks = [this.skillsReady(), this.scanReady()];
     return checks.some((ready) => ready === null)
       ? null
       : checks.filter((ready) => ready === true).length;
   });
-  readonly allReady = computed(() => this.readyCount() === 3);
-  /**
-   * The next step, once all three checks are known. Nothing ready at all is a
-   * first run, which starts with setup; otherwise the first incomplete check
-   * in the order Skills, Scan, Agents. `null` when all are ready or any is
-   * unknown.
-   */
+  readonly allReady = computed(() => this.readyCount() === 2);
+  /** Workspace setup comes first on a fresh workspace. */
   readonly nextAction = computed<SetupNextAction | null>(() => {
     const skills = this.skillsReady();
     const scan = this.scanReady();
-    const agents = this.agentsReady();
-    if (skills === null || scan === null || agents === null) return null;
-    if (!skills && !scan && !agents) return 'run-setup';
-    if (!skills) return 'open-library';
+    if (skills === null || scan === null) return null;
+    if (!skills && scan) return 'open-library';
     if (!scan) return 'run-setup';
-    if (!agents) return 'generate-agents';
     return null;
   });
 
@@ -245,13 +217,13 @@ export class SetupStatusStore {
         this.workspaceNotOpen.set(true);
       } else {
         this.snapshot.set(null);
-        this.error.set('Could not check agent setup. Please try again.');
+        this.error.set('Could not check workspace status. Please try again.');
       }
     } catch {
       // degradation-audit: reported - the failure is published on error() as fixed copy beside a Retry button; the thrown detail is withheld so backend text never reaches the card. The stale-scope early return is intentional: a newer read owns the state.
       if (id !== this.requestId || key !== this.scope.scopeKey()) return;
       this.snapshot.set(null);
-      this.error.set('Could not check agent setup. Please try again.');
+      this.error.set('Could not check workspace status. Please try again.');
     } finally {
       if (id === this.requestId && key === this.scope.scopeKey())
         this.pendingKey.set(null);
@@ -296,35 +268,6 @@ export class SetupStatusStore {
       this.launchError.set('Could not launch setup. Please try again.');
     } finally {
       await this.refresh();
-      this.launching.set(false);
-    }
-  }
-
-  async launchGeneration(workflow: SetupGenerationWorkflow): Promise<void> {
-    if (this.launching()) return;
-    this.launching.set(true);
-    this.launchError.set(null);
-    try {
-      const config = this.vscode.config();
-      const workspacePath =
-        this.tabs.activeWorkspacePath ?? config.workspaceRoot;
-      const result = isActiveWorkspaceTabSet(
-        workspacePath,
-        this.tabs.activeWorkspacePath,
-        config.workspaceRoot,
-        config.isVSCode,
-      )
-        ? await this.generationLauncher.open({
-            workspacePath,
-            workflow,
-            origin: 'independent-start',
-          })
-        : { outcome: 'failed' as const };
-      if (result.outcome === 'failed')
-        this.launchError.set('Could not open generation. Please try again.');
-    } catch {
-      this.launchError.set('Could not open generation. Please try again.');
-    } finally {
       this.launching.set(false);
     }
   }

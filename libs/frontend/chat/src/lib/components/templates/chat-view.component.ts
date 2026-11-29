@@ -359,7 +359,7 @@ export class ChatViewComponent implements OnDestroy {
   /** "Check again" of a provider-session banner, bound to the banner it ran for. */
   private readonly providerSessionCheck = signal<{
     banner: AuthRequiredBanner;
-    status: 'checking' | 'signed-out' | 'failed';
+    status: 'checking' | 'signed-out' | 'authentication-deferred' | 'failed';
   } | null>(null);
   protected readonly providerSessionChecking = computed(() => {
     const check = this.providerSessionCheck();
@@ -371,6 +371,8 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly providerSessionCheckNote = computed(() => {
     const check = this.providerSessionCheck();
     if (!check || check.banner !== this.authRequiredBanner()) return null;
+    if (check.status === 'authentication-deferred')
+      return 'ACP checks sign-in when you retry the session.';
     if (check.status === 'signed-out')
       return 'Still not signed in. Follow the steps above, then check again.';
     if (check.status === 'failed')
@@ -503,7 +505,7 @@ export class ChatViewComponent implements OnDestroy {
     }
     this.providerSessionCheck.set({
       banner,
-      status: read ? 'signed-out' : 'failed',
+      status: !read ? 'failed' : row?.authenticationCheckedOnOpen ? 'authentication-deferred' : 'signed-out',
     });
   }
 

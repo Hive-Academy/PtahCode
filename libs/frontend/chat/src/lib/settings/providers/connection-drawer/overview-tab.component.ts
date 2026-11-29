@@ -83,7 +83,7 @@ const CHECK_FAILURE_COPY: Readonly<Record<ConnectionCheckFailureReason, string>>
   unclassified: 'The check failed.',
   'no-stored-credential': 'No key is stored for this connection.',
   'stored-credential-mismatch': 'The stored key does not match this endpoint.',
-  'authentication-deferred': 'The CLI checks sign-in when a session opens. To sign in, run copilot in a terminal and enter /login.',
+  'authentication-deferred': 'The CLI checks sign-in when a session opens.',
   'signed-out': 'Not signed in. Sign in again from the Credentials tab.',
   'not-installed': 'The CLI was not found on this machine.',
 };

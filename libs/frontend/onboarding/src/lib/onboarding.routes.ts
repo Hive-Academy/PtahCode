@@ -2,6 +2,7 @@ import { inject } from '@angular/core';
 import { Router, type RedirectFunction, type Routes } from '@angular/router';
 import { AnalyzeWorkspacePage } from './analyze/analyze-workspace.page';
 import { AnalyzeSkillsPage } from './analyze/analyze-skills.page';
+import { AgentGenerationRunPage } from './analyze/agent-generation-run.page';
 
 import { ProjectGuidancePage } from './analyze/project-guidance.page';
 import { AnalyzeDonePage } from './analyze/analyze-done.page';
@@ -23,11 +24,6 @@ import { TeamBuilderStartPage } from './proposal/team-builder-start.page';
  */
 const onboardingHomeRedirect: RedirectFunction = () =>
   inject(Router).createUrlTree(['/onboarding']);
-
-const retiredAgentRedirect: RedirectFunction = (route) =>
-  inject(Router).createUrlTree(['/onboarding', 'analyze', 'skills'], {
-    queryParams: route.queryParams,
-  });
 
 /**
  * The onboarding surface's route tree, loaded by the webview's `onboarding`
@@ -74,12 +70,13 @@ export const ONBOARDING_ROUTES: Routes = [
       },
       {
         path: 'analyze/agents',
-        redirectTo: retiredAgentRedirect,
+        pathMatch: 'full',
+        redirectTo: '/onboarding/team-builder',
       },
       {
         path: 'analyze/generate',
-        redirectTo: retiredAgentRedirect,
-
+        component: AgentGenerationRunPage,
+        data: { crumb: 'Agent generation', layout: 'full' },
       },
       {
         path: 'analyze/guidance',

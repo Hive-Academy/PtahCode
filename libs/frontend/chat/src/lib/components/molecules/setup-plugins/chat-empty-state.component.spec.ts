@@ -8,7 +8,11 @@ import { By } from '@angular/platform-browser';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { SetupStatusStore } from '@ptah-extension/chat-ui';
 import { buildLaunchers } from '@ptah-extension/chat-ui/vitals';
-import { AppStateManager, VSCodeService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  PluginCatalogService,
+  VSCodeService,
+} from '@ptah-extension/core';
 import {
   ChatVitalsStore,
   type ChatVitalsHost,
@@ -22,18 +26,17 @@ describe('empty chat', () => {
   const bind = jest.fn<void, [ChatVitalsHost]>();
   const retry = jest.fn();
   const launchWizard = jest.fn();
-  const launchGeneration = jest.fn();
   const openMarketplace = jest.fn();
-  const nextAction = signal<
-    'open-library' | 'run-setup' | 'generate-agents' | null
-  >('run-setup');
+  const nextAction = signal<'open-library' | 'run-setup' | null>('run-setup');
   const setupError = signal<string | null>(null);
+  const scanError = signal<string | null>(null);
 
   beforeEach(async () => {
     ready.set(false);
     resume.set(null);
     nextAction.set('run-setup');
     setupError.set(null);
+    scanError.set(null);
     jest.clearAllMocks();
     await TestBed.configureTestingModule({
       imports: [ChatEmptyStateComponent, ChatEmptyStateViewComponent],
@@ -50,6 +53,7 @@ describe('empty chat', () => {
           },
         },
         { provide: AppStateManager, useValue: { openMarketplace } },
+        { provide: PluginCatalogService, useValue: { error: signal(null) } },
         {
           provide: VSCodeService,
           useValue: { isElectron: true, getPtahIconUri: () => 'ptah.svg' },
@@ -60,14 +64,13 @@ describe('empty chat', () => {
             allReady: ready,
             skillsReady: signal(true),
             scanReady: signal(false),
-            agentsReady: signal(false),
             nextAction,
             error: setupError,
-            scanError: signal(null),
+            scanError,
+            workspaceNotOpen: signal(false),
             launchError: signal(null),
             retry,
             launchWizard,
-            launchGeneration,
           },
         },
       ],
@@ -160,10 +163,9 @@ describe('empty chat', () => {
     fixture.detectChanges();
     const ring = fixture.debugElement.query(By.css('ptah-readiness-ring'));
     ring.triggerEventHandler('actionRequested', 'run-setup');
-    ring.triggerEventHandler('actionRequested', 'generate-agents');
     ring.triggerEventHandler('actionRequested', 'open-library');
     expect(launchWizard).toHaveBeenCalledTimes(1);
-    expect(launchGeneration).toHaveBeenCalledWith('setup-agent-generation');
+    expect(ring.nativeElement.textContent).toContain('1/2');
     expect(openMarketplace).toHaveBeenCalledWith({
       page: 'skills',
       source: 'ptah-plugins',
@@ -172,6 +174,20 @@ describe('empty chat', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).not.toContain(
       'private host error',
+    );
+    expect(fixture.nativeElement.textContent).not.toContain(
+      'Readiness unavailable',
+    );
+    ready.set(true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).not.toContain(
+      'Readiness unavailable',
+    );
+    ready.set(false);
+    scanError.set('scan failed');
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain(
+      'Readiness unavailable',
     );
     fixture.debugElement
       .query(By.css('.empty-chat__notice button'))

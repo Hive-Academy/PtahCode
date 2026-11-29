@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createNodeFallbackExecutor, runFallbackUsage, type FallbackExecutor, type FallbackProcess } from './fallback-usage.runner';
-import { FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS } from './fallback-usage.constants';
+import {
+  FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS, FALLBACK_TREE_KILL_TIMEOUT_MS,
+} from './fallback-usage.constants';
 
 let serial = 0;
 function harness() {
@@ -166,6 +168,49 @@ describe('fallback runner', () => {
     h.resolve('valid');
     const answer = await first;
     expect(await h.run({ ...opts, now: () => 101 })).toEqual(answer);
+  });
+  it('joins a pending flight even when bypassing the settled cache', async () => {
+    const h = harness();
+    const opts = { sourceId: `bypass-pending-${++serial}` };
+    const first = h.run(opts);
+    const joined = h.run({ ...opts, bypassCache: true });
+    h.resolve('valid');
+    expect(await joined).toEqual(await first);
+    expect(h.executor.start).toHaveBeenCalledTimes(1);
+  });
+  it('drops the cached reading and runs again when the caller bypasses the cache', async () => {
+    const h = harness();
+    const opts = { sourceId: `bypass-${++serial}`, now: () => 100 };
+    const first = h.run(opts);
+    h.resolve('valid');
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(h.run(opts)).resolves.toMatchObject({ ok: true });
+    expect(h.executor.start).toHaveBeenCalledTimes(1);
+    await expect(h.run({ ...opts, bypassCache: true })).resolves.toMatchObject({ ok: true });
+    expect(h.executor.start).toHaveBeenCalledTimes(2);
+  });
+  it('unrefs its run timeout and tree-kill timers so a read never holds the process open', async () => {
+    const realSetTimeout = global.setTimeout;
+    const created = new Map<number | undefined, boolean>();
+    const spy = jest.spyOn(global, 'setTimeout').mockImplementation(((
+      handler: () => void, ms?: number,
+    ) => {
+      const timer = realSetTimeout(handler, ms);
+      const unref = timer.unref.bind(timer);
+      created.set(ms, false);
+      timer.unref = () => { created.set(ms, true); return unref(); };
+      return timer;
+    }) as typeof setTimeout);
+    try {
+      const h = harness();
+      const pending = h.run({ timeoutMs: 5_000 });
+      h.resolve('valid');
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(h.killTree).toHaveBeenCalledTimes(1);
+    } finally { spy.mockRestore(); }
+    expect(created.get(5_000)).toBe(true);
+    expect(created.get(FALLBACK_TREE_KILL_TIMEOUT_MS)).toBe(true);
+    expect([...created.values()].every(Boolean)).toBe(true);
   });
   it('backs off parse and exit failures for their respective durations', async () => {
     for (const [output, reason, duration] of [

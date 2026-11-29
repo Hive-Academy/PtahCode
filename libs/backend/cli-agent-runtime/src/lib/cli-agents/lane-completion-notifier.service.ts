@@ -1244,6 +1244,7 @@ export class LaneCompletionNotifier {
       reportAttempts: context.reportAttempts ?? 0,
       reportsFailed: context.reportsFailed ?? 0,
       ...(context.heldBudgetWarning ? { heldBudgetWarning: true } : {}),
+      ...(info.mcpAttachment ? { mcpAttachment: info.mcpAttachment } : {}),
       ...(info.mcpAttachmentWarning
         ? { mcpAttachmentWarning: info.mcpAttachmentWarning }
         : {}),
@@ -1359,16 +1360,13 @@ export class LaneCompletionNotifier {
     signal: LaneCompletionSignal,
     info: AgentProcessInfo,
   ): string {
-    const attachment = info.mcpAttachmentWarning
-      ? `MCP attachment: not attached (${info.mcpAttachmentWarning}).`
-      : 'MCP attachment: status unavailable.';
     const failed = signal.reportsFailed ?? 0;
     const reports = `Report delivery: ${signal.reportsDelivered} sent; ${failed} failed.`;
     const body = buildLaneCompletionEnvelope(signal).replace(
       `verdict="${signal.verdict}"`,
       `verdict="${signal.verdict}"` +
         ` report-delivery="${signal.reportsDelivered}-sent" reports-failed="${failed}"`,
-    ).replace('\nDeliverables:', `\n${attachment}\n${reports}${failed ? `\nNext: ${failed} report attempts failed; inspect the lane output and deliverable.` : ''}\nDeliverables:`);
+    ).replace('\nDeliverables:', `\n${reports}${failed ? `\nNext: ${failed} report attempts failed; inspect the lane output and deliverable.` : ''}\nDeliverables:`);
     if (info.stopReason !== 'usage-limit' && info.stopReason !== 'auth')
       return body;
     const resetDate =

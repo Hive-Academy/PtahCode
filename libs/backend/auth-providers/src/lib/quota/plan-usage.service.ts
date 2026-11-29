@@ -70,11 +70,10 @@ import {
   type CodexPlanUsageSource,
 } from './readers/codex-plan-usage.reader';
 import { disposeFallbackRuns } from './readers/fallback-usage.runner';
-import { createAntigravityPlanUsageReader } from './readers/antigravity-plan-usage.reader';
+import { createAntigravityCliUsageReader } from './readers/antigravity-cli-usage.source';
 import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-usage.reader';
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
-import { createGrokAccountPlanUsageReader } from './readers/grok-account-plan-usage.reader';
 import { createGrokSessionUsageReader } from './readers/grok-session-usage.reader';
 import { createKimiCodePlanUsageReader } from './readers/kimi-code-plan-usage.reader';
 import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
@@ -90,18 +89,17 @@ export const PLAN_USAGE_CACHE_TTL_MS = 30_000;
 export const PLAN_USAGE_MAX_OWNERS = 64;
 
 /** Providers that have an owner but no source reporting its limits. */
-const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set([]);
+const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['grok']);
 
 /** Legacy reader origins; multi-source readers will report their own winner. */
 const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   anthropic: 'session-sdk',
   'openai-codex': 'provider-api',
   'ollama-cloud': 'provider-api',
-  antigravity: 'local-rpc',
+  antigravity: 'cli-command',
   opencode: 'local-state',
   'opencode-go': 'provider-api',
   'opencode-zen': 'local-state',
-  grok: 'provider-api',
   'kimi-code': 'provider-api',
 };
 
@@ -127,6 +125,7 @@ export type PlanUsageLedger = Pick<
   | 'clearProviderOwnerEvidence'
   | 'clearOwnerEvidenceByPattern'
   | 'removeProviderWindowEvidence'
+  | 'removeAntigravityCliWindowEvidence'
 >;
 /** The credential surface the service reads secrets through. */
 export type PlanUsageCredentials = Pick<PlanCredentialSource, 'resolve'>;
@@ -148,12 +147,15 @@ interface CachedReading {
 interface Flight {
   readonly key: string;
   readonly ownerKey: string;
+  readonly sequence: number;
   readonly promise: Promise<PlanLimitOwnerSnapshot>;
   readonly controller: AbortController;
   /** Callers with a signal still waiting. */
   cancellable: number;
   /** A caller without a signal joined, so the read is never cancelled. */
   pinned: boolean;
+  replacement?: Flight;
+  readonly redirect: (replacement: Flight) => void;
 }
 
 @injectable()
@@ -256,11 +258,10 @@ export class PlanUsageService {
       },
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
-      antigravity: createAntigravityPlanUsageReader(logger, now),
+      antigravity: createAntigravityCliUsageReader(logger, now),
       opencode: createOpenCodeLocalUsageReader(logger, now),
       'opencode-go': createOpenCodeGoPlanUsageReader(now),
       'opencode-zen': createOpenCodeLocalUsageReader(logger, now),
-      grok: createGrokAccountPlanUsageReader(now, undefined, undefined, undefined, logger),
       ...(kimiAuth && { 'kimi-code': createKimiCodePlanUsageReader(kimiAuth, credentials, now) }),
     };
     this.localReaders = {
@@ -315,7 +316,12 @@ export class PlanUsageService {
       : !cached ? 'empty'
       : options.allowCliFallback && cached.reading.status !== 'available' ? 'cli-fallback'
       : 'expired';
-    const joining = this.flights.has(flightKey(target) + (options.allowCliFallback ? ':cli' : ''));
+    const keyForFlight = flightKey(target) + (options.allowCliFallback ? ':cli' : '');
+    const antigravity = normaliseOwnerProviderId(target.providerId) === 'antigravity';
+    const refreshKey = keyForFlight + ':refresh';
+    const active = (antigravity ? this.flights.get(refreshKey) : undefined) ??
+      (!(antigravity && options.refresh) ? this.flights.get(keyForFlight) : undefined);
+    const joining = active !== undefined;
     if (joining) this.flightJoins += 1;
     else this.flightStarts += 1;
     this.logger.debug('[PlanUsage] owner snapshot request', {
@@ -324,8 +330,8 @@ export class PlanUsageService {
       hits: this.cacheHits, joins: this.flightJoins, starts: this.flightStarts,
     });
     const flight =
-      this.flights.get(flightKey(target) + (options.allowCliFallback ? ':cli' : '')) ??
-      this.startFlight(target, options.refresh === true, options.allowCliFallback === true);
+      active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
+        antigravity && options.refresh ? refreshKey : keyForFlight);
     return this.join(flight, signal);
   }
 
@@ -346,17 +352,27 @@ export class PlanUsageService {
 
   // ------------------------------------------------------- single flight
 
-  private startFlight(target: PlanOwnerTarget, refresh: boolean, allowCliFallback: boolean): Flight {
+  private startFlight(target: PlanOwnerTarget, refresh: boolean, allowCliFallback: boolean, key: string): Flight {
     const controller = new AbortController();
     const sequence = ++this.nextReadSequence;
-    const read = this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+    // Publish the refresh flight before invalidation can notify ledger listeners.
+    const startRead = () => this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+    const read = refresh && normaliseOwnerProviderId(target.providerId) === 'antigravity'
+      ? Promise.resolve().then(startRead)
+      : startRead();
+    let redirect: Flight['redirect'] = () => undefined;
+    const replaced = new Promise<Flight>((resolve) => { redirect = resolve; });
     const flight: Flight = {
-      key: flightKey(target) + (allowCliFallback ? ':cli' : ''),
+      key,
       ownerKey: target.ownerRef.key,
+      sequence,
       controller,
       cancellable: 0,
       pinned: false,
-      promise: read.finally(() => this.release(flight)),
+      redirect,
+      promise: Promise.race([read, replaced])
+        .then((result) => 'promise' in result ? result.promise : result)
+        .finally(() => this.release(flight)),
     };
     this.flights.set(flight.key, flight);
     return flight;
@@ -388,11 +404,13 @@ export class PlanUsageService {
       };
       const onAbort = () =>
         finish(() => {
-          flight.cancellable -= 1;
-          if (flight.cancellable === 0 && !flight.pinned) {
+          let active = flight;
+          while (active.replacement) active = active.replacement;
+          active.cancellable -= 1;
+          if (active.cancellable === 0 && !active.pinned) {
             // A caller arriving now starts a fresh read, not this doomed one.
-            this.release(flight);
-            flight.controller.abort();
+            this.release(active);
+            active.controller.abort();
           }
           reject(abortError());
         });
@@ -415,14 +433,14 @@ export class PlanUsageService {
   ): Promise<PlanLimitOwnerSnapshot> {
     const owner = target.ownerRef;
     const providerId = normaliseOwnerProviderId(target.providerId);
-    if (NO_USAGE_SOURCE_PROVIDERS.has(providerId)) {
-      return this.settle(owner, statusOnly('no-usage-source'), sequence);
-    }
     const reader = this.readers[providerId];
-    if (!reader) return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+    const noAccountSource = NO_USAGE_SOURCE_PROVIDERS.has(providerId);
+    if (!reader && !noAccountSource) {
+      return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+    }
 
     let credential: PlanSecret | undefined;
-    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code') {
+    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code' && providerId !== 'antigravity') {
       const resolution = await this.credentials.resolve(target.credentialRef);
       if (resolution.kind === 'unavailable') {
         return this.settle(owner, statusOnly(resolution.status), sequence);
@@ -448,6 +466,9 @@ export class PlanUsageService {
         refresh,
         signal,
         allowCliFallback,
+        ...(providerId === 'antigravity' && refresh && {
+          onRefreshInvalidated: () => this.invalidateAntigravityReading(owner, sequence),
+        }),
         ...(credential && { credential }),
       };
       const localReader = this.localReaders[providerId];
@@ -458,7 +479,7 @@ export class PlanUsageService {
                 ...statusOnly('no-usage-source'),
                 statusReason: 'api-key-no-subscription-quota' as const,
               })
-            : reader(request),
+            : reader?.(request) ?? Promise.resolve(statusOnly('no-usage-source')),
           providerId === 'grok' && !target.cliSessionId
             ? Promise.resolve(statusOnly('no-usage-source'))
             : localReader(request),
@@ -480,7 +501,7 @@ export class PlanUsageService {
           reading = { ...reading, unavailableReason: 'no-open-session' };
         }
       } else {
-        reading = await reader(request);
+        reading = await reader?.(request) ?? statusOnly('no-usage-source');
       }
       if (providerId === 'opencode' || providerId === 'opencode-zen') {
         reading = {
@@ -513,6 +534,24 @@ export class PlanUsageService {
       };
     }
     return this.settle(owner, reading, sequence);
+  }
+
+  private invalidateAntigravityReading(owner: QuotaOwnerRef, sequence: number): void {
+    const replacement = [...this.flights.values()].find((flight) => flight.sequence === sequence);
+    if (!replacement) return;
+    this.cache.delete(owner.key);
+    this.failingSince.delete(owner.key);
+    for (const flight of this.flights.values()) {
+      if (flight.ownerKey === owner.key && flight.sequence < sequence) {
+        this.flights.delete(flight.key);
+        flight.replacement = replacement;
+        flight.redirect(replacement);
+        replacement.cancellable += flight.cancellable;
+        replacement.pinned ||= flight.pinned;
+        flight.controller.abort();
+      }
+    }
+    this.ledger.removeAntigravityCliWindowEvidence(owner);
   }
 
   /** Apply the cache and stale rules to one reading. */

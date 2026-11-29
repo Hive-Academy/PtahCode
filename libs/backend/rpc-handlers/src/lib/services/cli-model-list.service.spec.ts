@@ -1,16 +1,7 @@
 import 'reflect-metadata';
 
-jest.mock('@ptah-extension/auth-providers', () => ({
-  AUTH_PROVIDERS_TOKENS: {
-    SDK_CODEX_AUTH: Symbol.for('CodexAuthService'),
-  },
-}));
-
 import type { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
 import type { IModelDiscovery } from '@ptah-extension/platform-core';
-import type {
-  CodexAuthService,
-} from '@ptah-extension/auth-providers';
 import type {
   AgentListCliModelsResult,
   EffortSupport,
@@ -29,38 +20,31 @@ function makeHarness() {
     grok: [{ id: 'grok-model', name: 'Grok model' }],
     claude: [{ id: 'claude-model', name: 'Claude model' }],
   };
-  const codexAdapter = {
-    listCatalogModels: jest.fn().mockResolvedValue([]),
-    laneEfforts: jest.fn(),
-  };
+  const codexAdapter = { laneEfforts: jest.fn() };
   const cliDetection = {
     listModelsForAll: jest.fn().mockResolvedValue(modelMap),
     getAdapter: jest.fn((cli: string) =>
       cli === 'codex' ? codexAdapter : undefined,
     ),
     nativeEfforts: jest.fn((): EffortSupport => ({ provenance: 'unknown' })),
-    recordNativeCatalog: jest.fn(),
   };
   const modelDiscovery = { getCopilotModels: jest.fn().mockResolvedValue([]) };
-  const codexAuth = { listModels: jest.fn().mockResolvedValue([]) };
   const service = new CliModelListService(
     cliDetection as unknown as CliDetectionService,
     modelDiscovery as unknown as IModelDiscovery,
-    codexAuth as unknown as CodexAuthService,
   );
   return {
     service,
     cliDetection,
     codexAdapter,
     modelDiscovery,
-    codexAuth,
     modelMap,
   };
 }
 
 describe('CliModelListService', () => {
   describe('lane source order', () => {
-    it('prefers the installed Codex CLI catalog over the account list', async () => {
+    it('reports the Codex App Server catalog from detection as provider-reported', async () => {
       const h = makeHarness();
       const catalog = [
         {
@@ -74,18 +58,13 @@ describe('CliModelListService', () => {
           },
         },
       ] as const;
-      h.codexAdapter.listCatalogModels.mockResolvedValue(catalog);
-      h.codexAuth.listModels.mockResolvedValue([
-        { id: 'gpt-6.1-sol', name: 'Too new for this CLI' },
-      ]);
+      h.cliDetection.listModelsForAll.mockResolvedValue({
+        ...h.modelMap,
+        codex: catalog,
+      });
       const result = await h.service.listForClassification();
       expect(result.codex).toEqual(catalog);
-      expect(h.cliDetection.recordNativeCatalog).toHaveBeenCalledTimes(1);
-      expect(h.cliDetection.recordNativeCatalog).toHaveBeenCalledWith(
-        'codex',
-        catalog,
-      );
-      expect(h.codexAuth.listModels).not.toHaveBeenCalled();
+      expect(providerReported(result.codex)).toEqual(result.codex);
     });
 
   });
@@ -143,9 +122,6 @@ describe('CliModelListService', () => {
     expect(first).toBe(second);
     expect(classified.cursor).toBe(first.cursor);
     expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(1);
-    expect(h.codexAdapter.listCatalogModels).toHaveBeenCalledTimes(1);
-    expect(h.cliDetection.recordNativeCatalog).not.toHaveBeenCalled();
-    expect(h.codexAuth.listModels).toHaveBeenCalledTimes(1);
     expect(h.modelDiscovery.getCopilotModels).toHaveBeenCalledTimes(1);
 
     await h.service.listAll();
@@ -153,15 +129,13 @@ describe('CliModelListService', () => {
   });
 
   describe('listForClassification', () => {
-    it.each(['codex', 'copilot'] as const)(
+    it.each(['copilot'] as const)(
       'returns live %s entries without fallback metadata',
       async (provider) => {
         const h = makeHarness();
-        const query =
-          provider === 'codex'
-            ? h.codexAuth.listModels
-            : h.modelDiscovery.getCopilotModels;
-        query.mockResolvedValue([{ id: 'live-model', name: 'Live Model' }]);
+        h.modelDiscovery.getCopilotModels.mockResolvedValue([
+          { id: 'live-model', name: 'Live Model' },
+        ]);
 
         const result = await h.service.listForClassification();
 
@@ -171,7 +145,6 @@ describe('CliModelListService', () => {
         expect(result[provider][0]).not.toHaveProperty('isFallback');
         expect(providerReported(result[provider])).toEqual(result[provider]);
         expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(1);
-        expect(h.codexAuth.listModels).toHaveBeenCalledTimes(1);
         expect(h.modelDiscovery.getCopilotModels).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(await h.service.listAll())).toBe(
           JSON.stringify({
@@ -182,35 +155,13 @@ describe('CliModelListService', () => {
       },
     );
 
-    it.each(['codex'] as const)(
-      'marks every detector %s entry as fallback when the live list is empty',
-      async (provider) => {
-        const h = makeHarness();
-        h.modelMap[provider].push({
-          id: 'second',
-          name: 'Second',
-          isFallback: false,
-        });
-        const before = JSON.stringify(h.modelMap);
-
-        const result = await h.service.listForClassification();
-
-        expect(result[provider]).toEqual(
-          h.modelMap[provider].map((entry) => ({
-            ...entry,
-            isFallback: true,
-          })),
-        );
-        expect(providerReported(result[provider])).toEqual([]);
-        expect(JSON.stringify(h.modelMap)).toBe(before);
-        expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(1);
-        expect(JSON.stringify(await h.service.listAll())).toBe(before);
-      },
-    );
-
     it('keeps Cursor row provenance, reports OpenCode rows, and leaves Claude empty', async () => {
       const h = makeHarness();
-      h.modelMap.cursor.push({ id: 'cursor-fallback', name: 'Cursor fallback', isFallback: true });
+      h.modelMap.cursor.push({
+        id: 'cursor-fallback',
+        name: 'Cursor fallback',
+        isFallback: true,
+      });
       const result = await h.service.listForClassification();
 
       expect(result.cursor).toEqual([
@@ -245,7 +196,9 @@ describe('CliModelListService', () => {
         { id: 'Notice: models updated', name: 'Notice', isFallback: true },
         { id: 'unqualified', name: 'Unqualified', isFallback: true },
       ]);
-      expect(providerReported(result.opencode)).toEqual([h.modelMap.opencode[0]]);
+      expect(providerReported(result.opencode)).toEqual([
+        h.modelMap.opencode[0],
+      ]);
     });
 
     it('returns empty classification lists when the detector and live lists are empty', async () => {
@@ -264,7 +217,6 @@ describe('CliModelListService', () => {
 
     it('retains the ACP catalog when editor discovery is unavailable', async () => {
       const h = makeHarness();
-      h.codexAuth.listModels.mockRejectedValue(new Error('offline'));
       h.modelDiscovery.getCopilotModels.mockRejectedValue(
         new Error('unavailable'),
       );
@@ -272,7 +224,7 @@ describe('CliModelListService', () => {
       const result = await h.service.listForClassification();
 
       expect(result.codex).toEqual([
-        { id: 'codex-curated', name: 'Codex curated', isFallback: true },
+        { id: 'codex-curated', name: 'Codex curated' },
       ]);
       expect(result.copilot).toEqual([
         { id: 'copilot-acp', name: 'Copilot ACP model' },
@@ -296,12 +248,8 @@ describe('CliModelListService', () => {
     expect(result.cursor).toBe(h.modelMap.cursor);
   });
 
-  it('uses auth and host models with the existing naming and property order', async () => {
+  it('uses host models with the existing naming and property order', async () => {
     const h = makeHarness();
-    h.codexAuth.listModels.mockResolvedValue([
-      { id: 'gpt-5.3-codex', name: 'Account model', contextLength: 100 },
-      { id: 'gpt-5.4-ai', name: '' },
-    ]);
     h.modelDiscovery.getCopilotModels.mockResolvedValue([
       { id: 'claude-opus-4.6', name: 'Ignored host name', contextLength: 100 },
     ]);
@@ -309,33 +257,20 @@ describe('CliModelListService', () => {
     expect(JSON.stringify(await h.service.listAll())).toBe(
       JSON.stringify({
         ...h.modelMap,
-        codex: [
-          { id: 'gpt-5.3-codex', name: 'Account model' },
-          { id: 'gpt-5.4-ai', name: 'GPT 5.4 AI' },
-        ],
         copilot: [{ id: 'claude-opus-4.6', name: 'Claude Opus 4.6' }],
       }),
     );
   });
 
-  it.each(['codex', 'copilot', 'both'])(
-    'keeps the detector lists when %s refinement fails',
-    async (failure) => {
-      const h = makeHarness();
-      if (failure !== 'copilot') {
-        h.codexAuth.listModels.mockRejectedValue(new Error('offline'));
-      }
-      if (failure !== 'codex') {
-        h.modelDiscovery.getCopilotModels.mockRejectedValue(
-          new Error('unavailable'),
-        );
-      }
+  it('keeps the detector lists when Copilot refinement fails', async () => {
+    const h = makeHarness();
+    h.modelDiscovery.getCopilotModels.mockRejectedValue(
+      new Error('unavailable'),
+    );
 
-      expect(await h.service.listAll()).toEqual(h.modelMap);
-      expect(h.codexAuth.listModels).toHaveBeenCalledTimes(1);
-      expect(h.modelDiscovery.getCopilotModels).toHaveBeenCalledTimes(1);
-    },
-  );
+    expect(await h.service.listAll()).toEqual(h.modelMap);
+    expect(h.modelDiscovery.getCopilotModels).toHaveBeenCalledTimes(1);
+  });
 
   it('returns empty arrays for missing detector entries', async () => {
     const h = makeHarness();
@@ -352,13 +287,15 @@ describe('CliModelListService', () => {
     });
   });
 
-  it('still refines live models when the detector has no entries', async () => {
+  it('uses the editor catalog when the detector has no entries', async () => {
     const h = makeHarness();
     h.cliDetection.listModelsForAll.mockResolvedValue({});
-    h.codexAuth.listModels.mockResolvedValue([{ id: 'gpt-5', name: 'GPT 5' }]);
+    h.modelDiscovery.getCopilotModels.mockResolvedValue([
+      { id: 'gpt-5', name: 'GPT 5' },
+    ]);
     const result = await h.service.listAll();
-    expect(result.codex).toEqual([{ id: 'gpt-5', name: 'GPT 5' }]);
-    expect(result.copilot).toEqual([]);
+    expect(result.codex).toEqual([]);
+    expect(result.copilot).toEqual([{ id: 'gpt-5', name: 'GPT 5' }]);
   });
 
   it('propagates a shared detector failure and retries the next load', async () => {
@@ -370,7 +307,6 @@ describe('CliModelListService', () => {
       expect(h.service.listForClassification()).rejects.toBe(error),
     ]);
     expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(1);
-    expect(h.codexAuth.listModels).not.toHaveBeenCalled();
     expect(h.modelDiscovery.getCopilotModels).not.toHaveBeenCalled();
     await expect(h.service.listAll()).resolves.toEqual(h.modelMap);
     expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(2);

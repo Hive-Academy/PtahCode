@@ -30,8 +30,12 @@ import {
 } from './provider-owner.resolver';
 import type {
   PlanOwnerTarget,
+  PlanUsageReader,
   PlanUsageReading,
 } from './readers/plan-usage-reader.types';
+import { readAntigravityCliUsage, resetAntigravityCliUsageForTests } from './readers/antigravity-cli-usage.source';
+import { parseAntigravityUsageTsv } from './readers/antigravity-usage.parser';
+import { ANTIGRAVITY_USAGE_FIXTURE } from './readers/antigravity-usage.fixture';
 import { mapClaudePlanUsage } from './readers/claude-plan-usage.reader';
 
 const T0 = Date.UTC(2026, 9, 4, 12, 0, 0);
@@ -902,6 +906,32 @@ describe('PlanUsageService', () => {
       });
     });
 
+    it('returns no account quota for a Grok CLI login without blocking session usage', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const localUsage = {
+        kind: 'local-usage',
+        label: 'Session usage: tokens & cost',
+        tokens: 42,
+        estimatedCostUsd: 0.5,
+        observedAt: T0,
+        source: 'local-cli',
+      };
+      const localReader = jest.fn(async () => ({
+        status: 'available', windowSetEstablished: false, windows: [], localUsage,
+      }));
+      (h.service as unknown as { localReaders: Record<string, jest.Mock> }).localReaders.grok = localReader;
+
+      await expect(h.service.getOwnerSnapshot(target)).resolves.toMatchObject({
+        owner: ownerRef, status: 'no-usage-source', windows: [],
+      });
+      expect(localReader).not.toHaveBeenCalled();
+      await expect(h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' })).resolves.toMatchObject({
+        owner: ownerRef, windows: [], localUsage,
+      });
+    });
+
     it('API-key Grok without a session still names the reason', async () => {
       const h = harness();
       const snapshot = await h.service.getOwnerSnapshot({
@@ -1025,7 +1055,7 @@ describe('PlanUsageService', () => {
       expect((await h.service.getOwnerSnapshot(target)).windows).toHaveLength(1);
       h.advance(1);
       readers.readers.grok.mockResolvedValue({
-        status: 'available', windowSetEstablished: true, fetchedAt: T0 + 1,
+        status: 'available', windowSetEstablished: true, fetchedAt: T0 + 1, source: 'provider-api',
         windows: [], credits: { balance: '12', hasCredits: true, unlimited: false },
       });
       const snapshot = await h.service.getOwnerSnapshot(target, { refresh: true });
@@ -1603,6 +1633,42 @@ describe('service disposal of fallback runs', () => {
   });
 });
 
+describe('Antigravity refresh invalidation', () => {
+  it('returns the replacement snapshot to superseded callers and fences the previous login', async () => {
+    resetAntigravityCliUsageForTests();
+    const h = harness();
+    const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'refresh-synthetic'));
+    const target = { providerId: 'antigravity', ownerRef };
+    const windows = parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [];
+    const available: PlanUsageReading = { status: 'available', windowSetEstablished: true, windows };
+    const earlier = deferred<PlanUsageReading>();
+    const reader = jest.fn<ReturnType<PlanUsageReader>, Parameters<PlanUsageReader>>(
+      ({ signal, refresh, onRefreshInvalidated }) => readAntigravityCliUsage(signal, {
+        ownerKey: ownerRef.key, now: h.time, executables: [], refresh, onRefreshInvalidated,
+      }),
+    ).mockResolvedValueOnce(available).mockReturnValueOnce(earlier.promise);
+    (h.service as unknown as { readers: Record<string, PlanUsageReader> }).readers.antigravity = reader;
+
+    expect((await h.service.getOwnerSnapshot(target)).windows.length).toBeGreaterThan(0);
+    h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+    const pending = h.service.getOwnerSnapshot(target);
+    const caller = new AbortController();
+    const cancellable = h.service.getOwnerSnapshot(target, { signal: caller.signal });
+    const cancelled = expect(cancellable).rejects.toMatchObject({ name: 'AbortError' });
+    const failed = { status: 'service-unavailable', statusReason: 'cli-not-found', windows: [] };
+    const refresh = h.service.getOwnerSnapshot(target, { refresh: true });
+    await Promise.resolve();
+    caller.abort();
+    await cancelled;
+    expect(await refresh).toMatchObject(failed);
+    expect(await pending).toEqual(await refresh);
+    earlier.resolve(available);
+    await Promise.resolve();
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject(failed);
+    expect(h.ledger.snapshotFor(ownerRef.key)?.windows ?? []).toEqual([]);
+  });
+});
+
 describe('stale reading provenance', () => {
   it('keeps source and read time on a reader stale answer', async () => {
     const h = harness();
@@ -1610,6 +1676,6 @@ describe('stale reading provenance', () => {
       async () => ({ status: 'stale', windowSetEstablished: false, windows: [], fetchedAt: T0 - 1000 });
     const snapshot = await h.service.getOwnerSnapshot({ providerId: 'antigravity',
       ownerRef: quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'stale-synthetic')) });
-    expect(snapshot).toMatchObject({ source: 'local-rpc', readAt: T0 - 1000 });
+    expect(snapshot).toMatchObject({ source: 'cli-command', readAt: T0 - 1000 });
   });
 });

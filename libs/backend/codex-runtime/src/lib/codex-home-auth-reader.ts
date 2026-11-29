@@ -4,12 +4,11 @@ import type { CodexUsageEligibility } from './codex-account-usage.types';
 export interface CodexHomeAuthEvent {
   readonly home: string;
   readonly generation: number;
-  readonly kind: 'changed' | 'removed' | 'refreshed';
+  readonly kind: 'changed' | 'removed';
 }
 /** All home arguments are normalized before entering this port. */
 export interface CodexHomeAuthReader {
   isAuthenticated(home: string): Promise<boolean>;
-  ensureTokensFresh(home: string, signal?: AbortSignal): Promise<boolean>;
   getUsageEligibility(home: string): Promise<CodexUsageEligibility>;
   /** Final unsubscription releases the underlying home watcher. */
   watch(

@@ -19,11 +19,9 @@
  */
 import { normalizeCodexHomeKey } from '@ptah-extension/codex-runtime';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inject, injectable } from 'tsyringe';
-import { z } from 'zod';
 import {
   KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
@@ -151,167 +149,6 @@ export interface OwnerResolutionDetails {
   readonly nativeClaudeRoute?: boolean;
   /** True only when accountInfo returned an account object without an email. */
   readonly confirmedMissingEmail?: boolean;
-}
-
-const GeminiAccountsSchema = z.object({ active: z.string() });
-
-type FileReader = (path: string, encoding: BufferEncoding) => string;
-type FileStat = (path: string) => { mtimeMs: number; size: number };
-
-const GEMINI_ACCOUNT_CACHE_TTL_MS = 5_000;
-/** Maximum time a language-server account observation remains authoritative. */
-export const ANTIGRAVITY_OBSERVED_ACCOUNT_MAX_AGE_MS = 5 * 60_000;
-const geminiAccountCache = new Map<
-  string,
-  {
-    checkedAt: number;
-    mtimeMs: number | null;
-    size: number | null;
-    active: string | null;
-  }
->();
-let observedAntigravityAccount:
-  { root: string; key: string; observedAt: number } | undefined;
-let antigravityOwnerNow: () => number = Date.now;
-
-/**
- * The active Gemini account email, lowercased (Google treats addresses
- * case-insensitively), if the local account file is usable.
- */
-export function readActiveGeminiAccount(
-  root: string,
-  read: FileReader = readFileSync,
-  stat: FileStat = statSync,
-  now: () => number = Date.now,
-): string | null {
-  return readGeminiAccount(root, read, stat, now, 'cached');
-}
-
-export function readActiveGeminiAccountUncached(
-  root: string,
-  read: FileReader = readFileSync,
-  stat: FileStat = statSync,
-  now: () => number = Date.now,
-): string | null {
-  return readGeminiAccount(root, read, stat, now, 'uncached');
-}
-
-function readGeminiAccount(
-  root: string,
-  read: FileReader,
-  stat: FileStat,
-  now: () => number,
-  mode: 'cached' | 'uncached',
-): string | null {
-  const path = join(root, 'google_accounts.json');
-  const checkedAt = now();
-  const cached = geminiAccountCache.get(path);
-  if (
-    mode === 'cached' &&
-    cached &&
-    checkedAt - cached.checkedAt < GEMINI_ACCOUNT_CACHE_TTL_MS
-  ) {
-    return cached.active;
-  }
-  try {
-    const metadata = stat(path);
-    if (
-      mode === 'cached' &&
-      cached &&
-      cached.mtimeMs === metadata.mtimeMs &&
-      cached.size === metadata.size
-    ) {
-      cached.checkedAt = checkedAt;
-      return cached.active;
-    }
-    const parsed = GeminiAccountsSchema.safeParse(
-      JSON.parse(read(path, 'utf8')),
-    );
-    const active = parsed.success
-      ? parsed.data.active.trim().toLowerCase()
-      : '';
-    const account = active || null;
-    geminiAccountCache.set(path, {
-      checkedAt,
-      mtimeMs: metadata.mtimeMs,
-      size: metadata.size,
-      active: account,
-    });
-    return account;
-  } catch {
-    // degradation-audit: optional-capability - no readable active-account
-    // file means the CLI credential store remains the owner.
-    geminiAccountCache.set(path, {
-      checkedAt,
-      mtimeMs: null,
-      size: null,
-      active: null,
-    });
-    return null;
-  }
-}
-
-/** Compare an account owner with the account currently named by the CLI store. */
-export function matchesAntigravityStoreAccount(
-  owner: QuotaOwnerRef,
-  storeOwner: QuotaOwnerRef,
-): boolean {
-  return (
-    owner.identityKind === 'account' &&
-    storeOwner.identityKind === 'account' &&
-    owner.key === storeOwner.key
-  );
-}
-
-export function currentAntigravityStoreOwner(): QuotaOwnerRef {
-  const root = cliStorePath('antigravity');
-  const active = readActiveGeminiAccountUncached(root);
-  return active
-    ? quotaOwnerRefFromKey(antigravityAccountOwnerKey(active))
-    : quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', root));
-}
-
-/**
- * Observe the account reported by Antigravity's language server. The email is
- * immediately converted to an opaque owner key and never leaves this module.
- */
-export function observeAntigravityAccount(email: string | null): string {
-  const root = cliStorePath('antigravity');
-  const active = email?.trim() ?? '';
-  observedAntigravityAccount = active
-    ? {
-        root,
-        key: antigravityAccountOwnerKey(active),
-        observedAt: antigravityOwnerNow(),
-      }
-    : undefined;
-  return antigravityOwnerRef().key;
-}
-
-/**
- * The owner key of one Antigravity (Google) account, by its email: the same
- * key `antigravityOwnerRef` resolves for that account, so a reader that learns
- * which account a credential belongs to can prove it matches the owner it was
- * asked for. The email is consumed here and never returned.
- */
-export function antigravityAccountOwnerKey(email: string): string {
-  const root = cliStorePath('antigravity');
-  return accountOwnerKey(
-    'antigravity',
-    `${root}\0${email.trim().toLowerCase()}`,
-  );
-}
-
-/** Test seam for module-local account observation and account-file cache. */
-export function resetAntigravityOwnerStateForTests(): void {
-  observedAntigravityAccount = undefined;
-  geminiAccountCache.clear();
-  antigravityOwnerNow = Date.now;
-}
-
-/** Test seam for the bounded language-server observation lifetime. */
-export function setAntigravityOwnerClockForTests(now: () => number): void {
-  antigravityOwnerNow = now;
 }
 
 /**
@@ -466,21 +303,6 @@ export function isPlaceholderCredential(value: string): boolean {
 export function usesOllamaSignInFallback(raw: string | undefined): boolean {
   const value = typeof raw === 'string' ? raw.trim() : '';
   return value.length === 0 || value === OLLAMA_AUTH_TOKEN_PLACEHOLDER;
-}
-
-function antigravityOwnerRef(): QuotaOwnerRef {
-  const root = cliStorePath('antigravity');
-  if (
-    observedAntigravityAccount?.root === root &&
-    antigravityOwnerNow() - observedAntigravityAccount.observedAt <=
-      ANTIGRAVITY_OBSERVED_ACCOUNT_MAX_AGE_MS
-  ) {
-    return quotaOwnerRefFromKey(observedAntigravityAccount.key);
-  }
-  const active = readActiveGeminiAccount(root);
-  return active
-    ? quotaOwnerRefFromKey(antigravityAccountOwnerKey(active))
-    : quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', root));
 }
 
 /** Secret-store slot of a Ptah CLI agent's own key (`ptahCli.<id>`). */
@@ -718,13 +540,9 @@ export class ProviderOwnerResolver {
     return this.ownerForCliStore('opencode');
   }
 
-  /**
-   * The Antigravity account billed by its language server when observed; then
-   * the active Gemini account file; then its credential-store owner. The
-   * language-server reply shape remains provisional.
-   */
+  /** Antigravity usage is scoped to the CLI store. */
   ownerForAntigravity(): QuotaOwnerRef {
-    return antigravityOwnerRef();
+    return quotaOwnerRefFromKey(antigravityCliStoreOwnerKey());
   }
 
   /**
@@ -857,6 +675,10 @@ export class ProviderOwnerResolver {
       return null;
     }
   }
+}
+
+export function antigravityCliStoreOwnerKey(): string {
+  return cliStoreOwnerKey('antigravity', cliStorePath('antigravity'));
 }
 
 function cliStorePath(cli: CliStoreOwner): string {

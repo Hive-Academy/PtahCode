@@ -39,6 +39,13 @@ export interface TrackedAgent {
    * renderer card drops a pause or ask that no longer holds.
    */
   laneNoticeChanged?: (current: AgentActionNotice | undefined) => void;
+  /**
+   * Settle the Ptah MCP attachment state from the probe: `attached` when the
+   * probe saw `initialize`, else a not-attached warning. Completion calls it
+   * before its snapshot, so a lane stopped before the handshake is not left
+   * at "status unavailable". Set only for a lane with a port and a probe.
+   */
+  finalizeMcpAttachment?: () => void;
   info: AgentProcessInfo;
   /**
    * The current turn runs a raw user `/command` (no Ptah header). A command
