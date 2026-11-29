@@ -22,7 +22,7 @@ The session statistics count lane runs separately from the session totals.
 ## Where the price comes from
 
 - PtahCode gets OpenRouter prices from the OpenRouter model registry.
-- For a subscription provider, such as Kimi Code, the plan covers the cost. PtahCode still counts the tokens.
+- For a subscription provider, such as Antigravity, the plan covers the cost. PtahCode still counts the tokens.
 
 ## MCP chip
 
