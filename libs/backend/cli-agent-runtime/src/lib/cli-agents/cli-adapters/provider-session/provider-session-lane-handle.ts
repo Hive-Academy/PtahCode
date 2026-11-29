@@ -48,6 +48,7 @@
 import { createAcpSession, toAcpPromptContent } from '@ptah-extension/acp-runtime';
 import type {
   AcpAvailableCommand,
+  AcpPromptError,
   AcpSession,
   AcpTransportFactory,
   AcpVendorProfile,
@@ -129,9 +130,10 @@ export function acpLaneManifestSections(
  * The effort levels `profile` maps to a config entry other than the model,
  * for `model`. Pure, with no spawn options: the live handle and a stopped
  * lane (its record's model) derive the same list. A profile without
- * `sessionConfig` gives none.
+ * `sessionConfig` or with strict advertised controls gives none.
  */
 export function acpProfileEfforts(profile: AcpVendorProfile, model?: string): string[] {
+  if (profile.strictAdvertisedControls) return [];
   return EFFORT_LEVELS.filter((effort) =>
     (profile.sessionConfig?.({ model, reasoningEffort: effort }) ?? []).some(
       (entry) => entry.configId !== 'model',
@@ -274,11 +276,23 @@ export function createProviderSessionLaneHandle(
     for (const item of rows) stream.emit(item);
   };
 
+  type SessionUsage = Extract<ProviderSessionEvent, { type: 'sessionUsage' }>;
+  let latestSessionUsage: SessionUsage | undefined;
+  let onSessionUsage: Parameters<NonNullable<SdkHandle['onSessionUsage']>>[0] | undefined;
   const onEvent = (event: ProviderSessionEvent): void => {
+    if (event.type === 'sessionUsage') {
+      const previous = latestSessionUsage?.processGeneration === event.processGeneration &&
+        latestSessionUsage.sessionId === event.sessionId ? latestSessionUsage.usage : undefined;
+      latestSessionUsage = { ...event, usage: { ...previous, ...event.usage } };
+      onSessionUsage?.(latestSessionUsage);
+      return;
+    }
     if (event.type === 'terminal') lastTerminalStatus = event.status;
     project(event);
   };
 
+  let promptError: AcpPromptError | undefined;
+  const observesPromptError = profile.vendor === 'copilot';
   const session = createAcpSession({
     profile,
     options: {
@@ -296,6 +310,7 @@ export function createProviderSessionLaneHandle(
     logger,
     signal: abort.signal,
     onEvent,
+    onPromptError: observesPromptError ? (error) => { promptError = error; } : undefined,
     onSessionResolved: sessionResolved.emit,
   });
 
@@ -370,6 +385,7 @@ export function createProviderSessionLaneHandle(
     }
     interruptRequested = false;
     lastTerminalStatus = undefined;
+    promptError = undefined;
     return session
       .prompt(text)
       .then((code) =>
@@ -586,7 +602,9 @@ export function createProviderSessionLaneHandle(
       );
     // Both fields are checked before anything is sent (M2): an effort the
     // profile maps to no config entry would otherwise apply nothing.
-    if (reasoningEffort !== undefined && !profileEfforts().includes(reasoningEffort))
+    if (reasoningEffort !== undefined &&
+        !profile.strictAdvertisedControls &&
+        !profileEfforts().includes(reasoningEffort))
       throw effortRefused();
     const previousModel = session.getModels().find((entry) => entry.isDefault)?.id;
     if (model !== undefined && !(await session.setModel(model)))
@@ -704,6 +722,10 @@ export function createProviderSessionLaneHandle(
     },
     getSessionId: () => session.getSessionId() ?? options.resumeSessionId,
     reportedSession,
+    onSessionUsage(callback) {
+      onSessionUsage = callback;
+      if (latestSessionUsage) callback(latestSessionUsage);
+    },
     onSessionResolved: sessionResolved.subscribe,
     supportsContinuation,
     continue: continueTurn,
@@ -719,5 +741,6 @@ export function createProviderSessionLaneHandle(
     outcomeUsageIsTurnTotal: true,
     usageScope: 'turn',
     getObservedNativeThreadId: () => session.getSessionId(),
+    ...(observesPromptError && { getPromptError: () => promptError }),
   };
 }

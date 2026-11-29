@@ -217,7 +217,6 @@ class StateStub {
   readonly deleteStoredKey = jest.fn(
     async (_id: string, _context: unknown) => true,
   );
-  readonly disconnectCopilot = jest.fn(async (_context: unknown) => true);
   readonly cliAgents = signal(ready([]));
   readonly cliModels = signal(ready({}));
   readonly mainSources = signal(ready({}));
@@ -1258,13 +1257,27 @@ describe('ProvidersSettingsComponent', () => {
     await render();
     expect(model()).toBe('Default (chosen by Claude)');
   });
+  it('offers the native Copilot card and explains how to migrate a retired selection', async () => {
+    state.route.set(ready({ ...route, driverProviderId: 'github-copilot', ready: false }));
+    state.connections.set(ready([
+      { ...connection('copilot-cli'), name: 'GitHub Copilot', authMode: 'cli', configured: false, hasKey: false },
+    ]));
+    await render();
+    expect(document.querySelector('[data-testid="copilot-migration-notice"]')?.textContent)
+      .toContain('Select GitHub Copilot again');
+    expect(document.querySelector('ptah-provider-connection-card[data-connection-id="copilot-cli"]'))
+      .not.toBeNull();
+    await openWizard();
+    expect(wizard().offeredProviderSessionIds()).toEqual(['copilot-cli']);
+  });
+
   it('renders no duplicate sign-in row between connection cards', async () => {
     state.route.set(
       ready({
         ...route,
         providers: [
           ...route.providers,
-          { id: 'github-copilot', type: 'oauth', status: 'unauthenticated' },
+          { id: 'openai-codex', type: 'oauth', status: 'unauthenticated' },
         ],
       }),
     );
@@ -1272,8 +1285,8 @@ describe('ProvidersSettingsComponent', () => {
       ready([
         connection('first'),
         {
-          ...connection('github-copilot'),
-          name: 'Copilot',
+          ...connection('openai-codex'),
+          name: 'OpenAI Codex',
           authMode: 'oauth',
           hasKey: false,
         },
@@ -1283,8 +1296,8 @@ describe('ProvidersSettingsComponent', () => {
     const labels = Array.from(document.querySelectorAll('button')).map((node) =>
       node.textContent?.trim(),
     );
-    expect(labels).not.toContain('Sign in to Copilot');
-    expect(labels).not.toContain('Check Copilot sign-in');
+    expect(labels).not.toContain('Sign in to OpenAI Codex');
+    expect(labels).not.toContain('Check OpenAI Codex sign-in');
     // The card's own action remains.
     expect(
       document.querySelectorAll('[data-testid="btn-sign-in"]'),
@@ -1722,7 +1735,7 @@ describe('ProvidersSettingsComponent', () => {
     state.commit.set({ ...idle, status: 'saving' });
     await render();
     expect(wizard().saving()).toBe(true);
-    wizard().signInShortcut.emit('github-copilot');
+    wizard().signInShortcut.emit('openai-codex');
     expect(state.performExternalAuth).toHaveBeenCalledTimes(1);
 
     state.commit.set(idle);
@@ -1732,10 +1745,10 @@ describe('ProvidersSettingsComponent', () => {
     const announce = jest.spyOn(TestBed.inject(SettingsSaveFeedbackService), 'announce');
     wizard().retryConnectionsRequested.emit();
     expect(state.refreshConnections).toHaveBeenCalledTimes(1);
-    wizard().signInShortcut.emit('github-copilot');
+    wizard().signInShortcut.emit('openai-codex');
     await render();
     expect(document.querySelector('ptah-provider-setup-wizard')).toBeNull();
-    expect(state.performExternalAuth).toHaveBeenLastCalledWith('github-copilot', 'sign-in');
+    expect(state.performExternalAuth).toHaveBeenLastCalledWith('openai-codex', 'sign-in');
     expect(announce).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(button('Connect provider'));
   });
@@ -1941,11 +1954,11 @@ describe('ProvidersSettingsComponent', () => {
     await render();
     await openWizard();
     wizard().externalActionRequested.emit({
-      providerId: 'github-copilot',
+      providerId: 'openai-codex',
       action: 'sign-in',
     });
     expect(state.performExternalAuth).toHaveBeenCalledWith(
-      'github-copilot',
+      'openai-codex',
       'sign-in',
     );
   });

@@ -99,7 +99,6 @@ test.describe('Thoth - Skills Library', () => {
         disabledClis: [],
         preferredAgentOrder: [],
         maxConcurrentAgents: 1,
-        copilotAutoApprove: false,
       },
       'ptahCli:list': { agents: [] },
       'memory:getTriggers': { triggers: {} },

@@ -28,7 +28,6 @@ import 'reflect-metadata';
 import * as http from 'http';
 import { createHash } from 'node:crypto';
 import { APIError } from '@anthropic-ai/sdk';
-import { CopilotTranslationProxy } from '../providers/copilot/copilot-translation-proxy';
 import { OpenRouterTranslationProxy } from '../providers/openrouter/openrouter-translation-proxy';
 import { LocalModelTranslationProxy } from '../providers/local/local-model-translation-proxy';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -2439,34 +2438,7 @@ describe('TranslationProxyBase Responses terminal parity', () => {
 });
 
 // These probes invoke the production hook without needing unrelated auth services.
-class CopilotLaneProbe extends CopilotTranslationProxy {
-  static lane(model: string) {
-    return this.prototype.resolveUpstreamProtocol(model);
-  }
-}
-class OpenRouterLaneProbe extends OpenRouterTranslationProxy {
-  static lane(model: string) {
-    return this.prototype.resolveUpstreamProtocol(model);
-  }
-}
-// Ollama and LM Studio. The only production proxy that overrides NOTHING, so
-// its lane is whatever the base default happens to be. That made it invisible
-// to the migration: the old `shouldUseResponsesApi` default was `false` and the
-// new `resolveUpstreamProtocol` default is `'chat/completions'`, which is the
-// same lane by luck rather than by contract. This pins it so a future change to
-// the default cannot silently reroute local models.
-class LocalLaneProbe extends LocalModelTranslationProxy {
-  static lane(model: string) {
-    return this.prototype.resolveUpstreamProtocol(model);
-  }
-}
-
 describe('existing provider protocol lanes', () => {
-  it('pins Copilot to Chat Completions for every model', () => {
-    for (const model of ['gpt-5', 'claude-sonnet-4.6', 'gemini-2.5-pro']) {
-      expect(CopilotLaneProbe.lane(model)).toBe('chat/completions');
-    }
-  });
   it('pins OpenRouter to Chat Completions for every model', () => {
     for (const model of ['openai/gpt-5', 'anthropic/claude-sonnet-4.5']) {
       expect(OpenRouterLaneProbe.lane(model)).toBe('chat/completions');

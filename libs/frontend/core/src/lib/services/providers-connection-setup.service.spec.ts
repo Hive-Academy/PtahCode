@@ -562,9 +562,52 @@ describe('ProvidersConnectionSetupService', () => {
       TestBed.tick();
       expect(service.externalAuth().data?.signInState).toBe('idle');
     });
+    it('verifies a Copilot draft through the native status check', async () => {
+      const checkedAt = '2026-11-29T00:00:00.000Z';
+      handlers.set('auth:checkConnection', async () =>
+        success({ status: 'verified', reason: null, checkedAt, latencyMs: null }),
+      );
+      await service.verifyDraft({ providerId: 'copilot-cli', authMode: 'cli', probeId: 'copilot-check' });
+      expect(methods()).toEqual(['auth:checkConnection']);
+      expect(service.verification().data).toMatchObject({
+        probeId: 'copilot-check', outcome: 'verified', checkedAt, modelUsed: null,
+      });
+    });
+
+    it('refreshes Copilot through the host before reading sign-in on Check again', async () => {
+      let terminalSignedIn = false;
+      let cachedSignedIn = false;
+      handlers.set('auth:checkConnection', async () => {
+        cachedSignedIn = terminalSignedIn;
+        return success({
+          status: cachedSignedIn ? 'verified' : 'failed',
+          reason: cachedSignedIn ? null : 'signed-out',
+          checkedAt: '2026-11-29T00:00:00.000Z',
+          latencyMs: null,
+        });
+      });
+      handlers.set('auth:getAuthStatus', async () => success({
+        providerSessionStatus: {
+          copilot: { installed: true, authenticated: cachedSignedIn, signInHint: 'Run copilot then /login.' },
+        },
+      }));
+
+      terminalSignedIn = true;
+      await service.performExternalAuth('copilot-cli', 'cli-check', hooks);
+      expect(service.externalAuth().data?.signInState).toBe('signed-in');
+
+      terminalSignedIn = false;
+      await service.performExternalAuth('copilot-cli', 'cli-check', hooks);
+      expect(service.externalAuth().data?.signInState).toBe('idle');
+      expect(methods()).toEqual([
+        'auth:checkConnection', 'auth:getAuthStatus',
+        'auth:checkConnection', 'auth:getAuthStatus',
+      ]);
+    });
+
     it('explains unsupported actions without calling the host', async () => {
       await service.performExternalAuth(
-        'github-copilot',
+        'copilot-cli',
         'sign-in-cancel',
         hooks,
       );
@@ -576,18 +619,13 @@ describe('ProvidersConnectionSetupService', () => {
     });
 
     it('confirms a sign-in from the auth status, then re-reads connections and route', async () => {
-      handlers.set('auth:copilotLogin', async () => success({ success: true }));
       handlers.set('auth:getAuthStatus', async () =>
-        success({ copilotAuthenticated: true }),
+        success({ providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }),
       );
-      await service.performExternalAuth('github-copilot', 'sign-in', hooks);
-      expect(call).toHaveBeenCalledWith(
-        'auth:copilotLogin',
-        {},
-        { timeout: 310000 },
-      );
+      await service.performExternalAuth('copilot-cli', 'sign-in', hooks);
+      expect(methods()).toEqual(['auth:getAuthStatus']);
       expect(service.externalAuth().data).toMatchObject({
-        providerId: 'github-copilot',
+        providerId: 'copilot-cli',
         signInState: 'signed-in',
       });
       expect(events).toEqual(['refreshConnections', 'refreshRoute']);
@@ -976,16 +1014,6 @@ describe('ProvidersConnectionSetupService', () => {
         mismatches: { hasApiKey: true },
       },
       {
-        name: 'disconnectCopilot',
-        run: () => service.disconnectCopilot(context, hooks),
-        write: 'auth:copilotLogout',
-        ok: { success: true },
-        rejected: { success: false },
-        readBack: 'auth:getAuthStatus',
-        matches: { copilotAuthenticated: false },
-        mismatches: { copilotAuthenticated: true },
-      },
-      {
         name: 'removeCustomEntry',
         run: () => service.removeCustomEntry('my-endpoint', context, hooks),
         write: 'provider:removeCustomEntry',
@@ -1141,7 +1169,6 @@ describe('ProvidersConnectionSetupService', () => {
       await verified('ollama');
       const refused = await Promise.all([
         service.deleteStoredKey('openrouter', context, hooks),
-        service.disconnectCopilot(context, hooks),
         service.removeCustomEntry('first', context, hooks),
         service.updateCustomEntryFields('x', { helpUrl: '' }, context, hooks),
         service.updateCustomEntryEndpoint(
@@ -1159,7 +1186,7 @@ describe('ProvidersConnectionSetupService', () => {
           hooks,
         ),
       ]);
-      expect(refused).toEqual([false, false, false, false, false, false]);
+      expect(refused).toEqual([false, false, false, false, false]);
       expect(commits.commit().status).toBe('saving');
       expect(methods()).toEqual([]);
       release();
@@ -1360,7 +1387,7 @@ describe('ProvidersConnectionSetupService', () => {
       ['a built-in API-key connection', 'kimi-code'],
       ['the Claude API key', 'anthropic'],
       ['the Claude CLI', 'claude-cli'],
-      ['GitHub Copilot', 'github-copilot'],
+      ['GitHub Copilot', 'copilot-cli'],
       ['OpenAI Codex', 'openai-codex'],
     ])(
       'checks %s on the host, then re-reads the route that carries the record',

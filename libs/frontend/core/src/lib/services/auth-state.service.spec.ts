@@ -13,7 +13,6 @@
  *     each failure mode (save fails, test fails, thrown).
  *   - `saveAndTest` concurrent-guard via `_isSaving`.
  *   - `deleteApiKey` / `deleteProviderKey` propagate errors.
- *   - `copilotLogin` / `copilotLogout` toggle Copilot auth signals.
  *   - `clearStatus` resets status + error + success signals.
  *   - Computed derivations: `selectedProvider`, `persistedTileId`,
  *     `hasProviderKey`, `hasAnyCredential`, `showProviderModels`,
@@ -135,8 +134,7 @@ describe('AuthStateService', () => {
             anthropicProviderId: 'openrouter',
             hasOpenRouterKey: true,
             availableProviders: [makeProvider({ id: 'openrouter' })],
-            copilotAuthenticated: true,
-            copilotUsername: 'octocat',
+            providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } },
             codexAuthenticated: false,
             codexTokenStale: true,
             claudeCliInstalled: true,
@@ -150,8 +148,7 @@ describe('AuthStateService', () => {
       expect(rpc.call).toHaveBeenCalledWith('auth:getAuthStatus', {});
       expect(service.hasApiKey()).toBe(true);
       expect(service.authMethod()).toBe('thirdParty');
-      expect(service.copilotAuthenticated()).toBe(true);
-      expect(service.copilotUsername()).toBe('octocat');
+      expect(service.providerSessionRow('copilot-cli')?.authenticated).toBe(true);
       expect(service.codexTokenStale()).toBe(true);
       expect(service.claudeCliInstalled()).toBe(true);
       expect(service.persistedAuthMethod()).toBe('thirdParty');
@@ -1011,74 +1008,6 @@ describe('AuthStateService', () => {
     });
   });
 
-  describe('copilotLogin / copilotLogout', () => {
-    it('copilotLogin flips authenticated + username + success status', async () => {
-      const service = createService();
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true })); // post-login saveSettings
-
-      await service.copilotLogin();
-
-      expect(service.copilotAuthenticated()).toBe(true);
-      expect(service.copilotUsername()).toBe('octocat');
-      expect(service.connectionStatus()).toBe('success');
-      expect(service.persistedProviderId()).toBe('github-copilot');
-    });
-
-    it('copilotLogin surfaces an error when the RPC reports failure', async () => {
-      const service = createService();
-      rpc.call.mockResolvedValueOnce(
-        rpcSuccess({ success: false, error: 'cancelled' }),
-      );
-
-      await service.copilotLogin();
-
-      expect(service.copilotAuthenticated()).toBe(false);
-      expect(service.connectionStatus()).toBe('error');
-      expect(service.errorMessage()).toBe('cancelled');
-    });
-
-    it('copilotLogin is guarded by copilotLoggingIn state', async () => {
-      const service = createService();
-
-      let resolveInflight: ((v: unknown) => void) | undefined;
-      rpc.call.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveInflight = resolve;
-          }),
-      );
-
-      const first = service.copilotLogin();
-      expect(service.copilotLoggingIn()).toBe(true);
-      await service.copilotLogin(); // no-op
-
-      resolveInflight?.(rpcSuccess({ success: false, error: 'stop' }));
-      await first;
-      expect(service.copilotLoggingIn()).toBe(false);
-    });
-
-    it('copilotLogout clears local state even when the RPC fails', async () => {
-      const service = createService();
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true })); // post-login save
-      await service.copilotLogin();
-      expect(service.copilotAuthenticated()).toBe(true);
-
-      rpc.call.mockRejectedValueOnce(new Error('rpc down'));
-      await service.copilotLogout();
-
-      expect(service.copilotAuthenticated()).toBe(false);
-      expect(service.copilotUsername()).toBeNull();
-    });
-
-  });
 
   // ---------------------------------------------------------------------------
   // Gap D — Promise.all([modelState.refreshModels(), effortState.refreshEffort()])
@@ -1086,7 +1015,6 @@ describe('AuthStateService', () => {
   //
   // The existing saveAndTest test asserts only that refreshModels was called.
   // These tests verify BOTH sides of the Promise.all wiring and cover the
-  // second Promise.all in copilotLogin (lines 617-619 of auth-state.service.ts).
   // ---------------------------------------------------------------------------
 
   // ---------------------------------------------------------------------------
@@ -1357,54 +1285,6 @@ describe('AuthStateService', () => {
       expect(service.successMessage()).toContain('Connection successful');
     });
 
-    it('D2a — copilotLogin: both refreshModels AND refreshEffort are called after successful login', async () => {
-      const service = createService();
-
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      await service.copilotLogin();
-
-      expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
-      expect(effortState.refreshEffort).toHaveBeenCalledTimes(1);
-    });
-
-    it('D2b — copilotLogin: neither refreshModels nor refreshEffort is called on login failure', async () => {
-      const service = createService();
-
-      rpc.call.mockResolvedValueOnce(
-        rpcSuccess({ success: false, error: 'cancelled' }),
-      );
-
-      await service.copilotLogin();
-
-      expect(modelState.refreshModels).not.toHaveBeenCalled();
-      expect(effortState.refreshEffort).not.toHaveBeenCalled();
-    });
-
-    it('D2c — copilotLogin: Promise.all failure in post-login refresh is swallowed gracefully', async () => {
-      const service = createService();
-
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      (modelState.refreshModels as jest.Mock).mockRejectedValueOnce(
-        new Error('model refresh boom'),
-      );
-      (effortState.refreshEffort as jest.Mock).mockRejectedValueOnce(
-        new Error('effort refresh boom'),
-      );
-
-      await expect(service.copilotLogin()).resolves.toBeUndefined();
-      expect(service.connectionStatus()).toBe('success');
-    });
-
     // -------------------------------------------------------------------------
     // Behavioral variants: the mock effortState actually mutates a signal
     // so the test asserts the UI-observable state changed, not just call count.
@@ -1457,38 +1337,6 @@ describe('AuthStateService', () => {
       expect(effortSignal()).toBe('high');
     });
 
-    it('D2d (behavioral) — copilotLogin: refreshEffort result is observable — effort signal updates after login', async () => {
-      const effortSignal = signal<EffortLevel | undefined>(undefined);
-      const behavioralEffortState = {
-        currentEffort: effortSignal.asReadonly(),
-        refreshEffort: jest.fn(async () => {
-          effortSignal.set('low');
-        }),
-      };
-
-      TestBed.configureTestingModule({
-        providers: [
-          AuthStateService,
-          { provide: ClaudeRpcService, useValue: rpc },
-          { provide: ModelStateService, useValue: modelState },
-          { provide: EffortStateService, useValue: behavioralEffortState },
-        ],
-      });
-      const service = TestBed.inject(AuthStateService);
-
-      rpc.call
-        .mockResolvedValueOnce(
-          rpcSuccess({ success: true, username: 'octocat' }),
-        )
-        .mockResolvedValueOnce(rpcSuccess({ success: true }));
-
-      expect(effortSignal()).toBeUndefined();
-
-      await service.copilotLogin();
-
-      // Effort signal must have been updated by the refreshEffort impl.
-      expect(effortSignal()).toBe('low');
-    });
   });
 
   describe('clearStatus()', () => {
@@ -1576,7 +1424,7 @@ describe('AuthStateService', () => {
       TestBed.resetTestingModule();
       rpc = createMockRpcService();
       const copilot = await loadedWith(
-        makeAuthStatusResponse({ copilotAuthenticated: true }),
+        makeAuthStatusResponse({ providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }),
       );
       expect(copilot.hasAnyCredential()).toBe(true);
     });
@@ -1588,29 +1436,29 @@ describe('AuthStateService', () => {
       expect(apiKey.showProviderModels()).toBe(false);
     });
 
-    it('showProviderModels requires an OAuth flag for OAuth providers', async () => {
+    it('showProviderModels requires a signed-in provider session', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'github-copilot',
+          anthropicProviderId: 'copilot-cli',
           availableProviders: [
-            makeProvider({ id: 'github-copilot', authType: 'oauth' }),
+            makeProvider({ id: 'copilot-cli', authType: 'oauth' }),
           ],
-          copilotAuthenticated: false,
+          providerSessionStatus: { copilot: { installed: true, authenticated: false, signInHint: 'Run copilot then /login.' } },
         }),
       );
       expect(service.showProviderModels()).toBe(false);
     });
 
-    it('showProviderModels is true for OAuth providers once authenticated', async () => {
+    it('showProviderModels is true for a signed-in provider session', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({
           authMethod: 'thirdParty',
-          anthropicProviderId: 'github-copilot',
+          anthropicProviderId: 'copilot-cli',
           availableProviders: [
-            makeProvider({ id: 'github-copilot', authType: 'oauth' }),
+            makeProvider({ id: 'copilot-cli', authType: 'oauth' }),
           ],
-          copilotAuthenticated: true,
+          providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } },
         }),
       );
       expect(service.showProviderModels()).toBe(true);
@@ -2079,7 +1927,7 @@ describe('AuthStateService', () => {
       ['an Anthropic API key', { hasApiKey: true }],
       ['a key on the selected provider', { hasOpenRouterKey: true }],
       ['a key on some other provider', { hasAnyProviderKey: true }],
-      ['an authenticated Copilot', { copilotAuthenticated: true }],
+      ['an authenticated Copilot', { providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }],
       ['an authenticated Codex', { codexAuthenticated: true }],
       ['an installed Claude CLI', { claudeCliInstalled: true }],
     ];

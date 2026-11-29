@@ -104,7 +104,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
                   [saving]="saving()" [setup]="credentialsSetup()" [setupError]="credentialsSetupError()" [commit]="credentialsCommit()"
                   [externalAuth]="externalAuth()" [kimiLogin]="kimiLogin()" [verifyDraftConnection]="verifyDraftConnection()"
                   [cancelDraftVerification]="cancelDraftVerification()" (replaceKeyRequested)="emitReplace(current, $event)"
-                  (deleteKeyRequested)="deleteKeyRequested.emit()" (signOutRequested)="signOutRequested.emit()"
+                  (deleteKeyRequested)="deleteKeyRequested.emit()"
                   (externalActionRequested)="externalActionRequested.emit($event)" (keyRetryRequested)="keyRetryRequested.emit()" />
                 @if (setupFallback()) {
                   <p class="mt-4 text-xs text-base-content-muted" data-testid="connection-setup-copy">{{ setupCopy() }}</p>
@@ -190,7 +190,6 @@ export class ConnectionDetailDrawerComponent {
   /** A verified Replace, as the `connectProvider` draft (`replaceKeyDraft`: credential only, connect-only). */
   readonly replaceKeyRequested = output<ProvidersConnectionDraft>();
   readonly deleteKeyRequested = output<void>();
-  readonly signOutRequested = output<void>();
   readonly externalActionRequested = output<CredentialsExternalAction>();
   readonly checkConnectionRequested = output<void>();
   readonly retryUsageRequested = output<void>();

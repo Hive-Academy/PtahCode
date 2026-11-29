@@ -59,7 +59,7 @@ export interface CodexAuthFile {
  * Codex authentication service interface.
  * Handles file-based auth from ~/.codex/auth.json.
  *
- * Unlike CopilotAuthService, Codex auth is managed externally via the `codex` CLI.
+ * Codex auth is managed externally via the `codex` CLI.
  * There is no login() method -- users must run `codex login` to authenticate.
  */
 export interface ICodexAuthService {

@@ -28,10 +28,6 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   },
   MIN_CONCURRENT_AGENTS: 1,
   MAX_CONCURRENT_AGENTS: 10,
-  // The real bridge constant: a refused edit's text is asserted below.
-  COPILOT_EDIT_REFUSED: jest.requireActual(
-    '../../../../cli-agent-runtime/src/lib/cli-agents/cli-adapters/copilot-permission-bridge',
-  ).COPILOT_EDIT_REFUSED,
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
@@ -152,7 +148,6 @@ interface HarnessOptions {
   /** Registers an SDK permission handler whose `handleResponse` is this mock. */
   readonly handleResponse?: jest.Mock;
   /** A Copilot adapter with this permission bridge. */
-  readonly copilotBridge?: unknown;
   readonly laneOwner?: { agentId: string; parentSessionId?: string; startedAt: string; status: 'running' | 'completed' };
   readonly detectedClis?: CliDetectionResult[];
   /** Registers a fake account service whose lookup is this mock. */
@@ -268,8 +263,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     logger as unknown as Logger,
     rpcHandler as unknown as RpcHandler,
     {
-      getAdapter: jest.fn((cli: string) =>
-        cli === 'copilot' && options.copilotBridge ? { permissionBridge: options.copilotBridge } : undefined),
+      getAdapter: jest.fn(() => undefined),
       invalidateCache: jest.fn(),
       detectAll: jest.fn().mockResolvedValue(options.detectedClis ?? []),
       refresh: jest.fn().mockResolvedValue(options.detectedClis ?? []),
@@ -1667,25 +1661,6 @@ describe('AgentRpcHandlers — agent:setClaudeBuiltin (TASK_2026_853 R2)', () =>
 });
 
 describe('AgentRpcHandlers — agent:permissionResponse (D22, S1/S2)', () => {
-  type Bridge = {
-    requestToolPermission(params: { agentId: string; toolName: string; toolArgs: unknown }): Promise<{ permissionDecision: 'allow' | 'deny' }>;
-    setAutoApprove(value: boolean): void;
-    hasPendingRequest(id: string): boolean;
-    events: { on(event: string, listener: (payload: { requestId: string }) => void): void };
-  };
-  const { CopilotPermissionBridge, COPILOT_EDIT_REFUSED } = jest.requireActual(
-    '../../../../cli-agent-runtime/src/lib/cli-agents/cli-adapters/copilot-permission-bridge',
-  ) as { CopilotPermissionBridge: new () => Bridge; COPILOT_EDIT_REFUSED: string };
-
-  function copilotRequest() {
-    const bridge = new CopilotPermissionBridge();
-    bridge.setAutoApprove(false);
-    let requestId = '';
-    bridge.events.on('permission-request', (payload) => { requestId = payload.requestId; });
-    const answer = bridge.requestToolPermission({ agentId: 'lane', toolName: 'Write', toolArgs: {} });
-    return { bridge, answer, requestId: () => requestId };
-  }
-
   it('forwards every decision and the edited input to the SDK handler', async () => {
     const handleResponse = jest.fn().mockReturnValue(true);
     const h = makeHarness({ handleResponse });
@@ -1714,23 +1689,4 @@ describe('AgentRpcHandlers — agent:permissionResponse (D22, S1/S2)', () => {
     expect(handleResponse).not.toHaveBeenCalled();
   });
 
-  it('lets the Copilot bridge allow the call for always_allow (Req 5.7)', async () => {
-    const { bridge, answer, requestId } = copilotRequest();
-    const h = makeHarness({ copilotBridge: bridge });
-    const result = await call<{ success: boolean }>(h, 'agent:permissionResponse', {
-      requestId: requestId(), decision: 'always_allow',
-    });
-    expect(result.success).toBe(true);
-    await expect(answer).resolves.toMatchObject({ permissionDecision: 'allow' });
-  });
-
-  it('refuses an edited approval on Copilot visibly and keeps the request pending', async () => {
-    const { bridge, requestId } = copilotRequest();
-    const h = makeHarness({ copilotBridge: bridge });
-    const result = await call<{ success: boolean; error?: string }>(h, 'agent:permissionResponse', {
-      requestId: requestId(), decision: 'allow', modifiedInput: { path: 'other.ts' },
-    });
-    expect(result).toEqual({ success: false, error: COPILOT_EDIT_REFUSED });
-    expect(bridge.hasPendingRequest(requestId())).toBe(true);
-  });
 });

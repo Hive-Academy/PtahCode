@@ -6,7 +6,7 @@
  * Brand-ish approximations, continued from the approved prototype
  * (`.ptah/specs/TASK_2026_631_7a3e/prototype/index.html`): one accent per
  * vendor across its ids (`anthropic`/`claude-cli`, `openai-codex`/`codex`,
- * `opencode`/`-go`/`-zen`, `ollama`/`ollama-cloud`, `github-copilot`/`copilot`).
+ * `opencode`/`-go`/`-zen`, `ollama`/`ollama-cloud`, `copilot-cli`/`copilot`).
  * The ids added in revise-1 (`openrouter`, `kimi-code`, `z-ai`, `grok`) are
  * the other owner ids `ProviderMarkComponent` draws a real vendored mark for
  * (`PROVIDER_BRAND_SLUGS` in libs/frontend/ui); their hues approximate each
@@ -27,7 +27,7 @@ export const PROVIDER_ACCENTS: Readonly<Record<string, string>> = {
   'opencode-go': '#3b82f6',
   'opencode-zen': '#3b82f6',
   antigravity: '#8b5cf6',
-  'github-copilot': '#8957e5',
+  'copilot-cli': '#8957e5',
   copilot: '#8957e5',
   ollama: '#9ca3af',
   'ollama-cloud': '#9ca3af',

@@ -19,11 +19,8 @@ function adapter(name: CliType): CliAdapter {
   return selected;
 }
 
-jest.mock('./cli-adapters/copilot-sdk.adapter', () => ({
-  CopilotSdkAdapter: jest.fn(() => adapter('copilot')),
-}));
-jest.mock('./cli-adapters/copilot-permission-bridge', () => ({
-  CopilotPermissionBridge: jest.fn(() => ({})),
+jest.mock('./cli-adapters/copilot-cli.adapter', () => ({
+  CopilotCliAdapter: jest.fn(() => adapter('copilot')),
 }));
 jest.mock('./cli-adapters/cursor-cli.adapter', () => ({
   CursorCliAdapter: jest.fn(() => adapter('cursor')),

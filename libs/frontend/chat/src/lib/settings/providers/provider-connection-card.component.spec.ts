@@ -505,6 +505,13 @@ describe('ProviderConnectionCardComponent', () => {
         'Sign in to Kimi Code',
       ],
       [
+        'unauthenticated',
+        { providerId: 'copilot-cli', providerName: 'GitHub Copilot', authModality: 'cli' },
+        'btn-check-again',
+        'checkAgainRequested',
+        'Check again for GitHub Copilot CLI',
+      ],
+      [
         'unreachable',
         {},
         'btn-retry',

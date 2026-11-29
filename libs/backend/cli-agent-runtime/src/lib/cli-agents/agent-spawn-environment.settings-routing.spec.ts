@@ -215,16 +215,6 @@ describe('AgentSpawnEnvironment — agentOrchestration settings routing (D8)', (
     });
   });
 
-  it('reads copilot auto-approve from the file store', () => {
-    const off = makeRoutingEnvironment({
-      fileStore: { 'agentOrchestration.copilotAutoApprove': false },
-    }).environment;
-    const on = makeRoutingEnvironment().environment;
-
-    expect(off.resolveAutoApprove('copilot')).toBe(false);
-    expect(on.resolveAutoApprove('copilot')).toBe(true);
-  });
-
   it('keeps the defaults when the file store has no value', () => {
     const { environment } = makeRoutingEnvironment();
 
@@ -232,7 +222,6 @@ describe('AgentSpawnEnvironment — agentOrchestration settings routing (D8)', (
       model: undefined,
       source: 'cli-default',
     });
-    expect(environment.resolveAutoApprove('copilot')).toBe(true);
     expect(environment.resolveReasoningEffort('pi').effort).toBeUndefined();
     expect(environment.resolveLaneBudgets()).toEqual({
       autoCompactTokens: 127500,
@@ -249,14 +238,12 @@ describe('AgentSpawnEnvironment — agentOrchestration settings routing (D8)', (
     const { environment } = makeRoutingEnvironment({
       hostConfig: {
         'ptah.agentOrchestration.codexModel': 'stale-host-value',
-        'ptah.agentOrchestration.copilotAutoApprove': false,
       },
     });
 
     expect(environment.resolveModel('codex', undefined).source).toBe(
       'cli-default',
     );
-    expect(environment.resolveAutoApprove('copilot')).toBe(true);
   });
 });
 

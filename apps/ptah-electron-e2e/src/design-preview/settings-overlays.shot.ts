@@ -161,7 +161,7 @@ const curatorModels = {
   'claude-cli': { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
   openrouter: staticMocks['provider:listModels'].models[0],
   'openai-codex': { id: 'gpt-5.5-codex', name: 'GPT-5.5 Codex' },
-  'github-copilot': { id: 'copilot-gpt-4o', name: 'GitHub Copilot GPT-4o' },
+  'copilot-cli': { id: 'copilot-gpt-4o', name: 'GitHub Copilot GPT-4o' },
 };
 
 for (const [id, model] of Object.entries(curatorModels)) {

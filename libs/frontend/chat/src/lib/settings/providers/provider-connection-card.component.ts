@@ -17,9 +17,10 @@ import {
   PtahButtonDirective,
   SurfaceCardComponent,
 } from '@ptah-extension/ui';
-import type {
-  ConnectionCheckRecord,
-  SettingScope,
+import {
+  isProviderSessionProviderId,
+  type ConnectionCheckRecord,
+  type SettingScope,
 } from '@ptah-extension/shared';
 import {
   SettingScopeRowComponent,
@@ -528,7 +529,10 @@ export class ProviderConnectionCardComponent {
   );
 
   protected readonly inlineAction = computed<InlineAction | null>(() => {
-    const action = primaryConnectionAction(this.resolvedState(), {
+    const state = this.resolvedState();
+    if (state === 'unauthenticated' && isProviderSessionProviderId(this.providerId()))
+      return this.describe('check-again');
+    const action = primaryConnectionAction(state, {
       uncheckable: this.uncheckable(),
       credentialRejected: this.credentialRejected(),
     });

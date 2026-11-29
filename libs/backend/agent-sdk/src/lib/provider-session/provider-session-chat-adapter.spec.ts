@@ -161,7 +161,7 @@ class FakeProviderSession implements ProviderSession {
       contextId: 'ctx',
       processGeneration: this.processGeneration,
       sessionId: this.nativeSessionId,
-      ...(turnId ? { turnId } : {}),
+      ...(turnId && body.type !== 'sessionUsage' ? { turnId } : {}),
       sequence: ++this.sequence,
       ...body,
     } as ProviderSessionEvent;
@@ -1672,6 +1672,24 @@ describe('ProviderSessionChatAdapter durable usage', () => {
     });
     return events;
   }
+
+  it.each(['failed', 'interrupted'] as const)('persists usage on a %s main-chat turn', async (status) => {
+    const sink = fakeSink();
+    const h = setup({ usageSink: sink });
+    const stream = await h.adapter.startChatSession({ tabId: 'tab', prompt: 'hi' });
+    const events = collect(stream);
+    const live = h.lives[0];
+    await promptedTurn(live, 1);
+    live.emit({ type: 'sessionUsage', usage: { contextTokens: 900, contextWindow: 1000 } });
+    live.emit({ type: 'terminal', status, disposition: 'reusable', usage: turnUsage });
+    await events;
+    expect(sink.recordUsage).toHaveBeenCalledTimes(1);
+    expect(sink.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+      models: [expect.objectContaining({
+        inputTokens: 120, outputTokens: 30, cacheReadTokens: 10,
+      })],
+    }));
+  });
 
   it('persists one provider-session contribution per completed turn', async () => {
     const sink = fakeSink();

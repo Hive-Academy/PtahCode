@@ -1133,11 +1133,11 @@ describe('ApiKeyStrategy', () => {
     });
 
     it('does not hijack a built-in proxy provider owned by another strategy', async () => {
-      // github-copilot is requiresProxy: true but is configured by
+      // kimi-code is requiresProxy: true but is configured by
       // OAuthProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
       const harness = makeStrategy({ providerKeys: {} });
 
-      await harness.strategy.configure(makeContext('github-copilot'));
+      await harness.strategy.configure(makeContext('kimi-code'));
 
       expect(mockCustomProxyFactory).not.toHaveBeenCalled();
     });

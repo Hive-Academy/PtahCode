@@ -60,12 +60,16 @@ export const AUTH_STATUS_FIXTURE = {
   authMethod: 'claudeCli' as const,
   anthropicProviderId: 'claude-cli',
   availableProviders: [],
-  copilotAuthenticated: false,
   codexAuthenticated: true,
   codexTokenStale: false,
   claudeCliInstalled: true,
   // The host admits the Antigravity provider session, so its connection is listed (signed in).
   providerSessionStatus: {
+    copilot: {
+      installed: true,
+      authenticated: false,
+      signInHint: 'Run copilot and /login.',
+    },
     antigravity: {
       installed: true,
       authenticated: true,
@@ -202,7 +206,6 @@ export const AGENT_CONFIG_FIXTURE = {
   copilotReasoningEffort: '',
   piReasoningEffort: '',
   codexAutoApprove: true,
-  copilotAutoApprove: false,
   mcpPort: 51820,
   disabledClis: ['copilot'],
   disabledMcpNamespaces: [],
@@ -354,6 +357,11 @@ export const EFFECTIVE_ROUTE_FIXTURE = {
       type: 'cli' as const,
       status: 'connected' as const,
     },
+    {
+      id: 'copilot-cli',
+      type: 'cli' as const,
+      status: 'unauthenticated' as const,
+    },
   ],
   lastSuccessfulProbeAt: '2026-01-01T00:00:00.000Z',
   lastFailedProbeAt: null,
@@ -378,7 +386,7 @@ const CHECK_LATENCY_MS: Readonly<Record<string, number | null>> = {
   sovereigneg: 140,
   anthropic: 75,
   'claude-cli': null,
-  'github-copilot': null,
+  'copilot-cli': null,
   'openai-codex': null,
   'antigravity-cli': null,
 };
@@ -925,11 +933,6 @@ function statefulSettingsFixtures(
       else state.deletedKeys.add(providerId);
       return { success: true };
     },
-    'auth:copilotLogout': (params: unknown) => {
-      record(state, 'auth:copilotLogout', params);
-      state.authStatus.copilotAuthenticated = false;
-      return { success: true };
-    },
     'provider:removeCustomEntry': (params: unknown) => {
       record(state, 'provider:removeCustomEntry', params);
       return { success: true };
@@ -1021,7 +1024,7 @@ const stateByPage = new WeakMap<Page, FixtureState>();
 /**
  * The `FixtureState` `bootSettings(page, ...)` registered for `page` — reach
  * steps use this to assert a write RPC fired (`state.calls`) and that the
- * next read reflects it (e.g. `state.agentConfig.copilotAutoApprove`).
+ * next read reflects it (e.g. `state.agentConfig.maxConcurrentAgents`).
  * Throws if `bootSettings` was never called on this exact `page` object.
  */
 export function getFixtureState(page: Page): FixtureState {

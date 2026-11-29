@@ -257,7 +257,6 @@ function wireBridges(
     logger,
     platform,
     options: {
-      copilotPermission: wiring.copilotPermission,
       persistCliSession: wiring.persistCliSession,
       getSdkSessionId,
     },

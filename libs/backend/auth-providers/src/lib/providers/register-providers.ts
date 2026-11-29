@@ -34,7 +34,6 @@ import {
 import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from './openrouter';
 import { SAKANA_PROXY_TOKEN_PLACEHOLDER } from './sakana';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
-import { CopilotAuthService, CopilotTranslationProxy } from './copilot';
 import {
   CodexAccountUsageService,
   CodexAuthService,
@@ -92,18 +91,6 @@ export function registerProviders(container: DependencyContainer): void {
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER, {
     useFactory: instanceCachingFactory(() => new CodexHomeResolver()),
   });
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH,
-    { useClass: CopilotAuthService },
-    { lifecycle: Lifecycle.Singleton },
-  );
-
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_COPILOT_PROXY,
-    { useClass: CopilotTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,
     { useClass: CodexAuthService },

@@ -473,13 +473,13 @@ async function captureMatrixPopovers(
   ).toHaveCount(0);
   await page.locator('#lane-detail-codex').scrollIntoViewIfNeeded();
   await capture(page, 'orchestration-popover-permission', host, theme);
-  // Decision 19: the Copilot detail has the auto-approve switch inline, and Cursor's Credentials popover.
+  // Copilot describes the lane permission policy inline.
   await expandMatrixDetail(page, 'copilot');
   await expect(
     page.locator(
-      '#lane-detail-copilot [data-testid="lane-detail-auto-approve"] [data-testid="copilot-auto-approve"]',
+      '#lane-detail-copilot [data-testid="lane-detail-native"]',
     ),
-  ).toBeEnabled();
+  ).toContainText('Copilot tool approvals follow the lane permission policy.');
   await expect(
     page.locator(
       '#lane-detail-copilot [data-testid="cli-provider-popover-content"]',

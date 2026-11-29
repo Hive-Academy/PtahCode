@@ -33,7 +33,7 @@ describe('experimentalBetaEnv', () => {
     });
   });
 
-  it('does NOT disable for a local translation proxy (Codex/Copilot)', () => {
+  it('does NOT disable for a local translation proxy (for example, Kimi Code)', () => {
     expect(experimentalBetaEnv('http://127.0.0.1:61010')).toEqual({});
     expect(experimentalBetaEnv('http://localhost:51234')).toEqual({});
   });

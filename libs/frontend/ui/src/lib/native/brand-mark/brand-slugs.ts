@@ -94,6 +94,7 @@ export const PROVIDER_BRAND_SLUGS: Readonly<Record<string, string>> = {
   openai: 'openai',
   'openai-codex': 'codex',
   'github-copilot': 'github-copilot',
+  'copilot-cli': 'github-copilot',
 };
 
 /**

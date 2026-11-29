@@ -47,7 +47,6 @@ import {
   testCustomEntryAndRecord,
 } from './connection-check';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import type { IModelDiscovery } from '@ptah-extension/platform-core';
 import { SettingsPersistError } from '@ptah-extension/platform-core';
 import {
   SdkAgentAdapter,
@@ -65,7 +64,6 @@ import {
   classifyModelListFailure,
   type ProviderModelList,
   OllamaModelDiscoveryService,
-  CopilotAuthService,
   CodexAuthService,
   type IKimiCodeAuthService,
   type ICodexAccountUsageService,
@@ -152,16 +150,12 @@ export class ProviderRpcHandlers {
     private readonly providerModels: ProviderModelsService,
     @inject(TOKENS.CLI_DETECTION_SERVICE)
     private readonly cliDetection: CliDetectionService,
-    @inject(TOKENS.MODEL_DISCOVERY)
-    private readonly modelDiscovery: IModelDiscovery,
     @inject(SDK_TOKENS.SDK_AGENT_ADAPTER)
     private readonly sdkAdapter: SdkAgentAdapter,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
     private readonly authEnv: AuthEnv,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OLLAMA_DISCOVERY)
     private readonly ollamaDiscovery: OllamaModelDiscoveryService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuthService: CopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
     private readonly codexAuthService: CodexAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE)
@@ -198,7 +192,6 @@ export class ProviderRpcHandlers {
    * Register all provider RPC methods
    */
   register(): void {
-    this.registerCopilotDynamicFetcher();
     this.registerCodexDynamicFetcher();
     this.registerKimiCodeDynamicFetcher();
     this.registerProviderSessionDynamicFetchers();
@@ -292,106 +285,6 @@ export class ProviderRpcHandlers {
       const validated = ProviderGetPlanLimitsSchema.parse(params ?? {});
       const request: PlanLimitsSnapshotRequest = validated;
       return this.planLimits.snapshot(request);
-    });
-  }
-
-  /**
-   * Register a dynamic fetcher for GitHub Copilot models.
-   *
-   * Live sources only, in order; the first non-empty answer wins:
-   * 1. Host LM discovery (`getCopilotModels`), subscription-filtered.
-   * 2. The Copilot account `/models` endpoint (`CopilotAuthService.listModels`).
-   * 3. The Copilot CLI adapter (`listModels`).
-   *
-   * When none answers, the fetcher throws a `ModelListError`:
-   * `not-signed-in` when the account source has no Copilot session, else the
-   * classified reason of the last source that failed (`empty` when every
-   * source answered with no models). `ProviderModelsService` turns that into a
-   * persisted or unavailable list; nothing here substitutes a repository list.
-   */
-  private registerCopilotDynamicFetcher(): void {
-    this.providerModels.registerDynamicFetcher('github-copilot', async () => {
-      let lastFailure: ModelListFailureReason = 'empty';
-      try {
-        const platformModels = await this.modelDiscovery.getCopilotModels();
-        if (platformModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${platformModels.length} Copilot models from platform discovery`,
-          );
-          return platformModels.map((m) => ({
-            id: m.id,
-            name: this.formatCopilotModelName(m.id),
-            description: '',
-            contextLength: m.contextLength,
-            ...(typeof m.contextLength === 'number' &&
-            Number.isFinite(m.contextLength) &&
-            m.contextLength > 0
-              ? { contextLengthSource: 'provider' as const }
-              : {}),
-            supportsToolUse: true,
-          }));
-        }
-      } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below when no later source answers.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Platform model discovery unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const authModels = await this.copilotAuthService.listModels();
-        if (authModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${authModels.length} Copilot models from auth service API`,
-          );
-          return authModels;
-        }
-      } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below when no later source answers.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Copilot auth service model listing unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const copilotAdapter = this.cliDetection.getAdapter('copilot');
-        if (copilotAdapter?.listModels) {
-          const cliModels = await copilotAdapter.listModels();
-          if (cliModels.length > 0) {
-            this.logger.info(
-              `[ProviderRpc] Fetched ${cliModels.length} Copilot models from CLI SDK`,
-            );
-            return cliModels.map((m) => ({
-              id: m.id,
-              name: m.name || this.formatCopilotModelName(m.id),
-              description: '',
-              contextLength: 0,
-              supportsToolUse: true,
-            }));
-          }
-        }
-      } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Copilot CLI SDK unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      const signedIn = await this.readSignIn('Copilot', () =>
-        this.copilotAuthService.isAuthenticated(),
-      );
-      const reason: ModelListFailureReason =
-        signedIn === false ? 'not-signed-in' : lastFailure;
-      this.logger.info('[ProviderRpc] No live Copilot model source answered', {
-        reason,
-      });
-      throw new ModelListError(reason);
     });
   }
 
@@ -755,7 +648,7 @@ export class ProviderRpcHandlers {
     // spawns with an EMPTY auth env (see CLAUDE_CLI_PROVIDER_ENTRY /
     // PtahCliRegistry.buildAuthEnv), so it always talks to the host's real
     // Claude login. The fetcher above reads the PROCESS-GLOBAL AuthEnv — when a
-    // third-party provider is active (Codex, Copilot, Kimi Code, …) its proxy
+    // third-party provider is active (for example, Kimi Code) its proxy
     // owns ANTHROPIC_BASE_URL and the SDK reports THAT catalog instead. Ask the
     // SDK under the native login so this list always matches what the agent
     // actually runs on, whatever the active provider happens to be.
@@ -819,7 +712,7 @@ export class ProviderRpcHandlers {
    * make that selection, creating a chicken-and-egg where the dropdown was
    * always empty until the user had already configured Ollama.
    *
-   * Registering at startup (same pattern as Copilot, Codex, Anthropic direct)
+   * Registering at startup (same pattern as Codex and Anthropic direct)
    * makes the dropdown populate as soon as the UI queries it, independent of
    * which provider is currently active. An unreachable daemon throws a
    * classified `ModelListError`; `ProviderModelsService` then reports the
@@ -841,14 +734,6 @@ export class ProviderRpcHandlers {
     this.logger.debug(
       '[ProviderRpc] Registered eager Ollama and LM Studio dynamic fetchers',
     );
-  }
-
-  /** Convert model ID slug to display name: "gpt-5.3-codex" → "GPT 5.3 Codex" */
-  private formatCopilotModelName(id: string): string {
-    return id
-      .split('-')
-      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-      .join(' ');
   }
 
   /**

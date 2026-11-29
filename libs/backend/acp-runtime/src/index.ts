@@ -12,7 +12,6 @@ export {
   ACP_CANCEL_GRACE_MS,
   ACP_HANDSHAKE_TIMEOUTS_MS,
   ACP_INTERRUPT_REPLY_TIMEOUT_MS,
-  ACP_USAGE_DRAIN_MS,
   acpInstructionsPrefix,
   createAcpSession,
 } from './lib/acp-session-runtime';
@@ -20,6 +19,8 @@ export type {
   AcpAvailableCommand,
   AcpHandshakePhase,
   AcpModelEntry,
+  AcpPromptError,
+  AcpPromptErrorObserver,
   AcpSession,
   AcpSessionConfig,
   AcpSessionStart,
@@ -100,3 +101,5 @@ export {
   antigravitySkipsPermissions,
 } from './lib/profiles/antigravity-acp-profile';
 export { grokAcpProfile } from './lib/profiles/grok-acp-profile';
+
+export { copilotAcpProfile, copilotPromptLimit, type CopilotPromptLimit } from './lib/profiles/copilot-acp-profile';

@@ -31,7 +31,6 @@ const styles: OutputStyleEntry[] = [
 export const staticMocks = {
   ...lanesMocks,
   'workspace:getInfo': { folders: [WORKSPACE], root: WORKSPACE, activeFolder: WORKSPACE, name: 'demo-workspace' },
-  'auth:getAuthStatus': { ...lanesMocks['auth:getAuthStatus'], copilotUsername: 'demo-user' },
   'auth:getScope': { ...lanesMocks['auth:getScope'], activePath: WORKSPACE },
   'agent:getConfig': {
     ...lanesConfig, codexSandboxMode: 'workspace-write-network',

@@ -115,8 +115,7 @@ const SAVE_SCOPE = 'global';
  *   tier models and their last Test: latency, or a fixed failure sentence (#43, #44, #54, #52, RUX-11; S1, M1).
  * - Permissions & Safety: badge + ℹ popover (#70). A disabled or not-installed row renders its cells as plain text.
  * - Instance actions (V36-7): Tiers and Test inline, Edit and Delete in a "More actions" popover.
- * Since Batch 31: Cursor's Credentials popover (#64, 551) on both its rows, and Copilot's auto-approve toggle inside its
- * permission popover. Since Batch 32: "Add Ptah CLI Instance" (instances sub-section, or its empty state) and each instance's
+ * Cursor's Credentials popover (#64, 551) appears on both its rows. "Add Ptah CLI Instance" (instances sub-section, or its empty state) and each instance's
  * Tiers and Edit open their centered modals; a create runs the new instance's Test (M4).
  */
 @Component({

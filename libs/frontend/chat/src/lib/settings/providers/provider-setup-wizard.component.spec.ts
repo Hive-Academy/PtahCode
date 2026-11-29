@@ -453,10 +453,10 @@ describe('ProviderSetupWizardComponent', () => {
       const stepAction = jest.fn();
       fixture.componentInstance.signInShortcut.subscribe(shortcut);
       fixture.componentInstance.externalActionRequested.subscribe(stepAction);
-      const signIn = root(fixture).querySelector('[data-provider="github-copilot"] button') as HTMLButtonElement;
+      const signIn = root(fixture).querySelector('[data-provider="openai-codex"] button') as HTMLButtonElement;
       expect(signIn.closest('label')).toBeNull();
       signIn.click();
-      expect(shortcut).toHaveBeenCalledWith('github-copilot');
+      expect(shortcut).toHaveBeenCalledWith('openai-codex');
       expect(stepAction).not.toHaveBeenCalled();
       expect(root(fixture).querySelector('input[type="radio"]:checked')).toBeNull();
       fixture.detectChanges();
@@ -477,9 +477,9 @@ describe('ProviderSetupWizardComponent', () => {
         const closed = jest.fn();
         fixture.componentInstance.signInShortcut.subscribe(shortcut);
         fixture.componentInstance.closed.subscribe(closed);
-        if (draft === 'search') typeInto(fixture, 'wizard-provider-search', 'copilot');
+        if (draft === 'search') typeInto(fixture, 'wizard-provider-search', 'codex');
         const signIn = root(fixture).querySelector(
-          '[data-provider="github-copilot"] button',
+          '[data-provider="openai-codex"] button',
         ) as HTMLButtonElement;
 
         signIn.focus();
@@ -497,14 +497,14 @@ describe('ProviderSetupWizardComponent', () => {
             .toBe('requesty');
         } else {
           expect((query(fixture, 'wizard-provider-search') as HTMLInputElement).value)
-            .toBe('copilot');
+            .toBe('codex');
         }
 
         signIn.click();
         fixture.detectChanges();
         click(fixture, 'wizard-discard-confirm');
         expect(shortcut).toHaveBeenCalledTimes(1);
-        expect(shortcut).toHaveBeenCalledWith('github-copilot');
+        expect(shortcut).toHaveBeenCalledWith('openai-codex');
         expect(closed).not.toHaveBeenCalled();
       },
     );
@@ -540,7 +540,7 @@ describe('ProviderSetupWizardComponent', () => {
       const antigravity = '[name="wizard-provider"][value="antigravity-cli"]';
       expect(root(createComponent()).querySelector(antigravity)).toBeNull();
       expect(
-        root(createComponent({ offeredProviderSessionIds: ['antigravity-cli'] })).querySelector(antigravity),
+        root(createComponent({ offeredProviderSessionIds: ['antigravity-cli', 'copilot-cli'] })).querySelector(antigravity),
       ).not.toBeNull();
     });
 
@@ -659,7 +659,7 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('drives the OAuth sign-in states through the external action output', () => {
       const fixture = createComponent();
-      selectProvider(fixture, 'github-copilot');
+      selectProvider(fixture, 'openai-codex');
       click(fixture, 'wizard-continue');
       const emitted: string[] = [];
       fixture.componentInstance.externalActionRequested.subscribe((action) => {
@@ -674,7 +674,7 @@ describe('ProviderSetupWizardComponent', () => {
       const fixture = createComponent({
         externalAuth: { signInState: 'in-flight', accountLabel: null, cliInstalled: null },
       });
-      selectProvider(fixture, 'github-copilot');
+      selectProvider(fixture, 'openai-codex');
       click(fixture, 'wizard-continue');
       expect(query(fixture, 'wizard-sign-in-waiting')?.textContent?.trim()).toBe(
         'Waiting for sign-in…',
@@ -730,7 +730,7 @@ describe('ProviderSetupWizardComponent', () => {
 
     it('apiKeyFallback is offered only for providers that declare it', () => {
       const fixture = createComponent();
-      selectProvider(fixture, 'github-copilot');
+      selectProvider(fixture, 'openai-codex');
       click(fixture, 'wizard-continue');
       expect(query(fixture, 'wizard-use-api-key')).toBeNull();
     });
@@ -756,11 +756,31 @@ describe('ProviderSetupWizardComponent', () => {
       const fixture = createComponent({
         externalAuth: { signInState: 'signed-in', accountLabel: 'octocat', cliInstalled: null },
       });
-      selectProvider(fixture, 'github-copilot');
+      selectProvider(fixture, 'openai-codex');
       click(fixture, 'wizard-continue');
       expect(query(fixture, 'wizard-sign-in-ok')?.textContent?.trim()).toBe(
         'Signed in as octocat',
       );
+      expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
+    });
+
+    it('checks Copilot CLI sign-in without offering an in-app login', () => {
+      const fixture = createComponent({ offeredProviderSessionIds: ['copilot-cli'] });
+      const action = jest.fn();
+      fixture.componentInstance.externalActionRequested.subscribe(action);
+      selectProvider(fixture, 'copilot-cli');
+      click(fixture, 'wizard-continue');
+
+      expect(query(fixture, 'wizard-cli-signed-out')?.textContent).toContain('/login');
+      expect(query(fixture, 'wizard-cli-login')).toBeNull();
+      expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
+      click(fixture, 'wizard-cli-check');
+      expect(action).toHaveBeenCalledWith({ providerId: 'copilot-cli', action: 'cli-check' });
+
+      fixture.componentRef.setInput('externalAuth', {
+        signInState: 'signed-in', accountLabel: null, cliInstalled: true,
+      });
+      fixture.detectChanges();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
     });
 

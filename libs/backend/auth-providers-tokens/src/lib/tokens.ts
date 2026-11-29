@@ -33,8 +33,6 @@ export const AUTH_PROVIDERS_TOKENS = {
   SDK_LOCAL_PROXY_STRATEGY: Symbol.for('SdkLocalProxyStrategy'),
   SDK_CLI_STRATEGY: Symbol.for('SdkCliStrategy'),
 
-  SDK_COPILOT_AUTH: Symbol.for('SdkCopilotAuth'),
-  SDK_COPILOT_PROXY: Symbol.for('SdkCopilotProxy'),
   SDK_CODEX_AUTH: Symbol.for('SdkCodexAuth'),
   SDK_CODEX_LOGIN: Symbol.for('SdkCodexLogin'),
   SDK_CODEX_READINESS: Symbol.for('SdkCodexReadiness'),
@@ -60,7 +58,6 @@ export const AUTH_PROVIDERS_TOKENS = {
   SDK_OLLAMA_CLOUD_METADATA: Symbol.for('SdkOllamaCloudMetadata'),
 
   SDK_CURATOR_PROXY_MANAGER: Symbol.for('SdkCuratorProxyManager'),
-  SDK_CURATOR_COPILOT_PROXY: Symbol.for('SdkCuratorCopilotProxy'),
   SDK_CURATOR_KIMI_CODE_PROXY: Symbol.for('SdkCuratorKimiCodeProxy'),
   SDK_CURATOR_OPENROUTER_PROXY: Symbol.for('SdkCuratorOpenRouterProxy'),
   SDK_CURATOR_LM_STUDIO_PROXY: Symbol.for('SdkCuratorLmStudioProxy'),

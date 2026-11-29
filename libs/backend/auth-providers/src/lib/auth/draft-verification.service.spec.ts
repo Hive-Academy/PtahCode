@@ -39,10 +39,8 @@ import type { AuthVerifyDraftConnectionParams } from '@ptah-extension/shared';
 import { getProviderBaseUrl } from '@ptah-extension/shared';
 import type { CuratorProxyManager } from './curator-proxy-manager';
 import { ProviderModelsService } from '../provider-models.service';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
 import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../providers/copilot';
 import { ProviderAuthResolver } from './provider-auth-resolver';
 import { ProviderQuotaStore } from './provider-quota.store';
 import {
@@ -152,7 +150,7 @@ describe('classifyDraftProbeFailure — the ten-rule table', () => {
       input({
         thrown: Object.assign(new Error('other provider'), {
           name: 'AuthRequiredError',
-          providerId: 'github-copilot',
+          providerId: 'kimi-code',
         }),
       }),
     );
@@ -483,14 +481,10 @@ function createServiceHarness(
   const proxyManager = {
     ensureProxy: jest.fn(async () => ({
       url: 'http://127.0.0.1:51234',
-      token: COPILOT_PROXY_TOKEN_PLACEHOLDER,
+      token: 'test-proxy-token',
     })),
     isProxyProvider: jest.fn(() => true),
   } as unknown as CuratorProxyManager;
-  const copilotAuth = {
-    isAuthenticated: jest.fn(async () => true),
-    tryRestoreAuth: jest.fn(async () => false),
-  } as unknown as ICopilotAuthService;
   const openRouterAuth = {
     isAuthenticated: jest.fn(async () => true),
   } as unknown as IOpenRouterAuthService;
@@ -501,7 +495,6 @@ function createServiceHarness(
     authSecrets as unknown as IAuthSecretsService,
     providerModels,
     proxyManager,
-    copilotAuth,
     openRouterAuth,
     new ProviderQuotaStore(),
     fakeKimiCodeAuth(),
@@ -851,12 +844,12 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
 
   it('rejects a stored credential for modes that carry no key', async () => {
     const harness = createServiceHarness({
-      providerKeys: { 'github-copilot': 'x' },
+      providerKeys: { 'kimi-code': 'x' },
     });
     await expect(
       harness.service.verify({
         probeId: 'probe-oauth',
-        providerId: 'github-copilot',
+        providerId: 'kimi-code',
         authMode: 'oauth',
         credential: { kind: 'stored' },
       }),

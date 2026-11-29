@@ -179,15 +179,6 @@ export class AuthStateService {
   /** Success message from last operation */
   private readonly _successMessage = signal('');
 
-  /** Whether Copilot OAuth is authenticated */
-  private readonly _copilotAuthenticated = signal(false);
-
-  /** Connected GitHub username for Copilot OAuth */
-  private readonly _copilotUsername = signal<string | null>(null);
-
-  /** Whether a Copilot login is in progress */
-  private readonly _copilotLoggingIn = signal(false);
-
   /** Whether Codex CLI auth is authenticated */
   private readonly _codexAuthenticated = signal(false);
 
@@ -345,15 +336,6 @@ export class AuthStateService {
   /** Success message from last operation */
   readonly successMessage = this._successMessage.asReadonly();
 
-  /** Whether Copilot OAuth is authenticated */
-  readonly copilotAuthenticated = this._copilotAuthenticated.asReadonly();
-
-  /** Connected GitHub username */
-  readonly copilotUsername = this._copilotUsername.asReadonly();
-
-  /** Whether Copilot login is in progress */
-  readonly copilotLoggingIn = this._copilotLoggingIn.asReadonly();
-
   /** Whether Codex CLI auth is authenticated */
   readonly codexAuthenticated = this._codexAuthenticated.asReadonly();
 
@@ -464,7 +446,7 @@ export class AuthStateService {
   });
 
   /**
-   * Whether any credential is configured (API key, provider key, or Copilot OAuth).
+   * Whether any credential is configured (API key, provider key, or CLI sign-in).
    * Used by SettingsComponent to determine if authentication section shows status.
    */
   readonly hasAnyCredential = computed(
@@ -472,7 +454,9 @@ export class AuthStateService {
       this._hasApiKey() ||
       this._claudeCliInstalled() ||
       this.hasProviderKey() ||
-      this._copilotAuthenticated(),
+      Object.values(this._providerSessionStatus()).some(
+        (row) => row?.installed === true && row.authenticated,
+      ),
   );
 
   /**
@@ -504,7 +488,11 @@ export class AuthStateService {
       this._hasApiKey() ||
       this.hasProviderKey() ||
       this._hasAnyProviderKey() ||
-      this._copilotAuthenticated() ||
+      // An installed Copilot can retry ACP open after sign-in in the terminal.
+      this._providerSessionStatus().copilot?.installed === true ||
+      Object.values(this._providerSessionStatus()).some(
+        (row) => row?.installed === true && (row.authenticated || row.authenticationCheckedOnOpen),
+      ) ||
       this._codexAuthenticated() ||
       this._kimiCodeCredentialSource() !== 'none' ||
       this._claudeCliInstalled() ||
@@ -535,7 +523,7 @@ export class AuthStateService {
   /**
    * Whether provider model mapping section should be shown.
    * ONLY when authMethod is 'thirdParty' AND the selected provider has credentials.
-   * For OAuth providers (e.g., GitHub Copilot): shown when OAuth is authenticated.
+   * For CLI sessions and other account sign-ins: shown when authenticated.
    * For API key providers: shown when a provider key is configured.
    */
   readonly showProviderModels = computed(() => {
@@ -580,7 +568,11 @@ export class AuthStateService {
    * fallback key (`kimiCodeCredentialSource`).
    */
   private oauthCredentialPresent(provider: AnthropicProviderInfo): boolean {
-    if (provider.id === 'github-copilot') return this._copilotAuthenticated();
+    const session = getProviderSessionProfile(provider.id);
+    if (session) {
+      const row = this._providerSessionStatus()[session];
+      return row?.installed === true && (row.authenticated || row.authenticationCheckedOnOpen === true);
+    }
     if (provider.id === 'openai-codex') return this._codexAuthenticated();
     if (provider.id === KIMI_CODE_ID)
       return this._kimiCodeCredentialSource() !== 'none';
@@ -1160,92 +1152,6 @@ export class AuthStateService {
   }
 
   /**
-   * Trigger GitHub OAuth login for Copilot provider.
-   * Calls auth:copilotLogin RPC which opens VS Code's GitHub sign-in.
-   */
-  async copilotLogin(): Promise<void> {
-    if (this._copilotLoggingIn()) return;
-
-    this._copilotLoggingIn.set(true);
-    this._connectionStatus.set('testing');
-    this._errorMessage.set('');
-    this._successMessage.set('');
-
-    try {
-      const result = await this.rpc.call(
-        'auth:copilotLogin',
-        {} as Record<string, never>,
-        { timeout: 120000 },
-      );
-
-      if (result.isSuccess() && result.data?.success) {
-        this._copilotAuthenticated.set(true);
-        this._copilotUsername.set(result.data.username ?? null);
-        this._connectionStatus.set('success');
-        this._successMessage.set(
-          `Connected to GitHub Copilot${
-            result.data.username ? ` as ${result.data.username}` : ''
-          }`,
-        );
-        const saveResult = await this.rpc.call('auth:saveSettings', {
-          authMethod: this._authMethod(),
-          anthropicProviderId: 'github-copilot',
-        });
-
-        if (saveResult.isSuccess()) {
-          this._persistedAuthMethod.set(this._authMethod());
-          this._persistedProviderId.set('github-copilot');
-        } else {
-          console.warn(
-            '[AuthStateService] Post-login saveSettings failed:',
-            saveResult.error,
-          );
-        }
-        try {
-          await Promise.all([
-            this.modelState.refreshModels(),
-            this.effortState.refreshEffort(),
-          ]);
-        } catch (refreshError) {
-          console.warn(
-            '[AuthStateService] Post-login model refresh failed:',
-            refreshError,
-          );
-        }
-      } else {
-        this._connectionStatus.set('error');
-        this._errorMessage.set(
-          result.data?.error ?? result.error ?? 'GitHub Copilot login failed',
-        );
-      }
-    } catch (error) {
-      console.error('[AuthStateService] copilotLogin error:', error);
-      this._connectionStatus.set('error');
-      this._errorMessage.set(
-        error instanceof Error ? error.message : 'GitHub Copilot login failed',
-      );
-    } finally {
-      this._copilotLoggingIn.set(false);
-    }
-  }
-
-  /**
-   * Disconnect from GitHub Copilot.
-   * Calls backend to clear Copilot auth state, then updates local signals.
-   */
-  async copilotLogout(): Promise<void> {
-    try {
-      await this.rpc.call('auth:copilotLogout', {} as Record<string, never>);
-    } catch (error) {
-      console.warn('[AuthStateService] copilotLogout RPC failed:', error);
-    }
-    this._copilotAuthenticated.set(false);
-    this._copilotUsername.set(null);
-    this._connectionStatus.set('idle');
-    this._successMessage.set('');
-  }
-
-  /**
    * Flag that a chat operation failed because the provider requires
    * (re-)authentication. Surfaces an inline banner on the chat surface. Called
    * from the chat orchestrator when an RPC returns errorCode 'AUTH_REQUIRED'.
@@ -1414,12 +1320,6 @@ export class AuthStateService {
     this._providerKeyMap.set(
       new Map([[response.anthropicProviderId, response.hasOpenRouterKey]]),
     );
-    if (response.copilotAuthenticated !== undefined) {
-      this._copilotAuthenticated.set(response.copilotAuthenticated);
-    }
-    if (response.copilotUsername !== undefined) {
-      this._copilotUsername.set(response.copilotUsername ?? null);
-    }
     this._codexAuthenticated.set(response.codexAuthenticated ?? false);
     this._codexTokenStale.set(response.codexTokenStale ?? false);
     this._kimiCodeCliDetected.set(response.kimiCodeCliDetected === true);

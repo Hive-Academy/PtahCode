@@ -83,7 +83,6 @@ export function createElectronRpcHostProfile(
           return undefined;
         }
       },
-      copilotPermission: true,
       persistCliSession: true,
       sdkSessionIdLookup: true,
       sessionMetadataEvents: false,

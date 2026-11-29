@@ -53,7 +53,7 @@ export interface AuthConfigureResult {
 export interface AuthConfigureContext {
   /** Validated operation intent, absent for existing callers. */
   operationContext?: AuthOperationContext;
-  /** The provider ID (e.g., 'openrouter', 'github-copilot', 'ollama') */
+  /** The provider ID (e.g., 'openrouter', 'kimi-code', 'ollama') */
   providerId: string;
   /** The shared mutable AuthEnv singleton — strategies write their env vars here */
   authEnv: AuthEnv;

@@ -41,7 +41,6 @@ const orchestration = (
   detectedClis: [],
   disabledClis: [],
   preferredAgentOrder: [],
-  copilotAutoApprove: true,
   codexModel: '',
   copilotModel: '',
   cursorModel: '',
@@ -367,20 +366,9 @@ describe('cliMatrixRows', () => {
       }
     });
 
-    it("attaches each CLI's permission note, with Copilot's saved auto-approve", () => {
+    it('attaches the lane permission notes', () => {
       expect(row('codex').permission).toEqual(cliPermissionNote('codex'));
-      expect(row('copilot').permission.badge).toBe('Auto-approve: On');
-      const off = cliMatrixRows({
-        ...PROTOTYPE,
-        orchestration: {
-          ...PROTOTYPE_ORCHESTRATION,
-          copilotAutoApprove: false,
-        },
-      });
-      expect(
-        system(off.installed.find((entry) => entry.id === 'copilot')).permission
-          .badge,
-      ).toBe('Auto-approve: Off');
+      expect(row('copilot').permission).toEqual(cliPermissionNote('copilot'));
     });
   });
 

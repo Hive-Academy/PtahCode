@@ -942,7 +942,7 @@ export class CliDIContainer {
       useValue: new CliPlatformCommands({ verbose, pushSink: pushAdapter }),
     });
     container.register(TOKENS.PLATFORM_AUTH_PROVIDER, {
-      useValue: new CliPlatformAuth(logger),
+      useValue: new CliPlatformAuth(),
     });
     container.register(TOKENS.SAVE_DIALOG_PROVIDER, {
       useValue: new CliSaveDialog(logger),

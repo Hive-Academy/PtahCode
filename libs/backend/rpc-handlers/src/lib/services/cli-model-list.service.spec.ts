@@ -3,7 +3,6 @@ import 'reflect-metadata';
 jest.mock('@ptah-extension/auth-providers', () => ({
   AUTH_PROVIDERS_TOKENS: {
     SDK_CODEX_AUTH: Symbol.for('CodexAuthService'),
-    SDK_COPILOT_AUTH: Symbol.for('CopilotAuthService'),
   },
 }));
 
@@ -11,7 +10,6 @@ import type { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
 import type { IModelDiscovery } from '@ptah-extension/platform-core';
 import type {
   CodexAuthService,
-  CopilotAuthService,
 } from '@ptah-extension/auth-providers';
 import type {
   AgentListCliModelsResult,
@@ -23,7 +21,7 @@ import { CliModelListService } from './cli-model-list.service';
 function makeHarness() {
   const modelMap: AgentListCliModelsResult = {
     codex: [{ id: 'codex-curated', name: 'Codex curated' }],
-    copilot: [{ id: 'copilot-curated', name: 'Copilot curated' }],
+    copilot: [{ id: 'copilot-acp', name: 'Copilot ACP model' }],
     cursor: [{ id: 'cursor-model', name: 'Cursor model' }],
     antigravity: [{ id: 'antigravity-model', name: 'Antigravity model' }],
     opencode: [{ id: 'provider/model', name: 'OpenCode model' }],
@@ -45,12 +43,10 @@ function makeHarness() {
   };
   const modelDiscovery = { getCopilotModels: jest.fn().mockResolvedValue([]) };
   const codexAuth = { listModels: jest.fn().mockResolvedValue([]) };
-  const copilotAuth = { listModels: jest.fn().mockResolvedValue([]) };
   const service = new CliModelListService(
     cliDetection as unknown as CliDetectionService,
     modelDiscovery as unknown as IModelDiscovery,
     codexAuth as unknown as CodexAuthService,
-    copilotAuth as unknown as CopilotAuthService,
   );
   return {
     service,
@@ -58,7 +54,6 @@ function makeHarness() {
     codexAdapter,
     modelDiscovery,
     codexAuth,
-    copilotAuth,
     modelMap,
   };
 }
@@ -93,17 +88,6 @@ describe('CliModelListService', () => {
       expect(h.codexAuth.listModels).not.toHaveBeenCalled();
     });
 
-    it('uses the Copilot account list when the host has no Language Model API', async () => {
-      const h = makeHarness();
-      h.copilotAuth.listModels.mockResolvedValue([
-        { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
-      ]);
-      const result = await h.service.listForClassification();
-      expect(result.copilot).toEqual([
-        { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
-      ]);
-      expect(result.copilot[0]).not.toHaveProperty('isFallback');
-    });
   });
 
   describe('effortSupport', () => {
@@ -163,7 +147,6 @@ describe('CliModelListService', () => {
     expect(h.cliDetection.recordNativeCatalog).not.toHaveBeenCalled();
     expect(h.codexAuth.listModels).toHaveBeenCalledTimes(1);
     expect(h.modelDiscovery.getCopilotModels).toHaveBeenCalledTimes(1);
-    expect(h.copilotAuth.listModels).toHaveBeenCalledTimes(1);
 
     await h.service.listAll();
     expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(2);
@@ -199,7 +182,7 @@ describe('CliModelListService', () => {
       },
     );
 
-    it.each(['codex', 'copilot'] as const)(
+    it.each(['codex'] as const)(
       'marks every detector %s entry as fallback when the live list is empty',
       async (provider) => {
         const h = makeHarness();
@@ -279,7 +262,7 @@ describe('CliModelListService', () => {
       expect(h.cliDetection.listModelsForAll).toHaveBeenCalledTimes(1);
     });
 
-    it('marks detector entries as fallback when live queries fail', async () => {
+    it('retains the ACP catalog when editor discovery is unavailable', async () => {
       const h = makeHarness();
       h.codexAuth.listModels.mockRejectedValue(new Error('offline'));
       h.modelDiscovery.getCopilotModels.mockRejectedValue(
@@ -292,7 +275,7 @@ describe('CliModelListService', () => {
         { id: 'codex-curated', name: 'Codex curated', isFallback: true },
       ]);
       expect(result.copilot).toEqual([
-        { id: 'copilot-curated', name: 'Copilot curated', isFallback: true },
+        { id: 'copilot-acp', name: 'Copilot ACP model' },
       ]);
     });
   });

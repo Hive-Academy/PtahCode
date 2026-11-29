@@ -155,7 +155,6 @@ import {
   resolveClaudeConfigDir,
 } from './synced-claude-skills.reader';
 import {
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
@@ -241,9 +240,6 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
   const baseUrl = authEnv.ANTHROPIC_BASE_URL;
   if (!baseUrl || baseUrl.includes('api.anthropic.com')) {
     return null;
-  }
-  if (authEnv.ANTHROPIC_AUTH_TOKEN === COPILOT_PROXY_TOKEN_PLACEHOLDER) {
-    return 'github-copilot';
   }
   if (authEnv.ANTHROPIC_AUTH_TOKEN === CODEX_PROXY_TOKEN_PLACEHOLDER) {
     return 'openai-codex';
@@ -2233,9 +2229,9 @@ export class SdkQueryOptionsBuilder {
    * Validate that ANTHROPIC_BASE_URL is present when the active auth token is
    * a non-Anthropic provider placeholder.
    *
-   * Background: providers like Ollama, Copilot, and OpenRouter write a
+   * Providers such as Ollama and OpenRouter write a
    * known placeholder string into `ANTHROPIC_AUTH_TOKEN` (e.g. 'ollama',
-   * 'copilot-proxy-managed') and point `ANTHROPIC_BASE_URL` at their local
+   * 'openrouter-proxy-managed') and point `ANTHROPIC_BASE_URL` at their local
    * endpoint. If the strategy's `configure()` never ran — typically because the
    * user hasn't selected the provider yet — `ANTHROPIC_BASE_URL` stays empty
    * while the placeholder token remains, and the SDK silently falls back to
@@ -2253,7 +2249,6 @@ export class SdkQueryOptionsBuilder {
     }
     const placeholderToProvider: Record<string, string> = {
       [OLLAMA_AUTH_TOKEN_PLACEHOLDER]: 'Ollama',
-      [COPILOT_PROXY_TOKEN_PLACEHOLDER]: 'GitHub Copilot',
       [KIMI_CODE_PROXY_TOKEN_PLACEHOLDER]: 'Kimi Code',
       [OPENROUTER_PROXY_TOKEN_PLACEHOLDER]: 'OpenRouter',
     };
@@ -2695,9 +2690,8 @@ export class SdkQueryOptionsBuilder {
    *
    * Safety limit: returns a default cap when no explicit maxTokens is set.
    * Without this, the SDK runs unlimited agentic turns — each turn is an
-   * API round-trip that consumes provider quota. On metered providers like
-   * Copilot (premium requests) or pay-per-token APIs, runaway sessions can
-   * exhaust budgets quickly.
+   * API round-trip that consumes provider quota. On metered APIs, runaway
+   * sessions can exhaust budgets quickly.
    *
    * Default: 200 turns — generous enough for complex multi-step tasks,
    * but prevents infinite loops from burning through quota.

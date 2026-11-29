@@ -13,9 +13,7 @@
  *
  * No DI container is used — each IAuthStrategy is injected as a jest.Mocked
  * stub via the constructor, matching the pattern in
- * `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle-manager.spec.ts`
- * and the typed-mock style in
- * `libs/backend/agent-sdk/src/lib/copilot-provider/copilot-auth.service.spec.ts`.
+ * `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle-manager.spec.ts`.
  *
  * Source-under-test:
  *   `libs/backend/agent-sdk/src/lib/helpers/auth-manager.ts`
@@ -445,7 +443,7 @@ describe('AuthManager', () => {
       expect(strategies.cli.configure).not.toHaveBeenCalled();
     });
 
-    it.each(['github-copilot', 'openai-codex', 'kimi-code'])(
+    it.each(['openai-codex', 'kimi-code'])(
       "routes 'thirdParty' + %s to oauth-proxy",
       async (providerId) => {
         const { manager, strategies } = makeManager({
@@ -990,9 +988,9 @@ describe('AuthManager', () => {
     it.each([
       { ...context, reason: 'legacy-session-start' as const },
       { ...context, hostNativeCodex: false },
-      { ...context, providerId: 'github-copilot' },
+      { ...context, providerId: 'kimi-code' },
     ])(
-      'delegates legacy and Copilot intent to the existing proxy strategy',
+      'delegates legacy and Kimi Code intent to the existing proxy strategy',
       async (intent) => {
         const { manager, strategies } = makeManager();
         strategies.oauthProxy.configure.mockResolvedValue({
@@ -1013,7 +1011,7 @@ describe('AuthManager', () => {
       { normalizedHome: '/home/codex-b' },
       { reason: 'reauth' as const },
       { hostNativeCodex: true },
-      { providerId: 'github-copilot' },
+      { providerId: 'kimi-code' },
     ])(
       'serializes incompatible flights without sharing results: %j',
       async (change) => {
@@ -1062,7 +1060,7 @@ describe('AuthManager', () => {
         reason: 'legacy-session-start',
       };
       const second = manager.configureAuthentication('thirdParty', intent);
-      intent.providerId = 'github-copilot';
+      intent.providerId = 'kimi-code';
       gate.resolve({ configured: false, details: [] });
       await failure;
       expect((await second).details).toEqual(['legacy']);
@@ -1078,19 +1076,19 @@ describe('AuthManager', () => {
       const gate = deferred<AuthConfigureResult>();
       strategies.oauthProxy.configure
         .mockReturnValueOnce(gate.promise)
-        .mockResolvedValueOnce({ configured: true, details: ['copilot'] });
+        .mockResolvedValueOnce({ configured: true, details: ['kimi-code'] });
       const first = manager.configureAuthentication('thirdParty');
       scopeResolver.read.mockImplementation((key) =>
-        key === 'anthropicProviderId' ? 'github-copilot' : undefined,
+        key === 'anthropicProviderId' ? 'kimi-code' : undefined,
       );
       const second = manager.configureAuthentication('thirdParty');
       expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(1);
       gate.resolve({ configured: true, details: ['codex'] });
       expect((await first).details).toEqual(['codex']);
-      expect((await second).details).toEqual(['copilot']);
+      expect((await second).details).toEqual(['kimi-code']);
       expect(strategies.oauthProxy.configure).toHaveBeenNthCalledWith(
         2,
-        expect.objectContaining({ providerId: 'github-copilot' }),
+        expect.objectContaining({ providerId: 'kimi-code' }),
       );
     });
 

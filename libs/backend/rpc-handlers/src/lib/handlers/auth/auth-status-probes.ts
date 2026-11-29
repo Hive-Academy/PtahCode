@@ -3,9 +3,7 @@ import type {
   Logger,
   SentryService,
 } from '@ptah-extension/vscode-core';
-import type { IPlatformAuthProvider } from '@ptah-extension/platform-core';
 import type {
-  CopilotAuthService,
   ICodexAuthService,
   IKimiCodeAuthService,
 } from '@ptah-extension/auth-providers';
@@ -15,15 +13,8 @@ import type {
   ProviderSessionAuthStatusRows,
 } from '../../chat/provider-session-host/provider-session-auth-status';
 import { maskKeyHint } from '../../utils/mask-key-hint';
-import { getGitHubUsername } from './github-username';
 import { keyStoreReadFailure } from './key-store-read-failure';
 import { withProbeTimeout } from './probe-timeout';
-
-/** Copilot half of the status payload. */
-export interface CopilotProbeResult {
-  copilotAuthenticated: boolean;
-  copilotUsername?: string;
-}
 
 /** Codex half of the status payload. */
 export interface CodexProbeResult {
@@ -52,10 +43,8 @@ export interface AuthStatusProbesDeps {
   readonly logger: Logger;
   readonly sentryService: SentryService;
   readonly authSecretsService: IAuthSecretsService;
-  readonly copilotAuth: CopilotAuthService;
   readonly codexAuth: ICodexAuthService;
   readonly kimiCodeAuth: Pick<IKimiCodeAuthService, 'getStatus'>;
-  readonly platformAuth: IPlatformAuthProvider;
   /** Absent on a host that admits no provider-session profile. */
   readonly providerSessions?: ProviderSessionAuthStatusProbe;
 }
@@ -111,38 +100,6 @@ export class AuthStatusProbes {
         'auth:getAuthStatus',
         error,
       );
-    }
-  }
-
-  /** Copilot probe. Non-fatal: a failure yields "not authenticated". */
-  async probeCopilot(): Promise<CopilotProbeResult> {
-    return withProbeTimeout(
-      this.deps.logger,
-      'Copilot',
-      this.runCopilotProbe(),
-      () => ({
-        copilotAuthenticated: false,
-      }),
-    );
-  }
-
-  private async runCopilotProbe(): Promise<CopilotProbeResult> {
-    try {
-      const copilotAuthenticated =
-        await this.deps.copilotAuth.isAuthenticated();
-      if (!copilotAuthenticated) return { copilotAuthenticated: false };
-      return {
-        copilotAuthenticated: true,
-        copilotUsername: await getGitHubUsername(this.deps.platformAuth),
-      };
-    } catch (copilotError: unknown) {
-      this.deps.logger.warn(
-        'Copilot auth status check failed (non-fatal)',
-        copilotError instanceof Error
-          ? copilotError
-          : new Error(String(copilotError)),
-      );
-      return { copilotAuthenticated: false };
     }
   }
 

@@ -70,7 +70,6 @@ function profile(overrides: Partial<HostProfile> = {}): HostProfile {
     hostHandlers: {},
     wiring: {
       worktree: false,
-      copilotPermission: false,
       persistCliSession: false,
       sdkSessionIdLookup: false,
       sessionMetadataEvents: false,

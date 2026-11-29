@@ -190,7 +190,6 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     'opencode-zen': 'api-key',
     'opencode-go': 'api-key',
     // OAuth + translation proxy — unchanged.
-    'github-copilot': 'oauth-proxy',
     'openai-codex': 'oauth-proxy',
     // Kimi Code CLI sign-in through the Kimi proxy, stored key as fallback
     // (`apiKeyFallback`) — TASK_KIMI_OAUTH.
@@ -218,7 +217,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       REGISTRY.filter((p) => isProviderSessionProviderId(p.id)).map(
         (p) => p.id,
       ),
-    ).toEqual(['antigravity-cli']);
+    ).toEqual(['antigravity-cli', 'copilot-cli']);
   });
 
   it('covers every Claude-SDK provider in the registry (no unrouted entries)', () => {

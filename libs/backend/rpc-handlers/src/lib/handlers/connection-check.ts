@@ -36,7 +36,6 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { ClaudeCliDetector } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
   DraftVerificationService,
   ICodexAuthService,
   IKimiCodeAuthService,
@@ -68,13 +67,11 @@ import {
 export type ConnectionCheckKind =
   | 'apiKey'
   | 'custom'
-  | 'copilot'
   | 'codex'
   | 'kimi-code'
   | 'claude-cli'
   | 'provider-session';
 
-const COPILOT_PROVIDER_ID = 'github-copilot';
 const CODEX_PROVIDER_ID = 'openai-codex';
 const KIMI_CODE_PROVIDER_ID = 'kimi-code';
 
@@ -87,7 +84,6 @@ export function connectionCheckKind(
   if (!provider) return undefined;
   if (provider.nativeAuth) return 'claude-cli';
   if (getProviderSessionProfile(provider.id)) return 'provider-session';
-  if (provider.id === COPILOT_PROVIDER_ID) return 'copilot';
   if (provider.id === CODEX_PROVIDER_ID) return 'codex';
   if (provider.id === KIMI_CODE_PROVIDER_ID) return 'kimi-code';
   if (provider.isCustom) return 'custom';
@@ -100,7 +96,6 @@ export function connectionCheckKind(
 export interface ConnectionCheckerDeps {
   readonly recorder: ConnectionCheckRecorder;
   readonly draftVerification: Pick<DraftVerificationService, 'verify'>;
-  readonly copilotAuth: Pick<CopilotAuthService, 'isAuthenticated'>;
   readonly codexAuth: Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>;
   readonly kimiCodeAuth: Pick<
     IKimiCodeAuthService,
@@ -204,10 +199,6 @@ export class ConnectionChecker {
           ),
         );
       }
-      case 'copilot':
-        return (await this.deps.copilotAuth.isAuthenticated())
-          ? verified(null)
-          : failedCheck('signed-out');
       case 'codex': {
         // An explicit check re-reads ~/.codex/auth.json instead of the cache.
         this.deps.codexAuth.clearCache();
@@ -228,9 +219,8 @@ export class ConnectionChecker {
   }
 
   /**
-   * A provider session is checked by its auth status row: the CLI's install
-   * and its on-disk sign-in. Starting the agent (`agy acp` unpacks its
-   * runtime) or sending a model turn is never part of a check.
+   * Explicit checks let the host refresh the requested profile's sign-in.
+   * Copilot uses an ACP open and close with no model turn.
    */
   private async probeProviderSession(
     providerId: string,
@@ -238,8 +228,9 @@ export class ConnectionChecker {
     const profile = getProviderSessionProfile(providerId);
     const row =
       profile && this.deps.providerSessionAuth
-        ? (await this.deps.providerSessionAuth.probe())[profile]
+        ? (await this.deps.providerSessionAuth.probe({ refreshProfile: profile }))[profile]
         : undefined;
+    if (row?.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
     if (!row?.installed) return failedCheck('not-installed');
     return row.authenticated ? verified(null) : failedCheck('signed-out');
   }

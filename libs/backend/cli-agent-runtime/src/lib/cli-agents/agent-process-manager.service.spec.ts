@@ -108,6 +108,7 @@ import {
   LaneModelBlockedError,
   type AgentRoleStamp,
 } from './agent-process-manager.service';
+import { LaneOwnerResolver, type LaneOwnerSource } from './limits/lane-owner.resolver';
 import type { DependencyContainer } from 'tsyringe';
 import { SessionMetadataStore, SDK_TOKENS, flushSessionMetadataStores } from '@ptah-extension/agent-sdk';
 import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
@@ -167,6 +168,7 @@ import type {
   AgentRoleDefinition,
   CliDetectionResult,
   CliOutputSegment,
+  LaneSessionUsageEvidence,
   CliSessionReference,
   EffectiveLanePolicy,
   PhaseDispatchV1,
@@ -446,6 +448,7 @@ interface LaneOwnersStub {
 interface PlanLimitsStub {
   recordWindowEvidence: jest.Mock;
   recordOwnerEvidence: jest.Mock;
+  recordCooldown: jest.Mock;
   recordSuccess: jest.Mock;
   snapshotFor: jest.Mock;
 }
@@ -514,6 +517,7 @@ function createManager(deps: {
   const planLimits: PlanLimitsStub = {
     recordWindowEvidence: jest.fn(),
     recordOwnerEvidence: jest.fn(),
+    recordCooldown: jest.fn(),
     recordSuccess: jest.fn(),
     snapshotFor: jest.fn(),
   };
@@ -3190,6 +3194,75 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
         );
       });
+
+      it('records Copilot usage when the lane fails', async () => {
+        const { agentId } = await manager.spawn({
+          task: 'Review', cli: 'copilot', workingDirectory: '/workspace/root',
+        });
+        emit({
+          type: 'info',
+          content: 'Provider turn usage.',
+          usage: { model: 'billed-model', inputTokens: 7, outputTokens: 2, cacheReadTokens: 3, costUsd: 0.01 },
+        });
+        sdkControls.resolve(1);
+        await Promise.resolve();
+        expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed' });
+        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+          runId: String(agentId),
+          models: [expect.objectContaining({
+            modelId: 'billed-model', inputTokens: 7, outputTokens: 2, cacheReadTokens: 3,
+          })],
+        }));
+      });
+
+      it('preserves Copilot session evidence alongside separate turn ledger totals', async () => {
+        const continuable = createMockSdkHandle({ supportsContinuation: true });
+        const callbacks: Array<(segment: CliOutputSegment) => void> = [];
+        const evidenceCallbacks: Array<(snapshot: LaneSessionUsageEvidence) => void> = [];
+        Object.assign(continuable.handle, {
+          onSessionUsage: (callback: (snapshot: LaneSessionUsageEvidence) => void) =>
+            evidenceCallbacks.push(callback),
+          outcomeUsageIsTurnTotal: true,
+          usageScope: 'turn',
+          onSegment: (callback: (segment: CliOutputSegment) => void) => callbacks.push(callback),
+        });
+        sdkAdapter.runSdk.mockResolvedValue(continuable.handle);
+        const { agentId } = await manager.spawn({
+          task: 'Review', cli: 'copilot', workingDirectory: '/workspace/root',
+        });
+        for (const callback of callbacks) {
+          callback({ type: 'info', content: 'Usage', usage: { inputTokens: 7, outputTokens: 2 } });
+        }
+        continuable.resolve(0);
+        await Promise.resolve();
+        const idle = {
+          sessionId: SESSION,
+          processGeneration: 1,
+          usage: { contextTokens: 950, cost: { amount: 1, currency: 'USD' } },
+        };
+        for (const callback of evidenceCallbacks) callback(idle);
+        expect(manager.findAgentInfo(agentId)?.sessionUsageEvidence).toEqual(idle);
+
+        await manager.continueConversation(agentId, 'another turn');
+        const late = { ...idle, usage: { ...idle.usage, contextTokens: 975 } };
+        for (const callback of evidenceCallbacks) callback(late);
+        expect(manager.findAgentInfo(agentId)?.sessionUsageEvidence).toEqual(late);
+        for (const callback of callbacks) {
+          callback({ type: 'info', content: 'Usage', usage: { inputTokens: 9, outputTokens: 3 } });
+        }
+        continuable.resolveContinue(0);
+        await Promise.resolve();
+
+        expect(recordUsage).toHaveBeenCalledTimes(2);
+        expect(recordUsage.mock.calls.map(([row]) => row)).toMatchObject([
+          { runId: String(agentId), models: [{ inputTokens: 7, outputTokens: 2 }] },
+          { runId: String(agentId), models: [{ inputTokens: 9, outputTokens: 3 }] },
+        ]);
+        const [[first], [second]] = recordUsage.mock.calls;
+        expect(first.turnId).not.toBe(second.turnId);
+        expect(first.totalCostMicroUsd).toBeNull();
+        expect(second.totalCostMicroUsd).toBeNull();
+      });
     });
 
     it('hands each mid-turn usage increment to the buffer before the turn ends, and records the turn total', async () => {
@@ -4408,7 +4481,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const antigravityAccount = owner('antigravity', 'account');
 
     const spawnLane = async (
-      cli: 'codex' | 'antigravity' | 'opencode' | 'grok' | 'ptah-cli',
+      cli: 'codex' | 'copilot' | 'antigravity' | 'opencode' | 'grok' | 'ptah-cli',
       model?: string,
     ): Promise<string> =>
       (
@@ -4423,6 +4496,116 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const settle = async (): Promise<void> => {
       for (let i = 0; i < 3; i++) await Promise.resolve();
     };
+
+    const copilotAccount = owner('copilot-cli', 'account');
+
+    it.each(['iso', 'seconds', 'milliseconds', 'expired', 'missing'] as const)(
+      'reports a transient Copilot 429 with a %s reset',
+      async (format) => {
+      const reset = Math.floor(Date.now() / 1000) * 1000 + 60_000;
+      const resetValue = {
+        iso: new Date(reset).toISOString(),
+        seconds: reset / 1000,
+        milliseconds: reset,
+        expired: reset - 120_000,
+        missing: undefined,
+      }[format];
+      const hasReset = format !== 'expired' && format !== 'missing';
+      laneOwners.ownerForLane.mockReturnValue(copilotAccount);
+      Object.assign(sdkControls.handle, {
+        getPromptError: () => ({
+          code: -32000,
+          message: 'Synthetic provider failure',
+          data: { status: 429, resetsAt: resetValue },
+        }),
+      });
+      const agentId = await spawnLane('copilot');
+      sdkControls.resolve(1);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed', stopReason: 'usage-limit',
+        failureKind: undefined, stopResetAt: hasReset ? reset : undefined,
+      });
+      expect(laneCompletion.signal).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId }),
+        expect.objectContaining({ rateLimited: true }),
+      );
+      if (hasReset) {
+        expect(planLimits.recordCooldown).toHaveBeenCalledWith(copilotAccount, {
+          observedAt: expect.any(Number), until: reset,
+        });
+      } else {
+        expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+      }
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it('files Copilot quota against the run when the production owner is unknown', async () => {
+      const ownerSource: LaneOwnerSource = {
+        ownerForCodexHome: jest.fn(),
+        resolveCodexHomeOwner: jest.fn(),
+        ownerForCliStore: jest.fn(),
+        ownerForOpenCode: jest.fn(),
+        ownerForAntigravity: jest.fn(),
+        ownerForClaudeAccount: jest.fn(),
+        ownerForPtahCli: jest.fn(),
+      };
+      const resolver = new LaneOwnerResolver(logger, ownerSource);
+      const unknown = resolver.ownerForLane('copilot');
+      if (!unknown) throw new Error('Expected an unknown Copilot owner');
+      laneOwners.ownerForLane.mockImplementation((cli, model) =>
+        cli === 'copilot' ? resolver.ownerForLane(cli, model) : undefined,
+      );
+      Object.assign(sdkControls.handle, {
+        getPromptError: () => ({
+          code: -32000, message: 'Synthetic provider failure',
+          data: { code: 'quota_exhausted' },
+        }),
+      });
+      const agentId = await spawnLane('copilot');
+      sdkControls.resolve(1);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({ quotaOwner: unknown });
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: 'copilot-cli',
+          identityKind: 'unknown',
+          key: expect.not.stringMatching(unknown.key),
+        }),
+        expect.objectContaining({ source: 'error-derived' }),
+      );
+    });
+
+    it('records explicit Copilot quota exhaustion without a reset', async () => {
+      laneOwners.ownerForLane.mockReturnValue(copilotAccount);
+      Object.assign(sdkControls.handle, {
+        getPromptError: () => ({
+          code: -32000, message: 'Synthetic provider failure',
+          data: { status: 429, code: 'quota_exhausted' },
+        }),
+      });
+      const agentId = await spawnLane('copilot');
+      sdkControls.resolve(1);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: undefined,
+      });
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(copilotAccount, {
+        observedAt: expect.any(Number), source: 'error-derived',
+      });
+      expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+    });
+
+    it('does not record conversation text mentioning 429 when a Copilot turn fails', async () => {
+      laneOwners.ownerForLane.mockReturnValue(copilotAccount);
+      const agentId = await spawnLane('copilot');
+      sdkControls.emitOutput('The downstream API returned HTTP 429 Too Many Requests.\n');
+      sdkControls.resolve(1);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', stopReason: undefined });
+      expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
 
     it('records the lane owner at spawn and announces it on agent:spawned', async () => {
       laneOwners.ownerForLane.mockReturnValue(codexAccount);

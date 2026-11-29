@@ -172,7 +172,10 @@ export class ReadyConnectionStepPage {
     readyStripSettingsWord(this.flags.flag().ready, false),
   );
   protected readonly chosenReady = computed(
-    () => this.store.chosen().readiness?.state === 'ready',
+    () => {
+      const state = this.store.chosen().readiness?.state;
+      return state === 'ready' || state === 'authentication-deferred';
+    },
   );
   private readonly options = inject(CONNECTION_OPTION_LIST);
   /** One grid column per option, up to three. */
@@ -239,8 +242,10 @@ export class ReadyConnectionStepPage {
 
   private announce(name: string, view: ProviderReadinessView): void {
     const message =
-      view.state === 'ready'
-        ? `${name} is ready.`
+      view.state === 'authentication-deferred'
+        ? `${name} checks sign-in when a session opens.`
+        : view.state === 'ready'
+          ? `${name} is ready.`
         : view.state === 'missing'
           ? `${name} is still not installed.`
           : view.state === 'signed-out' || view.state === 'stale'

@@ -85,7 +85,6 @@ export type ProvidersOrchestrationPolicyField =
   | 'disabledClis'
   | 'preferredAgentOrder'
   | 'maxConcurrentAgents'
-  | 'copilotAutoApprove'
   | 'subagentPromptCacheTtl';
 export interface ProvidersSettingsPatch {
   readonly auth?: AuthSaveSettingsParams;

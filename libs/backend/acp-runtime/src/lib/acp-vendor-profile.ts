@@ -93,8 +93,8 @@ export interface AcpSessionOptions {
  * One `session/set_config_option` call the profile wants before the first prompt.
  *
  * `binding: true` marks a setting the turn cannot run without (e.g. the
- * model): it is sent even when its value is not advertised, and a rejection
- * fails the turn. Any other entry is a hint: an unadvertised value is skipped
+ * model): a rejection fails the turn. Strict profiles also require the option
+ * and value to be advertised. Any other entry is a hint: an unadvertised value is skipped
  * and a rejection only emits an info.
  */
 export type AcpSessionConfigEntry =
@@ -223,6 +223,8 @@ export interface AcpVendorProfile {
    * ACP auth-required error and the agent advertised that method.
    */
   readonly authMethod?: string;
+  /** Use only advertised binding controls and pass negotiated capabilities to MCP setup. */
+  readonly strictAdvertisedControls?: boolean;
   /**
    * The argv after the binary and any lane-specific environment. The model and
    * effort never go here: they are applied through {@link sessionConfig},
@@ -230,7 +232,10 @@ export interface AcpVendorProfile {
    */
   buildSpawn(options: AcpSessionOptions): AcpSpawnSpec;
   /** The MCP servers attached on `session/new`, `session/resume` and `session/load`. */
-  buildMcpServers(options: AcpSessionOptions): readonly McpServer[];
+  buildMcpServers(
+    options: AcpSessionOptions,
+    capabilities?: InitializeResponse['agentCapabilities'],
+  ): readonly McpServer[];
   /** Optional `_meta` for `initialize`. */
   initializeMeta?(options: AcpSessionOptions): Record<string, unknown> | undefined;
   /** Optional `_meta` for `session/new`. */

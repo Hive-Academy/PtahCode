@@ -246,10 +246,10 @@ describe('AgentSpawnEnvironment', () => {
       })).toMatchObject({ effort: 'max', step: 2, disposition: 'native-match' });
     });
 
-    it('lets the UI effort selection drive codex and copilot when no setting is set', () => {
+    it('uses the Copilot CLI default unless a Copilot effort is selected', () => {
       const { environment } = makeEnvironment({ effort: 'high' });
       expect(environment.resolveReasoningEffort('codex').effort).toBe('high');
-      expect(environment.resolveReasoningEffort('copilot').effort).toBe('high');
+      expect(environment.resolveReasoningEffort('copilot').effort).toBeUndefined();
     });
 
     it('lets a concrete per-CLI setting win over the UI selection', () => {
@@ -358,25 +358,6 @@ describe('AgentSpawnEnvironment', () => {
         provenance: 'unknown',
         disposition: 'none-requested',
       });
-    });
-  });
-
-  describe('resolveAutoApprove()', () => {
-    it('reads the copilot setting with a true default', () => {
-      expect(makeEnvironment().environment.resolveAutoApprove('copilot')).toBe(
-        true,
-      );
-      expect(
-        makeEnvironment({
-          config: { copilotAutoApprove: false },
-        }).environment.resolveAutoApprove('copilot'),
-      ).toBe(false);
-    });
-
-    it('is undefined for every other CLI', () => {
-      const { environment } = makeEnvironment();
-      expect(environment.resolveAutoApprove('codex')).toBeUndefined();
-      expect(environment.resolveAutoApprove('pi')).toBeUndefined();
     });
   });
 

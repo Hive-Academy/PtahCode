@@ -21,7 +21,7 @@ const PROVIDER_NAMES: Record<ProviderKind, string> = {
   'antigravity-cli': 'Antigravity',
 };
 export type ProviderReadinessState =
-  | 'checking' | 'slow' | 'ready' | 'missing' | 'signed-out' | 'stale' | 'error';
+  | 'checking' | 'slow' | 'authentication-deferred' | 'ready' | 'missing' | 'signed-out' | 'stale' | 'error';
 export type ProviderReadinessErrorCause =
   | 'timeout' | 'unreadable' | 'home' | 'local';
 
@@ -143,6 +143,9 @@ export function deriveProviderSessionReadiness(
   if (input.readFailed || !row) return view(provider, 'error', null, null, null, 'local', 'binary');
   const version = row.version ?? null;
   if (!row.installed) return view(provider, 'missing');
+  if (row.authenticationCheckedOnOpen) {
+    return view(provider, 'authentication-deferred', null, version, 'installed');
+  }
   return row.authenticated
     ? view(provider, 'ready', null, version, 'installed')
     : view(provider, 'signed-out', null, version, 'installed');

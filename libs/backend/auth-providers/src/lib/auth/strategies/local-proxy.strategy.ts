@@ -21,7 +21,6 @@ import type {
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
 import type { ProviderModelsService } from '../../provider-models.service';
 import type { LocalModelTranslationProxy } from '../../providers/local/local-model-translation-proxy';
-import type { ICopilotTranslationProxy } from '../../providers/copilot/copilot-provider.types';
 import { LOCAL_PROXY_TOKEN_PLACEHOLDER } from '../../providers/local';
 
 @injectable()
@@ -34,8 +33,6 @@ export class LocalProxyStrategy implements IAuthStrategy {
     private readonly lmStudioProxy: LocalModelTranslationProxy,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
     private readonly providerModels: ProviderModelsService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_PROXY)
-    private readonly copilotProxy: ICopilotTranslationProxy,
     @inject(TOKENS.SENTRY_SERVICE)
     private readonly sentryService: SentryService,
   ) {}
@@ -44,7 +41,6 @@ export class LocalProxyStrategy implements IAuthStrategy {
     const { providerId, authEnv } = context;
 
     this.logger.info(`[${this.name}] Configuring local provider: LM Studio`);
-    await this.stopProxyIfRunning(this.copilotProxy, 'Copilot');
     const proxy = this.lmStudioProxy;
     let proxyUrl: string;
     try {

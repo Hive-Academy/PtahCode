@@ -425,6 +425,7 @@ describe('brand slug tables', () => {
       openai: 'openai',
       'openai-codex': 'codex',
       'github-copilot': 'github-copilot',
+      'copilot-cli': 'github-copilot',
     });
     for (const slug of Object.values(PROVIDER_BRAND_SLUGS)) {
       expect(Object.hasOwn(PROVIDER_BRAND_ART, slug)).toBe(true);

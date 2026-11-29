@@ -32,15 +32,13 @@ export function scheduleWindowsOrphanCleanup(
   detached: boolean,
   onError: (error: Error) => void,
   dependencies: OrphanCleanupDependencies,
-): void {
+): Promise<void> {
   // Detached rival CLIs own their process lifetime.
   if (process.platform !== 'win32' || detached ||
-      typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return;
+      typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return Promise.resolve();
   const exitedAt = dependencies.now();
-  queueMicrotask(() => {
-    void new WindowsOrphanDescendants(pid, startedAt, exitedAt,
-      dependencies.query, dependencies.kill, onError).stop().catch((error: unknown) => {
-      onError(error instanceof Error ? error : new Error(String(error)));
-    });
+  return Promise.resolve().then(() => new WindowsOrphanDescendants(pid, startedAt, exitedAt,
+    dependencies.query, dependencies.kill, onError).stop()).catch((error: unknown) => {
+    onError(error instanceof Error ? error : new Error(String(error)));
   });
 }

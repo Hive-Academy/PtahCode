@@ -386,7 +386,14 @@ describe('OffThreadProcessSpawner', () => {
           onMessage?.({ type: 'kill', id: 1, signal: 'SIGTERM' });
           expect(messages).toEqual([expect.objectContaining({ code: 'TREE_KILL_FAILED' })]);
         }
+        messages.length = 0;
+        child.kill.mockImplementationOnce(() => { throw Object.assign(new Error('root kill denied'), { code: 'EPERM' }); });
+        onMessage?.({ type: 'kill', id: 1, signal: 'SIGKILL' });
+        expect(messages).toContainEqual(expect.objectContaining({
+          type: 'error', code: 'TREE_KILL_FAILED', message: 'root kill denied',
+        }));
         child.emit('exit', 0, null);
+        expect(messages).toContainEqual(expect.objectContaining({ type: 'exit', code: 0 }));
         const calls = execFile.mock.calls.length;
         onMessage?.({ type: 'kill', id: 1, signal: 'SIGTERM' });
         expect(execFile).toHaveBeenCalledTimes(calls);

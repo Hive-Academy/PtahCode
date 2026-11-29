@@ -6,7 +6,6 @@
  * Codex marker remains so persisted proxy environments are refused explicitly.
  */
 
-export const COPILOT_PROXY_TOKEN_PLACEHOLDER = 'copilot-proxy-managed';
 /** Historical marker for retired Codex proxy routes; no new route writes it. */
 export const CODEX_PROXY_TOKEN_PLACEHOLDER = 'codex-proxy-managed';
 export const KIMI_CODE_PROXY_TOKEN_PLACEHOLDER = 'kimi-code-proxy-managed';

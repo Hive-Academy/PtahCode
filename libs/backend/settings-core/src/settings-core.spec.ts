@@ -1147,8 +1147,8 @@ describe('ModelSettings.selectedModel — scope and provider key', () => {
     ['openrouter', 'openrouter', MODEL_KEY],
     [
       'oauth',
-      'github-copilot',
-      'provider.thirdParty.github-copilot.selectedModel',
+      'copilot-cli',
+      'provider.thirdParty.copilot-cli.selectedModel',
     ],
     ['claude-cli', undefined, 'provider.claudeCli.selectedModel'],
     ['thirdParty', undefined, MODEL_KEY],

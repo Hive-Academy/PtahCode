@@ -424,15 +424,11 @@ const providersAuth: readonly ReachabilityEntry[] = [
   },
   {
     id: '#11',
-    capability: 'GitHub Copilot sign-in (OAuth)',
+    capability: 'GitHub Copilot CLI sign-in instructions',
     status: 'present',
     reach: (page) =>
       throughProviderPicker(page, 'GitHub Copilot', async (p) =>
-        visibleEnabled(
-          p.locator(
-            '[data-testid="wizard-sign-in"], [data-testid="wizard-sign-in-waiting"]',
-          ),
-        ),
+        visibleEnabled(p.locator('[data-testid="wizard-cli-check"]')),
       ),
   },
   {
@@ -1172,24 +1168,6 @@ const restoredPending: readonly ReachabilityEntry[] = [
         await restoreStoredKey(page, 'kimi-code');
       }
     },
-  },
-  {
-    id: '#12',
-    capability: 'GitHub Copilot sign out / disconnect',
-    status: 'restored',
-    // Batch 21: drawer Credentials -> Sign out -> inline confirm -> auth:copilotLogout.
-    reach: (page) =>
-      withAuthStatus(page, { copilotAuthenticated: true }, async () => {
-        await credentialsOf(page, 'GitHub Copilot');
-        await confirmWrite(
-          page,
-          'credentials-sign-out',
-          'credentials-sign-out-confirm-button',
-          'auth:copilotLogout',
-          {},
-          'Signed out.',
-        );
-      }),
   },
   {
     id: '#25',

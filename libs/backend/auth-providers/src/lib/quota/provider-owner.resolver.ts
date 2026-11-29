@@ -50,7 +50,6 @@ import {
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   type ICodexAccountUsageService,
 } from '../providers/codex/codex-provider.types';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../providers/copilot/copilot-provider.types';
 import { CUSTOM_PROXY_TOKEN_PLACEHOLDER } from '../providers/custom/custom-provider.types';
 import {
   LOCAL_PROXY_TOKEN_PLACEHOLDER,
@@ -83,7 +82,6 @@ const OLLAMA_CLOUD_DIRECT_HOST = new URL(OLLAMA_CLOUD_DIRECT_BASE_URL).hostname;
  */
 const PLACEHOLDER_CREDENTIALS: ReadonlySet<string> = new Set([
   CODEX_PROXY_TOKEN_PLACEHOLDER,
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
   CUSTOM_PROXY_TOKEN_PLACEHOLDER,
   KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   LOCAL_PROXY_TOKEN_PLACEHOLDER,

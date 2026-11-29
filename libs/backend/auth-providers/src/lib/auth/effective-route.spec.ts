@@ -95,7 +95,7 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     { id: 'kimi-code', type: 'apiKey', expected: 'api-key' },
     { id: 'z-ai', type: 'apiKey', expected: 'api-key' },
     { id: 'sakana', type: 'apiKey', expected: 'api-key' },
-    { id: 'github-copilot', type: 'oauth', expected: 'oauth-proxy' },
+    { id: 'kimi-code', type: 'oauth', expected: 'oauth-proxy' },
     { id: 'openai-codex', type: 'oauth', expected: 'oauth-proxy' },
     { id: 'ollama', type: 'local-native', expected: 'local-native' },
     { id: 'ollama-cloud', type: 'local-native', expected: 'local-native' },
@@ -201,8 +201,8 @@ describe('resolveEffectiveAuthRoute — raw un-normalised authMethod (pin 1)', (
 
   it("normalises ' OAuth ' through to the oauth-proxy route", () => {
     const result = resolveEffectiveAuthRoute(
-      config({ authMethod: ' OAuth ', anthropicProviderId: 'github-copilot' }),
-      [{ id: 'github-copilot', type: 'oauth', status: 'connected' }],
+      config({ authMethod: ' OAuth ', anthropicProviderId: 'kimi-code' }),
+      [{ id: 'kimi-code', type: 'oauth', status: 'connected' }],
     );
     expect(result.route).toBe('oauth-proxy');
     expect(result.ready).toBe(true);

@@ -592,15 +592,13 @@ export class ProvidersSettingsStateService {
             // Kimi Code counts as signed in only through its CLI login; its stored key is `hasKey`.
             const authenticated = sessionRow
               ? sessionRow.installed && sessionRow.authenticated
-              : entry.id === 'github-copilot'
-                ? auth.copilotAuthenticated === true
-                : entry.id === 'openai-codex'
-                  ? auth.codexAuthenticated === true && !auth.codexTokenStale
-                  : entry.id === KIMI_CODE_ID
-                    ? auth.kimiCodeCredentialSource === 'cli-login'
-                    : entry.nativeAuth
-                      ? auth.claudeCliInstalled === true
-                      : false;
+              : entry.id === 'openai-codex'
+                ? auth.codexAuthenticated === true && !auth.codexTokenStale
+                : entry.id === KIMI_CODE_ID
+                  ? auth.kimiCodeCredentialSource === 'cli-login'
+                  : entry.nativeAuth
+                    ? auth.claudeCliInstalled === true
+                    : false;
             return {
               id: entry.id,
               name: entry.name,
@@ -626,11 +624,7 @@ export class ProvidersSettingsStateService {
                         ? 'local-proxy'
                         : 'local-native'
                       : 'apiKey',
-              accountLabel:
-                entry.id === 'github-copilot' &&
-                auth.copilotAuthenticated === true
-                  ? (auth.copilotUsername ?? null)
-                  : null,
+              accountLabel: null,
               tokenStale:
                 (entry.id === 'openai-codex' &&
                   auth.codexTokenStale === true) ||
@@ -721,9 +715,6 @@ export class ProvidersSettingsStateService {
     context: ProvidersEditContext,
   ): Promise<boolean> {
     return this.setup.deleteStoredKey(providerId, context, this.setupHooks);
-  }
-  disconnectCopilot(context: ProvidersEditContext): Promise<boolean> {
-    return this.setup.disconnectCopilot(context, this.setupHooks);
   }
   /** Blocked with "Switch the main agent first." while the connection drives the main agent. */
   removeCustomEntry(

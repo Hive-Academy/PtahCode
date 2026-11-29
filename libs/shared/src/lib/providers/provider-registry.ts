@@ -24,7 +24,6 @@ import type { ProviderSessionProfileId } from '../types/provider-session-profile
 import type { SessionRuntimeKind } from '../types/session-runtime.types';
 
 import { isValidProviderBaseUrl } from './provider-base-url';
-import { COPILOT_PROVIDER_ENTRY } from './entries/copilot-provider-entry';
 import { CODEX_PROVIDER_ENTRY } from './entries/codex-provider-entry';
 import {
   OLLAMA_PROVIDER_ENTRY,
@@ -40,7 +39,10 @@ import {
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
 } from './entries/opencode-provider-entry';
-import { ANTIGRAVITY_CLI_PROVIDER_ENTRY } from './entries/provider-session-provider-entries';
+import {
+  ANTIGRAVITY_CLI_PROVIDER_ENTRY,
+  COPILOT_CLI_PROVIDER_ENTRY,
+} from './entries/provider-session-provider-entries';
 
 /**
  * Which environment variable carries the provider's API key.
@@ -240,7 +242,6 @@ export const ANTHROPIC_PROVIDERS = [
       haiku: 'glm-5.3-flash',
     },
   },
-  COPILOT_PROVIDER_ENTRY,
   CODEX_PROVIDER_ENTRY,
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
@@ -251,6 +252,7 @@ export const ANTHROPIC_PROVIDERS = [
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
+  COPILOT_CLI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
 
 /**
@@ -261,7 +263,6 @@ export type AnthropicProviderId =
   | 'openrouter'
   | 'kimi-code'
   | 'z-ai'
-  | 'github-copilot'
   | 'openai-codex'
   | 'ollama'
   | 'ollama-cloud'
@@ -271,7 +272,8 @@ export type AnthropicProviderId =
   | 'requesty'
   | 'opencode-zen'
   | 'opencode-go'
-  | 'antigravity-cli';
+  | 'antigravity-cli'
+  | 'copilot-cli';
 
 /**
  * Provider ids reserved for provider-session entries (one per profile). An id
@@ -280,6 +282,7 @@ export type AnthropicProviderId =
  */
 export const PROVIDER_SESSION_PROVIDER_IDS = [
   'antigravity-cli',
+  'copilot-cli',
   'grok-cli',
   'opencode-cli',
 ] as const;

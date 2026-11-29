@@ -20,7 +20,7 @@
  * Uses Node's built-in `http` module (no express dependency).
  * Listens on port 0 (OS-assigned) to avoid port conflicts.
  *
- * Extracted from CopilotTranslationProxy to enable reuse across providers.
+ * Shared transport for providers that use a translation proxy.
  *
  * Path A (translation proxy, host-managed Claude Agent SDK loop); see
  * `.ptah/specs/TASK_2026_408/ownership.md` for how it differs from the native
@@ -79,9 +79,9 @@ import {
 
 /** Configuration for a translation proxy instance */
 export interface TranslationProxyConfig {
-  /** Display name for logging (e.g., 'Copilot', 'Codex') */
+  /** Display name for logging (e.g., 'Kimi Code') */
   name: string;
-  /** Model prefix to add during translation (e.g., 'capi:' for Copilot, '' for Codex) */
+  /** Model prefix to add during translation */
   modelPrefix: string;
   /** Path for the upstream chat completions endpoint (e.g., '/chat/completions', '/v1/chat/completions') */
   completionsPath: string;
@@ -208,7 +208,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   private requestCounter = 0;
   private inFlightAttempts = 0;
 
-  /** Log prefix derived from config name, e.g. '[CopilotProxy]' */
+  /** Log prefix derived from config name, e.g. '[KimiCodeProxy]' */
   private readonly logPrefix: string;
 
   /** Opaque per-instance id for quota observations (`ProviderQuotaContext.sourceId`). */
@@ -226,7 +226,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   }
 
   /**
-   * Get the upstream API base URL (e.g., 'https://api.githubcopilot.com').
+   * Get the upstream API base URL.
    * Called on each request to allow dynamic endpoint resolution.
    */
   protected abstract getApiEndpoint(): Promise<string>;

@@ -198,7 +198,6 @@ export class AuthStatusCache {
 
     const [
       secrets,
-      copilot,
       codex,
       kimiCode,
       claudeCliInstalled,
@@ -209,7 +208,6 @@ export class AuthStatusCache {
         checkProviderId,
         allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
       ),
-      probes.probeCopilot(),
       probes.probeCodex(),
       probes.probeKimiCode(),
       this.claudeCli.probe(generation),
@@ -246,7 +244,6 @@ export class AuthStatusCache {
       hasAnyProviderKey: secrets.hasAnyProviderKey,
       authMethod,
       anthropicProviderId,
-      copilotAuthenticated: copilot.copilotAuthenticated,
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
       kimiCodeCredentialSource: kimiCode.kimiCodeCredentialSource,
@@ -262,8 +259,6 @@ export class AuthStatusCache {
       authMethod,
       anthropicProviderId,
       availableProviders,
-      copilotAuthenticated: copilot.copilotAuthenticated,
-      copilotUsername: copilot.copilotUsername,
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
       ...kimiCode,

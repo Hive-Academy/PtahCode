@@ -121,8 +121,6 @@ function buildSuite(activeProviderId = 'anthropic'): Suite {
     noop,
     noop,
     noop,
-    noop,
-    noop,
     {
       getAccountUsage: jest.fn(),
       clearCache: jest.fn(),

@@ -7,7 +7,6 @@
  * "claude", "gpt") in package.json as "suspicious content".
  *
  * These keys use flat dot-notation matching the existing
- * getConfiguration('ptah', 'provider.github-copilot.clientId') call pattern.
  * The Set provides O(1) lookup for routing checks in workspace providers.
  */
 
@@ -55,7 +54,7 @@ const KNOWN_AUTH_KEYS_FOR_FILE_ROUTING = [
   'thirdParty.ollama',
   'thirdParty.ollama-cloud',
   'thirdParty.lm-studio',
-  'thirdParty.github-copilot',
+  'thirdParty.copilot-cli',
   'thirdParty.openai-codex',
 ] as const;
 
@@ -115,7 +114,6 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.cliLaneDefaults',
   'agentOrchestration.copilotModel',
   'agentOrchestration.copilotReasoningEffort',
-  'agentOrchestration.copilotAutoApprove',
   'agentOrchestration.piReasoningEffort',
   // Written through `agent:setConfig` like the other per-CLI efforts.
   'agentOrchestration.grokReasoningEffort',
@@ -180,12 +178,6 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.enabledClaudeBuiltinTools',
   'agentOrchestration.enabledClaudeBuiltinSkills',
   'provider.cursor.apiKey',
-  'provider.github-copilot.tokenExchangeUrl',
-  'provider.github-copilot.apiEndpoint',
-  'provider.github-copilot.clientId',
-  'provider.github-copilot.modelTier.opus',
-  'provider.github-copilot.modelTier.sonnet',
-  'provider.github-copilot.modelTier.haiku',
   'provider.openai-codex.oauthApiEndpoint',
   'provider.openai-codex.modelTier.opus',
   'provider.openai-codex.modelTier.sonnet',
@@ -373,7 +365,6 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // Codex lane budgets and codexWebSearch: see ADVANCED_SETTINGS_DEFAULTS.
   'agentOrchestration.copilotModel': '',
   'agentOrchestration.copilotReasoningEffort': '',
-  'agentOrchestration.copilotAutoApprove': true,
   'agentOrchestration.piReasoningEffort': '',
   'agentOrchestration.grokReasoningEffort': '',
   'agentOrchestration.antigravityReasoningEffort': '',
@@ -413,12 +404,6 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'agentOrchestration.enabledClaudeBuiltinTools': [],
   'agentOrchestration.enabledClaudeBuiltinSkills': [],
   'provider.cursor.apiKey': '',
-  'provider.github-copilot.tokenExchangeUrl': '',
-  'provider.github-copilot.apiEndpoint': '',
-  'provider.github-copilot.clientId': '',
-  'provider.github-copilot.modelTier.opus': null,
-  'provider.github-copilot.modelTier.sonnet': null,
-  'provider.github-copilot.modelTier.haiku': null,
   'provider.openai-codex.oauthApiEndpoint': '',
   'provider.openai-codex.modelTier.opus': null,
   'provider.openai-codex.modelTier.sonnet': null,

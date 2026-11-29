@@ -50,7 +50,6 @@ import {
 } from '../auth/strategies';
 import { registerProviders } from '../providers/register-providers';
 import { OpenRouterPricingService } from '../providers/openrouter';
-import { CopilotTranslationProxy } from '../providers/copilot';
 import { KimiCodeTranslationProxy } from '../providers/kimi-code';
 import { OpenRouterTranslationProxy } from '../providers/openrouter';
 import { LmStudioTranslationProxy } from '../providers/local';
@@ -333,27 +332,6 @@ export function registerCuratorAuthServices(
 
   logger.info('[auth-providers] Registering curator auth services...');
 
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_COPILOT_PROXY,
-    { useClass: CopilotTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_KIMI_CODE_PROXY,
-    { useClass: KimiCodeTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_OPENROUTER_PROXY,
-    { useClass: OpenRouterTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_LM_STUDIO_PROXY,
-    { useClass: LmStudioTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-
   // The final numeric constructor argument is a test-only TTL override, not
   // a DI dependency. A factory preserves its default with decorator metadata
   // enabled too (tsyringe otherwise attempts to resolve Number).
@@ -362,7 +340,6 @@ export function registerCuratorAuthServices(
       (c) =>
         new CuratorProxyManager(
           c.resolve(TOKENS.LOGGER),
-          c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_COPILOT_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_OPENROUTER_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_LM_STUDIO_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_KIMI_CODE_PROXY),

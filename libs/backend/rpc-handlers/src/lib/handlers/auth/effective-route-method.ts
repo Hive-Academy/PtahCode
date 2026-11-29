@@ -21,7 +21,6 @@ import type { ConnectionCheckRecorder } from '../../utils/connection-check-recor
 import { resolveScopeFromKey } from '../setting-scope';
 import {
   CODEX_PROVIDER_ID,
-  COPILOT_PROVIDER_ID,
   KIMI_CODE_PROVIDER_ID,
 } from './auth-provider-ids';
 import type { AuthStatusCache } from './auth-status-cache';
@@ -53,7 +52,6 @@ export class EffectiveRouteMethod {
     } = this.deps;
     const paramsSchema = z.object({ refresh: z.boolean().optional() }).strict();
     const statusSchema = z.object({
-      copilotAuthenticated: z.boolean().optional(),
       codexAuthenticated: z.boolean().optional(),
       codexTokenStale: z.boolean().optional(),
       claudeCliInstalled: z.boolean().optional(),
@@ -66,7 +64,11 @@ export class EffectiveRouteMethod {
       providerSessionStatus: z
         .record(
           z.string(),
-          z.object({ installed: z.boolean(), authenticated: z.boolean() }),
+          z.object({
+            installed: z.boolean(),
+            authenticated: z.boolean(),
+            authenticationCheckedOnOpen: z.literal(true).optional(),
+          }),
         )
         .optional(),
     });
@@ -167,9 +169,7 @@ export class EffectiveRouteMethod {
               }
               if (provider.authType === 'oauth') {
                 const authenticated =
-                  provider.name === COPILOT_PROVIDER_ID
-                    ? auth.data.copilotAuthenticated
-                    : provider.name === CODEX_PROVIDER_ID
+                  provider.name === CODEX_PROVIDER_ID
                       ? auth.data.codexAuthenticated &&
                         !auth.data.codexTokenStale
                       : provider.name === KIMI_CODE_PROVIDER_ID
@@ -219,7 +219,9 @@ export class EffectiveRouteMethod {
                 ? 'not-installed'
                 : row.authenticated
                   ? 'connected'
-                  : 'unauthenticated',
+                  : row.authenticationCheckedOnOpen
+                    ? 'authentication-deferred'
+                    : 'unauthenticated',
             });
           }
           if (!providers.some((provider) => provider.id === 'claude-cli')) {

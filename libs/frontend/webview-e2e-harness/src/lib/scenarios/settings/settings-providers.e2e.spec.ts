@@ -29,7 +29,6 @@ import {
   openMainAgentPopover,
   providersTab,
   visibleEnabled,
-  withAuthStatus,
 } from './settings-drawer.reach';
 
 test.use({ useAppBuild: true });
@@ -46,6 +45,7 @@ const KINDS: readonly {
   { kind: 'claude-cli', card: 'Claude (Subscription)', tabs: BASE_TABS },
   { kind: 'api-key', card: 'Kimi Code', tabs: BASE_TABS },
   { kind: 'oauth', card: 'OpenAI Codex', tabs: BASE_TABS },
+  { kind: 'provider-session', card: 'GitHub Copilot', tabs: BASE_TABS },
   { kind: 'custom', card: 'sovereigneg', tabs: [...BASE_TABS, 'Advanced'] },
 ];
 
@@ -108,20 +108,10 @@ for (const host of HOSTS) {
       await closeConnectionDrawer(page);
     });
 
-    test('drawer Credentials: GitHub Copilot Sign out sends auth:copilotLogout after the inline confirm', async ({
-      page,
-    }) => {
-      await withAuthStatus(page, { copilotAuthenticated: true }, async () => {
-        await credentialsOf(page, 'GitHub Copilot');
-        await confirmWrite(
-          page,
-          'credentials-sign-out',
-          'credentials-sign-out-confirm-button',
-          'auth:copilotLogout',
-          {},
-          'Signed out.',
-        );
-      });
+    test('Copilot credentials point to CLI sign-in and offer a status check', async ({ page }) => {
+      await credentialsOf(page, 'GitHub Copilot');
+      await expect(page.getByTestId('credentials-provider-session')).toContainText('/login');
+      await expect(page.getByTestId('credentials-provider-session-check')).toBeVisible();
     });
 
     test('Connect provider opens an unselected wizard and selecting a provider creates a draft', async ({

@@ -8,7 +8,7 @@
  * Completions format, enabling ALL OpenRouter models (not just Anthropic-family)
  * to work with the Claude Agent SDK.
  *
- * Mirrors the Copilot/Codex translation proxy pattern.
+ * Uses the shared OpenAI-to-Anthropic translation types.
  */
 
 /** Placeholder API key used when the translation proxy manages auth internally */

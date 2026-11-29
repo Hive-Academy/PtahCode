@@ -89,13 +89,6 @@ ptah-lanes-table-detail .lane-detail-tiers > [data-testid='cli-matrix-tier-summa
 ptah-lanes-table-detail .lane-detail-tier {
   display: block;
 }
-/* The Copilot switch row: the toggle draws its own section rule in other hosts. */
-ptah-lanes-table-detail
-  .lane-detail-switch
-  [data-testid='copilot-auto-approve-section'] {
-  border-top: 0;
-  padding-top: 0;
-}
 ptah-lanes-table-detail .lane-detail-all-capabilities {
   position: static;
   max-width: none;

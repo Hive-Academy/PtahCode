@@ -117,7 +117,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
  * Drawer tab "Credentials" (design-spec §2.3, plan :645-658). What it holds depends on the connection:
  * - api-key / custom: the host's masked hint ("•••• 8f21", Batch 28d) or a fixed mask, Replace (verify, then
  *   save), Delete key;
- * - GitHub Copilot: the account and Sign out; OpenAI Codex: login state and Open login;
+ * - OpenAI Codex: login state and Open login;
  * - Kimi Code: which credential serves it, the in-app sign-in (link, code, Cancel), the `kimi login` command,
  *   Check again, and the optional fallback key (the same key block as api-key connections);
  * - claude-cli: the sign-in (`claude`) and npm install commands with Copy, both from the core constants;
@@ -133,7 +133,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
     <div class="space-y-4 text-sm" data-testid="connection-credentials">
       @switch (view()) {
         @case ('provider-session') {
-          <!-- A provider session (Antigravity) signs in through its own CLI; Ptah stores no credential. -->
+          <!-- A provider session signs in through its own CLI; Ptah stores no credential. -->
           <div class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-space-3)]" data-testid="credentials-provider-session">
             <p class="font-semibold text-base-content">CLI sign-in session</p>
             <p class="flex items-center gap-[var(--ptah-gap-inline)] text-xs text-base-content" data-testid="credentials-provider-session-state">
@@ -142,6 +142,9 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               {{ connection().configured ? connection().name + ' is signed in on this machine.' : connection().name + ' is not ready. Install it or sign in, then choose Check again.' }}
             </p>
             <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ connection().name }} CLI. No API key is stored on this machine. It runs as a chat and agent runtime only.</p>
+            @if (!connection().configured && connection().id === 'copilot-cli') {
+              <p class="text-xs text-base-content-muted">Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.</p>
+            }
             <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('cli-check')"
               data-testid="credentials-provider-session-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
           </div>
@@ -167,34 +170,6 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
             <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('cli-check')"
               data-testid="credentials-cli-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
           </div>
-        }
-        @case ('copilot') {
-          <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-copilot">
-            <div class="flex items-center justify-between gap-3 text-xs">
-              <span class="text-base-content-muted">Signed-in account</span>
-              <span class="font-medium text-base-content" data-testid="credentials-account">{{ connection().accountLabel ?? 'GitHub account' }}</span>
-            </div>
-          </div>
-          <div class="flex items-center justify-between gap-3 border-t border-base-300 pt-3">
-            <div class="min-w-0">
-              <p class="font-semibold text-base-content">Sign out of GitHub Copilot</p>
-              <p class="text-xs text-base-content-muted">Removes the Copilot sign-in from this machine.</p>
-            </div>
-            @if (confirming() !== 'sign-out') {
-              <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="busy()"
-                (click)="confirming.set('sign-out')" data-testid="credentials-sign-out">Sign out</button>
-            }
-          </div>
-          @if (confirming() === 'sign-out') {
-            <div role="group" aria-label="Confirm sign out" class="space-y-2 rounded border border-base-300 p-3" data-testid="credentials-sign-out-confirm">
-              <p class="text-xs text-base-content">Sign out of GitHub Copilot on this machine?@if (isActiveDriver()) { It drives the main agent: new requests fail until you sign in again.}</p>
-              <div class="flex gap-2">
-                <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [ptahBusyDisabled]="busy()"
-                  (click)="confirmSignOut()" data-testid="credentials-sign-out-confirm-button">Sign out</button>
-                <button type="button" ptahButton variant="ghost" (click)="confirming.set(null)">Cancel</button>
-              </div>
-            </div>
-          }
         }
         @case ('codex') {
           <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-codex">
@@ -432,7 +407,6 @@ export class CredentialsTabComponent {
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
   readonly replaceKeyRequested = output<ReplaceKeyRequest>();
   readonly deleteKeyRequested = output<void>();
-  readonly signOutRequested = output<void>();
   readonly externalActionRequested = output<CredentialsExternalAction>();
   /** Retry on an unreadable stored key (M-6): the page re-reads the connections. */
   readonly keyRetryRequested = output<void>();
@@ -449,7 +423,7 @@ export class CredentialsTabComponent {
   protected readonly signInCommand = CLAUDE_CODE_SIGN_IN_COMMAND;
   protected readonly kimiLoginCommand = KIMI_LOGIN;
 
-  protected readonly confirming = signal<'delete' | 'sign-out' | null>(null);
+  protected readonly confirming = signal<'delete' | null>(null);
   protected readonly replacing = signal(false);
   /** The typed key. Cleared on save, cancel, connection change and destroy; never leaves except in `replaceKeyRequested`. */
   protected readonly keyDraft = signal('');
@@ -466,13 +440,12 @@ export class CredentialsTabComponent {
   /** The outcome already said, so a re-render of the same one is not announced twice. */
   private announcedCommit: CredentialsCommit | null = null;
   /** The write this tab started, so its outcome is read from `commit` (D15: never "Saved" after a failure). */
-  private readonly pendingWrite = signal<'replace' | 'delete' | 'sign-out' | null>(null);
+  private readonly pendingWrite = signal<'replace' | 'delete' | null>(null);
   private probeId: string | null = null;
   private readonly connectionId = computed(() => this.connection().id);
 
   protected readonly view = computed(() => {
     const connection = this.connection();
-    if (connection.id === 'github-copilot') return 'copilot';
     if (connection.id === 'openai-codex') return 'codex';
     if (connection.id === 'kimi-code') return 'kimi-code';
     if (isProviderSessionProviderId(connection.id)) return 'provider-session';
@@ -623,11 +596,6 @@ export class CredentialsTabComponent {
     this.deleteKeyRequested.emit();
   }
 
-  protected confirmSignOut(): void {
-    this.confirming.set(null);
-    this.pendingWrite.set('sign-out');
-    this.signOutRequested.emit();
-  }
 
   protected async copy(text: string): Promise<void> {
     try {

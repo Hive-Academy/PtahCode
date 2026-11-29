@@ -63,8 +63,7 @@ function mockRosterAdapter(name: CliType) {
     parseOutput: (raw: string) => raw,
   };
 }
-jest.mock('./cli-adapters/copilot-sdk.adapter', () => ({ CopilotSdkAdapter: jest.fn(() => mockRosterAdapter('copilot')) }));
-jest.mock('./cli-adapters/copilot-permission-bridge', () => ({ CopilotPermissionBridge: jest.fn(() => ({})) }));
+jest.mock('./cli-adapters/copilot-cli.adapter', () => ({ CopilotCliAdapter: jest.fn(() => mockRosterAdapter('copilot')) }));
 jest.mock('./cli-adapters/cursor-cli.adapter', () => ({ CursorCliAdapter: jest.fn(() => mockRosterAdapter('cursor')) }));
 jest.mock('./cli-adapters/antigravity-cli.adapter', () => ({ AntigravityCliAdapter: jest.fn(() => mockRosterAdapter('antigravity')) }));
 jest.mock('./cli-adapters/opencode-cli.adapter', () => ({ OpencodeCliAdapter: jest.fn(() => mockRosterAdapter('opencode')) }));
@@ -149,7 +148,6 @@ function harness(
     workspaceRoot: jest.fn().mockReturnValue(ROOT),
     resolveModel: jest.fn().mockReturnValue({ source: 'cli-default' }),
     resolveReasoningEffort: jest.fn().mockReturnValue({ step: 'default', ignored: [] }),
-    resolveAutoApprove: jest.fn().mockReturnValue(false),
     resolveLanePolicy: jest.fn().mockReturnValue({}),
     resolveAgentBudgetSettings: jest.fn().mockReturnValue({
       warnRatio: 0.99, stopWeightedTokens: 100_000_000,

@@ -5,41 +5,54 @@
  */
 import type { SessionNotification } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
+import type { ProviderUsage } from '@ptah-extension/provider-session-contracts';
 import type { AcpProcessExit } from './acp-process-transport';
 
-/** ACP prompt response extension; reject malformed counters without failing the turn. */
-export const acpPromptUsageSchema = z
+/** Validated fields carried by ACP usage extensions. */
+const acpUsageFieldsSchema = z
   .object({
-    model: z.string().optional(),
-    inputTokens: z.number().int().nonnegative(),
-    outputTokens: z.number().int().nonnegative(),
-    cacheReadTokens: z.number().int().nonnegative().optional(),
-    cacheWriteTokens: z.number().int().nonnegative().optional(),
-    contextTokens: z.number().int().nonnegative().optional(),
-    contextWindow: z.number().int().positive().optional(),
-    costUsd: z.number().finite().nonnegative().optional(),
+    inputTokens: z.number().int().nonnegative().optional().catch(undefined),
+    outputTokens: z.number().int().nonnegative().optional().catch(undefined),
+    model: z.string().optional().catch(undefined),
+    cacheReadTokens: z.number().int().nonnegative().optional().catch(undefined),
+    cacheWriteTokens: z.number().int().nonnegative().optional().catch(undefined),
+    contextTokens: z.number().int().nonnegative().optional().catch(undefined),
+    contextWindow: z.number().int().positive().optional().catch(undefined),
+    costUsd: z.number().finite().nonnegative().optional().catch(undefined),
   })
-  .passthrough();
+  .strip();
+
+export function readAcpUsageFields(value: unknown): Partial<ProviderUsage> {
+  const parsed = acpUsageFieldsSchema.safeParse(value);
+  if (!parsed.success) return {};
+  // Merge only observed fields. An invalid field must leave prior evidence intact.
+  for (const [field, observed] of Object.entries(parsed.data)) {
+    if (observed === undefined) Reflect.deleteProperty(parsed.data, field);
+  }
+  return parsed.data;
+}
+
+export const acpPromptUsageSchema = acpUsageFieldsSchema.extend({
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+});
 
 /**
  * The protocol's own `PromptResponse.usage` (ACP `Usage`), which agy 1.5
  * sends instead of the `_meta.usage` extension: per-turn counters, the cache
- * counters named `cached*Tokens`. Mapped onto the extension's shape, with the
- * context size the turn's last `usage_update` reported.
+ * counters named `cached*Tokens`. Mapped onto the extension's shape.
  */
 const acpStandardUsageSchema = z
   .object({
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
-    cachedReadTokens: z.number().int().nonnegative().nullish(),
-    cachedWriteTokens: z.number().int().nonnegative().nullish(),
+    cachedReadTokens: z.number().int().nonnegative().nullish().catch(null),
+    cachedWriteTokens: z.number().int().nonnegative().nullish().catch(null),
   })
   .passthrough();
 
 export function readAcpStandardUsage(
   usage: unknown,
-  contextTokens: number | undefined,
-  contextWindow?: number,
 ): z.infer<typeof acpPromptUsageSchema> | undefined {
   const parsed = acpStandardUsageSchema.safeParse(usage);
   if (!parsed.success) return undefined;
@@ -54,8 +67,6 @@ export function readAcpStandardUsage(
     ...(typeof cachedWriteTokens === 'number'
       ? { cacheWriteTokens: cachedWriteTokens }
       : {}),
-    ...(contextTokens === undefined ? {} : { contextTokens }),
-    ...(contextWindow === undefined ? {} : { contextWindow }),
   };
 }
 
@@ -64,11 +75,16 @@ export const acpUsageUpdateSchema = z
     sessionUpdate: z.literal('usage_update'),
     used: z.number().int().nonnegative(),
     /** The context window size (ACP `usage_update.size`). */
-    size: z.number().int().positive().nullish(),
+    size: z.number().int().positive().nullish().catch(null),
+    cost: z.object({
+      amount: z.number().finite().nonnegative(),
+      currency: z.string().regex(/^[A-Z]{3}$/),
+    }).nullish().catch(null),
     _meta: z
-      .object({ usage: acpPromptUsageSchema.optional() })
+      .object({ usage: z.unknown().optional() })
       .passthrough()
-      .nullish(),
+      .nullish()
+      .catch(null),
   })
   .passthrough();
 

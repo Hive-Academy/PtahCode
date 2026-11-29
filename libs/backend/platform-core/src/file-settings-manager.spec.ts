@@ -351,15 +351,15 @@ describe('PtahFileSettingsManager', () => {
 
     it('round-trips a dotted provider key through set() / get()', async () => {
       const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      await mgr.set('provider.github-copilot.clientId', 'iv1.test');
-      expect(mgr.get<string>('provider.github-copilot.clientId')).toBe(
-        'iv1.test',
+      await mgr.set('provider.openrouter.baseUrl', 'https://example.test');
+      expect(mgr.get<string>('provider.openrouter.baseUrl')).toBe(
+        'https://example.test',
       );
     });
 
     it('persists to ~/.ptah/settings.json with nested JSON layout', async () => {
       const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      await mgr.set('provider.github-copilot.clientId', 'iv1.persisted');
+      await mgr.set('provider.openrouter.baseUrl', 'https://example.test/v1');
 
       expect(fs.existsSync(SETTINGS_PATH)).toBe(true);
       const raw = fs.readFileSync(SETTINGS_PATH, 'utf-8');
@@ -369,8 +369,8 @@ describe('PtahFileSettingsManager', () => {
       expect(parsed['version']).toBe(1);
 
       const provider = parsed['provider'] as Record<string, unknown>;
-      const copilot = provider['github-copilot'] as Record<string, unknown>;
-      expect(copilot['clientId']).toBe('iv1.persisted');
+      const openrouter = provider['openrouter'] as Record<string, unknown>;
+      expect(openrouter['baseUrl']).toBe('https://example.test/v1');
     });
 
     it('new manager instance reads back previously persisted value', async () => {
@@ -460,13 +460,22 @@ describe('PtahFileSettingsManager', () => {
       expect(mgr.get('agentOrchestration.decisionModel')).toBeNull();
     });
 
+    it('loads current settings alongside a retired Copilot permission toggle', () => {
+      writeSettingsFile(JSON.stringify({
+        agentOrchestration: { copilotAutoApprove: true, hostRouting: false },
+      }));
+      const manager = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(manager.get('agentOrchestration.hostRouting')).toBe(false);
+      expect(Object.hasOwn(FILE_BASED_SETTINGS_DEFAULTS, 'agentOrchestration.copilotAutoApprove')).toBe(false);
+    });
+
     it('preserves boolean + null tier values', async () => {
       const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      await writer.set('agentOrchestration.copilotAutoApprove', false);
+      await writer.set('agentOrchestration.hostRouting', false);
       await writer.set('provider.openrouter.modelTier.opus', null);
 
       const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      expect(reader.get<boolean>('agentOrchestration.copilotAutoApprove')).toBe(
+      expect(reader.get<boolean>('agentOrchestration.hostRouting')).toBe(
         false,
       );
       expect(

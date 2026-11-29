@@ -63,7 +63,6 @@ import { ActiveProviderResolver } from './active-provider-resolver';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import type { AuthManager } from './auth-manager';
 import type { ActiveAuth } from './active-provider-resolver';
-import type { ICopilotAuthService } from '../providers/copilot';
 import type { IKimiCodeAuthService } from '../providers/kimi-code';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { AuthRequiredError } from '@ptah-extension/agent-sdk';
@@ -132,7 +131,6 @@ function createHarness(opts: {
   /** What the ambient Claude CLI login reader answers. */
   ambientState?: ProviderAmbientClaudeStatus['state'];
   /** Optional proxy auth service stubs for Setup pre-acquire checks. */
-  copilotAuth?: Partial<ICopilotAuthService>;
   openRouterAuth?: Partial<IOpenRouterAuthService>;
   kimiCodeAuth?: Partial<IKimiCodeAuthService>;
 }): Harness {
@@ -197,7 +195,6 @@ function createHarness(opts: {
     proxyPool,
     new CodexHomeResolver('synthetic-codex-home'),
     { read: ambientRead },
-    opts.copilotAuth as ICopilotAuthService | undefined,
     opts.openRouterAuth as IOpenRouterAuthService | undefined,
     opts.kimiCodeAuth as IKimiCodeAuthService | undefined,
   );
@@ -1760,28 +1757,6 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
       expect(acquire).not.toHaveBeenCalled();
     });
 
-    it('classifies missing/expired Copilot OAuth as invalid/not-signed-in without calling proxyPool.acquire', async () => {
-      const { resolver, acquire } = createHarness({
-        copilotAuth: {
-          isAuthenticated: jest.fn(async () => false),
-          tryRestoreAuth: jest.fn(async () => false),
-        },
-      });
-
-      await expect(
-        resolver.buildSetupProfile(
-          { authMethod: 'thirdParty', providerId: 'github-copilot' },
-          WORKSPACE,
-          'gpt-5.4',
-        ),
-      ).resolves.toEqual({
-        ok: false,
-        kind: 'invalid',
-        cause: 'not-signed-in',
-      });
-      expect(acquire).not.toHaveBeenCalled();
-    });
-
     it('classifies signed-out Kimi Code (no CLI login and no fallback key) as invalid/not-signed-in without acquiring proxy', async () => {
       const { resolver, acquire } = createHarness({
         kimiCodeAuth: {
@@ -1823,16 +1798,13 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
 
     it('classifies proxyPool.acquire returning undefined or throwing as unavailable/provider-unavailable when credentials exist', async () => {
       const undefinedH = createHarness({
-        copilotAuth: {
-          isAuthenticated: jest.fn(async () => true),
-          tryRestoreAuth: jest.fn(async () => true),
-        },
+        openRouterAuth: { isAuthenticated: jest.fn(async () => true) },
       });
       undefinedH.acquire.mockResolvedValueOnce(undefined);
 
       await expect(
         undefinedH.resolver.buildSetupProfile(
-          { authMethod: 'thirdParty', providerId: 'github-copilot' },
+          { authMethod: 'thirdParty', providerId: 'openrouter' },
           WORKSPACE,
           'gpt-5.4',
         ),

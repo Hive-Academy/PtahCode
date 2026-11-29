@@ -167,7 +167,6 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 
 import { ProviderProxyPool } from './provider-proxy-pool';
-import type { ICopilotAuthService } from '../providers/copilot';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { IKimiCodeAuthService } from '../providers/kimi-code';
 import * as localModule from '../providers/local';
@@ -283,14 +282,12 @@ function makePool(
   const authSecrets = {
     getProviderKey: jest.fn<Promise<string | undefined>, [string]>(),
   };
-  const copilotAuth = {} as unknown as ICopilotAuthService;
   const openRouterAuth = {} as unknown as IOpenRouterAuthService;
 
   const pool = new ProviderProxyPool(
     asLogger(logger),
     configManager,
     authSecrets as unknown as IAuthSecretsService,
-    copilotAuth,
     openRouterAuth,
     kimiCodeAuth as IKimiCodeAuthService,
   );

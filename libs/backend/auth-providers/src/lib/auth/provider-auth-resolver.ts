@@ -32,7 +32,6 @@ import { ProviderQuotaError } from './provider-quota.error';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
 import type { ProviderQuotaStore } from './provider-quota.store';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
 import {
   KIMI_CODE_PROVIDER_ID,
   type IKimiCodeAuthService,
@@ -125,8 +124,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     private readonly providerModels: ProviderModelsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_PROXY_MANAGER)
     private readonly curatorProxyManager: CuratorProxyManager,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuth: ICopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH)
     private readonly openRouterAuth: IOpenRouterAuthService,
     /**
@@ -157,6 +154,12 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     // whole of the fix — see `assertNotCoolingDown`.
     const providerId = requested || activeProviderId;
 
+    const provider = getAnthropicProvider(providerId);
+    const isDirectAnthropic =
+      providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey';
+    if (!provider && !isDirectAnthropic && providerId !== 'claudeCli') {
+      throw new ProviderAuthError(providerId, unavailableProviderMessage(providerId));
+    }
     this.assertNotCoolingDown(providerId);
 
     if (providerId === 'openai-codex') {
@@ -173,10 +176,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       return null;
     }
 
-    // Past both returns `providerId === requested`, non-empty and not active.
-    const provider = getAnthropicProvider(providerId);
-    const isDirectAnthropic =
-      providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey';
     if (isDirectAnthropic) {
       return this.resolveDirectAnthropic();
     }
@@ -258,15 +257,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): Promise<OneShotAuthOverride> {
-    // An id the registry does not know (a provider removed in an earlier
-    // release) fails closed before any key is read: `getProviderBaseUrl` would
-    // otherwise route that key to the default provider's host.
-    if (!getAnthropicProvider(providerId)) {
-      throw new ProviderAuthError(
-        providerId,
-        unavailableProviderMessage(providerId),
-      );
-    }
     const providerKey = await this.authSecrets.getProviderKey(providerId);
     if (!providerKey?.trim()) {
       throw new ProviderAuthError(
@@ -321,18 +311,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
   }
 
   private async assertProxyAuthenticated(providerId: string): Promise<void> {
-    if (providerId === 'github-copilot') {
-      const ok =
-        (await this.copilotAuth.isAuthenticated()) ||
-        (await this.copilotAuth.tryRestoreAuth());
-      if (!ok) {
-        throw new ProviderAuthError(
-          providerId,
-          'GitHub Copilot is not authenticated.',
-        );
-      }
-      return;
-    }
     if (providerId === KIMI_CODE_PROVIDER_ID) {
       // A refresh failure is not fatal here: the stored key may still serve.
       await this.kimiCodeAuth.ensureFresh();

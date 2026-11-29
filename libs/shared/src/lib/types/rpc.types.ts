@@ -356,12 +356,6 @@ import type {
   AuthTestConnectionResponse,
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
-  AuthCopilotLoginParams,
-  AuthCopilotLoginResponse,
-  AuthCopilotLogoutParams,
-  AuthCopilotLogoutResponse,
-  AuthCopilotStatusParams,
-  AuthCopilotStatusResponse,
   AuthCodexLoginParams,
   AuthCodexLoginResponse,
   AuthCodexLoginCancelParams,
@@ -1508,18 +1502,6 @@ export interface RpcMethodRegistry
   'auth:getAuthStatus': {
     params: AuthGetAuthStatusParams;
     result: AuthGetAuthStatusResponse;
-  };
-  'auth:copilotLogin': {
-    params: AuthCopilotLoginParams;
-    result: AuthCopilotLoginResponse;
-  };
-  'auth:copilotLogout': {
-    params: AuthCopilotLogoutParams;
-    result: AuthCopilotLogoutResponse;
-  };
-  'auth:copilotStatus': {
-    params: AuthCopilotStatusParams;
-    result: AuthCopilotStatusResponse;
   };
   'auth:codexLogin': {
     params: AuthCodexLoginParams;
@@ -3850,9 +3832,6 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:saveSettings': true,
   'auth:testConnection': true,
   'auth:getAuthStatus': true,
-  'auth:copilotLogin': true,
-  'auth:copilotLogout': true,
-  'auth:copilotStatus': true,
   'auth:codexLogin': true,
   'auth:codexLoginCancel': true,
   'auth:getCodexReadiness': true,

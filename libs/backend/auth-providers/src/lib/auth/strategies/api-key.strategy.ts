@@ -171,7 +171,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
     // Only user-defined entries get a dynamically-built proxy. A BUILT-IN that
     // requires a proxy but has no singleton above is owned by a different
-    // strategy (Copilot/Codex -> OAuthProxyStrategy, LM Studio ->
+    // strategy (Kimi Code -> OAuthProxyStrategy, LM Studio ->
     // LocalProxyStrategy), so return undefined and let the caller fall through
     // exactly as it did before this path existed.
     if (isOpenCodeProviderId(providerId)) {

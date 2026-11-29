@@ -203,7 +203,7 @@ describe('SdkQueryOptionsBuilder.build — the transport gate still stands alone
   it('sends NO beta to a local translation proxy even WITH a credential', async () => {
     const result = await buildWithAuthEnv({
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
-      ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
+      ANTHROPIC_AUTH_TOKEN: 'synthetic-auth-token',
     });
 
     expect(result.betas).toBeUndefined();

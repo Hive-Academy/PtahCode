@@ -62,6 +62,7 @@ export const WINDOWS_NO_PROCESS_MARKER = 'PTAH_NO_PROCESS';
 /** The binary each provider-session profile spawns (Windows adds `.exe`). */
 const PROFILE_BINARIES: Readonly<Record<ProviderSessionProfileId, string>> = {
   antigravity: 'agy',
+  copilot: 'copilot',
   grok: 'grok',
   opencode: 'opencode',
 };

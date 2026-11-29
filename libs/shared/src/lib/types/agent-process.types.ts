@@ -349,6 +349,8 @@ export interface AgentProcessInfo {
   };
   /** Latest native session values (2.12.3). Absent: the handle reports none. */
   reportedSession?: LaneReportedSession;
+  /** Native session evidence, separate from per-turn usage and billing. */
+  sessionUsageEvidence?: LaneSessionUsageEvidence;
   readonly routeFacts?: RouteSpawnFacts;
   /** Display name of the Ptah CLI agent (only set when cli === 'ptah-cli') */
   readonly ptahCliName?: string;
@@ -748,6 +750,18 @@ export type CliOutputSegmentType =
  * `@ptah-extension/platform-core`.
  */
 export type UsageScope = 'message' | 'turn' | 'cumulative';
+
+/** Latest provider evidence for one native session. */
+export interface LaneSessionUsageEvidence {
+  readonly sessionId?: string;
+  readonly processGeneration: number;
+  readonly usage: Readonly<Pick<NonNullable<CliOutputSegment['usage']>,
+    'model' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' |
+    'contextTokens' | 'costUsd'>> & {
+    readonly contextWindow?: number;
+    readonly cost?: { readonly amount: number; readonly currency: string };
+  };
+}
 
 /**
  * A single structured output segment from a CLI agent.

@@ -3,9 +3,7 @@
  *
  * Protocol-level types for Anthropic <-> OpenAI translation.
  * These types are provider-agnostic and shared across all translation proxies
- * (Copilot, Codex, etc.).
- *
- * Extracted from copilot-provider.types.ts to enable reuse.
+ * (such as Kimi Code and OpenRouter).
  */
 
 /**
@@ -80,10 +78,7 @@ export interface OpenAIChatCompletionsRequest {
   /** Conversation messages */
   messages: OpenAIChatMessage[];
   /**
-   * Maximum tokens to generate (modern field).
-   * Newer OpenAI-compatible APIs (Copilot, GPT-4-turbo+) require this
-   * instead of `max_tokens`. The Copilot API rejects `max_tokens` with
-   * "Unsupported parameter: use 'max_completion_tokens' instead".
+   * Maximum tokens to generate for APIs that use `max_completion_tokens`.
    */
   max_completion_tokens?: number;
   /** Whether to stream the response */

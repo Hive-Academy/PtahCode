@@ -46,6 +46,7 @@ const CHIP: Record<
 > = {
   checking: { label: 'Checking', icon: Loader, tone: 'text-state-run' },
   slow: { label: 'Taking longer', icon: Clock, tone: 'text-state-run' },
+  'authentication-deferred': { label: 'Sign-in checked on open', icon: LogIn, tone: 'text-base-content-muted' },
   ready: { label: 'Ready', icon: CircleCheck, tone: 'text-state-done' },
   missing: { label: 'Not installed', icon: Download, tone: 'text-state-need' },
   'signed-out': {
@@ -414,6 +415,7 @@ export class ProviderPanelComponent {
     const v = this.view(),
       name = this.name();
     if (v.state === 'checking' || v.state === 'slow') return 'Checking';
+    if (v.state === 'authentication-deferred') return `${name} checks sign-in when a session opens.`;
     if (v.state === 'ready')
       return v.provider === 'claude-cli'
         ? 'Yes. Your Claude account is connected.'

@@ -261,7 +261,7 @@ let PROBE_COUNTER = 0;
 
 /** Auth mode of a registry entry, from its own flags — no id branching. */
 function deriveAuthMode(entry: AnthropicProvider): WizardAuthMode {
-  if (entry.nativeAuth) return 'cli';
+  if (entry.nativeAuth || entry.providerSession) return 'cli';
   if (entry.authType === 'oauth') return 'oauth';
   if (entry.isLocal) return entry.requiresProxy ? 'local-proxy' : 'local-native';
   return 'apiKey';
@@ -269,7 +269,7 @@ function deriveAuthMode(entry: AnthropicProvider): WizardAuthMode {
 
 /** Auth-method line of a provider entry on the Provider step. */
 function authSummaryFor(entry: AnthropicProvider): string {
-  if (entry.nativeAuth) return 'CLI subscription login';
+  if (entry.nativeAuth || entry.providerSession) return 'CLI subscription login';
   if (entry.authType === 'oauth') return 'Sign-in with your provider account';
   if (entry.isLocal) {
     return entry.supportsOptionalApiKey
@@ -281,7 +281,7 @@ function authSummaryFor(entry: AnthropicProvider): string {
 
 /** Structural mark fallback for a provider entry — flag driven, not id driven. */
 function markFallbackFor(entry: AnthropicProvider): ProviderMarkLucideIcon {
-  if (entry.nativeAuth) return 'Terminal';
+  if (entry.nativeAuth || entry.providerSession) return 'Terminal';
   return entry.isLocal ? 'Server' : 'Bot';
 }
 
@@ -817,7 +817,22 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                 }
                 @case ('cli') {
                    <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  @if (cliInstalled() === false) {
+                  @if (selectedEntry()?.providerSession && signInState() !== 'signed-in') {
+                    @if (selectedEntry()?.providerSession === 'copilot') {
+                      <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                        Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.
+                      </p>
+                    } @else {
+                      <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                        Install the {{ displayName() }} CLI or sign in through it.
+                      </p>
+                    }
+                    <button type="button" ptahButton class="mt-2"
+                      [busy]="signInState() === 'in-flight'"
+                      (click)="emitExternalAction('cli-check')" data-testid="wizard-cli-check">
+                      Check again
+                    </button>
+                  } @else if (cliInstalled() === false) {
                     <p
                       class="mt-3 text-sm text-base-content"
                       role="alert"
@@ -1061,8 +1076,12 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                 Testing {{ displayName() }} · {{ authModeLabel() }}{{ verifyDestinationSuffix() }}
               </p>
               <p class="mt-1 text-xs text-base-content-muted" data-testid="wizard-verify-usage">
-                The verification runs one small test request on this connection. It may count
-                against provider usage.
+                @if (selectedEntry()?.providerSession) {
+                  This checks the CLI installation and sign-in status.
+                } @else {
+                  The verification runs one small test request on this connection. It may count
+                  against provider usage.
+                }
               </p>
               @if (probeChecking()) {
                 <div
@@ -1098,13 +1117,19 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   data-testid="wizard-verify-success"
                 >
                   <lucide-angular [img]="CheckIcon" class="h-4 w-4 text-base-content" aria-hidden="true" />
-                  <span class="text-sm font-semibold text-base-content">Connection verified.</span>
+                  <span class="text-sm font-semibold text-base-content">
+                    {{ authenticationCheckedOnOpen() ? 'The CLI checks sign-in when a session opens.' : 'Connection verified.' }}
+                  </span>
                 </div>
                 <p
                   class="mt-1 text-xs text-base-content-muted"
                   data-testid="wizard-verify-meta"
                 >
-                  Checked {{ checkedAtLabel() }}
+                  @if (authenticationCheckedOnOpen()) {
+                    {{ probeDetail() }}
+                  } @else {
+                    Checked {{ checkedAtLabel() }}
+                  }
                   @if (latencyLabel(); as latency) {
                     · {{ latency }}
                   }
@@ -1677,7 +1702,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       summary: authSummaryFor(entry),
       description: entry.description,
       connected: connectedIds.has(entry.id),
-      signIn: !!entry.nativeAuth || entry.authType === 'oauth',
+      signIn: !entry.providerSession && (!!entry.nativeAuth || entry.authType === 'oauth'),
       fallback: markFallbackFor(entry),
     }));
     options.unshift({
@@ -1791,7 +1816,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       case 'oauth':
         return this.signInState() === 'signed-in';
       case 'cli':
-        return this.cliInstalled() === true;
+        return this.selectedEntry()?.providerSession
+          ? this.signInState() === 'signed-in'
+          : this.cliInstalled() === true;
       case 'local-native':
       case 'local-proxy':
         return this.baseUrlError() === null;
@@ -1810,6 +1837,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     return startedAt === null ? null : Math.max(0, Math.floor((this.now() - startedAt) / 1000));
   });
 
+  protected readonly authenticationCheckedOnOpen = computed(
+    () => this._probeResult()?.authenticationCheckedOnOpen === true,
+  );
   protected readonly probeDetail = computed<string | null>(() => this._probeResult()?.detail ?? null);
 
   protected readonly destinationHostname = computed<string>(() => {
@@ -1929,6 +1959,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   });
 
   protected readonly probeReviewLabel = computed<string>(() => {
+    if (this.authenticationCheckedOnOpen()) return 'Sign-in checked when a session opens';
     switch (this._probeState()) {
       case 'verified':
         return `Verified · checked ${this.checkedAtLabel()}`;

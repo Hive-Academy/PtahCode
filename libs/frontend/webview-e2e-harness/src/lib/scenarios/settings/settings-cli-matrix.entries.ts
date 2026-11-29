@@ -1,7 +1,7 @@
 import { choosePtahSelect } from '../../choose-ptah-select';
 /**
  * Gate G entries for the CLI matrix (Batch 30; on the Providers tab since the Context Management regroup): the restored #43, #44, #54, #70 and #71, and
- * the regressed-UX fixes RUX-8 and RUX-11. Batch 31 re-pointed #63 (Copilot auto-approve) and #64 (Cursor key) here;
+ * the regressed-UX fixes RUX-8 and RUX-11. Batch 31 re-pointed #64 (Cursor key) here;
  * Batch 32 added #47 and #53 (the add-instance and tier modals) and moved #49 here with its CLI-form half. Batch 34
  * retired the old Ptah CLI instance manager and re-pointed its entries here (#39, #42, #45, #46, #48, #50-#52, #55-#57,
  * and the delegated #59-#62, #65-#69). Kept apart from the table, which is over its `max-lines` budget (the
@@ -21,7 +21,6 @@ import {
 } from './settings-drawer.reach';
 import {
   AGENT_CONFIG_FIXTURE,
-  AUTH_STATUS_FIXTURE,
   getFixtureState,
   PROVIDER_MODELS_FIXTURE,
 } from './settings.fixtures';
@@ -555,74 +554,6 @@ const INSTANCE_ENTRIES: readonly ReachabilityEntry[] = [
 export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
   ...INSTANCE_ENTRIES,
   {
-    id: '#47',
-    capability: 'Inline GitHub login when adding a Copilot-backed CLI agent',
-    status: 'restored',
-    // Batch 32: Add → GitHub Copilot → "Login with GitHub" (`auth:copilotLogin`, then `auth:getAuthStatus`); Create stays
-    // disabled until the sign-in is confirmed. The shared fixture answers no Copilot login, so a variant page does.
-    reach: (page) =>
-      throughVariantBoot(
-        page,
-        {
-          'auth:copilotLogin': { success: true },
-          'auth:getAuthStatus': {
-            ...AUTH_STATUS_FIXTURE,
-            copilotAuthenticated: true,
-          },
-        },
-        'Providers',
-        async (variant) => {
-          const dialog = await openMatrixModal(
-            variant,
-            variant.locator('[data-testid="cli-matrix-add"]'),
-            'add-cli-instance-modal',
-          );
-          await dialog
-            .locator('[data-testid="add-cli-instance-name"]')
-            .fill('Copilot-agent');
-          // Gate V 36 M6: choosing Copilot re-reads the sign-in (this variant's host says signed in), never trusting an
-          // earlier read; the inline login stays reachable (disabled once signed in).
-          await choosePtahSelect(
-            dialog.locator('[data-testid="add-cli-instance-provider"]'),
-            'GitHub Copilot · OAuth',
-          );
-          const create = dialog.locator(
-            '[data-testid="add-cli-instance-submit"]',
-          );
-          await expect(
-            dialog.locator('[data-testid="add-cli-instance-copilot-state"]'),
-          ).toHaveText('Signed in');
-          await expect(
-            dialog.locator('[data-testid="add-cli-instance-copilot-login"]'),
-          ).toBeVisible();
-          await expect(create).toBeEnabled();
-        },
-      ).then(() =>
-        throughVariantBoot(
-          page,
-          {
-            'auth:copilotLogin': { success: true },
-            'auth:getAuthStatus': {
-              ...AUTH_STATUS_FIXTURE,
-              copilotAuthenticated: false,
-            },
-          },
-          'Providers',
-          async (variant) => {
-            const dialog = await openMatrixModal(
-              variant,
-              variant.locator('[data-testid="cli-matrix-add"]'),
-              'add-cli-instance-modal',
-            );
-            await dialog.getByRole('combobox', { name: 'Provider connection' }).click();
-            const options = variant.getByRole('listbox').filter({ visible: true });
-            await expect(options.getByRole('option', { name: 'Kimi Code · OAuth' })).toBeVisible();
-            await expect(options.getByRole('option', { name: 'GitHub Copilot · OAuth' })).toHaveCount(0);
-          },
-        ),
-      ),
-  },
-  {
     id: '#49',
     capability: 'Show/hide API key in CLI agent add/edit forms',
     status: 'restored',
@@ -717,39 +648,6 @@ export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
       } finally {
         await closeMatrixModal(page, dialog, tiers);
       }
-    },
-  },
-  {
-    id: '#63',
-    capability: 'Copilot auto-approve toggle',
-    status: 'present',
-    // Phase 3 (decision 19): the expanded Copilot detail has the labelled "Auto-approve" switch row inline. A real
-    // write through state.saveSettings (the fixture stores `copilotAutoApprove: false`), read back into the toggle,
-    // then Undo writes the value back.
-    reach: async (page) => {
-      await matrixCard(page, 'copilot');
-      const detail = laneDetail(page, 'copilot');
-      await expect(
-        detail.locator('[data-testid="cli-provider-popover-content"]'),
-      ).toHaveCount(0);
-      const toggle = detail.locator(
-        '[data-testid="lane-detail-auto-approve"] [data-testid="copilot-auto-approve"]',
-      );
-      await visibleEnabled(toggle);
-      await expect(toggle).not.toBeChecked();
-      const before = getFixtureState(page).calls.length;
-      await toggle.click();
-      await expectCall(page, before, 'agent:setConfig', {
-        copilotAutoApprove: true,
-      });
-      await expect(toggle).toBeChecked();
-      const undo = page.locator('[data-testid="settings-toast-undo"]');
-      await visibleEnabled(undo);
-      await undo.click();
-      await expectCall(page, before, 'agent:setConfig', {
-        copilotAutoApprove: false,
-      });
-      await expect(toggle).not.toBeChecked();
     },
   },
   {

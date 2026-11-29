@@ -3,7 +3,7 @@
  *
  * The 5 strategies map 1:1 to actual authentication flows:
  * - api-key:       Direct API key (Anthropic, OpenRouter, Kimi Code, Z.AI)
- * - oauth-proxy:   OAuth token + translation proxy (Copilot, Codex)
+ * - oauth-proxy:   OAuth credentials + translation proxy (Kimi Code)
  * - local-native:  Local server speaking Anthropic API (Ollama v0.14+)
  * - local-proxy:   Local server + translation proxy (LM Studio)
  * - cli:           AMBIENT credentials — the host's `~/.claude` login created by

@@ -70,7 +70,6 @@ function draftResult(
 function makeChecker(
   overrides: {
     verify?: jest.Mock;
-    copilot?: boolean;
     codex?: { authenticated: boolean; stale: boolean };
     cli?: boolean;
     kimi?: Partial<KimiCodeAuthStatus>;
@@ -80,9 +79,6 @@ function makeChecker(
   const recorder = new ConnectionCheckRecorder();
   const logger = createMockLogger();
   const verify = overrides.verify ?? jest.fn(async () => draftResult({}));
-  const copilotAuth = {
-    isAuthenticated: jest.fn(async () => overrides.copilot ?? true),
-  };
   const codexAuth = {
     getTokenStatus: jest.fn(
       async () => overrides.codex ?? { authenticated: true, stale: false },
@@ -100,7 +96,6 @@ function makeChecker(
   const checker = new ConnectionChecker({
     recorder,
     draftVerification: { verify } as never,
-    copilotAuth: copilotAuth as never,
     codexAuth: codexAuth as never,
     cliDetector: cliDetector as never,
     kimiCodeAuth,
@@ -116,7 +111,6 @@ function makeChecker(
     readProviderKey,
     logger,
     verify,
-    copilotAuth,
     codexAuth,
     cliDetector,
     kimiCodeAuth,
@@ -131,7 +125,6 @@ describe('connectionCheckKind', () => {
     ['kimi-code', 'kimi-code'],
     ['z-ai', 'apiKey'],
     ['openrouter', 'apiKey'],
-    ['github-copilot', 'copilot'],
     ['openai-codex', 'codex'],
     ['claude-cli', 'claude-cli'],
     ['antigravity-cli', 'provider-session'],
@@ -438,7 +431,6 @@ describe('ConnectionChecker — no stored key (real DraftVerificationService)', 
     const checker = new ConnectionChecker({
       recorder,
       draftVerification,
-      copilotAuth: { isAuthenticated: jest.fn() } as never,
       codexAuth: { getTokenStatus: jest.fn(), clearCache: jest.fn() } as never,
       cliDetector: { performHealthCheck: jest.fn() } as never,
       kimiCodeAuth: createFakeKimiCodeAuth(),
@@ -459,27 +451,22 @@ describe('ConnectionChecker — no stored key (real DraftVerificationService)', 
 });
 
 describe('ConnectionChecker — sign-in and CLI connections (no request, latencyMs: null)', () => {
-  it('Copilot: signed in → verified; signed out → signed-out', async () => {
-    expect(
-      await makeChecker({ copilot: true }).checker.check(
-        'github-copilot',
-        'copilot',
-      ),
-    ).toMatchObject({
-      status: 'verified',
-      reason: null,
-      latencyMs: null,
-    });
-    expect(
-      await makeChecker({ copilot: false }).checker.check(
-        'github-copilot',
-        'copilot',
-      ),
-    ).toMatchObject({
+  it.each([true, false])('reports Copilot authentication deferred = %s', async (deferred) => {
+    const probe = jest.fn(async () => ({
+      copilot: {
+        installed: true,
+        authenticated: false,
+        ...(deferred && { authenticationCheckedOnOpen: true }),
+      },
+    }));
+    const { checker, verify } = makeChecker({ providerSessionAuth: { probe } });
+    expect(await checker.check('copilot-cli', 'provider-session')).toMatchObject({
       status: 'failed',
-      reason: 'signed-out',
+      reason: deferred ? 'authentication-deferred' : 'signed-out',
       latencyMs: null,
     });
+    expect(probe).toHaveBeenCalledWith({ refreshProfile: 'copilot' });
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it('Codex: re-reads the token file; a stale token is signed-out', async () => {
@@ -524,7 +511,6 @@ describe('ConnectionChecker — sign-in and CLI connections (no request, latency
 
   it('never calls the provider probe for these connections', async () => {
     const { checker, verify } = makeChecker();
-    await checker.check('github-copilot', 'copilot');
     await checker.check('openai-codex', 'codex');
     await checker.check('claude-cli', 'claude-cli');
     expect(verify).not.toHaveBeenCalled();

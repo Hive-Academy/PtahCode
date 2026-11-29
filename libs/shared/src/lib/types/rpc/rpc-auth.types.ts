@@ -6,7 +6,7 @@ import type { ProviderSessionProfileId } from '../provider-session-profile.types
  * Authentication RPC Type Definitions
  *
  * Types for auth:getHealth, auth:saveSettings, auth:testConnection,
- * auth:copilotLogin/Logout/Status, auth:codexLogin, auth:kimiCodeLogin,
+ * auth:codexLogin, auth:kimiCodeLogin,
  * auth:kimiCodeLoginCancel, auth:getAuthStatus
  */
 
@@ -59,33 +59,6 @@ export interface AuthTestConnectionResponse {
     uptime?: number;
   } | null;
   errorMessage?: string;
-}
-
-/** Parameters for auth:copilotLogin RPC method */
-export type AuthCopilotLoginParams = Record<string, never>;
-
-/** Response from auth:copilotLogin RPC method */
-export interface AuthCopilotLoginResponse {
-  success: boolean;
-  username?: string;
-  error?: string;
-}
-
-/** Parameters for auth:copilotLogout RPC method */
-export type AuthCopilotLogoutParams = Record<string, never>;
-
-/** Response from auth:copilotLogout RPC method */
-export interface AuthCopilotLogoutResponse {
-  success: boolean;
-}
-
-/** Parameters for auth:copilotStatus RPC method */
-export type AuthCopilotStatusParams = Record<string, never>;
-
-/** Response from auth:copilotStatus RPC method */
-export interface AuthCopilotStatusResponse {
-  authenticated: boolean;
-  username?: string;
 }
 
 /** In-app Codex sign-in mode. */
@@ -306,7 +279,7 @@ export interface AnthropicProviderInfo {
   maskedKeyDisplay: string;
   /** Whether this provider supports dynamic model listing via API */
   hasDynamicModels?: boolean;
-  /** Authentication type: 'apiKey' (default), 'oauth' (e.g., GitHub Copilot), or 'none' (local providers) */
+  /** Authentication type: 'apiKey' (default), 'oauth' (e.g., Codex), or 'none' (local providers) */
   authType?: 'apiKey' | 'oauth' | 'none';
   /** Whether this is a local provider (no API key needed) */
   isLocal?: boolean;
@@ -383,10 +356,6 @@ export interface AuthGetAuthStatusResponse {
   anthropicProviderId: string;
   /** Available Anthropic-compatible providers */
   availableProviders: AnthropicProviderInfo[];
-  /** Whether Copilot OAuth is authenticated */
-  copilotAuthenticated?: boolean;
-  /** Connected GitHub username for Copilot */
-  copilotUsername?: string;
   /** Whether Codex auth file exists and has valid tokens */
   codexAuthenticated?: boolean;
   /** Whether the Codex OAuth token is expired/stale */
@@ -414,6 +383,8 @@ export interface AuthGetAuthStatusResponse {
 export interface ProviderSessionAuthStatus {
   readonly installed: boolean;
   readonly authenticated: boolean;
+  /** The CLI is ready; ACP checks authentication when it opens a session. */
+  readonly authenticationCheckedOnOpen?: true;
   readonly version?: string;
   /** User-facing instruction for signing in (for example a CLI command). */
   readonly signInHint: string;
@@ -450,12 +421,12 @@ export interface EffectiveRouteProvider {
    */
   type: 'apiKey' | 'oauth' | 'local-native' | 'local-proxy' | 'cli' | 'unknown';
   /**
-   * Resolved connectivity verdict from a probe. Drives the `blockers[]`
-   * decision — anything other than 'connected' / 'reachable' surfaces as a
-   * blocker.
+   * Connectivity verdict from the host. For deferred authentication, the
+   * CLI is available and checks sign-in when the session opens.
    */
   status:
     | 'connected'
+    | 'authentication-deferred'
     | 'needs-key'
     | 'unauthenticated'
     | 'reachable'
@@ -477,6 +448,7 @@ export interface EffectiveRouteProvider {
  */
 export type ConnectionCheckFailureReason =
   | ProbeFailureReason
+  | 'authentication-deferred' // ACP checks sign-in when the session opens
   | 'signed-out' // Copilot / Codex: no valid sign-in
   | 'not-installed'; // Claude CLI: not detected
 
@@ -783,6 +755,7 @@ export interface AuthVerifyDraftConnectionParams {
  */
 export interface AuthVerifyDraftConnectionResult {
   probeId: string;
+  readonly authenticationCheckedOnOpen?: true;
   outcome: 'verified' | 'failed' | 'cancelled';
   /** `null` only when `outcome` is `'verified'`. */
   reason: ProbeFailureReason | null;

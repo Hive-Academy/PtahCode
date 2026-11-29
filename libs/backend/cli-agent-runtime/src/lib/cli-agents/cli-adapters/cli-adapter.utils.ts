@@ -12,7 +12,7 @@ import whichLib from 'which';
 import { readFile } from 'fs/promises';
 import * as path from 'path';
 import type { ChildProcess } from 'child_process';
-import { defaultOrphanCleanupDependencies, killProcessTree, scheduleWindowsOrphanCleanup } from '@ptah-extension/platform-core';
+import { defaultOrphanCleanupDependencies, killProcessTree, scheduleWindowsOrphanCleanup, terminateProcessHandle } from '@ptah-extension/platform-core';
 import type {
   IProcessSpawner,
   ProcessErrorListener,
@@ -107,6 +107,7 @@ type RawListener = (...args: unknown[]) => void;
  */
 class ChildProcessHandle implements SpawnedProcessHandle {
   readonly whenSpawned: Promise<number | null>;
+  orphanCleanupDone?: Promise<void>;
 
   constructor(private readonly child: ChildProcess, private readonly closeJob: () => void) {
     this.whenSpawned = Promise.resolve(child.pid ?? null);
@@ -353,11 +354,14 @@ export function spawnCli(
     windowsHide: !(options.needsConsole && process.platform === 'win32'),
   });
   const closeJob = assignCliWindowsJob(child, options.windowsJobPolicy, options.windowsJob);
+  const handle = new ChildProcessHandle(child, closeJob);
   if (startedAt !== undefined) {
-    child.once('exit', () => scheduleWindowsOrphanCleanup(child.pid, startedAt, detached,
-      (error) => { process.emitWarning(error); }, defaultOrphanCleanupDependencies));
+    child.once('exit', () => {
+      handle.orphanCleanupDone = scheduleWindowsOrphanCleanup(child.pid, startedAt, detached,
+        (error) => { process.emitWarning(error); }, defaultOrphanCleanupDependencies);
+    });
   }
-  return new ChildProcessHandle(child, closeJob);
+  return handle;
 }
 
 /**
@@ -396,32 +400,61 @@ export function probeCliVersionDetailed(
   args: string[] = ['--version'],
   timeoutMs = 5000,
   spawner?: IProcessSpawner,
+  waitForExit = false,
+  logTerminationFailure = (error: unknown): void => {
+    process.emitWarning(error instanceof Error ? error : new Error(String(error)));
+  },
 ): Promise<{ version: string | undefined; exitCode: number | null }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let stdout = '';
-    const child = spawnCli(binary, args, { spawner, detached: true });
-
+    const child = spawnCli(binary, args, {
+      spawner, detached: true, cleanupOrphanDescendants: waitForExit,
+    });
+    let markExited: () => void = () => undefined;
+    const exited = new Promise<void>((resolveExit) => { markExited = resolveExit; });
+    let processGone = false;
+    const observeExit = (): void => {
+      processGone = true;
+      markExited();
+    };
+    const onData = (data: string): void => { stdout += data; };
+    let timedOut = false;
     const timer = setTimeout(() => {
-      void child.whenSpawned.then((pid) => {
-        if (pid && !child.killed) {
-          void killProcessTree(pid);
-        }
-      });
-      resolve({ version: undefined, exitCode: null });
+      timedOut = true;
+      child.stdout?.off('data', onData);
+      const stop = terminateProcessHandle(
+        child, exited, () => processGone, killProcessTree, logTerminationFailure, waitForExit,
+      );
+      if (!waitForExit) resolve({ version: undefined, exitCode: null });
+      void stop.then(async () => {
+        await child.orphanCleanupDone;
+        resolve({ version: undefined, exitCode: child.exitCode });
+      }).catch(reject);
     }, timeoutMs);
 
     child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (data: string) => {
-      stdout += data;
-    });
-    child.on('close', (exitCode: number | null) => {
+    child.stdout?.on('data', onData);
+    child.once('exit', observeExit);
+    const finish = (version: string | undefined, exitCode: number | null): void => {
+      observeExit();
       clearTimeout(timer);
-      const trimmed = stdout.trim().split(/\r?\n/)[0];
-      resolve({ version: trimmed || undefined, exitCode });
+      child.stdout?.off('data', onData);
+      if (timedOut) return;
+      void Promise.resolve(child.orphanCleanupDone).then(
+        () => resolve({ version, exitCode }), reject,
+      );
+    };
+    child.once('close', (exitCode) => {
+      finish(stdout.trim().split(/\r?\n/)[0] || undefined, exitCode);
     });
     child.on('error', () => {
-      clearTimeout(timer);
-      resolve({ version: undefined, exitCode: null });
+      if (!waitForExit) {
+        finish(undefined, null);
+        return;
+      }
+      void child.whenSpawned.then((pid) => {
+        if (pid === null) finish(undefined, null);
+      });
     });
   });
 }
