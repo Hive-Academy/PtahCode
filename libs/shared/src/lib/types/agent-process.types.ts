@@ -1,3 +1,5 @@
+import type { AgentActionNotice } from './agent-action.types';
+import type { AgentDeliveryReceipt } from './agent-messaging.types';
 /**
  * Agent Process Types for Async Agent Orchestration
  *
@@ -12,9 +14,16 @@ import type {
   ProviderAccountSelection,
 } from './provider-account.types';
 import type {
+  OutcomeEffortSource,
+  OutcomeModelSource,
   OutcomeRoutingSource,
   OutcomeTaskKind,
 } from './lane-outcome.types';
+import type {
+  EffortDisposition,
+  LaneReportedSession,
+  ValueProvenance,
+} from './lane-native-values.types';
 import type { AgentMessagingCapability } from './agent-messaging.types';
 
 /**
@@ -180,6 +189,70 @@ export interface CliAdapterManifest {
   >;
   readonly limitReader: LaneLimitReaderCapability;
   readonly mcp: LaneCapabilitySupport;
+  /** Per-turn input the lane accepts from the composer. Absent: not declared. */
+  readonly turnInput?: LaneTurnInputCapabilities;
+  /** When the lane reports token usage. Absent: not declared. */
+  readonly usage?: LaneUsageCapability;
+  /** Which lane prompts reach the host as approval or question cards. Absent: not declared. */
+  readonly prompts?: LanePromptCapabilities;
+}
+
+/** Support for a per-turn setting (model or reasoning effort). */
+export interface LaneTurnSettingSupport extends LaneCapabilitySupport {
+  /** `next-spawn`: the value takes effect only when the lane process restarts. */
+  readonly appliesAt?: 'next-turn' | 'next-spawn';
+}
+
+/** Support for inline images on a turn. */
+export interface LaneImageInputSupport extends LaneCapabilitySupport {
+  /** True when images may also ride on a steer, not only on a full turn. */
+  readonly onSteer?: boolean;
+  /**
+   * True when a stopped lane's cold resume carries the images into its first
+   * resumed turn. Absent: a stopped lane refuses images ("need a running lane").
+   */
+  readonly onResume?: boolean;
+}
+
+/** Support for attached workspace files on a turn. */
+export interface LaneFileInputSupport extends LaneCapabilitySupport {
+  /** `reference`: native file reference; `path-text`: paths are written into the message. */
+  readonly delivery?: 'reference' | 'path-text';
+}
+
+/** Support for provider slash commands sent as a turn. */
+export interface LaneCommandInputSupport extends LaneCapabilitySupport {
+  /** Command names the host hides and refuses (permission-policy commands). */
+  readonly blocked?: readonly string[];
+}
+
+/** Per-turn input a lane accepts. */
+export interface LaneTurnInputCapabilities {
+  readonly model: LaneTurnSettingSupport;
+  readonly effort: LaneTurnSettingSupport;
+  readonly images: LaneImageInputSupport;
+  readonly files: LaneFileInputSupport;
+  readonly commands: LaneCommandInputSupport;
+  readonly skills: LaneCapabilitySupport;
+}
+
+/** When a lane reports token usage: during the turn or only once it ends. */
+export interface LaneUsageCapability {
+  readonly timing: 'live' | 'turn-end';
+  readonly reason?: string;
+}
+
+/** Lane prompts the host can show and answer. */
+export interface LanePromptCapabilities {
+  readonly approvals: LaneCapabilitySupport;
+  readonly questions: LaneCapabilitySupport;
+}
+
+/** The approval mode the lane actually runs with, as far as the host knows. */
+export interface LaneEffectiveApproval {
+  readonly mode: LanePermissionMode | 'unknown';
+  /** Why the mode is what it is, in words the UI can show. */
+  readonly reason: string;
 }
 
 export interface EffectiveLaneCapabilities {
@@ -188,6 +261,17 @@ export interface EffectiveLaneCapabilities {
   readonly source: 'live-handle' | 'restored-record';
   readonly messaging: CliAdapterManifest['messaging'];
   readonly mcp: LaneCapabilitySupport;
+  /**
+   * Resolved per-turn input. Optional in the type so producers compile before the
+   * resolver fills it; a consumer treats absence as "not reported yet".
+   */
+  readonly turnInput?: LaneTurnInputCapabilities;
+  /** Resolved usage timing; absence means not reported yet. */
+  readonly usage?: LaneUsageCapability;
+  /** Resolved prompt support; absence means not reported yet. */
+  readonly prompts?: LanePromptCapabilities;
+  /** Approval mode the lane runs with; absence means not reported yet. */
+  readonly effectiveApproval?: LaneEffectiveApproval;
 }
 
 export interface EffectiveLanePolicy {
@@ -221,6 +305,7 @@ export interface AgentProcessInfo {
   readonly cliDetectionPending?: boolean;
   /** Ptah MCP attachment warning, when the lane could not use its report tool. */
   mcpAttachmentWarning?: string;
+  mcpAttachment?: 'attached' | 'not-attached' | 'not-configured';
   readonly agentId: AgentId;
   readonly cli: CliType;
   readonly task: string;
@@ -251,6 +336,21 @@ export interface AgentProcessInfo {
   readonly displayName?: string;
   /** Model identifier used by the CLI agent (e.g., 'gpt-4o'). */
   readonly model?: string;
+  /** Reasoning effort requested for this lane's turns, when one was set. */
+  reasoningEffort?: string;
+  /** Model the provider reported it actually used on the latest turn. */
+  observedModel?: string;
+  readonly modelSource?: OutcomeModelSource;
+  readonly spawnEffort?: {
+    readonly requested: string | null;
+    readonly sent: string | null;
+    readonly source: OutcomeEffortSource;
+    readonly provenance: ValueProvenance;
+    readonly disposition: EffortDisposition;
+  };
+  /** Latest native session values (2.12.3). Absent: the handle reports none. */
+  reportedSession?: LaneReportedSession;
+  readonly routeFacts?: RouteSpawnFacts;
   /** Display name of the Ptah CLI agent (only set when cli === 'ptah-cli') */
   readonly ptahCliName?: string;
   /** Ptah CLI agent registry ID (only set when cli === 'ptah-cli'). Needed for resume. */
@@ -317,6 +417,7 @@ export interface AgentProcessInfo {
   stopReason?: LaneStopReason;
   /** Durable completed-turn counters used by the CLI budget resume gate. */
   readonly agentBudget?: AgentBudgetRecord;
+  readonly notice?: AgentActionNotice;
   /** Known provider reset time, in Unix milliseconds, for a usage-limit exit. */
   stopResetAt?: number;
   /**
@@ -339,6 +440,11 @@ export interface AgentProcessInfo {
   readonly toolProfileAdapter?: import('./phase-contract.types').ToolProfileAdapterResultV1;
   /** Phase assigned when this lane was spawned. */
   readonly phaseKind?: import('./phase-contract.types').PhaseKind;
+  /**
+   * Latest Ptah ask or pause notice for a live lane (TASK_2026_2297, P4). A paused lane stays
+   * alive; absent means no Ptah threshold is active.
+   */
+  actionNotice?: AgentActionNotice;
 }
 
 const AGENT_BUDGET_STOP_REASONS = ['budget', 'telemetry-unavailable', 'duration'] as const;
@@ -395,7 +501,22 @@ export interface LaneRequestContext {
   readonly source: LaneRequestContextSource;
 }
 
+export interface RouteSpawnFacts {
+  readonly routeId: string;
+  readonly phaseId: string;
+  readonly laneId: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
+  readonly decisionModel: string | null;
+  readonly proposalConfidence: number | null;
+}
+
 export interface SpawnAgentRequest {
+  /** Route the coordinator spawns from. Caller-set. Unknown ids are ignored. */
+  readonly route?: { readonly routeId: string; readonly phaseId: string };
+  /** Resolved by the MCP entry from `route`. NOT set by callers. */
+  readonly routeFacts?: RouteSpawnFacts;
   /** Validated phase handoff for lane delivery. */
   readonly phase?: import('./phase-contract.types').PhaseDispatchV1;
   /** Host-resolved skills, including standalone skills without a phase. */
@@ -406,6 +527,11 @@ export interface SpawnAgentRequest {
   readonly cli?: CliType;
   /** Working directory (defaults to workspace root) */
   readonly workingDirectory?: string;
+  /**
+   * Host-internal. Ledger usage rows of this lane are keyed here instead of `workingDirectory`.
+   * Not in any MCP or RPC parameter schema; the `execute_code` spawn and `resumeRequest` drop it.
+   */
+  readonly usageWorkspaceRoot?: string;
   /** Omit the host MCP attachment for isolated, ephemeral work such as review attempts. */
   readonly attachMcp?: boolean;
   /**
@@ -417,6 +543,12 @@ export interface SpawnAgentRequest {
   readonly timeout?: number;
   /** Files the agent should focus on */
   readonly files?: string[];
+  /**
+   * Host-internal: images that ride on the first turn of a cold lane resume
+   * (a stopped lane whose manifest sets `turnInput.images.onResume`). Never
+   * logged or persisted; spawn tools do not accept it.
+   */
+  readonly turnImages?: readonly import('./rpc/rpc-chat.types').InlineImageAttachment[];
   /** Task-tracking folder for shared workspace */
   readonly taskFolder?: string;
   /**
@@ -602,7 +734,21 @@ export type CliOutputSegmentType =
   | 'error'
   | 'info'
   | 'command'
-  | 'file-change';
+  | 'file-change'
+  /**
+   * Host echo of a message the user sent to the lane: the body only, never
+   * the Ptah header. Not provider output: it carries no usage.
+   */
+  | 'user';
+
+/**
+ * What a usage figure covers: `message` is one provider message; `turn` is
+ * the turn total so far; `cumulative` is a running snapshot that restarts
+ * each turn (the host takes the delta to the previous snapshot of the same
+ * turn and resets at turn end), never a whole-session total. Re-exported by
+ * `@ptah-extension/platform-core`.
+ */
+export type UsageScope = 'message' | 'turn' | 'cumulative';
 
 /**
  * A single structured output segment from a CLI agent.
@@ -612,6 +758,8 @@ export interface CliOutputSegment {
   readonly type: CliOutputSegmentType;
   readonly content: string;
   readonly turnTelemetry?: AgentTurnTelemetry;
+  /** Scope of `usage` on this segment; overrides the lane handle's default scope. */
+  readonly usageScope?: UsageScope;
   readonly usage?: {
     readonly model?: string;
     readonly models?: { modelId: string; inputTokens: number; outputTokens: number;
@@ -642,6 +790,21 @@ export interface CliOutputSegment {
   readonly toolCallId?: string;
   /** Provider message the text belongs to; a change starts a new text block. */
   readonly messageId?: string;
+  /** Host send time in epoch ms (for `user` segments), to order the echo among stream events. */
+  readonly sentAt?: number;
+  /**
+   * Images the user sent with the message (for `user` segments), for the
+   * echo thumbnail. Live deltas only: the persisted output drops them, so a
+   * reloaded transcript shows the echo text without its images.
+   */
+  readonly images?: readonly import('./rpc/rpc-chat.types').InlineImageAttachment[];
+  /**
+   * A host notice for the lane transcript (on an `info` segment), not
+   * provider output: e.g. "Grok ran /context and returned no output." Stream
+   * lanes build their transcript from stream events, which carry no notice,
+   * so the transcript shows these segments as a status row at `sentAt`.
+   */
+  readonly hostNotice?: true;
 }
 
 export interface AgentOutputDelta {
@@ -653,6 +816,13 @@ export interface AgentOutputDelta {
   readonly segments?: readonly CliOutputSegment[];
   /** Rich streaming events from Ptah CLI adapter (optional — only ptah-cli uses this) */
   readonly streamEvents?: readonly FlatStreamEventUnion[];
+  /**
+   * Whether a steer can join the running turn now. Present only on the delta
+   * where it changed for a lane whose handle exposes steer (a Claude lane
+   * offers steer only while one of its tools runs). The composer refetches
+   * `agent:previewMessage` when it sees this field.
+   */
+  readonly steerAvailable?: boolean;
 }
 
 /**
@@ -697,6 +867,7 @@ export interface CliSessionReference {
   /** Why the host stopped this lane, when known. Persisted with an interrupted restore. */
   readonly stopReason?: LaneStopReason;
   readonly agentBudget?: AgentBudgetRecord;
+  readonly notice?: AgentActionNotice;
   /** Epoch milliseconds when a usage-limit stop resets, when known. */
   readonly stopResetAt?: number;
   /**
@@ -781,16 +952,22 @@ export interface LaneDeliverableCheck {
  * - `unverified` — terminal status `completed` (or a host stop) and nothing
  *   was declared, so there is nothing to check. Read the output before you
  *   trust it.
- * - `failed` — any other ending: a crash, a timeout or a caller stop.
+ * - `stopped` — the caller (the user's Stop or `ptah_agent_stop`) stopped the
+ *   lane: status `stopped` with no host `stopReason`. Not a failure; the work
+ *   is unfinished and can be resumed.
+ * - `failed` — any other ending: a crash or a timeout.
  */
 export type LaneCompletionVerdict =
-  'delivered' | 'no-deliverable' | 'unverified' | 'failed';
+  'delivered' | 'no-deliverable' | 'unverified' | 'failed' | 'stopped';
 
 /** The payload pushed to the session that spawned the lane. */
 export interface LaneCompletionSignal {
+  readonly notice?: AgentActionNotice;
+  readonly receipt?: AgentDeliveryReceipt;
   /** A budget warning was held after the turn and has not reached the lane. */
   readonly heldBudgetWarning?: boolean;
   readonly mcpAttachmentWarning?: string;
+  readonly mcpAttachment?: AgentProcessInfo['mcpAttachment'];
   readonly agentId: string;
   readonly cli: CliType;
   /** The label a person recognizes the lane by. */
@@ -820,6 +997,11 @@ export interface LaneCompletionSignal {
   readonly cliSessionId?: string;
   /** Why the host stopped the lane. Absent when it ended on its own or the caller stopped it. */
   readonly stopReason?: LaneStopReason;
+  /**
+   * The latest Ptah action notice the lane received before it ended, as context
+   * only: the lane's own ending stays its cause.
+   */
+  readonly actionNotice?: AgentActionNotice;
   /** Short read hint for work interrupted by an agent budget stop. */
   readonly progressPointer?: string;
   readonly budgetLimit?: string;
@@ -829,6 +1011,51 @@ export interface LaneCompletionSignal {
   readonly queuedMessagesDropped?: number;
   /** For a `repeat-call` stop: how many times the repeated call ran. */
   readonly repeatedCalls?: number;
+}
+
+/** Per-tool call and error counters stored inside {@link ToolCallSummary}. */
+export interface ToolCallSummaryToolStats {
+  calls: number;
+  errors: number;
+}
+
+/** Substitutable native call breakdown stored inside {@link ToolCallSummary}. */
+export interface ToolCallSummarySubstitutableNative {
+  textSearch: number;
+  fileRead: number;
+  pathListing: number;
+  gitRead: number;
+}
+
+/**
+ * Metadata-only summary of tool calls observed for a CLI lane, updated across
+ * every tool-call/result segment even past the 500-segment persistence cap.
+ * Keys in `byTool` are normalized safe tool identifiers only (at most 100);
+ * unsafe vendor names map to a fixed per-server bucket (`native:other`,
+ * `mcp:other`, `ptah:other`). No arguments, results, commands, or paths are
+ * stored.
+ */
+export interface ToolCallSummary {
+  totalCalls: number;
+  ptahCalls: number;
+  nativeCalls: number;
+  otherMcpCalls: number;
+  discoveryCalls: number;
+  ptahErrors: number;
+  nativeErrors: number;
+  unknownOutcomes: number;
+  /**
+   * Number of tool calls that started strictly before the first Ptah tool call
+   * (in call-issuance order) that later succeeded (`tool-result`), or `null` if
+   * no Ptah call succeeded. Result arrival order does not change this count: an
+   * earlier Ptah call that errors or never receives a result does not satisfy
+   * this boundary, whereas a later-arriving success for an earlier Ptah call
+   * lowers the count to that call's issuance ordinal.
+   */
+  callsBeforeFirstPtahSuccess: number | null;
+  substitutableNative: ToolCallSummarySubstitutableNative;
+  byTool: Record<string, ToolCallSummaryToolStats>;
+  byToolOverflow: number;
 }
 
 /** Why a completion signal was not delivered. */

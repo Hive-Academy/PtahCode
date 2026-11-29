@@ -13,18 +13,20 @@ export type FallbackReason = 'cli-unavailable' | 'cli-not-found' | 'cli-timeout'
 export type FallbackResult<T> =
   | { readonly ok: true; readonly value: T; readonly readAt: number }
   | { readonly ok: false; readonly reason: FallbackReason; readonly retryAfter?: number;
-      readonly cwdUnavailable?: true };
+      readonly cwdUnavailable?: true; readonly cancelled?: true };
+
+export type FallbackStopCause = 'timeout' | 'cancel';
 
 /** A process handle exposes its lifetime to the runner; `dispose` releases any extra resource. */
 export interface FallbackProcess {
   readonly pid?: number;
   readonly result: Promise<string>;
   readonly closed: Promise<void>;
-  kill(): void;
+  kill(cause?: FallbackStopCause): void;
   exited?(): boolean;
   isClosed?(): boolean;
   dispose?(): void;
-  killTree?(): Promise<void>;
+  killTree?(cause?: FallbackStopCause): Promise<void>;
 }
 export interface FallbackExecutor {
   start(executable: string, args: readonly string[], cwd?: string): FallbackProcess;
@@ -40,6 +42,20 @@ export interface FallbackRequest<T> {
   /** Created only for a new flight and removed after its process closes. */
   readonly temporaryCwd?: { create(): Promise<string>; remove(cwd: string): Promise<void> };
   readonly timeoutMs?: number;
+  /** How long a successful reading is reused; defaults to `FALLBACK_CACHE_MS`. */
+  readonly cacheMs?: number;
+  /**
+   * Set to `false` when the caller keeps its own failure backoff. Failures
+   * are then not cached here, so a caller-approved retry is never blocked.
+   */
+  readonly cacheFailures?: boolean;
+  /** Decides per value whether a successful run is reused for `cacheMs`; default: always. */
+  readonly cacheable?: (value: T) => boolean;
+  /**
+   * Drops the settled cache entry for this key. A pending flight for the
+   * same key is still joined.
+   */
+  readonly bypassCache?: boolean;
   readonly executor: FallbackExecutor;
   readonly parse: (output: string, readAt: number) => T | undefined;
   readonly signal?: AbortSignal;
@@ -53,39 +69,60 @@ export interface FallbackRequest<T> {
 
 const cache = new Map<string, { until: number; result: FallbackResult<unknown> }>();
 const flights = new Map<string, Promise<FallbackResult<unknown>>>();
+const invalidatedFlights = new Set<string>();
+
+/** Drop all executable readings for a store and fence any earlier flight. */
+export function invalidateFallbackUsage(sourceId: string, ownerKey: string): void {
+  const prefix = JSON.stringify([sourceId, ownerKey]).slice(0, -1) + ',';
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) cache.delete(key);
+  }
+  for (const key of flights.keys()) {
+    if (key.startsWith(prefix)) invalidatedFlights.add(key);
+  }
+}
+
 const running = new Map<string, number>();
 let total = 0;
 const liveRuns = new Set<FallbackProcess>();
-async function stopRun(handle: FallbackProcess, treeKill: (pid: number) => Promise<void>): Promise<void> {
+async function stopRun(handle: FallbackProcess, treeKill: (pid: number) => Promise<void>,
+  cause?: FallbackStopCause): Promise<void> {
   // On Windows the PID of an exited parent can be reused, so never tree-kill it.
   if (process.platform === 'win32' ? handle.exited?.() : handle.isClosed?.()) return;
   try {
-    const tree = handle.killTree?.() ?? (handle.pid ? treeKill(handle.pid) : Promise.resolve());
+    const tree = handle.killTree?.(cause) ?? (handle.pid ? treeKill(handle.pid) : Promise.resolve());
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       // degradation-audit: optional-capability - a failed tree kill still allows direct kill.
       await Promise.race([tree.catch(() => undefined), new Promise<void>((resolve) => {
         timer = setTimeout(resolve, FALLBACK_TREE_KILL_TIMEOUT_MS);
+        timer.unref?.();
       })]);
     } finally {
       if (timer) clearTimeout(timer);
     }
   } finally {
-    if (!handle.exited?.()) handle.kill();
+    if (!handle.exited?.()) handle.kill(cause);
   }
 }
 export async function disposeFallbackRuns(): Promise<void> {
   await Promise.all([...liveRuns].map((handle) => stopRun(handle,
-    (pid) => killProcessTree(pid, 'SIGKILL'))));
+    (pid) => killProcessTree(pid, 'SIGKILL'), 'cancel')));
 }
 const failure = (reason: FallbackReason, retryAfter?: number): FallbackResult<never> =>
   ({ ok: false, reason, ...(retryAfter !== undefined && { retryAfter }) });
 
+const cancelled: FallbackResult<never> = { ok: false, reason: 'cli-unavailable', cancelled: true };
+const timedOut = Symbol('fallback-timeout');
+const runCancelled = Symbol('fallback-aborted');
+
 export async function runFallbackUsage<T>(request: FallbackRequest<T>): Promise<FallbackResult<T>> {
   const now = request.now ?? Date.now;
-  if (request.signal?.aborted || request.runSignal?.aborted) return failure('cli-unavailable');
+  if (request.signal?.aborted || request.runSignal?.aborted) return cancelled;
   const key = JSON.stringify([request.sourceId, request.ownerKey, request.executable,
     request.version, request.accountFingerprint]);
+  if (invalidatedFlights.has(key)) return failure('cli-busy');
+  if (request.bypassCache) cache.delete(key);
   const cached = cache.get(key);
   if (cached && cached.until > now()) {
     if (!cached.result.ok) return failure('cli-backoff', cached.until);
@@ -98,16 +135,19 @@ export async function runFallbackUsage<T>(request: FallbackRequest<T>): Promise<
     total++;
     running.set(request.sourceId, 1);
     flight = execute(request).catch(() => failure('cli-unavailable')).then((result) => {
-      const until = result.ok ? now() + FALLBACK_CACHE_MS :
-        result.cwdUnavailable ? 0 :
+      const until = result.ok ? (request.cacheable?.(result.value) === false ? 0 : now() + (request.cacheMs ?? FALLBACK_CACHE_MS)) :
+        result.cwdUnavailable || result.cancelled ? 0 :
         result.reason === 'cli-parse-failed' ? now() + FALLBACK_PARSE_BACKOFF_MS :
         ['cli-timeout', 'cli-exit-error', 'cli-not-signed-in', 'cli-unavailable'].includes(result.reason)
           ? now() + FALLBACK_SHORT_BACKOFF_MS : 0;
       const settled = result.ok ? result : { ...result, retryAfter: until || now() };
-      if (until) cache.set(key, { until, result: settled });
+      if (until && !invalidatedFlights.has(key) && (result.ok || request.cacheFailures !== false)) {
+        cache.set(key, { until, result: settled });
+      }
       return settled;
     }).finally(() => {
       flights.delete(key);
+      invalidatedFlights.delete(key);
       total--;
       running.delete(request.sourceId);
     });
@@ -115,7 +155,7 @@ export async function runFallbackUsage<T>(request: FallbackRequest<T>): Promise<
   }
   if (!request.signal) return flight;
   return new Promise((resolve) => {
-    const abort = () => { request.signal?.removeEventListener('abort', abort); resolve(failure('cli-unavailable')); };
+    const abort = () => { request.signal?.removeEventListener('abort', abort); resolve(cancelled); };
     request.signal?.addEventListener('abort', abort, { once: true });
     if (request.signal?.aborted) abort();
     void flight.then((result) => { request.signal?.removeEventListener('abort', abort); resolve(result); },
@@ -132,42 +172,54 @@ async function execute<T>(request: FallbackRequest<T>): Promise<FallbackResult<T
   let reason: FallbackReason | 'ok' = 'cli-unavailable';
   const ms = Math.max(0, Math.min(request.timeoutMs ?? FALLBACK_TIMEOUT_MS, (request.deadline ?? Infinity) - started));
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopCause: FallbackStopCause | undefined;
   let runAbort: (() => void) | undefined;
   try {
     // The budget covers the directory creation too, so a stuck mkdtemp cannot hold the flight.
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('fallback-timeout')), ms);
+    const stopped = new Promise<typeof timedOut | typeof runCancelled>((resolve) => {
+      timer = setTimeout(() => resolve(timedOut), ms);
+      // A pending usage read must not keep the process alive on shutdown.
+      timer.unref?.();
+      runAbort = () => resolve(runCancelled);
+      request.runSignal?.addEventListener('abort', runAbort, { once: true });
+      if (request.runSignal?.aborted) runAbort();
     });
     if (request.temporaryCwd) {
       const temporaryCwd = request.temporaryCwd;
       const creation = temporaryCwd.create();
-      try { cwd = await Promise.race([creation, timeout]); }
-      catch (error: unknown) {
-        if (error instanceof Error && error.message === 'fallback-timeout') {
+      try {
+        const prepared = await Promise.race([creation, stopped]);
+        if (typeof prepared === 'symbol') {
           void creation.then((late) => temporaryCwd.remove(late)).catch((lateError: unknown) => {
             request.logger?.warn('[PlanUsage] late temporary usage directory cleanup failed', {
               reason: lateError instanceof Error ? lateError.name : 'unknown',
             });
           });
+          if (prepared === runCancelled) return cancelled;
           reason = 'cli-timeout';
           return failure(reason);
         }
-        reason = 'cli-unavailable';
+        cwd = prepared;
+      } catch (error: unknown) {
         request.logger?.warn('[PlanUsage] temporary usage directory creation failed', {
           reason: error instanceof Error ? error.name : 'unknown',
         });
         return { ok: false, reason, cwdUnavailable: true };
       }
     } else cwd = request.cwd;
-    if (request.runSignal?.aborted) return failure('cli-unavailable');
+    if (request.runSignal?.aborted) return cancelled;
     processHandle = request.executor.start(request.executable, request.args, cwd);
     liveRuns.add(processHandle);
-    const aborted = new Promise<never>((_, reject) => {
-      runAbort = () => reject(new Error('fallback-aborted'));
-      request.runSignal?.addEventListener('abort', runAbort, { once: true });
-      if (request.runSignal?.aborted) runAbort();
-    });
-    const output = await Promise.race([processHandle.result, timeout, aborted]);
+    const output = await Promise.race([processHandle.result, stopped]);
+    if (output === runCancelled) {
+      stopCause = 'cancel';
+      return cancelled;
+    }
+    if (output === timedOut) {
+      stopCause = 'timeout';
+      reason = 'cli-timeout';
+      return failure(reason);
+    }
     if (Buffer.byteLength(output, 'utf8') > FALLBACK_MAX_OUTPUT_BYTES) {
       reason = 'cli-parse-failed';
       return failure(reason);
@@ -185,7 +237,7 @@ async function execute<T>(request: FallbackRequest<T>): Promise<FallbackResult<T
     const killed = e && 'killed' in e && e.killed === true;
     reason = e?.message === 'output-cap' ||
       code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'cli-parse-failed' :
-      e?.message === 'fallback-timeout' || code === 'ETIMEDOUT' || code === 'ABORT_ERR' || killed
+      code === 'ETIMEDOUT' || code === 'ABORT_ERR' || killed
       ? 'cli-timeout' : code === 'ENOENT' ? 'cli-not-found' :
       typeof code === 'number' ? /(?:sign(?:ed)?\s*in|log\s*in|login|logged\s+into|not\s+authenticated)/i.test(
         `${stderr}\n${stdout}`.slice(0, FALLBACK_MAX_OUTPUT_BYTES))
@@ -216,7 +268,7 @@ async function execute<T>(request: FallbackRequest<T>): Promise<FallbackResult<T
       });
       try {
         await stopRun(handle, request.killTree ??
-          ((pid) => killProcessTree(pid, 'SIGKILL')));
+          ((pid) => killProcessTree(pid, 'SIGKILL')), stopCause);
       } catch (_error: unknown) {
         // degradation-audit: optional-capability - cleanup still disposes a failed process handle.
       } finally {

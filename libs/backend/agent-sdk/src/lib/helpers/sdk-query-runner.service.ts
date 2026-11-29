@@ -47,14 +47,19 @@ import {
   type AuthEnv,
   type EffectiveCapabilitySet,
   type ICapabilityResolver,
+  type ModelPair,
 } from '@ptah-extension/shared';
 import {
   PLATFORM_TOKENS,
   isUnsafeWorkspacePath,
   type IPlatformInfo,
   type IMcpCallerCredentials,
+  type IMcpGateway,
+  internalQueryGatewayScope,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '../di/tokens';
+import { oneShotGatewayDenyHookFor } from '../permission/one-shot-gateway-deny-hook';
+import { gatewayServesPtah } from './gateway-session-wiring';
 import {
   AUTH_PROVIDERS_TOKENS,
   type ProviderAccountAdmissionPort,
@@ -167,6 +172,8 @@ function clearLeakedProviderIdentity(
 export interface OneShotAuthOverride {
   readonly env: AuthEnv;
   readonly baseUrl?: string;
+  /** Canonical provider ID for the isolated credentials, when known. */
+  readonly providerId?: string;
 }
 
 /**
@@ -201,6 +208,10 @@ export interface OneShotRunInput {
    * filled in this runner, from `resolveModelId`, not from `input.model`.
    */
   dispatch?: ModelDispatchRoute;
+  /** Called synchronously immediately before invoking the SDK query. */
+  onProviderSubmit?: (submitted: ModelPair) => void;
+  /** Opt in to the user's own MCP servers served by `ptah` (unattended, never asked). */
+  includeConnectors?: boolean;
 }
 
 /** The `canUseTool` of a `'none'` one-shot: every request is refused. */
@@ -276,6 +287,19 @@ export interface InteractiveRunResult {
   sdkQuery: Query;
 }
 
+/**
+ * Keep MCP server configs on the CLI command line unless the caller chose.
+ *
+ * The Claude Agent SDK warns that its default will move MCP configs from
+ * argv to stdin (`'initialize'`), which a Claude Code older than the one it
+ * bundles cannot read. Ptah launches the user's installed CLI, which can be
+ * older, so an SDK bump must not change delivery under it. Switch to
+ * `'initialize'` once the launched CLI version is known to support it.
+ */
+export function keepMcpServersOnArgv(options: SdkQueryOptions): void {
+  options.mcpServersDelivery ??= 'argv';
+}
+
 function logProvenanceTapFailure(logger: Logger, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   logger.warn('[model-dispatch] provenance tap failed', { error: message });
@@ -325,6 +349,8 @@ export class SdkQueryRunner {
     readonly accountPersistence: NamedAccountPersistencePort | null = null,
     @inject(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, { isOptional: true })
     private readonly mcpCallerCredentials?: IMcpCallerCredentials,
+    @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
+    private readonly mcpGateway?: IMcpGateway,
   ) {}
 
   /**
@@ -344,6 +370,7 @@ export class SdkQueryRunner {
    * spawner skips that wiring entirely.
    */
   private useOffThreadSpawner(options: SdkQueryOptions): void {
+    keepMcpServersOnArgv(options);
     if (options.spawnClaudeCodeProcess) return;
     const onStderr = options.stderr;
     options.spawnClaudeCodeProcess = (spawnOptions) =>
@@ -440,6 +467,12 @@ export class SdkQueryRunner {
         policy,
         credentialSubject,
       );
+      if (abortController.signal.aborted) {
+        throw new DOMException(
+          'Internal query aborted before launch.',
+          'AbortError',
+        );
+      }
 
       const systemPromptObj =
         typeof options.systemPrompt === 'object' &&
@@ -469,12 +502,19 @@ export class SdkQueryRunner {
       });
 
       const queryStartMs = Date.now();
-      const conversation = this.launch('oneShot', options, () =>
-        queryFn({
+      const conversation = this.launch('oneShot', options, () => {
+        input.onProviderSubmit?.({
+          provider:
+            input.auth?.providerId ??
+            getActiveProviderId(options.env ?? {}) ??
+            ANTHROPIC_DIRECT_PROVIDER_ID,
+          model: options.model,
+        });
+        return queryFn({
           prompt: input.prompt,
           options,
-        }),
-      );
+        });
+      });
 
       this.logger.info(
         `${SERVICE_TAG} SDK query() returned conversation handle in ${Date.now() - queryStartMs}ms`,
@@ -644,7 +684,7 @@ export class SdkQueryRunner {
     cliJsPath: string | null,
     policy: EffectiveCapabilitySet,
     credentialSubject: string,
-  ): SdkQueryOptions {
+  ): SdkQueryOptions & { model: string } {
     const authEnv = input.auth?.env ?? this.authEnv;
     const effectiveBaseUrl =
       input.auth?.baseUrl ??
@@ -676,6 +716,7 @@ export class SdkQueryRunner {
       );
     }
     const toolAccess = input.toolAccess ?? 'claude-code';
+    const includeConnectors = input.includeConnectors === true;
     const mcpServers =
       toolAccess === 'none'
         ? {}
@@ -685,19 +726,20 @@ export class SdkQueryRunner {
               input.mcpPort,
               input.cwd,
               credentialSubject,
+              includeConnectors,
             ),
             policy,
             capabilityFlags.deniedMcpServers,
           );
 
-    const hooks = this.buildOneShotHooks(input.cwd);
+    const hooks = this.buildOneShotHooks(input.cwd, includeConnectors);
 
     const compactionConfig = this.compactionConfigProvider.getConfig();
     this.logger.debug(
       `${SERVICE_TAG} Compaction config: enabled=${compactionConfig.enabled}, threshold=${compactionConfig.contextTokenThreshold ?? 'unset'} (not applied to one-shot queries)`,
     );
 
-    const options: SdkQueryOptions = {
+    const options: SdkQueryOptions & { model: string } = {
       abortController,
       cwd: input.cwd,
       model: resolvedModel,
@@ -705,7 +747,12 @@ export class SdkQueryRunner {
       // `PTAH_DISABLE_SDK_AUTO_MEMORY` by identity when the policy adds no key.
       settings: buildFlagSettings(undefined, undefined, capabilityFlags),
       mcpServers,
-      ...capabilityIsolationOptions(policy),
+      // Strict MCP (C11) only for a run that opted in to connectors and gets
+      // them through `ptah`; any other run keeps the CLI's own MCP sources.
+      ...capabilityIsolationOptions(
+        policy,
+        includeConnectors && gatewayServesPtah(this.mcpGateway, mcpServers),
+      ),
       ...toolAccessOptions(toolAccess),
       maxTurns: input.maxTurns ?? DEFAULT_ONE_SHOT_MAX_TURNS,
       includePartialMessages: true,
@@ -828,6 +875,7 @@ export class SdkQueryRunner {
     mcpPort: number | undefined,
     cwd: string,
     credentialSubject: string,
+    includeConnectors: boolean,
   ): Record<string, McpHttpServerConfig> {
     if (!mcpServerRunning) {
       this.logger.warn(`${SERVICE_TAG} MCP disabled (server not running)`);
@@ -841,7 +889,7 @@ export class SdkQueryRunner {
       );
     }
     const token = this.mcpCallerCredentials.issue(
-      { kind: 'internal-query', workspaceRoot: cwd, capability: 'privileged' },
+      internalQueryGatewayScope(cwd, includeConnectors),
       credentialSubject,
       15 * 60 * 1000,
     );
@@ -856,6 +904,7 @@ export class SdkQueryRunner {
 
   private buildOneShotHooks(
     cwd: string,
+    includeConnectors: boolean,
   ): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     // One synthetic id for BOTH handlers. A one-shot query has no Ptah session
     // id at all, and passing none to the subagent handler left every subagent
@@ -892,6 +941,16 @@ export class SdkQueryRunner {
     for (const [event, matchers] of Object.entries(subagentHooks)) {
       mergedHooks[event as HookEvent] = matchers;
     }
+
+    // No connector opt-in: deny gateway tools, even under `bypassPermissions`.
+    const gatewayDeny = oneShotGatewayDenyHookFor(
+      this.mcpGateway,
+      includeConnectors,
+      this.logger,
+      SERVICE_TAG,
+    );
+    if (gatewayDeny)
+      mergedHooks.PreToolUse = [gatewayDeny, ...(mergedHooks.PreToolUse ?? [])];
 
     return mergedHooks;
   }

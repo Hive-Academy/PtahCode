@@ -1,3 +1,4 @@
+import { formatDuration as clockDuration, type PtahStatAccuracy } from '@ptah-extension/ui';
 import { trustedContextWindow, type SessionBudgetState, type SessionStatsEntry } from '@ptah-extension/shared';
 import type { LiveModelStats } from './session-stats-summary.component';
 import type { StatsLimitViewModel } from './plan-limits/stats-limit-view-model.types';
@@ -6,11 +7,29 @@ import { budgetTooltip, costTooltip, tokensTooltip } from './session-budget-form
 import { formatCost, formatDuration, formatTokens } from './session-stats-format';
 import { costBasisLabel } from '../../atoms/cost-badge.component';
 
+import { formatUsageCost, formatUsageTokens, usageDetailsText } from './session-usage-format';
+import { sdkContribution, sessionTotal, type UsageMetric, type UsageState, type UsageTotal } from './session-usage-totals';
+
+export type SessionUsageTotals = Readonly<Record<UsageMetric, UsageTotal>>;
+
+export const USAGE_ACCURACY: Record<UsageState, PtahStatAccuracy> = {
+  exact: 'exact',
+  unknown: 'exact',
+  estimate: 'approximate',
+  'lower-bound': 'lower-bound',
+  both: 'lower-bound-approximate',
+};
+
 export interface SessionStatsInputs {
   readonly sessionId: string | null;
   readonly snapshot: SessionStatsEntry | null;
   readonly cache?: NonNullable<SessionStatsEntry['cache']> | null;
   readonly liveModelStats: LiveModelStats | null;
+  /**
+   * The model the session runs now, as its model pill shows it (tab override,
+   * then the session's model, then the global pick). Absent: unknown.
+   */
+  readonly currentModel?: string | null;
   readonly compactionCount: number;
   readonly limits: StatsLimitViewModel | null;
   readonly budget: SessionBudgetState | null;
@@ -40,12 +59,51 @@ export const STATS_EMPTY = { value: '—', context: 'Context unavailable', token
  */
 export const NOT_PRICED = 'Not priced';
 
+/** A cost that can be shown as dollars: a finite number, never null or undefined. */
+export function isKnownCost(cost: number | null | undefined): cost is number {
+  return typeof cost === 'number' && Number.isFinite(cost);
+}
+
+/**
+ * A per-model row cost. A row's null cost has several causes (no published
+ * rate, usage not observed, a model only partly priced), and the row carries
+ * no reason of its own. It reads "Not priced" only when the session names a
+ * missing rate as its one cause; every other null keeps "—" ("not reported"),
+ * so a partly priced or unobserved model is never labelled as unpriced.
+ */
+export function formatModelCost(
+  cost: number | null | undefined,
+  snapshot: SessionStatsEntry | null,
+): string {
+  if (isKnownCost(cost)) return formatCost(cost);
+  return nullCostValue(snapshot);
+}
+
+/**
+ * The Total of a per-model list: the session cost, else its labelled known
+ * subtotal when pricing is partial, else the null-cost value.
+ */
+export function formatModelTotal(snapshot: SessionStatsEntry | null): string {
+  const total = snapshot?.totalCost;
+  if (isKnownCost(total)) return formatCost(total);
+  const known = knownSubtotalOf(snapshot);
+  return known ? `known subtotal ${formatCost(known.value)}` : nullCostValue(snapshot);
+}
+
 /** Accessible label for a null session cost, by its backend-named cause. */
 export function nullCostLabel(s: SessionStatsEntry | null): string {
   return s !== null && s.totalCost === null &&
       s.costUnavailableReason === 'rate-missing'
     ? NOT_PRICED
     : STATS_EMPTY.cost;
+}
+
+/**
+ * Visible value of a null session cost: "Not priced" when the backend names a
+ * missing published rate (an unpriced model is neither "—" nor $0), else "—".
+ */
+export function nullCostValue(s: SessionStatsEntry | null): string {
+  return nullCostLabel(s) === NOT_PRICED ? NOT_PRICED : STATS_EMPTY.value;
 }
 
 const ESTIMATE_LINE =
@@ -140,7 +198,7 @@ export function agentCountOf(s: SessionStatsEntry | null): number | null {
 
 export function durationMsOf(s: SessionStatsEntry | null): number | null {
   const duration = s?.durationMs;
-  return typeof duration === 'number' && duration > 0 ? duration : null;
+  return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null;
 }
 
 export function lanesAriaLabelFor(count: number): string {
@@ -156,48 +214,54 @@ export interface CompactSessionMetric {
   readonly unavailable: boolean;
 }
 
-export function compactSessionMetrics(stats: SessionStatsInputs): readonly CompactSessionMetric[] {
-  const snapshot = stats.snapshot;
-  const tokens = snapshot?.tokenCount;
-  const subtotal = knownSubtotalOf(snapshot);
-  const cost = snapshot?.totalCost ?? subtotal?.value ?? null;
-  const basis = costBasisLabel(snapshot?.totalCost, snapshot?.costBasis);
-  const estimate = snapshot?.provisional ? '~' : '';
-  const estimatedLabel = snapshot?.provisional ? 'estimated ' : '';
-  const partialTokens = snapshot?.coverage === 'partial';
-  const metrics: CompactSessionMetric[] = [
+/** SDK-only callers still project the S1 model while the host supplies whole-session totals. */
+export function sdkSessionTotals(snapshot: SessionStatsEntry | null): SessionUsageTotals {
+  const contributions = [sdkContribution(snapshot)];
+  const coverage = { complete: true, causes: [] };
+  return {
+    tokens: sessionTotal(contributions, coverage, 'tokens'),
+    cost: sessionTotal(contributions, coverage, 'cost'),
+  };
+}
+
+export const DURATION_NOT_RECORDED = 'Duration not recorded';
+
+export function sessionDurationText(duration: number | null, unknownReason = DURATION_NOT_RECORDED): string {
+  if (duration === null) return unknownReason;
+  return formatDuration(duration).replace(/([\d.]+)(ms|m|s)\b/g, (_match: string, amount: string, unit: string) => {
+    const name = unit === 'ms' ? 'millisecond' : unit === 'm' ? 'minute' : 'second';
+    return `${amount} ${name}${Number(amount) === 1 ? '' : 's'}`;
+  });
+}
+
+export function compactSessionMetrics(
+  stats: SessionStatsInputs,
+  totals = sdkSessionTotals(stats.snapshot),
+  durationUnknownReason?: string,
+): readonly CompactSessionMetric[] {
+  const duration = durationMsOf(stats.snapshot);
+  return [
     {
       id: 'context', label: 'Ctx', value: stats.context.label,
       ariaLabel: stats.context.known
-        ? `Context ${stats.context.label}, ${stats.context.usedTokens?.toLocaleString()} tokens used`
+        ? `Main request context ${stats.context.label}, ${stats.context.usedTokens?.toLocaleString()} tokens used`
         : STATS_EMPTY.context,
       unavailable: !stats.context.known,
     },
     {
-      id: 'tokens', label: 'Tokens',
-      value: typeof tokens === 'number' ? `${estimate}${partialTokens ? '≥' : ''}${formatTokens(tokens)}` : STATS_EMPTY.value,
-      ariaLabel: typeof tokens === 'number' ? `Tokens ${estimatedLabel}${partialTokens ? 'at least ' : ''}${tokens.toLocaleString()}` : STATS_EMPTY.tokens,
-      unavailable: typeof tokens !== 'number',
+      id: 'tokens', label: 'Tokens', value: formatUsageTokens(totals.tokens),
+      ariaLabel: usageDetailsText(totals.tokens, 'tokens', 'Whole-session tokens'),
+      unavailable: totals.tokens.value === null,
     },
     {
-      id: 'cost', label: 'Cost',
-      value: cost === null
-        ? STATS_EMPTY.value
-        : `${estimate}${subtotal ? '≥' : ''}${formatCost(cost)}${basis ? ` ${basis}` : ''}`,
-      ariaLabel: cost === null
-        ? nullCostLabel(snapshot)
-        : `Cost ${basis === 'estimated' ? '' : estimatedLabel}${subtotal ? 'known subtotal ' : ''}${formatCost(cost).slice(1)} US dollars${basis ? `, ${basis}` : ''}`,
-      unavailable: cost === null,
+      id: 'cost', label: 'Cost', value: formatUsageCost(totals.cost),
+      ariaLabel: usageDetailsText(totals.cost, 'cost', 'Whole-session cost'),
+      unavailable: totals.cost.value === null,
+    },
+    {
+      id: 'time', label: 'Time', value: duration === null ? '--:--' : clockDuration(duration, 'clock'),
+      ariaLabel: `Time. ${sessionDurationText(duration, durationUnknownReason)}`,
+      unavailable: duration === null,
     },
   ];
-  const duration = durationMsOf(snapshot);
-  if (duration !== null) {
-    const value = formatDuration(duration);
-    const spokenDuration = value.replace(/([\d.]+)(ms|m|s)\b/g, (_match: string, amount: string, unit: string) => {
-      const name = unit === 'ms' ? 'millisecond' : unit === 'm' ? 'minute' : 'second';
-      return `${amount} ${name}${Number(amount) === 1 ? '' : 's'}`;
-    });
-    metrics.push({ id: 'time', label: 'Time', value, ariaLabel: `Time ${spokenDuration}`, unavailable: false });
-  }
-  return metrics;
 }

@@ -529,7 +529,8 @@ export class SqliteConnectionService {
 
   /**
    * The highest migration version successfully applied, or 0 if no migrations
-   * have run yet. Delegates to the migration runner's `lastAppliedVersion`.
+   * have run yet. Delegates to the migration runner's `lastAppliedVersion`,
+   * which also counts versions a peer connection applied during the run.
    * Note: reflects the highest *applied* version; `user_version` may skip
    * numbers when vec-required migrations were skipped.
    */
@@ -838,6 +839,8 @@ function safeExistsSync(filePath: string): boolean {
   try {
     return fs.existsSync(filePath);
   } catch (err: unknown) {
+    // degradation-audit: reported - written to stderr here; the diagnostic
+    // records the path as absent (false) and the load attempt still runs.
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(
       `[persistence-sqlite] fs.existsSync threw for path=${filePath}: ${message}\n`,

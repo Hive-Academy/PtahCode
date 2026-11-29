@@ -2,22 +2,22 @@
  * Grok CLI Adapter (`grok`) — Agent Client Protocol (TASK_2026_617)
  *
  * Runs xAI's Grok CLI as `grok agent --no-leader stdio`: one long-lived ACP
- * agent process per lane, driven by the vendor-neutral ACP runner
- * (`createAcpSessionHandle`). Everything Grok-specific — argv, the Ptah MCP
- * entry, model and effort through `session/set_config_option`, the extension
- * namespace and the error wording — lives in `grokAcpProfile`.
+ * agent process per lane, driven by the ACP runtime (`@ptah-extension/acp-runtime`)
+ * through the provider-session lane handle (`createProviderSessionLaneHandle`).
+ * Everything Grok-specific — argv, the Ptah MCP entry, model and effort through
+ * `session/set_config_option`, the extension namespace and the error wording —
+ * lives in `grokAcpProfile`.
  *
  * Messaging: an ACP agent queues a prompt sent mid-turn instead of injecting
- * it, and `session/cancel` ends the turn rather than pausing it, so there is no
- * steer and no interrupt. A further message is a new `session/prompt` on the
- * same session (continuation).
+ * it, so there is no steer. Interrupt is `session/cancel`: Grok answers the
+ * cancelled prompt and keeps the process (`grok-p2-cancel-mid-shell`), so the
+ * message is re-submitted as the next `session/prompt` on the same session.
+ * A further message is a new `session/prompt` on the same session
+ * (continuation).
  *
  * Credentials are Grok's own (`grok login` → `~/.grok/auth.json`); Ptah
  * stores none and passes no per-lane env.
  */
-import { readFile } from 'fs/promises';
-import { homedir } from 'os';
-import { join } from 'path';
 import type { CliDetectionResult } from '@ptah-extension/shared';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -36,8 +36,12 @@ import {
   stripAnsiCodes,
 } from './cli-adapter.utils';
 import { probeCliStdout } from './cli-stdout-probe';
-import { createAcpSessionHandle } from './acp';
-import { grokAcpProfile } from './grok/grok-acp-profile';
+import { grokAcpProfile } from '@ptah-extension/acp-runtime';
+import {
+  acpLaneManifestSections,
+  acpProfileEfforts,
+  createProviderSessionLaneHandle,
+} from './provider-session/provider-session-lane-handle';
 
 /** `grok models` must answer within this, or the model list is empty. */
 const GROK_MODELS_TIMEOUT_MS = 8000;
@@ -184,7 +188,7 @@ export class GrokCliAdapter implements CliAdapter {
     return {
       messaging: {
         steer: { state: 'unsupported', reason: 'ACP messages begin the next turn.' },
-        interrupt: { state: 'unsupported', reason: 'No run-scoped interrupt is exposed.' },
+        interrupt: { state: 'supported' },
         continuation: { state: 'supported' },
         resume: { state: 'supported' },
       },
@@ -201,11 +205,19 @@ export class GrokCliAdapter implements CliAdapter {
       },
       limitReader: { state: 'available', source: 'grok' },
       mcp: { state: 'supported' },
+      // `commands.blocked` carries `grokAcpProfile.hiddenLaneCommands`
+      // (`always-approve`): refused on every path, hidden from the list (D18).
+      ...acpLaneManifestSections(grokAcpProfile, 'Grok exposes no native per-lane ask flag.'),
     };
   }
 
   parseOutput(raw: string): string {
     return stripAnsiCodes(raw);
+  }
+
+  /** The levels a live Grok lane serves for `model` (the profile mapping); no lane needed. */
+  laneEfforts(model?: string): readonly string[] {
+    return acpProfileEfforts(grokAcpProfile, model);
   }
 
   /** The models `grok models` lists; empty when the probe fails or prints something unrecognised. */
@@ -224,39 +236,9 @@ export class GrokCliAdapter implements CliAdapter {
     });
   }
 
-  /**
-   * `~/.grok/auth.json`, written by `grok login`. Prefers $HOME / $USERPROFILE
-   * over os.homedir() so tests that reassign HOME are honoured (as Pi and Codex do).
-   */
-  private static getAuthPath(): string {
-    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    return join(home, '.grok', 'auth.json');
-  }
-
-  /**
-   * Whether Grok has a login: `~/.grok/auth.json` parses to a non-empty object.
-   * Nothing is refreshed; Grok manages its own login. An API key in the
-   * environment is not counted: `grok agent stdio` was never verified to
-   * accept one.
-   */
+  /** Authentication is unverified until ACP opens the session. */
   async ensureTokensFresh(): Promise<boolean> {
-    let signedIn = false;
-    try {
-      const parsed: unknown = JSON.parse(
-        await readFile(GrokCliAdapter.getAuthPath(), 'utf8'),
-      );
-      signedIn =
-        typeof parsed === 'object' &&
-        parsed !== null &&
-        !Array.isArray(parsed) &&
-        Object.keys(parsed).length > 0;
-    } catch (error: unknown) {
-      // Missing or malformed auth.json: reported as not signed in.
-      this.logger?.debug('[GrokCliAdapter] no readable Grok login', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    return signedIn;
+    return false;
   }
 
   /**
@@ -266,7 +248,7 @@ export class GrokCliAdapter implements CliAdapter {
    */
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
     validateLaneSpawnPolicy(this.name, this.capabilities(), options);
-    return createAcpSessionHandle({
+    return createProviderSessionLaneHandle({
       profile: grokAcpProfile,
       options,
       command: options.binaryPath ?? 'grok',

@@ -46,7 +46,6 @@ import 'reflect-metadata';
 import type {
   ConfigManager,
   IAuthSecretsService,
-  LicenseService, // used only for structural compatibility assertions
   Logger,
   SentryService,
 } from '@ptah-extension/vscode-core';
@@ -402,6 +401,7 @@ function makeHarness(
     authCommandThrows?: boolean;
     codexLogin?: ICodexLoginService;
     codexReadiness?: ICodexReadinessReader;
+    providerSessionAuth?: import('../chat/provider-session-host/provider-session-auth-status').ProviderSessionAuthStatusProbe;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -477,6 +477,7 @@ function makeHarness(
     undefined,
     opts.codexLogin,
     opts.codexReadiness,
+    opts.providerSessionAuth,
   );
 
   return {
@@ -590,10 +591,6 @@ async function call<TResult>(
 // Tests
 // ---------------------------------------------------------------------------
 
-// Silence unused-imports: LicenseService alias is documented but not needed;
-// keep as a no-op symbol reference to protect the import-order lint rule.
-void (0 as unknown as LicenseService | undefined);
-
 describe('AuthRpcHandlers', () => {
   describe('register()', () => {
     // Pre-existing: handler now also registers `auth:getStatus` and
@@ -676,6 +673,30 @@ describe('AuthRpcHandlers', () => {
       // Provider registry was projected into the response
       expect(result.availableProviders.length).toBeGreaterThan(0);
       expect(result.availableProviders[0]).toHaveProperty('id');
+    });
+
+    it('carries no provider-session rows when the host binds no probe', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      const result = await call<Record<string, unknown>>(h, 'auth:getAuthStatus');
+      expect(result).not.toHaveProperty('providerSessionStatus');
+    });
+
+    it('carries one provider-session row per admitted profile', async () => {
+      const row = {
+        installed: true,
+        authenticated: false,
+        signInHint: 'run `grok login`',
+      };
+      const h = makeHarness({
+        providerSessionAuth: { probe: jest.fn(async () => ({ grok: row })) },
+      });
+      h.handlers.register();
+      const result = await call<{ providerSessionStatus?: unknown }>(
+        h,
+        'auth:getAuthStatus',
+      );
+      expect(result.providerSessionStatus).toEqual({ grok: row });
     });
 
     it('normalises legacy authMethod "vscode-lm" to "claudeCli"', async () => {
@@ -2099,6 +2120,10 @@ describe('AuthRpcHandlers', () => {
 
       expect(result.success).toBe(true);
       expect(h.copilot.logout).toHaveBeenCalledTimes(1);
+      // The signed-out account's model list must not answer for the next one.
+      expect(h.providerModels.clearCache).toHaveBeenCalledWith(
+        'github-copilot',
+      );
     });
 
     /**

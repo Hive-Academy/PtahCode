@@ -4,6 +4,7 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
     SDK_PTAH_CLI_CONFIG_PERSISTENCE: Symbol.for('SdkPtahCliConfigPersistence'),
   },
+  PTAH_CLI_KEY_PREFIX: 'ptahCli',
 }));
 
 jest.mock('@ptah-extension/auth-providers', () => ({
@@ -15,10 +16,10 @@ jest.mock('@ptah-extension/auth-providers', () => ({
 }));
 
 import type {
-  AgentListCliModelsResult,
   AgentModelEntry,
   AgentModelProvider,
   CliDetectionResult,
+  EffortSupport,
   PtahCliConfig,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -28,10 +29,13 @@ import { LaneModelListingAdapter } from './lane-model-listing.adapter';
 type FetchResult = {
   models: readonly { readonly id: string }[];
   totalCount: number;
-  isStatic: boolean;
+  source: 'live' | 'persisted' | 'unavailable';
+  failureReason?: string;
 };
 
-function emptyListed(): AgentListCliModelsResult {
+type ListedCliModels = Awaited<ReturnType<CliModelListService['listAll']>>;
+
+function emptyListed(): ListedCliModels {
   return {
     codex: [],
     copilot: [],
@@ -80,10 +84,14 @@ function ptahConfig(overrides: Partial<PtahCliConfig> = {}): PtahCliConfig {
 }
 
 function makeHarness(options?: {
-  listed?: AgentListCliModelsResult;
+  listed?: ListedCliModels;
   classified?: Record<AgentModelProvider, AgentModelEntry[]>;
   configs?: PtahCliConfig[];
   apiKey?: string | undefined;
+  /** Keys per secret slot; overrides `apiKey` for `getProviderKey`. */
+  keysBySlot?: Record<string, string | undefined>;
+  /** The shared connection key (`getCredential('apiKey')`). */
+  sharedKey?: string;
   fetch?: () => Promise<FetchResult>;
 }) {
   const listAll = jest.fn(() =>
@@ -92,53 +100,74 @@ function makeHarness(options?: {
   const listForClassification = jest.fn(() =>
     Promise.resolve(options?.classified ?? emptyClassified()),
   );
+  const effortSupport = jest.fn(
+    (): EffortSupport => ({ provenance: 'unknown' }),
+  );
   const loadConfigs = jest.fn(() => options?.configs ?? []);
   const fetchModels = jest.fn(
     (_providerId: string, _apiKey: string | null, _toolUseOnly?: boolean) =>
       options?.fetch?.() ??
-      Promise.resolve({ models: [], totalCount: 0, isStatic: false }),
+      Promise.resolve<FetchResult>({
+        models: [],
+        totalCount: 0,
+        source: 'live',
+      }),
   );
-  const getProviderKey = jest.fn(() => Promise.resolve(options?.apiKey));
+  const getProviderKey = jest.fn((slot: string) =>
+    Promise.resolve(
+      options?.keysBySlot ? options.keysBySlot[slot] : options?.apiKey,
+    ),
+  );
+  const getCredential = jest.fn(() => Promise.resolve(options?.sharedKey));
   const debug = jest.fn();
   const logger: Pick<Logger, 'debug'> = { debug };
-  const cliModels: Pick<
-    CliModelListService,
-    'listAll' | 'listForClassification'
-  > = { listAll, listForClassification };
   const adapter = new LaneModelListingAdapter(
     logger,
-    cliModels,
+    { listAll, listForClassification, effortSupport },
     { loadConfigs },
     { fetchModels },
-    { getProviderKey },
+    { getProviderKey, getCredential },
   );
   return {
     adapter,
     listAll,
     listForClassification,
+    effortSupport,
     loadConfigs,
     fetchModels,
     getProviderKey,
+    getCredential,
     debug,
   };
 }
 
 describe('LaneModelListingAdapter', () => {
-  it('tags a live system-cli id reported and a fallback id fallback', async () => {
+  it('keeps model provenance and prefers native row efforts over the service lookup', async () => {
+    const native = {
+      provenance: 'native',
+      supported: ['vendor-max', 'low'],
+      default: 'vendor-max',
+    } as const;
+    const fallback = {
+      provenance: 'ptah-fallback',
+      supported: ['low', 'high'],
+      default: null,
+    } as const;
     const listed = emptyListed();
     listed.codex = [
-      { id: 'gpt-live', name: 'GPT Live' },
-      { id: 'gpt-old', name: 'GPT Old' },
+      { id: 'gpt-live', name: 'GPT Live', efforts: native },
+      { id: ' gpt-old ', name: 'GPT Old' },
     ];
     const classified = emptyClassified();
     classified.codex = [
       { id: 'gpt-live' },
       { id: 'gpt-old', isFallback: true },
     ];
-    const { adapter, listAll, listForClassification } = makeHarness({
+    const { adapter, listAll, listForClassification, effortSupport } = makeHarness({
       listed,
       classified,
     });
+    effortSupport.mockReturnValue(fallback);
 
     const entries = await adapter.list(
       cliRow('codex'),
@@ -147,10 +176,13 @@ describe('LaneModelListingAdapter', () => {
 
     expect(listAll).toHaveBeenCalledTimes(1);
     expect(listForClassification).toHaveBeenCalledTimes(1);
+    expect(effortSupport).toHaveBeenCalledTimes(1);
+    expect(effortSupport).toHaveBeenCalledWith('codex', 'gpt-old');
     expect(entries).toEqual([
-      { id: 'gpt-live', provenance: 'reported' },
-      { id: 'gpt-old', provenance: 'fallback' },
+      { id: 'gpt-live', provenance: 'reported', efforts: native },
+      { id: 'gpt-old', provenance: 'fallback', efforts: fallback },
     ]);
+    expect(entries[0].efforts).toBe(native);
   });
 
   it('tags an unclassified curated cli list as reported when isFallback is unset', async () => {
@@ -160,7 +192,7 @@ describe('LaneModelListingAdapter', () => {
 
     await expect(
       adapter.list(cliRow('pi'), new AbortController().signal),
-    ).resolves.toEqual([{ id: 'pi-model', provenance: 'reported' }]);
+    ).resolves.toEqual([{ id: 'pi-model', provenance: 'reported', efforts: { provenance: 'unknown' } }]);
   });
 
   it('keeps configured, then tier, then live discovery ids without duplicates', async () => {
@@ -175,7 +207,7 @@ describe('LaneModelListingAdapter', () => {
         Promise.resolve({
           models: [{ id: 'chosen' }, { id: 'tier-s' }, { id: 'live-new' }],
           totalCount: 3,
-          isStatic: false,
+          source: 'live',
         }),
     });
 
@@ -186,22 +218,23 @@ describe('LaneModelListingAdapter', () => {
 
     expect(fetchModels).toHaveBeenCalledWith('openrouter', 'sk-test', false);
     expect(entries).toEqual([
-      { id: 'chosen', provenance: 'configured' },
-      { id: 'tier-s', provenance: 'tier' },
-      { id: 'tier-h', provenance: 'tier' },
-      { id: 'live-new', provenance: 'reported' },
+      { id: 'chosen', provenance: 'configured', efforts: { provenance: 'unknown' } },
+      { id: 'tier-s', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'tier-h', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'live-new', provenance: 'reported', efforts: { provenance: 'unknown' } },
     ]);
   });
 
-  it('tags static discovery ids as fallback', async () => {
+  it('tags persisted discovery ids as fallback', async () => {
     const { adapter } = makeHarness({
       configs: [ptahConfig({ selectedModel: 'chosen', tierMappings: {} })],
       apiKey: 'sk-test',
       fetch: () =>
         Promise.resolve({
-          models: [{ id: 'static-id' }],
+          models: [{ id: 'saved-id' }],
           totalCount: 1,
-          isStatic: true,
+          source: 'persisted',
+          failureReason: 'network',
         }),
     });
 
@@ -211,8 +244,8 @@ describe('LaneModelListingAdapter', () => {
         new AbortController().signal,
       ),
     ).resolves.toEqual([
-      { id: 'chosen', provenance: 'configured' },
-      { id: 'static-id', provenance: 'fallback' },
+      { id: 'chosen', provenance: 'configured', efforts: { provenance: 'unknown' } },
+      { id: 'saved-id', provenance: 'fallback', efforts: { provenance: 'unknown' } },
     ]);
   });
 
@@ -229,10 +262,10 @@ describe('LaneModelListingAdapter', () => {
     );
 
     expect(entries).toEqual([
-      { id: 'chosen', provenance: 'configured' },
-      { id: 'tier-s', provenance: 'tier' },
-      { id: 'tier-o', provenance: 'tier' },
-      { id: 'tier-h', provenance: 'tier' },
+      { id: 'chosen', provenance: 'configured', efforts: { provenance: 'unknown' } },
+      { id: 'tier-s', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'tier-o', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'tier-h', provenance: 'tier', efforts: { provenance: 'unknown' } },
     ]);
     expect(debug).toHaveBeenCalledTimes(1);
     expect(debug).toHaveBeenCalledWith(
@@ -241,10 +274,17 @@ describe('LaneModelListingAdapter', () => {
     );
   });
 
-  it('does not call fetchModels when a purely dynamic provider has no key', async () => {
+  it('maps an unavailable list to a threw miss and keeps the saved entries', async () => {
     const { adapter, fetchModels, debug } = makeHarness({
       configs: [ptahConfig({ providerId: 'openrouter' })],
       apiKey: undefined,
+      fetch: () =>
+        Promise.resolve({
+          models: [],
+          totalCount: 0,
+          source: 'unavailable',
+          failureReason: 'no-key',
+        }),
     });
 
     const entries = await adapter.list(
@@ -252,8 +292,12 @@ describe('LaneModelListingAdapter', () => {
       new AbortController().signal,
     );
 
-    expect(fetchModels).not.toHaveBeenCalled();
-    expect(debug).not.toHaveBeenCalled();
+    // No handler-side key pre-check: the chain decides.
+    expect(fetchModels).toHaveBeenCalledWith('openrouter', null, false);
+    expect(debug).toHaveBeenCalledWith(
+      '[LaneModelListing] discovery unavailable',
+      { ptahCliId: 'cli-1', providerId: 'openrouter', reason: 'threw' },
+    );
     expect(entries.map((entry) => entry.provenance)).toEqual([
       'configured',
       'tier',
@@ -262,32 +306,12 @@ describe('LaneModelListingAdapter', () => {
     ]);
   });
 
-  it('still fetches when a provider with a static catalog has no key', async () => {
-    const { adapter, fetchModels } = makeHarness({
-      configs: [ptahConfig({ providerId: 'kimi-code', selectedModel: 'kimi' })],
-      apiKey: undefined,
-      fetch: () =>
-        Promise.resolve({
-          models: [{ id: 'kimi-k3' }],
-          totalCount: 1,
-          isStatic: true,
-        }),
-    });
-
-    await adapter.list(
-      cliRow('ptah-cli', { ptahCliId: 'cli-1', providerId: 'kimi-code' }),
-      new AbortController().signal,
-    );
-
-    expect(fetchModels).toHaveBeenCalledWith('kimi-code', null, false);
-  });
-
   it('logs empty and keeps configured and tier entries when discovery returns nothing', async () => {
     const { adapter, debug } = makeHarness({
       configs: [ptahConfig({ tierMappings: { sonnet: 'tier-s' } })],
       apiKey: 'sk-test',
       fetch: () =>
-        Promise.resolve({ models: [], totalCount: 0, isStatic: false }),
+        Promise.resolve({ models: [], totalCount: 0, source: 'live' }),
     });
 
     await expect(
@@ -296,13 +320,80 @@ describe('LaneModelListingAdapter', () => {
         new AbortController().signal,
       ),
     ).resolves.toEqual([
-      { id: 'chosen', provenance: 'configured' },
-      { id: 'tier-s', provenance: 'tier' },
+      { id: 'chosen', provenance: 'configured', efforts: { provenance: 'unknown' } },
+      { id: 'tier-s', provenance: 'tier', efforts: { provenance: 'unknown' } },
     ]);
     expect(debug).toHaveBeenCalledWith(
       '[LaneModelListing] discovery unavailable',
       expect.objectContaining({ reason: 'empty' }),
     );
+  });
+
+  it('lists with the instance key, not the provider-wide slot', async () => {
+    const { adapter, fetchModels, getProviderKey } = makeHarness({
+      configs: [ptahConfig({ id: 'cli-1' })],
+      keysBySlot: { 'ptahCli.cli-1': 'sk-instance', openrouter: 'sk-other' },
+    });
+
+    await adapter.list(
+      cliRow('ptah-cli', { ptahCliId: 'cli-1', providerId: 'openrouter' }),
+      new AbortController().signal,
+    );
+
+    expect(getProviderKey).toHaveBeenCalledWith('ptahCli.cli-1');
+    expect(fetchModels).toHaveBeenCalledWith(
+      'openrouter',
+      'sk-instance',
+      false,
+    );
+  });
+
+  it('lists a shared-connection anthropic-api instance with the shared key', async () => {
+    const { adapter, fetchModels, getCredential } = makeHarness({
+      configs: [
+        ptahConfig({
+          id: 'cli-1',
+          providerId: 'anthropic-api',
+          credentialSource: 'shared-connection',
+        }),
+      ],
+      sharedKey: 'sk-shared',
+    });
+
+    await adapter.list(
+      cliRow('ptah-cli', { ptahCliId: 'cli-1', providerId: 'anthropic-api' }),
+      new AbortController().signal,
+    );
+
+    expect(getCredential).toHaveBeenCalledWith('apiKey');
+    expect(fetchModels).toHaveBeenCalledWith(
+      'anthropic-api',
+      'sk-shared',
+      false,
+    );
+  });
+
+  it('does not share one discovery between instances with different keys', async () => {
+    const { adapter, fetchModels } = makeHarness({
+      configs: [ptahConfig({ id: 'cli-1' }), ptahConfig({ id: 'cli-2' })],
+      keysBySlot: { 'ptahCli.cli-1': 'sk-a', 'ptahCli.cli-2': 'sk-b' },
+    });
+    const signal = new AbortController().signal;
+
+    await Promise.all([
+      adapter.list(
+        cliRow('ptah-cli', { ptahCliId: 'cli-1', providerId: 'openrouter' }),
+        signal,
+      ),
+      adapter.list(
+        cliRow('ptah-cli', { ptahCliId: 'cli-2', providerId: 'openrouter' }),
+        signal,
+      ),
+    ]);
+
+    expect(fetchModels).toHaveBeenCalledTimes(2);
+    expect(fetchModels).toHaveBeenCalledWith('openrouter', 'sk-a', false);
+    expect(fetchModels).toHaveBeenCalledWith('openrouter', 'sk-b', false);
   });
 
   it('shares one in-flight fetch across two rows on the same provider', async () => {
@@ -332,26 +423,27 @@ describe('LaneModelListingAdapter', () => {
       cliRow('ptah-cli', { ptahCliId: 'cli-2', providerId: 'openrouter' }),
       signal,
     );
-    await Promise.resolve();
+    // Each row reads its key first, then joins the shared discovery.
+    await new Promise((resolve) => setImmediate(resolve));
     expect(fetchModels).toHaveBeenCalledTimes(1);
 
     release({
       models: [{ id: 'live-new' }],
       totalCount: 1,
-      isStatic: false,
+      source: 'live',
     });
 
     await expect(first).resolves.toEqual([
-      { id: 'chosen-a', provenance: 'configured' },
-      { id: 'tier-s', provenance: 'tier' },
-      { id: 'tier-o', provenance: 'tier' },
-      { id: 'tier-h', provenance: 'tier' },
-      { id: 'live-new', provenance: 'reported' },
+      { id: 'chosen-a', provenance: 'configured', efforts: { provenance: 'unknown' } },
+      { id: 'tier-s', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'tier-o', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'tier-h', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'live-new', provenance: 'reported', efforts: { provenance: 'unknown' } },
     ]);
     await expect(second).resolves.toEqual([
-      { id: 'chosen-b', provenance: 'configured' },
-      { id: 'tier-b', provenance: 'tier' },
-      { id: 'live-new', provenance: 'reported' },
+      { id: 'chosen-b', provenance: 'configured', efforts: { provenance: 'unknown' } },
+      { id: 'tier-b', provenance: 'tier', efforts: { provenance: 'unknown' } },
+      { id: 'live-new', provenance: 'reported', efforts: { provenance: 'unknown' } },
     ]);
   });
 
@@ -363,7 +455,7 @@ describe('LaneModelListingAdapter', () => {
         Promise.resolve({
           models: [{ id: 'live-new' }],
           totalCount: 1,
-          isStatic: false,
+          source: 'live',
         }),
     });
     const row = cliRow('ptah-cli', { ptahCliId: 'cli-1' });
@@ -405,13 +497,13 @@ describe('LaneModelListingAdapter', () => {
       jest.advanceTimersByTime(2000);
 
       await expect(ptahPending).resolves.toEqual([
-        { id: 'chosen', provenance: 'configured' },
-        { id: 'tier-s', provenance: 'tier' },
-        { id: 'tier-o', provenance: 'tier' },
-        { id: 'tier-h', provenance: 'tier' },
+        { id: 'chosen', provenance: 'configured', efforts: { provenance: 'unknown' } },
+        { id: 'tier-s', provenance: 'tier', efforts: { provenance: 'unknown' } },
+        { id: 'tier-o', provenance: 'tier', efforts: { provenance: 'unknown' } },
+        { id: 'tier-h', provenance: 'tier', efforts: { provenance: 'unknown' } },
       ]);
       await expect(cliPending).resolves.toEqual([
-        { id: 'gpt-live', provenance: 'reported' },
+        { id: 'gpt-live', provenance: 'reported', efforts: { provenance: 'unknown' } },
       ]);
       expect(debug).toHaveBeenCalledTimes(1);
       expect(debug).toHaveBeenCalledWith(

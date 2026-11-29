@@ -1,14 +1,8 @@
-import {
-  SEED_LABEL_SCORE,
-  STALENESS_AGE_MS,
-  type SeedLabel,
-} from '../routing-constants';
-import {
-  CAPABILITY_MATRIX_VERSION,
-  type CapabilityMatrix,
-  type MatrixCell,
-  type MatrixProfile,
-} from './matrix.types';
+import type { CapabilityMatrix } from './matrix.types';
+import { SEED_ALIASES } from './seed-aliases';
+import { compileSeed, isStale, type SeedSourceRow } from './seed-source';
+
+export { isStale };
 
 /**
  * Shipped seed of the capability matrix (part A §3, Requirements 6.2, 6.3).
@@ -19,17 +13,20 @@ import {
  * and no value is carried from implement to another kind.
  *
  * A labelled row is seeded only when the row names a Ptah lane family and its
- * model id appears exactly in that lane's shipped list. Rows left out:
+ * model id appeared exactly in that lane's list when the seed was written.
+ * Rows left out:
  * - Claude Opus 4.5 high, Claude Opus 4.6 (in-process): the subagent lane
  *   lists the tiers `opus` / `sonnet`, not these ids.
  * - GPT-5.2 high, GPT-5.2-Codex, GPT-5.1-Codex medium (Codex CLI): the Codex
  *   lane has no shipped model list; its catalog is the app-server `model/list`.
- * - Claude Sonnet 4.5 high: its row cites Copilot CLI, whose shipped list
- *   (`copilot-sdk.adapter.ts`) has no Sonnet 4.5 id.
+ * - Claude Sonnet 4.5 high: its row cites Copilot CLI, whose list had no
+ *   Sonnet 4.5 id.
  * - Claude Haiku 4.5 high, GPT-5.1 medium, GPT-5 medium, GPT-5 mini medium,
  *   Gemini 3 Flash high, Gemini 3 Pro: the row names no lane.
- * Seeded: GLM-5 high (Z.ai) as provider `z-ai`, model `glm-5`, which is in
- * that provider's `staticModels` (`ANTHROPIC_PROVIDERS`, shared).
+ * Seeded: GLM-5 high (Z.ai) as provider `z-ai`, model `glm-5`, the id the
+ * benchmark row names. Provider model lists are live-only, so the id is not
+ * checked against a shipped list; a row whose model the live catalogue
+ * lacks simply never matches a lane.
  *
  * The seed holds no family-level profile: the benchmark scores models, and a
  * family value would be inferred.
@@ -42,73 +39,26 @@ export const SEED_SOURCE_REF =
 /** What a seed value measures (Requirement 6.2). */
 export const SEED_NOTE = 'backend implementation only';
 
-export interface SeedMatrixRow {
-  /** Lane family as `laneFamilyOf` returns it. */
-  readonly family: string;
-  /** Model id exactly as the lane lists it. */
-  readonly model: string;
-  /** The model as the benchmark board names it. */
-  readonly benchmarkModel: string;
-  /** Research label for the implement kind. */
-  readonly label: SeedLabel;
-  /** Publication date of the benchmark result (`YYYY-MM-DD`). */
-  readonly asOf: string;
-}
-
-export const SEED_MATRIX_ROWS: readonly SeedMatrixRow[] = [
+export const SEED_SOURCE_ROWS: readonly SeedSourceRow[] = [
   {
-    family: 'z-ai',
-    model: 'glm-5',
+    sourceId: 'swe-bench-verified',
+    licenseId: 'NOASSERTION',
+    fetchedAt: '2026-10-14',
+    sourceRow: 'GLM-5 high',
     benchmarkModel: 'GLM-5 high',
-    label: 'strong',
+    benchmarkEffort: null,
+    taskKind: 'implement',
     asOf: '2026-02-17',
+    note: SEED_NOTE,
+    sourceRef: SEED_SOURCE_REF,
+    value: { label: 'strong' },
   },
 ];
 
 /**
- * `now - asOf > STALENESS_AGE_MS`. An `asOf` that does not parse has no
- * known age and counts as stale.
- */
-export function isStale(asOf: string, nowMs: number): boolean {
-  const asOfMs = Date.parse(asOf);
-  return Number.isNaN(asOfMs) || nowMs - asOfMs > STALENESS_AGE_MS;
-}
-
-function unknownCell(): MatrixCell {
-  return { kind: 'unknown' };
-}
-
-function seedProfile(row: SeedMatrixRow, nowMs: number): MatrixProfile {
-  return {
-    family: row.family,
-    model: row.model,
-    cells: {
-      plan: unknownCell(),
-      implement: {
-        kind: 'value',
-        score: SEED_LABEL_SCORE[row.label],
-        source: 'seed',
-        sourceRef: SEED_SOURCE_REF,
-        asOf: row.asOf,
-        stale: isStale(row.asOf, nowMs),
-        note: SEED_NOTE,
-      },
-      review: unknownCell(),
-      research: unknownCell(),
-      tests: unknownCell(),
-      docs: unknownCell(),
-    },
-  };
-}
-
-/**
- * The seed as a matrix, with `stale` computed at `nowMs`. One profile per
- * row; a repeated row is a duplicate profile that the schema rejects.
- * Returns fresh objects on every call.
+ * The seed as a matrix, with `stale` computed at `nowMs`. Returns fresh
+ * objects on every call.
  */
 export function buildSeedMatrix(nowMs: number): CapabilityMatrix {
-  return {
-    version: CAPABILITY_MATRIX_VERSION,
-    profiles: SEED_MATRIX_ROWS.map((row) => seedProfile(row, nowMs)),
-  };
+  return compileSeed(SEED_SOURCE_ROWS, SEED_ALIASES, nowMs).matrix;
 }

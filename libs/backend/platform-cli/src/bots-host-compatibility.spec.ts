@@ -98,7 +98,7 @@ describe('bots shared host compatibility', () => {
       const migration = readFileSync(
         join(
           __dirname,
-          '../../persistence-sqlite/src/lib/migrations/0076_bots.ts',
+          '../../persistence-sqlite/src/lib/migrations/0080_bots.ts',
         ),
         'utf8',
       );

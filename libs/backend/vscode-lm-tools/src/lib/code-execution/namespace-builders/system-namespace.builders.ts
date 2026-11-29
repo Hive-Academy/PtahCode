@@ -51,6 +51,7 @@ export const HELP_DOCS: Record<string, string> = {
 
 WORKSPACE: workspace, search, files, diagnostics
 ANALYSIS: context, project, relevance, ast, dependencies
+CODE: ptah.code.* (searchSymbols finds a function/class/method by name or meaning; grep searches file text; readSymbol reads one declaration; reindex, ensureIndexFresh) - start here to find code
 JSON: ptah.json.* (validate/repair JSON files)
 GIT: ptah.git.* (worktree operations)
 IDE: ptah.ide.* (lsp, editor, actions, testing) — host-dependent: full in VS Code; the desktop app has an LSP fallback for definitions/references; the CLI has no IDE host at all
@@ -59,11 +60,50 @@ AGENT: ptah.agent.* (CLI agent orchestration - spawn, monitor, message, report)
 MEMORY/CORPUS: ptah.memory.* (search/list memories), ptah.corpus.* (build/list/rebuild/prime knowledge boards)
 HARNESS: ptah.harness.* (skill + MCP discovery, install, and proposeConfig)
 TASKS: ptah.tasks.* (task specs: create, update, get, paged list, check)
+CRON: ptah.cron.* (scheduled jobs: list, get, create, update, toggle, delete, runNow, runs, nextFire)
+SESSION: ptah.session.* (child sessions: start, send, status, read, stop, handoff)
+ROUTE: ptah.route.* (decide which agent or model should take a task)
+BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
+SKILL: ptah.skill.* (list and describe promoted skills)
+WEBSEARCH: ptah.webSearch (grounded web search)
 SESSION ORGANIZATION: ptah.sessionOrganization.* (link the calling session to a task)
 DASHBOARD: ptah.dashboard.* (propose a declarative dashboard spec to the surface)
 SURFACE: ptah.surface.* (create, replace, patch, delete and read scoped surface state)
 
 Use ptah.help('namespace') for details on any namespace.`,
+
+  code: `ptah.code - Code Index and Code Search
+
+Find code without reading whole files. Also exposed as the MCP tools
+ptah_code_search_symbols, ptah_grep and ptah_read_symbol. The three calls below are the
+same implementations as those tools, scoped to the current workspace.
+
+- searchSymbols(query, { maxResults?, filePath? }) - Search indexed symbols (functions,
+    classes, methods, types) by name or meaning. Returns { index, coverage, hits }. Each
+    hit has name, file, lines, signature and an extract. Use it to find where a symbol is
+    defined: ptah.code.searchSymbols('clamp read tail').
+    A search can start a background reindex when the index is empty or stale.
+- grep({ pattern, path?, glob?, regex?, caseSensitive?, context?, maxMatches?,
+    includeIgnored?, inlineBody? }) - Search file text (strings, constants, comments, any
+    usage). Returns plain text: matches grouped by file, each with its line number and the
+    enclosing declaration in [brackets]. Literal unless the pattern has clear regex syntax
+    (pass regex:true or regex:false to force it); smart case. Skips ignored paths, binary
+    files and files over 1 MB. includeIgnored needs a scoped path, such as "node_modules/zod".
+- readSymbol({ file, name?, kind?, startLine?, endLine?, maxLines? }) - Read one declaration
+    by name ('Class.method' works), or a line range of any text file. Returns plain text with
+    line numbers. An ambiguous name lists the matches.
+- reindex({ filePath? }) - With filePath: reindex that file and wait. Without: start a full
+    background run.
+- ensureIndexFresh() - Read the index freshness; start a background reindex when stale.
+
+grep and readSymbol take no workspaceRoot (they run in the current workspace) and throw the
+tool's error text when a call fails.
+
+Example:
+  const hits = await ptah.code.searchSymbols('permission request handler');
+  const text = await ptah.code.readSymbol({ file: hits.hits[0].file, name: hits.hits[0].name });
+  const uses = await ptah.code.grep({ pattern: 'pendingPermissionCount', path: 'libs' });
+  return { text, uses };`,
 
   dashboard: `ptah.dashboard - Declarative dashboards
 
@@ -142,6 +182,37 @@ this caller'; anonymous reads return 'no surface state for this caller'. A
 missing store returns 'surface state unavailable on this host'. v1 surfaces
 (v1:<specId>) are readable here but managed by ptah_dashboard_propose_spec.`,
 
+  cron: `ptah.cron - Scheduled jobs (the Schedules page)
+
+Also exposed as MCP tools: ptah_cron_list, ptah_cron_get, ptah_cron_create,
+ptah_cron_update, ptah_cron_toggle, ptah_cron_delete, ptah_cron_run_now,
+ptah_cron_runs, ptah_cron_next_fire. Inside execute_code only the read methods
+(list, get, runs, nextFire) work. create, update, toggle, delete and runNow
+refuse here: call their ptah_cron_* tools, where the user approves each call.
+
+A job runs its prompt as a new agent session on a cron schedule, with nobody
+watching. Write the prompt as a complete task. Every method returns
+{ status: 'ok', ... } or { status: 'refused', reason, field? }.
+
+- ptah.cron.list({ workspaceRoot?, enabledOnly? }) - { jobs } with id, name,
+    cronExpression, timezone, enabled, workspaceRoot, a prompt preview,
+    nextFire, lastRunAt, lastRunStatus and createdBy.
+- ptah.cron.get({ id }) - { job } with the full prompt.
+- ptah.cron.create({ name, cronExpression, prompt, workspaceRoot?, timezone?,
+    enabled? }) - { id, nextFire, job }. workspaceRoot defaults to the
+    workspace of the calling session; timezone defaults to UTC.
+- ptah.cron.update({ id, name?, cronExpression?, prompt?, workspaceRoot?,
+    timezone?, enabled? }) - only the fields you send change.
+- ptah.cron.toggle({ id, enabled }) / ptah.cron.delete({ id })
+- ptah.cron.runNow({ id }) - { run }; read the result later with runs.
+- ptah.cron.runs({ id, limit? }) - newest first: status, scheduledFor,
+    startedAt, endedAt, resultSummary, errorMessage, sessionId.
+- ptah.cron.nextFire({ id }) or ({ cronExpression, timezone?, count? }) -
+    { nextFire: [ISO time, ...] }; use it to check an expression first.
+
+Times are ISO 8601 strings. cronExpression has 5 fields
+(minute hour day-of-month month day-of-week).`,
+
   tasks: `ptah.tasks - Task specs under .ptah/specs/
 
 Also exposed as MCP tools: ptah_task_create, ptah_task_update, ptah_task_get,
@@ -216,7 +287,10 @@ DISCOVERY:
     Smithery API key is configured). Returns { servers, count, status, sources,
     next_cursor? }. 'limit' bounds the MERGED list, drawn round-robin so neither
     source starves the other.
-- listInstalledMcpServers() - Servers already in .vscode/mcp.json and .mcp.json.
+- listInstalledMcpServers() - Servers in .vscode/mcp.json and .mcp.json, plus
+    those installed through Ptah (served by the gateway, in no config file).
+    Each row has { name, config, source, targets? }; source is the file or
+    'ptah-intent (global|workspace|main checkout)'.
 
 READING A SEARCH RESULT — three states, not two:
   status 'ok'       + empty list -> the catalogue genuinely has nothing.
@@ -252,8 +326,9 @@ HANDING BACK TO THE USER:
     enabledTools) is still refused — the container shape is negotiable, the
     key is not.
 
-- installMcpServer(serverName, config, serverKey?, targets?, scope?) - Writes a
-    transport config to the target files. Defaults to ['claude','vscode'] and
+- installMcpServer(serverName, config, serverKey?, targets?, scope?) - Records
+    the server for the targets; Ptah serves it through its own MCP server and
+    writes no config file. Defaults to ['claude','vscode'] and
     scope 'workspace'; scope 'user' installs for every workspace and is required
     for codex/copilot/antigravity. The result includes the scope.`,
 
@@ -442,6 +517,7 @@ Prefer ptah.ast over reading full files when you only need structural informatio
 - buildGraph(filePaths, workspaceRoot, discoveredFiles?) - Build dependency graph from file list (discoveredFiles: count before you capped the list)
 - getDependencies(file) - Get what a file imports (outgoing edges)
 - getDependents(file) - Get what imports this file (incoming edges)
+  Both throw when no workspace is open or the graph cannot answer; [] means the lookup ran and found none
 - getSymbolIndex(workspaceRoot?) - Get exported symbols per file, all at once
 - getSymbolIndex(workspaceRoot, { pathPrefix?, limit?, offset? }) - One page of it: { files, count, total, offset, nextOffset? }
 - isBuilt() - Check if the dependency graph has been built

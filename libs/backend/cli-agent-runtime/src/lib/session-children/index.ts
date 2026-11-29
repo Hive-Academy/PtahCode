@@ -40,15 +40,19 @@ export type {
   SessionSendMode,
   SessionSpawnRefusalCode,
 } from './session-spawner.port';
-export { childSettingSources } from './session-spawner.port';
+export { childSettingSources, describeChildSetting } from './session-spawner.port';
 export type {
   ChildChatSessionStartInput,
   ChildChatSessionStartOutcome,
   HandoffChatSessionStartInput,
   IChildChatSessionHost,
+  WatchdogRecoveryInput,
+  WatchdogRecoveryOutcome,
 } from './child-chat-session-host.port';
 export type {
   ChildSettingRoute,
+  ChildSettingReason,
+  ChildWorkKind,
   IChildSettingRouter,
 } from './child-setting-router.port';
 export type {

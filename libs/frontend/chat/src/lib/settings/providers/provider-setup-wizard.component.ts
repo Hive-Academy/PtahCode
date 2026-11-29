@@ -33,16 +33,30 @@ import {
   OnDestroy,
   computed,
   effect,
+  inject,
   input,
   output,
   signal,
   viewChild,
   type WritableSignal,
 } from '@angular/core';
-import { LucideAngularModule, Check, Server } from 'lucide-angular';
-import { injectWallClock } from '@ptah-extension/core';
+import { LucideAngularModule, Check, Eye, EyeOff, Server } from 'lucide-angular';
+import { LoggingService, injectWallClock } from '@ptah-extension/core';
 import type { LucideIconData } from 'lucide-angular';
-import { NativeDrawerComponent, MotionStageDirective, ProviderMarkComponent, ProviderModelPickerComponent, PtahButtonDirective, PtahFieldComponent, PtahInputDirective } from '@ptah-extension/ui';
+import {
+  MotionStageDirective,
+  NativeDrawerComponent,
+  NativeModalComponent,
+  ProviderMarkComponent,
+  ProviderModelPickerComponent,
+  PtahAlertComponent,
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahFieldComponent,
+  PtahIconButtonDirective,
+  PtahInputDirective,
+  PtahSkeletonComponent,
+} from '@ptah-extension/ui';
 import type { ProviderModelSelection, ProviderMarkLucideIcon } from '@ptah-extension/ui';
 import { getAllAnthropicProviders, getAnthropicProvider, validateProviderBaseUrl } from '@ptah-extension/shared';
 import type {
@@ -161,6 +175,9 @@ interface WizardProviderOption {
   readonly id: string;
   readonly name: string;
   readonly summary: string;
+  readonly description?: string;
+  readonly connected: boolean;
+  readonly signIn: boolean;
   readonly fallback: ProviderMarkLucideIcon;
 }
 
@@ -285,11 +302,17 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
   imports: [
     LucideAngularModule, NativeDrawerComponent, MotionStageDirective, ProviderMarkComponent, ProviderModelPickerComponent,
     KimiCodeLoginProgressComponent,
+    NativeModalComponent,
+    PtahAlertComponent,
+    PtahBadgeDirective,
     PtahButtonDirective,
+    PtahIconButtonDirective,
+    PtahSkeletonComponent,
     PtahFieldComponent,
     PtahInputDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: [`.wizard-end-aligned { margin-inline-start: auto; }`],
   template: `
     <ptah-native-drawer
       [isOpen]="open()"
@@ -315,126 +338,98 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
         </div>
       </div>
 
-      <div class="border-b border-base-300 bg-base-100 p-3" data-testid="wizard-progress">
-        <ol
-          class="steps steps-horizontal hidden w-full text-xs sm:flex"
-          data-testid="wizard-steps"
-        >
-          @for (step of STEP_DEFS; track step.id; let i = $index) {
-            <li
-              class="step"
-              [class.step-primary]="stepIndex() >= i"
-              [attr.aria-current]="isCurrentStep(step.id) ? 'step' : null"
-            >
-              @if (isCompletedStep(step.id)) {
-                <button
-                  type="button"
-                  class="min-h-9 text-xs text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                  [disabled]="probeChecking()"
-                  (click)="goToStep(step.id)"
-                  data-testid="wizard-step-link"
-                >
-                  {{ step.label }}<span class="sr-only"> · Complete</span>
-                </button>
-              } @else {
-                <span [class.opacity-50]="!isCurrentStep(step.id)" class="text-xs">{{
-                  step.label
-                }}</span>
-              }
-            </li>
-          }
-        </ol>
-        <p
-          class="text-xs font-semibold text-base-content sm:hidden"
-          data-testid="wizard-mobile-step"
-        >
-          Step {{ stepIndex() + 1 }} of 5 · {{ currentLabel() }}
-        </p>
-        <details class="sm:hidden" data-testid="wizard-mobile-steps">
-          <summary
-            class="min-h-9 cursor-pointer text-xs text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+      <div class="border-b border-base-300 bg-base-100 px-[var(--ptah-space-3)] py-[var(--ptah-space-2)]" data-testid="wizard-progress">
+        <div class="flex flex-wrap items-center gap-x-[var(--ptah-space-3)] gap-y-[var(--ptah-space-1)]">
+          <h3
+            #stepHeading
+            tabindex="-1"
+            class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            data-testid="wizard-step-heading"
           >
-            All steps
-          </summary>
-          <ul class="mt-1 space-y-1">
-            @for (step of STEP_DEFS; track step.id; let i = $index) {
-              <li>
-                @if (isCompletedStep(step.id)) {
-                  <button
-                    type="button"
-                    class="min-h-9 text-xs text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                    [disabled]="probeChecking()"
-                    (click)="goToStep(step.id)"
-                    data-testid="wizard-step-link"
-                  >
-                    {{ step.label }}<span class="sr-only"> · Complete</span>
-                  </button>
-                } @else if (isCurrentStep(step.id)) {
-                  <span class="text-xs font-semibold text-base-content">{{ step.label }}</span>
-                } @else {
-                  <span class="text-xs text-base-content-muted">{{ step.label }}</span>
-                }
-              </li>
-            }
-          </ul>
-        </details>
+            {{ currentLabel() }}
+          </h3>
+          <span class="text-xs text-base-content-muted">
+            Step {{ stepIndex() + 1 }} of {{ STEP_DEFS.length }}
+          </span>
+          <details class="wizard-end-aligned text-xs" data-testid="wizard-steps">
+            <summary
+              class="min-h-9 cursor-pointer text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+            >
+              All steps
+            </summary>
+            <ol class="mt-1 space-y-1">
+              @for (step of STEP_DEFS; track step.id) {
+                <li [attr.aria-current]="isCurrentStep(step.id) ? 'step' : null">
+                  @if (isCompletedStep(step.id)) {
+                    <button
+                      type="button"
+                      class="min-h-9 text-xs text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                      [disabled]="probeChecking()"
+                      (click)="goToStep(step.id)"
+                      data-testid="wizard-step-link"
+                    >
+                      {{ step.label }}<span class="sr-only"> · Complete</span>
+                    </button>
+                  } @else if (isCurrentStep(step.id)) {
+                    <span class="text-xs font-semibold text-base-content">{{ step.label }}</span>
+                  } @else {
+                    <span class="text-xs text-base-content-muted">{{ step.label }}</span>
+                  }
+                </li>
+              }
+            </ol>
+          </details>
+        </div>
       </div>
 
-      <div class="space-y-4 p-3" data-testid="wizard-body" #wizardHost>
-        @if (closeReview()) {
-          <div
-            class="rounded-md border border-base-300 bg-base-100 p-3"
-            data-testid="wizard-discard-review"
+      <ptah-native-modal
+        [isOpen]="closeReview()"
+        size="sm"
+        ariaLabelledby="wizard-discard-heading"
+        (closed)="onKeepEditing()"
+        data-testid="wizard-discard-review"
+      >
+        <h3
+          modal-header
+          id="wizard-discard-heading"
+          class="text-[length:var(--ptah-text-section-title-size)] leading-[var(--ptah-text-section-title-leading)] font-[number:var(--ptah-text-section-title-weight)] text-base-content"
+          data-testid="wizard-discard-heading"
+        >
+          Discard this setup?
+        </h3>
+        <p class="mt-[var(--ptah-gap-heading)] text-sm text-base-content-muted" data-testid="wizard-discard-copy">
+          Your credential, verification, and model choices are not saved. Nothing was written to disk.
+        </p>
+        <div modal-footer class="mt-[var(--ptah-gap-group)] flex flex-wrap justify-end gap-[var(--ptah-space-2)]">
+          <button
+            type="button"
+            ptahButton variant="ghost"
+            (click)="onKeepEditing()"
+            data-testid="wizard-discard-keep"
           >
-            <p
-              #closeReviewHeading
-              tabindex="-1"
-              class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              data-testid="wizard-discard-heading"
-            >
-              Discard this setup?
-            </p>
-            <p class="text-xs text-base-content-muted" data-testid="wizard-discard-copy">
-              Your credential, verification, and model choices are not saved. Nothing was written to disk.
-            </p>
-            <div class="mt-2 flex gap-2">
-              <button
-                type="button"
-                ptahButton
-                (click)="onKeepEditing()"
-                data-testid="wizard-discard-keep"
-              >
-                Keep editing
-              </button>
-              <button
-                type="button"
-                ptahButton variant="ghost"
-                (click)="onDiscard()"
-                data-testid="wizard-discard-confirm"
-              >
-                Discard
-              </button>
-            </div>
-          </div>
-        }
+            Keep editing
+          </button>
+          <button
+            type="button"
+            ptahButton variant="danger"
+            (click)="onDiscard()"
+            data-testid="wizard-discard-confirm"
+          >
+            Discard
+          </button>
+        </div>
+      </ptah-native-modal>
 
+      <div class="space-y-4" data-testid="wizard-body" #wizardHost>
         @if (externalMessage()) { <p role="status">{{ externalMessage() }}</p> }
       <div ptahMotionStage [motionIndex]="stepIndex()">
       @switch (step()) {
           @case ('provider') {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-provider">
-              <h3
-                #stepHeading
-                tabindex="-1"
-                class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="wizard-step-heading"
-              >
-                Provider
-              </h3>
               <div class="mt-3 flex flex-col gap-1">
                 <span id="wizard-search-label" class="sr-only">Search providers</span>
                 <ptah-field label="Search providers" size="sm">
-                  <input ptahInput size="sm"
+                  <input #providerSearch ptahInput size="sm"
                       type="text"
                       class="w-full text-base-content"
                       aria-labelledby="wizard-search-label"
@@ -444,35 +439,9 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     />
                 </ptah-field>
               </div>
-              <fieldset class="mt-3 space-y-2" data-testid="wizard-provider-options">
-                <legend class="text-sm font-semibold text-base-content">Choose a provider</legend>
-                @for (option of providerOptions(); track option.id) {
-                  <label
-                    class="flex items-start gap-2 rounded-md border border-base-300 bg-base-100 p-2"
-                    data-testid="wizard-provider-option"
-                  >
-                    <input
-                      type="radio"
-                      class="radio radio-sm mt-0.5"
-                      name="wizard-provider"
-                      [value]="option.id"
-                      [checked]="selectionId() === option.id"
-                      (change)="onSelectProvider($event, option.id)"
-                      data-testid="wizard-provider-radio"
-                    />
-                    <ptah-provider-mark [providerId]="option.id" [fallback]="option.fallback" />
-                    <span class="min-w-0">
-                      <span class="block text-sm text-base-content">{{ option.name }}</span>
-                      <span class="block break-all text-xs text-base-content-muted">{{
-                        option.summary
-                      }}</span>
-                    </span>
-                  </label>
-                } @empty {
-                  <p
-                    class="text-xs text-base-content-muted"
-                    data-testid="wizard-provider-no-match"
-                  >
+              @if (connectionsStatus() !== 'loading' && !providerOptions().length) {
+                <div class="mt-2">
+                  <p class="text-xs text-base-content-muted" data-testid="wizard-provider-no-match">
                     No providers match “{{ search() }}”.
                   </p>
                   <button
@@ -483,6 +452,81 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   >
                     Clear search
                   </button>
+                </div>
+              }
+              @if (connectionsStatus() === 'error') {
+                <ptah-alert tone="warning" [compact]="true" live="polite" class="mt-[var(--ptah-gap-heading)]" data-testid="wizard-connections-error">
+                  <p>Connected providers could not be refreshed. The list may be out of date.</p>
+                  <button alertAction type="button" ptahButton variant="ghost" (click)="onRetryConnections($event)">
+                    Retry
+                  </button>
+                </ptah-alert>
+              }
+              <p role="status" class="sr-only">
+                {{ connectionsStatus() === 'loading' ? 'Checking connected providers…' : '' }}
+              </p>
+              <fieldset class="mt-3 space-y-2" data-testid="wizard-provider-options">
+                <legend class="text-sm font-semibold text-base-content">Choose a provider</legend>
+                @if (connectionsStatus() === 'loading') {
+                  <div class="space-y-[var(--ptah-gap-controls)]" aria-hidden="true" data-testid="wizard-provider-loading">
+                    @for (row of [1, 2, 3, 4]; track row) {
+                      <div class="flex items-start rounded-md border border-base-300 p-[var(--ptah-gap-controls)]">
+                        <ptah-skeleton class="flex-1" [lines]="2" size="sm" />
+                      </div>
+                    }
+                  </div>
+                } @else {
+                  @for (option of providerOptions(); track option.id) {
+                    <div
+                      class="flex items-start gap-[var(--ptah-gap-controls)] rounded-md border border-base-300 bg-base-100"
+                      data-testid="wizard-provider-option"
+                      [attr.data-provider]="option.id"
+                    >
+                      <label class="flex min-w-0 flex-1 items-start gap-[var(--ptah-gap-controls)] p-[var(--ptah-gap-controls)]">
+                        <input
+                          type="radio"
+                          class="radio radio-sm mt-0.5"
+                          name="wizard-provider"
+                          [value]="option.id"
+                          [checked]="selectionId() === option.id"
+                          (change)="onSelectProvider($event, option.id)"
+                          data-testid="wizard-provider-radio"
+                        />
+                        <ptah-provider-mark [providerId]="option.id" [fallback]="option.fallback" />
+                        <span class="min-w-0">
+                          <span class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)] text-sm text-base-content">
+                            <span class="break-all">{{ option.name }}</span>
+                            @if (option.connected) {
+                              <span ptahBadge tone="ok" size="xs" data-testid="wizard-provider-connected">
+                                <lucide-angular [img]="CheckIcon" class="h-3 w-3" aria-hidden="true" />
+                                Connected
+                              </span>
+                            }
+                          </span>
+                          <span class="block text-xs text-base-content-muted">{{ option.summary }}</span>
+                          @if (option.description) {
+                            <span class="block break-words text-xs text-base-content-muted">{{ option.description }}</span>
+                          }
+                          @if (providersWithDefaults().has(option.id)) {
+                            <span class="block text-xs text-base-content-muted">Default models available</span>
+                          }
+                        </span>
+                      </label>
+                      @if (option.signIn && !option.connected) {
+                        <button
+                          type="button"
+                          ptahButton variant="ghost" size="xs"
+                          class="m-[var(--ptah-gap-controls)] shrink-0"
+                          [attr.aria-label]="'Sign in to ' + option.name"
+                          [disabled]="saving()"
+                          (click)="requestWizardClose(option.id)"
+                          data-testid="wizard-provider-sign-in"
+                        >
+                          Sign in
+                        </button>
+                      }
+                    </div>
+                  }
                 }
                 <label
                   class="flex items-start gap-2 rounded-md border border-base-300 bg-base-100 p-2"
@@ -493,16 +537,18 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     class="radio radio-sm mt-0.5"
                     name="wizard-provider"
                     [value]="CUSTOM_RADIO_VALUE"
+                    aria-labelledby="wizard-custom-provider-name"
+                    aria-describedby="wizard-custom-provider-description"
                     [checked]="isCustomSelected()"
                     (change)="onSelectCustom($event)"
                     data-testid="wizard-provider-custom-radio"
                   />
                   <lucide-angular [img]="ServerIcon" class="h-6 w-6 text-base-content" aria-hidden="true" />
                   <span class="min-w-0">
-                    <span class="block text-sm text-base-content">Custom endpoint</span>
-                    <span class="block text-xs text-base-content-muted"
-                      >Enter a provider that is not in the list</span
-                    >
+                    <span id="wizard-custom-provider-name" class="block text-sm text-base-content">Custom endpoint</span>
+                    <span id="wizard-custom-provider-description" class="block text-xs text-base-content-muted">
+                      OpenAI- or Anthropic-compatible self-hosted endpoint
+                    </span>
                   </span>
                 </label>
               </fieldset>
@@ -620,14 +666,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           }
           @case ('credential') {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-credential">
-              <h3
-                #stepHeading
-                tabindex="-1"
-                class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="wizard-step-heading"
-              >
-                Credential
-              </h3>
               <div ptahMotionStage [motionIndex]="authModeIndex()">
               @switch (authMode()) {
                 @case ('apiKey') {
@@ -667,22 +705,25 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             [type]="showApiKey() ? 'text' : 'password'"
                             class="w-full text-base-content"
                             autocomplete="off"
+                            spellcheck="false"
                             aria-labelledby="wizard-api-key-label"
                             [value]="apiKeyDraft()"
                             (input)="onApiKeyInput($event)"
                             data-testid="wizard-api-key"
                           />
+                        <button
+                          ptahFieldTrailing
+                          type="button"
+                          ptahIconButton size="xs"
+                          label="Show API key"
+                          [selected]="showApiKey()"
+                          (click)="toggleKeyVisibility()"
+                          data-testid="wizard-key-visibility"
+                        >
+                          <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
+                        </button>
                       </ptah-field>
                     </div>
-                    <button
-                      type="button"
-                      ptahButton variant="ghost" class="mt-1"
-                      [attr.aria-pressed]="showApiKey()"
-                      (click)="toggleKeyVisibility()"
-                      data-testid="wizard-key-visibility"
-                    >
-                      {{ showApiKey() ? 'Hide API key' : 'Show API key' }}
-                    </button>
                     @if (apiKeyError(); as keyError) {
                       <p
                         class="text-xs text-base-content"
@@ -847,22 +888,25 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             [type]="showApiKey() ? 'text' : 'password'"
                             class="w-full text-base-content"
                             autocomplete="off"
+                            spellcheck="false"
                             aria-labelledby="wizard-optional-key-label"
                             [value]="apiKeyDraft()"
                             (input)="onApiKeyInput($event)"
                             data-testid="wizard-optional-key"
                           />
+                        <button
+                          ptahFieldTrailing
+                          type="button"
+                          ptahIconButton size="xs"
+                          label="Show API key"
+                          [selected]="showApiKey()"
+                          (click)="toggleKeyVisibility()"
+                          data-testid="wizard-optional-key-visibility"
+                        >
+                          <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
+                        </button>
                       </ptah-field>
                     </div>
-                    <button
-                      type="button"
-                      ptahButton variant="ghost" class="mt-1"
-                      [attr.aria-pressed]="showApiKey()"
-                      (click)="toggleKeyVisibility()"
-                      data-testid="wizard-optional-key-visibility"
-                    >
-                      {{ showApiKey() ? 'Hide API key' : 'Show API key' }}
-                    </button>
                     @if (usesStoredKey()) {
                       <p class="text-xs text-base-content-muted" data-testid="wizard-local-stored-key">
                         Key stored. Leave the key empty to verify the stored key.
@@ -906,22 +950,25 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                             [type]="showApiKey() ? 'text' : 'password'"
                             class="w-full text-base-content"
                             autocomplete="off"
+                            spellcheck="false"
                             aria-labelledby="wizard-optional-key-label"
                             [value]="apiKeyDraft()"
                             (input)="onApiKeyInput($event)"
                             data-testid="wizard-optional-key"
                           />
+                        <button
+                          ptahFieldTrailing
+                          type="button"
+                          ptahIconButton size="xs"
+                          label="Show API key"
+                          [selected]="showApiKey()"
+                          (click)="toggleKeyVisibility()"
+                          data-testid="wizard-optional-key-visibility"
+                        >
+                          <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
+                        </button>
                       </ptah-field>
                     </div>
-                    <button
-                      type="button"
-                      ptahButton variant="ghost" class="mt-1"
-                      [attr.aria-pressed]="showApiKey()"
-                      (click)="toggleKeyVisibility()"
-                      data-testid="wizard-optional-key-visibility"
-                    >
-                      {{ showApiKey() ? 'Hide API key' : 'Show API key' }}
-                    </button>
                     @if (usesStoredKey()) {
                       <p class="text-xs text-base-content-muted" data-testid="wizard-local-stored-key">
                         Key stored. Leave the key empty to verify the stored key.
@@ -964,22 +1011,25 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                           [type]="showApiKey() ? 'text' : 'password'"
                           class="w-full text-base-content"
                           autocomplete="off"
+                          spellcheck="false"
                           aria-labelledby="wizard-api-key-label"
                           [value]="apiKeyDraft()"
                           (input)="onApiKeyInput($event)"
                           data-testid="wizard-api-key"
                         />
+                      <button
+                        ptahFieldTrailing
+                        type="button"
+                        ptahIconButton size="xs"
+                        label="Show API key"
+                        [selected]="showApiKey()"
+                        (click)="toggleKeyVisibility()"
+                        data-testid="wizard-key-visibility"
+                      >
+                        <lucide-angular [img]="showApiKey() ? EyeOffIcon : EyeIcon" aria-hidden="true" />
+                      </button>
                     </ptah-field>
                   </div>
-                  <button
-                    type="button"
-                    ptahButton variant="ghost" class="mt-1"
-                    [attr.aria-pressed]="showApiKey()"
-                    (click)="toggleKeyVisibility()"
-                    data-testid="wizard-key-visibility"
-                  >
-                    {{ showApiKey() ? 'Hide API key' : 'Show API key' }}
-                  </button>
                   @if (usesStoredKey()) {
                     <p class="text-xs text-base-content-muted" data-testid="wizard-custom-stored-key">
                       Key stored. Leave the key empty to verify the stored key.
@@ -1004,14 +1054,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           }
           @case ('verify') {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-verify">
-              <h3
-                #stepHeading
-                tabindex="-1"
-                class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="wizard-step-heading"
-              >
-                Verify
-              </h3>
               <p
                 class="mt-3 text-xs text-base-content-muted"
                 data-testid="wizard-verify-route"
@@ -1141,14 +1183,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           }
           @case ('models') {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-models">
-              <h3
-                #stepHeading
-                tabindex="-1"
-                class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="wizard-step-heading"
-              >
-                Models
-              </h3>
               @if (!tiersApply()) {
                 <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-native">
                   Claude chooses its own default models for this connection. No model mapping is needed.
@@ -1192,14 +1226,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
           }
           @case ('scope') {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-scope">
-              <h3
-                #stepHeading
-                tabindex="-1"
-                class="text-sm font-semibold text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                data-testid="wizard-step-heading"
-              >
-                Scope
-              </h3>
               <dl class="mt-3 space-y-2" data-testid="wizard-review">
                 <div class="flex gap-2">
                   <dt class="w-40 shrink-0 text-xs text-base-content-muted">Provider</dt>
@@ -1318,14 +1344,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                 >
                   {{ savedCopy() }}
                 </p>
-                <button
-                  type="button"
-                  ptahButton variant="primary" class="mt-2"
-                  (click)="onDone()"
-                  data-testid="wizard-done"
-                >
-                  Done
-                </button>
               }
               @if (selectionId() === 'anthropic') { <p>Claude API can be saved as a connection. Using it for the main agent switches main-agent requests to API billing.</p> }
               @if (contextChanged()) { <p role="alert">The workspace changed. Review the destination before saving.</p><button type="button" ptahButton size="md" (click)="reviewContextRequested.emit()">Review current workspace</button> }
@@ -1350,46 +1368,59 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
         drawer-footer
         class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300 bg-base-100 px-4 py-3"
       >
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            ptahButton
-            [disabled]="stepIndex() === 0 || probeChecking() || commitBusy()"
-            (click)="goBack()"
-            data-testid="wizard-back"
-          >
-            Back
-          </button>
-          <button
-            type="button"
-            ptahButton variant="ghost"
-            [disabled]="commitBusy()"
-            (click)="requestWizardClose()"
-            data-testid="wizard-cancel"
-          >
-            Cancel
-          </button>
-        </div>
-        @if (step() === 'scope') {
+        @if (commitState() === 'saved' && step() === 'scope') {
           <button
             type="button"
             ptahButton variant="primary"
-            [disabled]="commitBusy() || !modelsValid() || contextChanged()"
-            (click)="onCommit()"
-            data-testid="wizard-commit"
+            class="wizard-end-aligned"
+            (click)="onDone()"
+            data-testid="wizard-done"
           >
-            {{ commitState() === 'saving' ? 'Saving connection…' : commitButtonLabel() }}
+            Done
           </button>
         } @else {
-          <button
-            type="button"
-            ptahButton variant="primary"
-            [disabled]="!canContinue()"
-            (click)="goForward()"
-            data-testid="wizard-continue"
-          >
-            Continue
-          </button>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              ptahButton
+              [disabled]="stepIndex() === 0 || probeChecking() || commitBusy()"
+              (click)="goBack()"
+              data-testid="wizard-back"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              ptahButton variant="ghost"
+              [disabled]="commitBusy()"
+              #cancelButton
+              (click)="requestWizardClose()"
+              data-testid="wizard-cancel"
+            >
+              Cancel
+            </button>
+          </div>
+          @if (step() === 'scope') {
+            <button
+              type="button"
+              ptahButton variant="primary"
+              [disabled]="commitBusy() || !modelsValid() || contextChanged()"
+              (click)="onCommit()"
+              data-testid="wizard-commit"
+            >
+              {{ commitState() === 'saving' ? 'Saving connection…' : commitButtonLabel() }}
+            </button>
+          } @else {
+            <button
+              type="button"
+              ptahButton variant="primary"
+              [disabled]="!canContinue()"
+              (click)="goForward()"
+              data-testid="wizard-continue"
+            >
+              Continue
+            </button>
+          }
         }
       </div>
     </ptah-native-drawer>
@@ -1397,6 +1428,8 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
 })
 export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly CheckIcon: LucideIconData = Check;
+  protected readonly EyeIcon: LucideIconData = Eye;
+  protected readonly EyeOffIcon: LucideIconData = EyeOff;
   protected readonly ServerIcon: LucideIconData = Server;
   protected readonly STEP_DEFS = STEP_DEFS;
   protected readonly TIER_DEFS = TIER_DEFS;
@@ -1420,6 +1453,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   /** Preselects this registry provider on open; the wizard still displays the Provider step. */
   readonly deepLinkProviderId = input<string>('');
+  /** Provider-session connections this host reports; any other provider-session entry is not offered. */
+  readonly offeredProviderSessionIds = input<readonly string[]>([]);
 
   /** True when a working credential is already stored for this provider. */
   readonly existingCredentialPresent = input<boolean>(false);
@@ -1462,6 +1497,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   /** Sign-in and CLI work the host must perform. */
   readonly externalActionRequested = output<{ providerId: string; action: WizardExternalAction }>();
+  readonly signInShortcut = output<string>();
+  readonly retryConnectionsRequested = output<void>();
+  readonly connectedProviderIds = input<ReadonlySet<string>>(new Set<string>());
+  readonly providersWithDefaults = input<ReadonlySet<string>>(new Set<string>());
+  readonly connectionsStatus = input<'loading' | 'ready' | 'error'>('ready');
+  readonly saving = input(false);
   readonly providerChanged = output<string>();
   readonly reviewContextRequested = output<void>();
   readonly contextChanged = input(false);
@@ -1508,8 +1549,10 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   private readonly _providerChangeReview = signal(false);
   private readonly _pendingSelection = signal<WizardSelection | null>(null);
   private readonly _closeReview = signal(false);
+  private pendingSignInProvider: string | null = null;
   private readonly _scopeTouched = signal(false);
 
+  private readonly logger = inject(LoggingService);
   private readonly hostElement = viewChild.required<ElementRef<HTMLElement>>(
     'wizardHost',
   );
@@ -1519,7 +1562,8 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected readonly stepHeading = viewChild<ElementRef<HTMLElement>>('stepHeading');
   private readonly failureHeading = viewChild<ElementRef<HTMLElement>>('failureHeading');
-  private readonly closeReviewHeading = viewChild<ElementRef<HTMLElement>>('closeReviewHeading');
+  private readonly providerSearch = viewChild<ElementRef<HTMLInputElement>>('providerSearch');
+  private readonly cancelButton = viewChild<ElementRef<HTMLButtonElement>>('cancelButton');
   private readonly providerChangeHeading = viewChild<ElementRef<HTMLElement>>(
     'providerChangeHeading',
   );
@@ -1623,20 +1667,30 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   protected readonly providerOptions = computed<readonly WizardProviderOption[]>(() => {
     const query = this._search().trim().toLowerCase();
-    const all = getAllAnthropicProviders();
-    const matched = query
-      ? all.filter(
-          (entry) => entry.name.toLowerCase().includes(query) || entry.id.includes(query),
-        )
-      : all;
-    const options: WizardProviderOption[] = matched.map((entry) => ({
+    const connectedIds = this.connectedProviderIds();
+    const offered = this.offeredProviderSessionIds();
+    const options: WizardProviderOption[] = getAllAnthropicProviders()
+      .filter((entry) => !entry.providerSession || offered.includes(entry.id))
+      .map((entry) => ({
       id: entry.id,
       name: entry.name,
       summary: authSummaryFor(entry),
+      description: entry.description,
+      connected: connectedIds.has(entry.id),
+      signIn: !!entry.nativeAuth || entry.authType === 'oauth',
       fallback: markFallbackFor(entry),
     }));
-    if (!query || 'claude api anthropic'.includes(query)) options.unshift({ id: 'anthropic', name: 'Claude API', summary: 'Connect an API key; optionally use it for the main agent', fallback: 'Bot' });
-    return options;
+    options.unshift({
+      id: 'anthropic',
+      name: 'Claude API',
+      summary: 'Connect an API key; optionally use it for the main agent',
+      connected: connectedIds.has('anthropic'),
+      signIn: false,
+      fallback: 'Bot',
+    });
+    return options
+      .filter((option) => option.name.toLowerCase().includes(query) || option.id.toLowerCase().includes(query))
+      .sort((left, right) => Number(left.connected) - Number(right.connected));
   });
 
   protected readonly customNameError = computed<string | null>(() => {
@@ -1982,25 +2036,22 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       });
     });
 
-    // Focus management on step navigation and on the discard review.
+    // Focus management on step navigation and credential/provider changes.
     effect(() => {
       if (!this.open()) return;
       void this._step();
       void this.authMode();
       void this._credentialModeSwitch();
-      void this._closeReview();
       void this._providerChangeReview();
       queueMicrotask(() => {
         const target =
-          this._closeReview()
-            ? this.closeReviewHeading()?.nativeElement
-            : this._providerChangeReview()
-              ? this.providerChangeHeading()?.nativeElement
-              : this._step() === 'credential' && this._credentialModeSwitch()
-                ? (this.authMode() === 'apiKey'
-                    ? this.signInModeToggle()?.nativeElement
-                    : this.apiKeyModeToggle()?.nativeElement) ?? this.stepHeading()?.nativeElement
-                : this.stepHeading()?.nativeElement;
+          this._providerChangeReview()
+            ? this.providerChangeHeading()?.nativeElement
+            : this._step() === 'credential' && this._credentialModeSwitch()
+              ? (this.authMode() === 'apiKey'
+                  ? this.signInModeToggle()?.nativeElement
+                  : this.apiKeyModeToggle()?.nativeElement) ?? this.stepHeading()?.nativeElement
+              : this.stepHeading()?.nativeElement;
         if (target && document.activeElement !== target) target.focus();
       });
     });
@@ -2055,11 +2106,27 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   // ----------------------------------------------------------- provider step
 
   protected onSearchInput(event: Event): void {
+    const search = this.providerSearch()?.nativeElement;
+    const focusedProvider = search?.ownerDocument.activeElement
+      ?.closest<HTMLElement>('[data-provider]')
+      ?.dataset['provider'];
     this._search.set((event.target as HTMLInputElement).value);
+    if (focusedProvider && !this.providerOptions().some((option) => option.id === focusedProvider)) {
+      search?.focus();
+    }
   }
 
   protected onClearSearch(): void {
     this._search.set('');
+    this.providerSearch()?.nativeElement.focus();
+  }
+
+  protected onRetryConnections(event: MouseEvent): void {
+    const search = this.providerSearch()?.nativeElement;
+    if (search && event.currentTarget === search.ownerDocument.activeElement) {
+      search.focus();
+    }
+    this.retryConnectionsRequested.emit();
   }
 
   protected onSelectProvider(event: Event, id: string): void {
@@ -2200,9 +2267,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this.probeSettled = true;
     this._probeStartedAt.set(null);
     if (wasChecking && probeId) {
-      void this.cancelDraftVerification()({ probeId }).catch(() => {
-        // Intentional suppression: the invalidated probe is already settled locally; a late cancel failure cannot restore it.
-      });
+      // degradation-audit: reported - logged at debug here; the invalidated probe is already settled
+      // locally, so a late cancel failure cannot restore it.
+      void this.cancelDraftVerification()({ probeId }).catch((error: unknown) =>
+        this.logger.debug('ProviderSetupWizard', 'Draft probe cancel failed', {
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
+      );
     }
   }
 
@@ -2401,7 +2472,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   // ------------------------------------------------------- drawer and discard
 
   /** Drawer close, backdrop, Escape, and the Cancel button all land here. */
-  protected requestWizardClose(): void {
+  protected requestWizardClose(signInProvider: string | null = null): void {
     if (this.commitBusy()) return;
     if (this.probeChecking()) {
       // A close during the check cancels the probe first; the user stays on
@@ -2409,22 +2480,34 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       this.onCancelProbe();
       return;
     }
-    if (this.hasUserDraft()) {
+    if (this.hasUserDraft() || (signInProvider !== null && this._search().length > 0)) {
+      const cancel = this.cancelButton()?.nativeElement;
+      const panel = cancel?.closest('[role="dialog"]');
+      if (cancel && !panel?.contains(cancel.ownerDocument.activeElement)) cancel.focus();
+      this.pendingSignInProvider = signInProvider;
       this._closeReview.set(true);
       return;
     }
-    this.closed.emit();
+    this.finishWizardClose(signInProvider);
   }
 
   protected onKeepEditing(): void {
+    this.pendingSignInProvider = null;
     this._closeReview.set(false);
   }
 
   protected onDiscard(): void {
+    const signInProvider = this.pendingSignInProvider;
+    this.onKeepEditing();
     this._apiKeyDraft.set('');
     this._showApiKey.set(false);
     this._replacingKey.set(false);
-    this.closed.emit();
+    this.finishWizardClose(signInProvider);
+  }
+
+  private finishWizardClose(signInProvider: string | null): void {
+    if (signInProvider !== null) this.signInShortcut.emit(signInProvider);
+    else this.closed.emit();
   }
 
   // ------------------------------------------------------------------ helpers
@@ -2456,6 +2539,6 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this._scopeTouched.set(false);
     this._providerChangeReview.set(false);
     this._pendingSelection.set(null);
-    this._closeReview.set(false);
+    this.onKeepEditing();
   }
 }

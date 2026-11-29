@@ -17,16 +17,21 @@
 import type {
   CliDetectionResult,
   CliOutputSegment,
+  LaneTurnContent,
+  LaneTurnSettings,
 } from '@ptah-extension/shared';
 import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type {
-  CliAdapterManifest,
-  CliAdapter,
-  CliCommandOptions,
-  CliModelInfo,
-  ContinuationOutcome,
-  SdkHandle,
+import {
+  LaneTurnSettingRefusal,
+  type CliAdapterManifest,
+  type CliAdapter,
+  type CliCommandOptions,
+  type CliModelInfo,
+  type ContinuationOutcome,
+  type LaneTurnOptionsCatalog,
+  type LaneTurnSettingsResult,
+  type SdkHandle,
 } from './cli-adapter.interface';
 import { bestMessagingCapability } from './cli-adapter.interface';
 import { validateLaneSpawnPolicy } from '../lane-spawn-policy';
@@ -56,10 +61,17 @@ interface CursorMcpServerConfig {
   headers?: Record<string, string>;
 }
 
+/** `SettingSource` from `@cursor/sdk` (`dist/esm/agent/options.d.ts`). */
+type CursorSettingSource = 'project' | 'user' | 'team' | 'mdm' | 'plugins' | 'all';
+
 interface CursorAgentOptions {
   apiKey?: string;
   model?: CursorModelSelection;
-  local?: { cwd?: string; sandboxOptions?: { enabled: boolean } };
+  local?: {
+    cwd?: string;
+    settingSources?: CursorSettingSource[];
+    sandboxOptions?: { enabled: boolean };
+  };
   mode?: 'agent' | 'plan';
   mcpServers?: Record<string, CursorMcpServerConfig>;
 }
@@ -119,9 +131,19 @@ interface CursorRun {
   cancel(): Promise<void>;
 }
 
+/** `@cursor/sdk` `SDKUserMessage`: text plus inline images (`options.d.ts`). */
+interface CursorUserMessage {
+  readonly text: string;
+  readonly images?: readonly { readonly data: string; readonly mimeType: string }[];
+}
+
 interface CursorSdkAgent {
   readonly agentId: string;
-  send(message: string, options?: unknown): Promise<CursorRun>;
+  /** A8: `send({ model })` overrides the agent's model for this send (`agent.d.ts` SendOptions). */
+  send(
+    message: string | CursorUserMessage,
+    options?: { readonly model?: CursorModelSelection },
+  ): Promise<CursorRun>;
   close(): void;
 }
 
@@ -147,6 +169,8 @@ interface CursorSdkModule {
  * Local agents require an explicit model selection.
  */
 const DEFAULT_CURSOR_MODEL = 'composer-2.5';
+/** Bound on the Cursor model list read by `applyTurnSettings` (m3), as Grok's 8 s. */
+const CURSOR_MODELS_TIMEOUT_MS = 8_000;
 
 /**
  * Cached successful import of the ESM-only @cursor/sdk package.
@@ -299,6 +323,20 @@ export class CursorCliAdapter implements CliAdapter {
       },
       limitReader: { state: 'no-reliable-source', reason: 'No reliable noninteractive limit source exists.' },
       mcp: { state: 'supported' },
+      turnInput: {
+        // Per send (A8): the agent and its session stay; the next send carries the model.
+        model: { state: 'supported', appliesAt: 'next-turn' },
+        effort: { state: 'unsupported', reason: 'Cursor model effort parameters are not known to Ptah.' },
+        images: { state: 'supported', onSteer: false },
+        files: { state: 'unsupported', reason: 'Cursor lanes take no attached files per turn.' },
+        commands: { state: 'unsupported', reason: 'Cursor lanes take no slash commands.' },
+        skills: { state: 'unsupported', reason: 'Cursor lanes do not expose skills to the composer.' },
+      },
+      usage: { timing: 'turn-end', reason: 'Cursor reports usage once, when the turn ends.' },
+      prompts: {
+        approvals: { state: 'unsupported', reason: 'Cursor SDK exposes no verified ask policy binding.' },
+        questions: { state: 'unsupported', reason: 'Cursor SDK lane questions do not reach Ptah.' },
+      },
     };
   }
 
@@ -306,46 +344,45 @@ export class CursorCliAdapter implements CliAdapter {
     return stripAnsiCodes(raw);
   }
 
-  /** Fallback model list when the Cursor models API is unreachable. */
-  private static readonly FALLBACK_MODELS: CliModelInfo[] = [
-    { id: 'composer-2.5', name: 'Composer 2.5', isFallback: true },
-    { id: 'composer-2', name: 'Composer 2', isFallback: true },
-  ];
+  laneEfforts(): readonly string[] {
+    return [];
+  }
 
   /**
-   * List models available to the authenticated key via Cursor.models.list().
-   * Falls back to a curated list when the API is unreachable or no key is set.
+   * List models available to the authenticated key via Cursor.models.list(),
+   * the only source. No key means the lane is not configured and lists
+   * nothing. A failed request throws a redacted error; callers report it and
+   * omit the CLI (`CliDetectionService.listModelsForAll`).
    */
   async listModels(): Promise<CliModelInfo[]> {
     const apiKey = await this.resolveCursorApiKey();
     if (!apiKey) {
-      return CursorCliAdapter.FALLBACK_MODELS;
+      this.logger?.debug(
+        '[CursorCliAdapter] No Cursor API key; the lane is not configured and lists no models',
+      );
+      return [];
     }
+    let models: Array<{ id: string; displayName?: string }>;
     try {
       const sdk = await getCursorSdk();
-      const models = await sdk.Cursor.models.list({ apiKey });
-      const mapped = models
-        .filter((m) => typeof m.id === 'string' && m.id.length > 0)
-        .map((m) => ({ id: m.id, name: m.displayName ?? m.id }));
-      if (mapped.length > 0) return mapped;
-      this.logger?.warn(
-        '[CursorCliAdapter] Cursor models.list() returned no models; showing the fallback list',
-      );
-      return CursorCliAdapter.FALLBACK_MODELS;
+      models = await sdk.Cursor.models.list({ apiKey });
     } catch (error: unknown) {
-      // degradation-audit: reported - logged with the redacted SDK message;
-      // the curated list keeps the picker usable until the API answers.
-      this.logger?.warn(
-        '[CursorCliAdapter] Cursor models.list() failed; showing the fallback list',
-        {
-          error: redactSecrets(
-            error instanceof Error ? error.message : String(error),
-            [apiKey],
-          ),
-        },
-      );
-      return CursorCliAdapter.FALLBACK_MODELS;
+      this.logger?.debug('[CursorCliAdapter] Cursor models.list() failed', {
+        error: redactSecrets(
+          error instanceof Error ? error.message : String(error),
+          [apiKey],
+        ),
+      });
+      // No `cause`: the SDK error may carry the key; its redacted text is logged above.
+      throw new Error('Cursor models.list() failed');
     }
+    const mapped = models
+      .filter((m) => typeof m.id === 'string' && m.id.length > 0)
+      .map((m) => ({ id: m.id, name: m.displayName ?? m.id }));
+    if (mapped.length === 0) {
+      this.logger?.warn('[CursorCliAdapter] Cursor models.list() returned no models');
+    }
+    return mapped;
   }
 
   /**
@@ -400,7 +437,12 @@ export class CursorCliAdapter implements CliAdapter {
     };
     abortController.signal.addEventListener('abort', onAbort);
 
-    const runTurn = async (prompt: string): Promise<number> => {
+    /** Model the next send carries (`applyTurnSettings`, per send). */
+    let sendModel: string | undefined;
+    const runTurn = async (
+      prompt: string,
+      images: LaneTurnContent['images'] = [],
+    ): Promise<number> => {
       const apiKey = await this.resolveCursorApiKey();
       if (abortController.signal.aborted) {
         return 1;
@@ -421,6 +463,13 @@ export class CursorCliAdapter implements CliAdapter {
             apiKey,
             model: { id: options.model ?? DEFAULT_CURSOR_MODEL },
             local: { cwd: options.workingDirectory,
+              // No ambient Cursor settings layers: the SDK then loads no
+              // project or user `.cursor/mcp.json` and no plugin MCP, so the
+              // lane sees only the inline `ptah` server, whose gateway serves
+              // the user's enabled servers (TASK_2026_979 A5). `[]` is the SDK
+              // default today; it is explicit so a default change cannot
+              // bring duplicate servers back.
+              settingSources: [],
               ...(options.permission === 'yolo' ? { sandboxOptions: { enabled: false } } : {}) },
             ...(options.permission === 'yolo' ? { mode: 'agent' as const } : {}),
           };
@@ -452,7 +501,12 @@ export class CursorCliAdapter implements CliAdapter {
           return 1;
         }
 
-        const run = await agent.send(prompt);
+        const run = await agent.send(
+          images.length > 0
+            ? { text: prompt, images: images.map((image) => ({ data: image.data, mimeType: image.mediaType })) }
+            : prompt,
+          ...(sendModel ? [{ model: { id: sendModel } }] : []),
+        );
         activeRun = run;
 
         const textTracker = { last: '' };
@@ -492,7 +546,7 @@ export class CursorCliAdapter implements CliAdapter {
           reportedModel = settled?.model?.id ?? reportedModel;
           emitStreamSegment({
             type: 'info', content: usage ? 'Cursor turn usage.' : 'Cursor turn telemetry unavailable.',
-            ...(usage ? { usage: { model: reportedModel, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens, totalTokens: usage.totalTokens } } : {}),
+            ...(usage ? { usageScope: 'turn' as const, usage: { model: reportedModel, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens, totalTokens: usage.totalTokens } } : {}),
             turnTelemetry: completedTurnTelemetry({ ...turnIdentity({ provider: 'cursor',
               turnId: latestUsage?.run_id ?? run.id, modelId: reportedModel, source: 'sdk' }), usage }),
           });
@@ -523,8 +577,8 @@ export class CursorCliAdapter implements CliAdapter {
      * Start a turn and keep a handle on it, so `interrupt` can wait for the
      * stream consumer to unwind before the caller resumes on the same agent.
      */
-    const startTurn = (prompt: string): Promise<number> => {
-      const turn = runTurn(prompt);
+    const startTurn = (prompt: string, images?: LaneTurnContent['images']): Promise<number> => {
+      const turn = runTurn(prompt, images);
       activeTurn = turn;
       void turn.finally(() => {
         // Only the newest turn clears the slots — an older turn settling after
@@ -585,7 +639,7 @@ export class CursorCliAdapter implements CliAdapter {
       getSessionId: () => capturedAgentId,
       setAgentId: () => {},
       supportsContinuation: () => true,
-      continue: (message: string): Promise<ContinuationOutcome> =>
+      continue: (message: string, content?: LaneTurnContent): Promise<ContinuationOutcome> =>
         Promise.resolve({
           done: startTurn(
             buildTaskPrompt(
@@ -600,8 +654,50 @@ export class CursorCliAdapter implements CliAdapter {
               },
               this.name,
             ),
+            content?.images,
           ),
         }),
+      applyTurnSettings: async (settings: LaneTurnSettings): Promise<LaneTurnSettingsResult> => {
+        if (settings.reasoningEffort !== undefined)
+          throw new LaneTurnSettingRefusal('reasoningEffort', 'Cursor model effort parameters are not known to Ptah.');
+        const { model } = settings;
+        if (model !== undefined) {
+          let known: CliModelInfo[];
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            // Bounded (m3): `models.list()` is a network call with no timeout of its own.
+            known = await Promise.race([
+              this.listModels(),
+              new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(
+                  () => reject(new Error('Cursor models timed out.')),
+                  CURSOR_MODELS_TIMEOUT_MS,
+                );
+              }),
+            ]);
+          } catch {
+            // degradation-audit: reported - the refusal tells the user the model was not changed; listModels logs the redacted cause.
+            throw new LaneTurnSettingRefusal('model', 'Cursor models could not be read; the model was not changed.');
+          } finally {
+            clearTimeout(timer);
+          }
+          if (known.length > 0 && !known.some((entry) => entry.id === model))
+            throw new LaneTurnSettingRefusal('model', `Cursor has no model "${model}".`);
+          sendModel = model;
+        }
+        return { ...(model !== undefined ? { model } : {}), appliesAt: 'next-turn' };
+      },
+      // Images ride on every send (`SDKUserMessage.images`).
+      turnInputSupport: () => ({ images: { state: 'supported', onSteer: false } }),
+      listTurnOptions: async (): Promise<LaneTurnOptionsCatalog> => {
+        const currentModel = sendModel ?? options.model;
+        return {
+          models: await this.listModels(),
+          efforts: [],
+          ...(currentModel ? { currentModel } : {}),
+          commands: [],
+        };
+      },
       supportsInterrupt: () => true,
       interrupt,
       outcomeUsageIsTurnTotal: true,

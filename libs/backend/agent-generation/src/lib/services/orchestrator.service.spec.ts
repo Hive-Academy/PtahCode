@@ -73,6 +73,7 @@ import * as path from 'path';
 import type { AgentModelSettings } from '@ptah-extension/settings-core';
 import type { AgentModelLayers } from '@ptah-extension/shared';
 import { Result } from '@ptah-extension/shared';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
 import {
   ProjectType,
   Framework,
@@ -732,19 +733,12 @@ describe('AgentGenerationOrchestratorService', () => {
       expect(writtenAgent.content).toContain('Real body content');
     });
 
-    /**
-     * The cap was 120, which is narrower than any real agent description.
-     *
-     * A description's job is WHAT the agent does AND WHEN to reach for it, and
-     * the WHEN half is what makes it selectable. Measured across the 15 shipped
-     * templates, the shortest description is 417 characters and the longest
-     * 647 — so a 120-char cap truncated every one of them mid-sentence, always
-     * inside the WHEN clause, and the agent files went out advertising half a
-     * trigger. 1,024 is the ceiling the harness targets themselves impose.
-     */
-    it('leaves a real description intact and caps only a runaway one', async () => {
+    it('caps long descriptions at a sentence boundary within 200 chars', async () => {
       const { service, mocks } = createOrchestrator();
-      const realistic = 'A'.repeat(647);
+      const realistic =
+        'Reviews changes for correctness. Use for behavioral defects. Not for style review. '.repeat(
+          5,
+        );
       wireHappyPath(mocks, createMockTemplate({ description: realistic }));
 
       await service.generateAgents({
@@ -752,15 +746,35 @@ describe('AgentGenerationOrchestratorService', () => {
       });
 
       const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
-      expect(writtenAgent.content).toContain(realistic);
-      expect(writtenAgent.content).not.toContain('...');
+      const emittedDescription =
+        writtenAgent.content.match(/^description: "(.*)"$/m)?.[1] ?? '';
+      expect(emittedDescription.length).toBeLessThanOrEqual(200);
+      expect(emittedDescription).toMatch(/[.!?]$/);
+      expect(emittedDescription).toContain('Use for behavioral defects.');
+      expect(emittedDescription).toContain('Not for style review.');
     });
 
-    it('caps description at 1024 characters with ellipsis', async () => {
+    it('falls back to a whole-word boundary when no sentence fits', async () => {
+      const { service, mocks } = createOrchestrator();
+      const description = 'role trigger boundary '.repeat(20);
+      wireHappyPath(mocks, createMockTemplate({ description }));
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+      });
+
+      const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
+      const emittedDescription =
+        writtenAgent.content.match(/^description: "(.*)"$/m)?.[1] ?? '';
+      expect(emittedDescription.length).toBeLessThanOrEqual(200);
+      expect(description[emittedDescription.length]).toBe(' ');
+    });
+
+    it('does not split a single overlong word', async () => {
       const { service, mocks } = createOrchestrator();
       wireHappyPath(
         mocks,
-        createMockTemplate({ description: 'A'.repeat(2000) }),
+        createMockTemplate({ description: 'A'.repeat(201) }),
       );
 
       await service.generateAgents({
@@ -768,7 +782,53 @@ describe('AgentGenerationOrchestratorService', () => {
       });
 
       const writtenAgent = mocks.fileWriter.writeAgent.mock.calls[0]![0];
-      expect(writtenAgent.content).toMatch(/A{1021}\.\.\./);
+      expect(writtenAgent.content).toContain(`description: "${'A'.repeat(200)}"`);
+    });
+
+    it('uses a fallback for whitespace-only descriptions', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ name: 'backend-developer', description: '   \n  ' }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      expect(mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content ?? '').toContain(
+        'description: "Backend Developer agent"',
+      );
+    });
+
+    it('counts code points and keeps surrogate pairs intact', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ description: `${'x'.repeat(199)}🚀tail` }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const output = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content ?? '';
+      const emitted = output.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(Array.from(JSON.parse(emitted) as string)).toHaveLength(200);
+      expect(emitted).toContain('🚀');
+    });
+
+    it('does not split dotted tokens at the budget boundary', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ description: `${'A'.repeat(196)} v1.2.3 tail` }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const emitted = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(JSON.parse(emitted) as string).not.toContain('v1.');
+    });
+
+    it('keeps a complete word that ends exactly at the budget', async () => {
+      const { service, mocks } = createOrchestrator();
+      const description = `${'a'.repeat(195)} four more`;
+      wireHappyPath(mocks, createMockTemplate({ description }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const emitted = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(Array.from(JSON.parse(emitted) as string)).toHaveLength(200);
+      expect(JSON.parse(emitted) as string).toBe(description.slice(0, 200));
+    });
+
+    it('counts YAML escaping within the description budget', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks, createMockTemplate({ description: `${'say "x" \\ '.repeat(30)}end` }));
+      await service.generateAgents({ workspacePath: '/workspace/test-project' });
+      const emitted = mocks.fileWriter.writeAgent.mock.calls[0]?.[0].content.match(/^description: (.*)$/m)?.[1] ?? '';
+      expect(Array.from(emitted.slice(1, -1)).length).toBeLessThanOrEqual(200);
+      expect(JSON.parse(emitted)).toContain('say "x" \\');
     });
 
     /**
@@ -1393,6 +1453,141 @@ describe('AgentGenerationOrchestratorService', () => {
         pluginPaths: ['/abs/plugin/a'],
         onStreamEvent,
       });
+    });
+
+    it('Set fixture: threads setupSnapshot to every agent and drops conflicting legacy options.model', async () => {
+      const { service, mocks } = createOrchestrator();
+      const agentA = createMockTemplate({ id: 'agent-a', name: 'Agent A' });
+      const agentB = createMockTemplate({ id: 'agent-b', name: 'Agent B' });
+      wireHappyPath(mocks, agentA);
+      mocks.agentSelector.selectAgents.mockResolvedValue(
+        Result.ok([
+          { template: agentA, relevanceScore: 100, matchedCriteria: [] },
+          { template: agentB, relevanceScore: 95, matchedCriteria: [] },
+        ]),
+      );
+      mocks.templateStorage.loadTemplate.mockImplementation(async (id) =>
+        Result.ok(id === 'agent-a' ? agentA : agentB),
+      );
+
+      const setupSnapshot: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-setup',
+        auth: {
+          env: {
+            ANTHROPIC_AUTH_TOKEN: 'setup-secret-never-logged',
+            ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+          },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+
+      const result = await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        model: 'claude-opus-4-conflicting-picker',
+        setupSnapshot,
+      });
+
+      expect(result.isOk()).toBe(true);
+      expect(mocks.contentGenerator.generateContent).toHaveBeenCalledTimes(2);
+      for (const call of mocks.contentGenerator.generateContent.mock.calls) {
+        const sdkConfig = call[2];
+        expect(sdkConfig?.setupSnapshot).toBe(setupSnapshot);
+        expect(sdkConfig?.model).toBeUndefined();
+      }
+
+      // Auth and snapshot must never leak into summary, written files, or logs.
+      const serialized = JSON.stringify([
+        result.value,
+        mocks.fileWriter.writeAgent.mock.calls,
+        mocks.logger.debug.mock.calls,
+        mocks.logger.info.mock.calls,
+        mocks.logger.warn.mock.calls,
+        mocks.logger.error.mock.calls,
+      ]);
+      expect(serialized).not.toContain('setup-secret-never-logged');
+    });
+
+    it('Unset fixture (TD 2.5): threads concrete workspace setupSnapshot and drops conflicting chat-picker and tab-override models', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks);
+
+      const wsModel = 'claude-sonnet-4-20250514';
+      const pickerModel = 'claude-opus-4-picker';
+      const tabOverrideModel = 'claude-haiku-4-tab-override';
+
+      expect(pickerModel).not.toBe(wsModel);
+      expect(tabOverrideModel).not.toBe(wsModel);
+      expect(tabOverrideModel).not.toBe(pickerModel);
+
+      const unsetSnapshot: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: wsModel,
+        auth: {
+          env: {
+            ANTHROPIC_API_KEY: 'ws-isolated-secret',
+            ANTHROPIC_AUTH_TOKEN: '',
+            ANTHROPIC_BASE_URL: '',
+          },
+        },
+      };
+
+      for (const conflictingModel of [pickerModel, tabOverrideModel]) {
+        mocks.contentGenerator.generateContent.mockClear();
+        const result = await service.generateAgents({
+          workspacePath: '/workspace/test-project',
+          model: conflictingModel,
+          setupSnapshot: unsetSnapshot,
+        });
+
+        expect(result.isOk()).toBe(true);
+        const sdkConfig =
+          mocks.contentGenerator.generateContent.mock.calls[0]?.[2];
+        expect(sdkConfig?.setupSnapshot).toEqual(unsetSnapshot);
+        expect(sdkConfig?.model).toBeUndefined();
+      }
+    });
+
+    it('isolates setupSnapshot per launch and names launch pair on run failure without leaking auth', async () => {
+      const { service, mocks } = createOrchestrator();
+      wireHappyPath(mocks);
+
+      const snapshotA: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/claude-sonnet-4-a',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'secret-launch-a' } },
+      };
+      const snapshotB: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: 'claude-opus-4-b',
+        auth: { env: { ANTHROPIC_API_KEY: 'secret-launch-b' } },
+      };
+
+      await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        setupSnapshot: snapshotA,
+      });
+      expect(
+        mocks.contentGenerator.generateContent.mock.calls[0]?.[2]?.setupSnapshot,
+      ).toBe(snapshotA);
+
+      mocks.fileWriter.writeAgent.mockResolvedValueOnce(
+        Result.err(new Error('Disk full')),
+      );
+      const failedResult = await service.generateAgents({
+        workspacePath: '/workspace/test-project',
+        setupSnapshot: snapshotB,
+      });
+
+      expect(
+        mocks.contentGenerator.generateContent.mock.calls[1]?.[2]?.setupSnapshot,
+      ).toBe(snapshotB);
+      expect(failedResult.isErr()).toBe(true);
+      expect(failedResult.error?.message).toContain(
+        `${snapshotB.providerId}/${snapshotB.model}`,
+      );
+      expect(failedResult.error?.message).not.toContain('secret-launch-b');
+      expect(failedResult.error?.message).not.toContain('secret-launch-a');
     });
   });
 

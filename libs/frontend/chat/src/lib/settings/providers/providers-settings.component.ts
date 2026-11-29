@@ -25,6 +25,7 @@ import {
   type ProvidersEditContext,
   type ProvidersExternalAuthAction,
 } from '@ptah-extension/core';
+import { isProviderSessionProviderId } from '@ptah-extension/shared';
 import type {
   SettingScope,
   AuthVerifyDraftConnectionParams,
@@ -35,8 +36,13 @@ import {
   MainAgentScopeBadgesComponent,
   type MainAgentScopeField,
 } from './main-agent-scope-badges.component';
+import { settingsProviderConnections } from './provider-connection-options';
 import { ProviderConnectionCardComponent } from './provider-connection-card.component';
-import type { ProviderConnectionCardStatus } from './provider-connection-card.state';
+import {
+  applyRecordedCheck,
+  resolveConnectionState,
+  type ProviderConnectionCardStatus,
+} from './provider-connection-card.state';
 import {
   ProviderSetupWizardComponent,
   type ProviderWizardCommit,
@@ -48,9 +54,11 @@ import {
   MainAgentReassignPopoverComponent,
   type MainAgentFocus,
 } from './main-agent-reassign-popover.component';
-import { ProviderCatalogModalComponent } from './provider-catalog-modal.component';
 import { connectedAccountCount } from './accounts/account-presentation';
-import { connectionKind, type ConnectionDrawerTabId } from './connection-drawer/connection-kind';
+import {
+  connectionKind,
+  type ConnectionDrawerTabId,
+} from './connection-drawer/connection-kind';
 import type { OverviewConnectionStatus } from './connection-drawer/overview-tab.component';
 // Type-only: the Credentials tab and its helpers stay in the drawer's deferred chunk (the write runner is tiny).
 import type {
@@ -65,6 +73,7 @@ import { commitToast } from '../feedback/settings-commit-toast';
 // Rendered only inside `@defer`, so it stays out of the eager settings bundle.
 import { KimiCodeLoginProgressComponent } from './connection-drawer/kimi-code-login-progress.component';
 import {
+  NativePopoverComponent,
   PtahBadgeDirective,
   PtahButtonDirective,
   PtahFieldComponent,
@@ -111,7 +120,6 @@ const CONTROL =
     ConnectionDetailDrawerComponent,
     MainAgentSectionComponent,
     MainAgentReassignPopoverComponent,
-    ProviderCatalogModalComponent,
     KimiCodeLoginProgressComponent,
     PtahButtonDirective,
     PtahFieldComponent,
@@ -120,6 +128,7 @@ const CONTROL =
     PtahStatePanelComponent,
     PtahSkeletonComponent,
     PtahCardGridDirective,
+    NativePopoverComponent,
   ],
   template: `
     <div
@@ -135,9 +144,16 @@ const CONTROL =
       <div class="space-y-8 py-3">
         <!-- One card: the Main agent block, a hairline, then Connections (the divider pattern of the CLI matrix card
              between the system lanes and the Ptah CLI instances). -->
-        <div class="space-y-8" data-testid="providers-main-connections-card" data-glass-surface="content">
+        <div
+          class="space-y-8"
+          data-testid="providers-main-connections-card"
+          data-glass-surface="content"
+        >
           <!-- Main-agent region. Loading shows as the section's skeleton (aria-busy here keeps captures waiting). -->
-          <div [attr.aria-busy]="mainReadsLoading()" data-testid="main-agent-region">
+          <div
+            [attr.aria-busy]="mainReadsLoading()"
+            data-testid="main-agent-region"
+          >
             <!-- The Main agent section holds the D16 badges and opens the Main Agent popover (provider, model, effort).
                  Deferred with the popover (eager route at its bundle budget) behind a same-footprint placeholder. -->
             @defer (on immediate) {
@@ -170,8 +186,8 @@ const CONTROL =
                     [attr.data-read-error]="section.id"
                   >
                     <p class="min-w-0">
-                      {{ section.title }} could not be loaded. Your saved settings
-                      have not changed.
+                      {{ section.title }} could not be loaded. Your saved
+                      settings have not changed.
                     </p>
                     <button
                       type="button"
@@ -190,14 +206,14 @@ const CONTROL =
                   >
                     @if (clearTarget() === 'all-above-global') {
                       <p>
-                        Use the global {{ settingLabel(key) }} value. Removes the
-                        workspace and App overrides above Global. Removing the App
-                        override also affects its other workspaces.
+                        Use the global {{ settingLabel(key) }} value. Removes
+                        the workspace and App overrides above Global. Removing
+                        the App override also affects its other workspaces.
                       </p>
                     } @else {
                       <p>
-                        Clear {{ settingLabel(key) }} override. The host will resolve
-                        the next stored source.
+                        Clear {{ settingLabel(key) }} override. The host will
+                        resolve the next stored source.
                       </p>
                       <p>
                         Next source:
@@ -209,8 +225,8 @@ const CONTROL =
                     }
                     @if (clearEndsSessions(key)) {
                       <p data-testid="clear-ends-sessions">
-                        Clearing this override ends running chat sessions. It cannot
-                        be undone from here.
+                        Clearing this override ends running chat sessions. It
+                        cannot be undone from here.
                       </p>
                     }
                     <button
@@ -260,35 +276,74 @@ const CONTROL =
                   Connections
                 </h2>
                 @if (state.connections().status === 'ready') {
-                  <span
-                    ptahBadge
-                    data-testid="connections-count"
+                  <span ptahBadge data-testid="connections-count"
+                    >{{ connections().length }} configured</span
                   >
-                    {{ connections().length }} configured ·
-                    {{ catalog().length }} available in catalog</span
+                  <ptah-native-popover
+                    [isOpen]="catalogHintOpen()"
+                    placement="bottom-start"
+                    backdropClass="transparent"
+                    [keepInViewport]="true"
+                    (closed)="catalogHintOpen.set(false)"
                   >
+                    <button
+                      trigger
+                      type="button"
+                      ptahButton
+                      variant="ghost"
+                      data-testid="catalog-hint"
+                      aria-haspopup="dialog"
+                      aria-controls="providers-catalog-hint-list"
+                      [attr.aria-expanded]="catalogHintOpen()"
+                      (click)="catalogHintOpen.update(toggle)"
+                    >
+                      <span ptahBadge
+                        >{{ catalog().length }} available in catalog</span
+                      >
+                    </button>
+                    <div
+                      content
+                      class="p-[var(--ptah-gap-field)]"
+                      role="dialog"
+                      aria-label="Available catalog providers"
+                      id="providers-catalog-hint-list"
+                    >
+                      <ul
+                        class="text-sm"
+                        data-testid="catalog-hint-text"
+                      >
+                        @for (provider of catalog(); track provider.id) {
+                          <li>{{ provider.name }}</li>
+                        } @empty {
+                          <li>{{ catalogHint().lead }}</li>
+                        }
+                      </ul>
+                    </div>
+                  </ptah-native-popover>
                 }
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <ptah-field label="Filter connections" size="sm" class="w-52">
-                <input
-                  ptahInput
-                  id="connections-filter"
-                  size="sm"
-                  type="search"
-                  class="w-full text-sm text-base-content"
-                  placeholder="Filter connections…"
-                  aria-label="Filter connections"
-                  data-testid="connections-filter"
-                  [value]="filter()"
-                  (input)="filter.set(inputValue($event))"
-                />
+                  <input
+                    ptahInput
+                    id="connections-filter"
+                    size="sm"
+                    type="search"
+                    class="w-full text-sm text-base-content"
+                    placeholder="Filter connections…"
+                    aria-label="Filter connections"
+                    data-testid="connections-filter"
+                    [value]="filter()"
+                    (input)="filter.set(inputValue($event))"
+                  />
                 </ptah-field>
                 <button
                   type="button"
                   ptahButton
                   variant="primary"
-                  (click)="openCatalog()"
+                  (click)="openWizard('')"
+                  [attr.aria-disabled]="canStartSetup() ? null : 'true'"
+                  [attr.aria-describedby]="setupBlockReasonId()"
                   data-testid="connect-provider"
                   data-focus="more-providers"
                 >
@@ -304,47 +359,77 @@ const CONTROL =
                 </button>
               </div>
             </div>
-            @if (requestedDrawer()?.tab === 'credentials' && state.connections().status === 'ready' && !codexConnectionPresent()) {
-              <button type="button" ptahButton variant="primary" class="mt-3" data-testid="connect-codex" (click)="connectMissingCodex()">Connect Codex</button>
-            }
-            <!-- Catalog caption, directly under the header: one passive line, the names truncate (full list in the
-                 title). "Connect provider" above is the one way into the catalog. -->
-            <div
-              class="flex min-w-0 text-xs text-base-content-muted"
-              data-testid="catalog-hint"
-            >
-              <p
-                class="min-w-0 flex-1 truncate"
-                [attr.title]="catalogHint().names || null"
-                data-testid="catalog-hint-text"
+            @if (
+              requestedDrawer()?.tab === 'credentials' &&
+              state.connections().status === 'ready' &&
+              !codexConnectionPresent()
+            ) {
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                class="mt-3"
+                data-testid="connect-codex"
+                (click)="connectMissingCodex()"
               >
-                <span class="font-medium">{{ catalogHint().lead }}</span>
-                {{ catalogHint().names }}
-              </p>
-            </div>
+                Connect Codex
+              </button>
+            }
+            @if (state.connections().status !== 'ready') {
+              <div
+                class="text-xs text-base-content-muted"
+                data-testid="catalog-hint"
+              >
+                <p id="provider-setup-connections-loading" data-testid="catalog-hint-text">
+                  {{ catalogHint().lead }}
+                </p>
+              </div>
+            }
             @if (state.connections().status === 'error') {
-              <ptah-alert tone="error" [compact]="true" live="assertive" data-read-error="connections">
-                <p class="min-w-0">
+              <ptah-alert
+                tone="error"
+                [compact]="true"
+                live="assertive"
+                data-read-error="connections"
+              >
+                <p id="provider-setup-connections-error" class="min-w-0">
                   Providers could not be loaded. Your saved settings have not
                   changed.
                 </p>
-                <button alertAction type="button" ptahButton variant="ghost"
-                  (click)="state.refreshConnections()"
+                <button
+                  alertAction
+                  type="button"
+                  ptahButton
+                  variant="ghost"
+                  (click)="retryProviderConnections($event)"
                 >
                   Retry providers
                 </button>
               </ptah-alert>
             }
+            @if (setupBlockReason(); as reason) {
+              <p id="provider-setup-block-reason" class="text-xs text-base-content-muted">
+                {{ reason }}
+              </p>
+            }
             @if (
-              state.connections().status === 'ready' && connections().length === 0
+              state.connections().status === 'ready' &&
+              connections().length === 0
             ) {
-              <ptah-state-panel state="empty" title="No connections configured."
-                body="Connect a provider to get started." />
+              <ptah-state-panel
+                state="empty"
+                title="No connections configured."
+                body="Connect a provider to get started."
+              />
             }
             @if (state.connections().status === 'loading') {
-              <div aria-label="Loading connections"><ptah-skeleton [lines]="2" size="sm" /></div>
+              <div aria-label="Loading connections">
+                <ptah-skeleton [lines]="2" size="sm" />
+              </div>
             }
-            @if (filter() && connections().length && !shownConnections().length) {
+            @if (
+              filter() && connections().length && !shownConnections().length
+            ) {
               <p
                 role="status"
                 class="text-sm text-base-content-muted"
@@ -371,7 +456,9 @@ const CONTROL =
                   [providerId]="connection.id"
                   [providerName]="connection.name"
                   [authModality]="connection.authMode"
-                  [sourceLabel]="connection.hasKey ? 'Key stored locally' : null"
+                  [sourceLabel]="
+                    connection.hasKey ? 'Key stored locally' : null
+                  "
                   [authModalityText]="connection.custom ? 'Custom' : null"
                   [status]="connectionStatus(connection)"
                   [isActive]="activeId() === connection.id"
@@ -405,21 +492,6 @@ const CONTROL =
             </div>
           </section>
         </div>
-        <!-- Catalog modal: deferred (eager route at its bundle budget); the native <dialog> traps focus and returns it. -->
-        @defer (on immediate) {
-          <ptah-provider-catalog-modal
-            [open]="catalogOpen()"
-            [providers]="catalog()"
-            [status]="catalogStatus()"
-            [canSetUp]="canStartSetup()"
-            (closed)="catalogOpen.set(false)"
-            (providerChosen)="chooseCatalog($event)"
-            (customChosen)="chooseCatalog('')"
-            (signInRequested)="catalogSignIn($event)"
-            (retryRequested)="state.refreshConnections()"
-          />
-        }
-
         @if (state.externalAuth().data?.message; as message) {
           <p role="status" class="break-words text-sm">{{ message }}</p>
         }
@@ -512,6 +584,7 @@ const CONTROL =
           <ptah-provider-setup-wizard
             [open]="true"
             [deepLinkProviderId]="wizardProviderId()"
+            [offeredProviderSessionIds]="offeredProviderSessionIds()"
             [existingCredentialPresent]="wizardCredentialStored()"
             [verifyDraftConnection]="verifyDraftConnection"
             [cancelDraftVerification]="cancelDraftVerification"
@@ -519,6 +592,12 @@ const CONTROL =
             [workspaceName]="workspaceName()"
             [mainRouteExists]="mainRouteExists()"
             [defaultsResolvable]="wizardDefaults()"
+            [providersWithDefaults]="providersWithDefaults()"
+            [connectedProviderIds]="connectedProviderIds()"
+            [connectionsStatus]="catalogStatus()"
+            [saving]="saving()"
+            (retryConnectionsRequested)="state.refreshConnections()"
+            (signInShortcut)="wizardSignInShortcut($event)"
             [externalAuth]="wizardExternalAuth()"
             [externalMessage]="state.externalAuth().data?.message ?? null"
             [signInProgress]="wizardSignInProgress()"
@@ -564,7 +643,8 @@ const CONTROL =
     }
   `,
   styles: `
-    :host-context([data-glass='on']) [data-testid='providers-main-connections-card'] {
+    :host-context([data-glass='on'])
+      [data-testid='providers-main-connections-card'] {
       padding: 1.25rem;
     }
   `,
@@ -574,11 +654,15 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** Emitted once the wizard was opened for {@link requestedProviderId}. */
   readonly requestedProviderConsumed = output<string>();
   readonly focusTarget = input<ProvidersSettingsFocusTarget | null>(null);
+  readonly focusTargetConsumed = output<void>();
   /** Opens the requested connection drawer once the connection list is ready (Electron only: Accounts is D34). */
   readonly requestedDrawer = input<ProvidersSettingsDrawerRequest | null>(null);
   readonly requestedDrawerConsumed = output<void>();
-  protected readonly codexConnectionPresent = computed(() =>
-    this.state.connections().data?.some((connection) => connection.id === 'openai-codex') ?? false,
+  protected readonly codexConnectionPresent = computed(
+    () =>
+      this.state
+        .connections()
+        .data?.some((connection) => connection.id === 'openai-codex') ?? false,
   );
   protected readonly state = inject(ProvidersSettingsStateService);
   /** Accounts is Electron only (D34): elsewhere the drawer tab is absent and the account reads never run. */
@@ -598,8 +682,18 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         )
       : null,
   );
+  /** Provider-session connections the host reports (the state lists one only with its status row). */
+  protected readonly offeredProviderSessionIds = computed(() =>
+    (this.state.connections().data ?? [])
+      .map((connection) => connection.id)
+      .filter((id) => isProviderSessionProviderId(id)),
+  );
+  /** The Claude CLI connection; a provider session (Antigravity) shares the `cli` auth mode but not Claude accounts. */
   protected isClaudeCli(connection: ProvidersConnection): boolean {
-    return connectionKind(connection) === 'claude-cli';
+    return (
+      connectionKind(connection) === 'claude-cli' &&
+      !isProviderSessionProviderId(connection.id)
+    );
   }
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
@@ -671,8 +765,8 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   );
   protected readonly focusRing =
     'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
-  /** The provider catalog modal is open. */
-  protected readonly catalogOpen = signal(false);
+  protected readonly catalogHintOpen = signal(false);
+  protected readonly toggle = (open: boolean): boolean => !open;
   protected readonly wizardOpen = signal(false);
   protected readonly wizardProviderId = signal('');
   /** Incremented per openWizard: keys the wizard instance so every setup session starts from a clean draft. */
@@ -764,8 +858,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     return commitToast(this.state.commit())?.message ?? '';
   });
   private returnFocus: HTMLElement | null = null;
-  /** What opened the catalog modal (the "Connect provider" button, or a deep link). */
-  private catalogOpener: HTMLElement | null = null;
   /** Deep-linked provider handed to the open wizard and not yet accepted by it. */
   private deepLinkAwaitingAcceptance: string | null = null;
   protected readonly saving = computed(
@@ -785,6 +877,20 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       this.state.scopes().status === 'ready' &&
       !this.saving(),
   );
+  protected readonly setupBlockReason = computed(() => {
+    if (this.state.connections().status !== 'ready') return null;
+    const scopes = this.state.scopes().status;
+    if (scopes === 'error')
+      return 'Setting sources could not be loaded. Your saved settings have not changed.';
+    if (scopes !== 'ready') return 'Loading settings…';
+    return this.saving() ? 'Wait for the current save to finish.' : null;
+  });
+  protected readonly setupBlockReasonId = computed(() => {
+    const connections = this.state.connections().status;
+    if (connections === 'error') return 'provider-setup-connections-error';
+    if (connections !== 'ready') return 'provider-setup-connections-loading';
+    return this.setupBlockReason() ? 'provider-setup-block-reason' : null;
+  });
   protected readonly mainRouteExists = computed(
     () =>
       this.state.route().status === 'ready' &&
@@ -803,24 +909,45 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   });
   protected readonly connections = computed(() => {
     const selected = this.state.route().data?.driverProviderId;
-    const unique = new Map(
-      (this.state.connections().data ?? []).map((entry) => [entry.id, entry]),
-    );
-    // TASK_2026_719 P5 F3: Accounts live only in the Claude (Subscription) drawer, so where accounts exist its card
-    // stays on the page even without an installed CLI, keeping Manage → Accounts reachable.
-    return [...unique.values()]
-      .filter(
-        (entry) =>
-          entry.configured ||
-          entry.id === selected ||
-          (this.accountsAvailable && this.isClaudeCli(entry)),
-      )
+    return settingsProviderConnections(
+      this.state.connections().data ?? [],
+      (entry) =>
+        entry.id === selected ||
+        (this.accountsAvailable && this.isClaudeCli(entry)),
+    )
       .sort(
         (left, right) =>
           Number(right.id === this.activeId()) -
           Number(left.id === this.activeId()),
       );
   });
+  protected readonly connectedProviderIds = computed(() => {
+    if (this.state.connections().status !== 'ready') return new Set<string>();
+    return new Set(
+      this.connections()
+        .filter((entry) => {
+          const status = applyRecordedCheck(
+            resolveConnectionState(
+              this.connectionStatus(entry),
+              this.hasProbeEvidence(entry.id),
+              this.activeId() === entry.id,
+              this.isBlocked(entry.id),
+            ),
+            this.lastCheckOf(entry.id),
+            this.state.route().data?.probedAt ?? null,
+          );
+          return status === 'connected' || status === 'active';
+        })
+        .map((entry) => entry.id),
+    );
+  });
+  protected readonly providersWithDefaults = computed(
+    () => new Set(
+      (this.state.connections().data ?? [])
+        .filter((entry) => entry.defaultsResolvable)
+        .map((entry) => entry.id),
+    ),
+  );
   protected readonly catalog = computed(() => {
     const configured = new Set(this.connections().map((entry) => entry.id));
     return (this.state.connections().data ?? []).filter(
@@ -830,11 +957,8 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** A failed connections read (it includes `provider:listCustomEntries`) is shown in the catalog, never as empty. */
   protected readonly catalogStatus = computed(() => {
     const connections = this.state.connections();
-    return connections.status === 'error'
-      ? 'error'
-      : connections.data === null
-        ? 'loading'
-        : 'ready';
+    if (connections.status === 'error') return 'error';
+    return connections.status === 'ready' ? 'ready' : 'loading';
   });
   /** The hint strip's sentence: never "0 providers" for a failed or pending read. */
   protected readonly catalogHint = computed(() => {
@@ -916,14 +1040,18 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       curatorProvider:
         memory.status === 'ready' ? (memory.data?.curatorProvider ?? '') : null,
       enhancementProvider:
-        enhancement.status === 'ready' ? (enhancement.data?.provider ?? '') : null,
+        enhancement.status === 'ready'
+          ? (enhancement.data?.provider ?? '')
+          : null,
       cliAgents: agents.status === 'ready' ? agents.data : null,
       // The Codex CLI's detection and on/off state (`agent:getConfig`); "Codex CLI" counts under OpenAI Codex.
       systemClis: clis.status === 'ready' ? clis.data : null,
     });
   });
   /** Read-only view of `usage()` for the cards: the consumer names behind "Used by N", once usage is complete. */
-  protected readonly usedByLabels = computed<Readonly<Record<string, readonly string[]>>>(() => {
+  protected readonly usedByLabels = computed<
+    Readonly<Record<string, readonly string[]>>
+  >(() => {
     const usage = this.usage();
     if (!usage.complete) return {};
     return Object.fromEntries(
@@ -1061,12 +1189,18 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         return;
       }
       const key = `${'providerId' in request ? request.providerId : request.connection}:${request.tab}`;
-      if (key === drawerOpenedFor || this.state.connections().status !== 'ready')
+      if (
+        key === drawerOpenedFor ||
+        this.state.connections().status !== 'ready'
+      )
         return;
       drawerOpenedFor = key;
       untracked(() => {
-        const connection = (this.state.connections().data ?? []).find((entry) =>
-          'providerId' in request ? entry.id === request.providerId : this.isClaudeCli(entry),
+        const connection = (this.state.connections().data ?? []).find(
+          (entry) =>
+            'providerId' in request
+              ? entry.id === request.providerId
+              : this.isClaudeCli(entry),
         );
         if (connection) this.openDrawer(connection.id, request.tab);
       });
@@ -1088,13 +1222,17 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         untracked(() => this.openMainPopover(target));
         return;
       }
-      // `more-providers` lands on the catalog modal; focus returns to "Connect provider" when it closes.
       if (target === 'more-providers') {
-        this.element.nativeElement
-          .querySelector<HTMLElement>('[data-focus="more-providers"]')
-          ?.focus();
-        this.focusedTarget = target;
-        untracked(() => this.openCatalog());
+        if (this.wizardOpen()) return;
+        if (!this.canStartSetup()) {
+          untracked(() => this.focusConnectProvider());
+          return;
+        }
+        untracked(() => {
+          if (!this.openWizard('')) return;
+          this.focusedTarget = target;
+          this.focusTargetConsumed.emit();
+        });
         return;
       }
       const node = this.element.nativeElement.querySelector<HTMLElement>(
@@ -1231,7 +1369,10 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       !this.state.route().data?.ready
     );
   }
-  protected openDrawer(providerId: string, tab: ConnectionDrawerTabId = 'overview'): void {
+  protected openDrawer(
+    providerId: string,
+    tab: ConnectionDrawerTabId = 'overview',
+  ): void {
     const active = this.element.nativeElement.ownerDocument.activeElement;
     this.drawerOpener = active instanceof HTMLElement ? active : null;
     // Set with the connection, in one pass: the drawer applies it only when its connection changes.
@@ -1246,7 +1387,9 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
    * Main Agent node's Reassign button (A-3), else to whatever held focus.
    */
   protected openAccountSignIn(): void {
-    const claude = (this.state.connections().data ?? []).find((connection) => this.isClaudeCli(connection));
+    const claude = (this.state.connections().data ?? []).find((connection) =>
+      this.isClaudeCli(connection),
+    );
     this.mainPopover.set(null);
     if (!claude) return;
     this.openDrawer(claude.id, 'accounts');
@@ -1311,8 +1454,9 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     if (this.drawerOpener?.isConnected) this.drawerOpener.focus();
     this.openWizard(providerId);
   }
-  protected openWizard(providerId: string): void {
-    if (!this.canStartSetup()) return;
+  protected openWizard(providerId: string): boolean {
+    if (!providerId) this.focusConnectProvider();
+    if (!this.canStartSetup() || this.wizardOpen()) return false;
     this.wizardContext.set(this.state.reviewContext());
     this.returnFocus = this.element.nativeElement.ownerDocument
       .activeElement as HTMLElement | null;
@@ -1320,6 +1464,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     this.wizardSession.update((session) => session + 1);
     this.wizardCommitState.set('idle');
     this.wizardOpen.set(true);
+    return true;
   }
   readonly verifyDraftConnection = async (
     params: AuthVerifyDraftConnectionParams,
@@ -1347,9 +1492,21 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     // m2 (Providers 21-28 review): a new or re-set connection must be visible; old filter text could hide it.
     if (confirmed) this.filter.set('');
     // One toast for the whole commit: the fields it saved, did not save and could not confirm.
-    if (confirmed) this.feedback.announce('Connection settings saved and refreshed.', 'status');
-    else this.feedback.announce(['Some connection settings were not confirmed.', commitToast(this.state.commit())?.message]
-      .filter(Boolean).join(' '), 'alert');
+    if (confirmed)
+      this.feedback.announce(
+        'Connection settings saved and refreshed.',
+        'status',
+      );
+    else
+      this.feedback.announce(
+        [
+          'Some connection settings were not confirmed.',
+          commitToast(this.state.commit())?.message,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        'alert',
+      );
   }
   protected selectWizardProvider(providerId: string): void {
     this.selectedWizardProvider.set(providerId);
@@ -1374,14 +1531,17 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     this.deepLinkAwaitingAcceptance = null;
     this.requestedProviderConsumed.emit(provider);
   }
-  protected closeWizard(): void {
+  protected closeWizard(announceClose = true): void {
     // A deep link the wizard could not select (e.g. an unknown id) is still handled once dismissed.
     this.consumeDeepLink();
     this.wizardOpen.set(false);
     this.wizardContext.set(null);
     // A saved setup already said so when it committed.
-    if (this.wizardCommitState() !== 'saved')
-      this.feedback.announce('Setup closed. External sign-in, if completed, remains available.', 'status');
+    if (announceClose && this.wizardCommitState() !== 'saved')
+      this.feedback.announce(
+        'Setup closed. External sign-in, if completed, remains available.',
+        'status',
+      );
     void this.state.cancelVerification().catch((error: unknown) => {
       const errorType =
         error instanceof Error ? error.constructor.name : typeof error;
@@ -1398,24 +1558,20 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   ): void {
     void this.state.performExternalAuth(providerId, action);
   }
-  /**
-   * Opens the catalog modal; the native dialog returns focus to the opener when it closes. Opening is a read, so the
-   * openers stay enabled: a failed connections read is shown inside (with Retry), and setup is gated by `canSetUp`.
-   */
-  protected openCatalog(): void {
-    const active = this.element.nativeElement.ownerDocument.activeElement;
-    this.catalogOpener = active instanceof HTMLElement ? active : null;
-    this.catalogOpen.set(true);
+  private focusConnectProvider(): void {
+    this.element.nativeElement
+      .querySelector<HTMLButtonElement>('[data-focus="more-providers"]')
+      ?.focus();
   }
-  /** A catalog choice: the modal closes, then the unchanged wizard opens (`''` = custom endpoint, nothing preselected). */
-  protected chooseCatalog(providerId: string): void {
-    this.catalogOpen.set(false);
-    this.openWizard(providerId);
-    // Closing the wizard returns focus to what opened the catalog, not to the (gone) modal button.
-    this.returnFocus = this.catalogOpener;
+  protected retryProviderConnections(event: MouseEvent): void {
+    if (event.currentTarget === this.element.nativeElement.ownerDocument.activeElement) {
+      this.focusConnectProvider();
+    }
+    void this.state.refreshConnections();
   }
-  protected catalogSignIn(providerId: string): void {
-    this.catalogOpen.set(false);
+  protected wizardSignInShortcut(providerId: string): void {
+    if (this.saving()) return;
+    this.closeWizard(false);
     this.externalAction(providerId, 'sign-in');
   }
   /** Opens the Main Agent popover (the node's "Reassign", a `main-*` deep link focused on that control). */

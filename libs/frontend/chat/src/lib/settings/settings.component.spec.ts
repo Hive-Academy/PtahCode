@@ -1,3 +1,4 @@
+import { TableProperties } from 'lucide-angular';
 import {
   Component,
   Input,
@@ -84,6 +85,7 @@ import { AgentsRoutingSettingsComponent } from './providers/agents-routing-setti
 class CliMatrixStub {
   readonly codexSettingsRequested = output<void>();
 }
+
 
 /** The slice of the shared Providers state the shell, the agents routing and the Context Management container read. */
 function providersStateFake() {
@@ -196,7 +198,10 @@ describe('SettingsComponent deep-link', () => {
     shell.setActiveTab('orchestration');
     shell.openCodexSettings();
     expect(shell.activeSettingsTab()).toBe('claude-auth');
-    expect(shell.requestedDrawer()).toEqual({ providerId: 'openai-codex', tab: 'credentials' });
+    expect(shell.requestedDrawer()).toEqual({
+      providerId: 'openai-codex',
+      tab: 'credentials',
+    });
     shell.setActiveTab('tools');
     expect(shell.requestedDrawer()).toBeNull();
   });
@@ -246,7 +251,7 @@ describe('SettingsComponent deep-link', () => {
   // Callers (memory diagnostics, tribunal, the connection drawer...) may still name tab 'orchestration': the section wins.
   it.each(
     (['orchestration', 'providers'] as const).flatMap((tab) =>
-      (['background-models', 'memory-curator', 'enhancement'] as const).map(
+      (['background-models', 'setup', 'memory-curator', 'enhancement'] as const).map(
         (section) => ({ tab, section }),
       ),
     ),
@@ -259,6 +264,17 @@ describe('SettingsComponent deep-link', () => {
       expect(page.providersTarget()).toBeNull();
     },
   );
+
+  it('gives a provider sign-in request focus when a Setup section is also present', async () => {
+    const page = await landWith({
+      tab: 'providers',
+      section: 'setup',
+      providerId: 'openrouter',
+    });
+    expect(page.requestedProviderId()).toBe('openrouter');
+    expect(page.providersTarget()).toBeNull();
+    expect(page.agentsRoutingTarget()).toBeNull();
+  });
 
   it.each(['orchestration', 'providers'] as const)(
     'routes cli-agents requested for %s to Providers (the CLI matrix lives there)',
@@ -284,6 +300,9 @@ describe('SettingsComponent deep-link', () => {
       const page = await landWith({ tab: 'orchestration', section });
       expect(page.activeSettingsTab()).toBe('matrix');
       expect(page.selectedSettingsTab()).toBe('matrix');
+      expect(page.settingsTabs().find((tab) => tab.id === 'matrix')).toMatchObject({
+        label: 'Decision matrix', parent: 'orchestration', icon: TableProperties,
+      });
       expect(page.providersTarget()).toBeNull();
     },
   );
@@ -392,7 +411,13 @@ describe('SettingsComponent agents-routing landing', () => {
     });
     TestBed.overrideComponent(SettingsComponent, {
       set: {
-        imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, 
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
           AgentsRoutingSettingsComponent,
           MotionStageDirective,
           PtahButtonDirective,
@@ -414,18 +439,42 @@ describe('SettingsComponent agents-routing landing', () => {
   }
   afterEach(() => TestBed.resetTestingModule());
 
-  // Batch 33 (deviation 4): the roles sit in a <details> closed by default; a background-role deep link opens it.
-  it.each(['background-models', 'memory-curator', 'enhancement'] as const)(
-    'opens the background roles <details> for the %s deep link and focuses the section',
+  // Background roles stay visible; deep links scroll and focus the section.
+  const scrollIntoView = jest.fn();
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'scrollIntoView',
+  );
+  beforeEach(() => {
+    scrollIntoView.mockClear();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+  });
+  afterEach(() => {
+    if (originalScrollIntoView) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        'scrollIntoView',
+        originalScrollIntoView,
+      );
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+  it.each(['background-models', 'setup', 'memory-curator', 'enhancement'] as const)(
+    'scrolls to and focuses the always-visible background section for the %s deep link',
     async (section) => {
       const element = await land({ tab: 'orchestration', section });
-      const details = element.querySelector<HTMLDetailsElement>(
-        '[data-testid="background-roles-details"]',
+      const sectionNode = element.querySelector(
+        '[data-focus="background-models"]',
       );
-      expect(details?.open).toBe(true);
-      expect(document.activeElement).toBe(
-        element.querySelector('[data-focus="background-models"]'),
-      );
+      expect(sectionNode).not.toBeNull();
+      expect(sectionNode?.closest('details')).toBeNull();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(scrollIntoView.mock.contexts).toContain(sectionNode);
+      expect(document.activeElement).toBe(sectionNode);
     },
   );
 
@@ -438,8 +487,8 @@ describe('SettingsComponent agents-routing landing', () => {
     expect(element.querySelector('#providers-cli-heading')).toBeNull();
   });
 
-  // Batch 35 revise R3: the sticky deep link. Leaving Providers and coming back must not re-open the roles.
-  it('re-visiting Providers after a background-role deep link leaves the roles closed and unfocused', async () => {
+  // A consumed deep link must not refocus the section on a later visit.
+  it('re-visiting Providers after a background-role deep link leaves the visible section unfocused', async () => {
     const state = providersStateFake();
     TestBed.configureTestingModule({
       providers: [
@@ -456,7 +505,13 @@ describe('SettingsComponent agents-routing landing', () => {
     });
     TestBed.overrideComponent(SettingsComponent, {
       set: {
-        imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, 
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
           AgentsRoutingSettingsComponent,
           MotionStageDirective,
           PtahButtonDirective,
@@ -478,11 +533,12 @@ describe('SettingsComponent agents-routing landing', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
-    expect(
-      element.querySelector<HTMLDetailsElement>(
-        '[data-testid="background-roles-details"]',
-      )?.open,
-    ).toBe(true);
+    const initialSection = element.querySelector(
+      '[data-focus="background-models"]',
+    );
+    expect(initialSection).not.toBeNull();
+    expect(document.activeElement).toBe(initialSection);
+    scrollIntoView.mockClear();
     fixture.componentInstance.setActiveTab('pro-features');
     fixture.detectChanges();
     (document.activeElement as HTMLElement | null)?.blur();
@@ -490,11 +546,12 @@ describe('SettingsComponent agents-routing landing', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(
-      element.querySelector<HTMLDetailsElement>(
-        '[data-testid="background-roles-details"]',
-      )?.open,
-    ).toBe(false);
+    const sectionNode = element.querySelector(
+      '[data-focus="background-models"]',
+    );
+    expect(sectionNode).not.toBeNull();
+    expect(sectionNode?.closest('details')).toBeNull();
+    expect(scrollIntoView.mock.contexts).not.toContain(sectionNode);
     expect(document.activeElement).not.toBe(
       element.querySelector('[data-focus="background-models"]'),
     );
@@ -529,7 +586,19 @@ describe('SettingsComponent agents-routing landing', () => {
       ],
     });
     TestBed.overrideComponent(SettingsComponent, {
-      set: { imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, AgentsRoutingStub, MotionStageDirective], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+      set: {
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
+          AgentsRoutingStub,
+          MotionStageDirective,
+        ],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+      },
     });
     const appState = TestBed.inject(AppStateManager);
     appState.requestSettingsTab({
@@ -561,14 +630,19 @@ describe('SettingsComponent agents-routing landing', () => {
   it.each([
     { tab: 'providers' },
     { tab: 'orchestration', section: 'cli-agents' },
-  ] as const)('leaves the background roles closed for %o', async (request) => {
-    const element = await land(request);
-    expect(
-      element.querySelector<HTMLDetailsElement>(
-        '[data-testid="background-roles-details"]',
-      )?.open,
-    ).toBe(false);
-  });
+  ] as const)(
+    'keeps the background section visible without focusing it for %o',
+    async (request) => {
+      const element = await land(request);
+      const sectionNode = element.querySelector(
+        '[data-focus="background-models"]',
+      );
+      expect(sectionNode).not.toBeNull();
+      expect(sectionNode?.closest('details')).toBeNull();
+      expect(scrollIntoView.mock.contexts).not.toContain(sectionNode);
+      expect(document.activeElement).not.toBe(sectionNode);
+    },
+  );
 
   it('renders the Context Management container, not Providers or the agents routing, and opens the state', async () => {
     const state = providersStateFake();
@@ -587,13 +661,26 @@ describe('SettingsComponent agents-routing landing', () => {
     });
     TestBed.overrideComponent(SettingsComponent, {
       set: {
-        imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, OrchestrationSettingsComponent, MotionStageDirective],
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
+          OrchestrationSettingsComponent,
+          MotionStageDirective,
+        ],
         schemas: [CUSTOM_ELEMENTS_SCHEMA],
       },
     });
     TestBed.overrideComponent(OrchestrationSettingsComponent, {
       set: {
-        imports: [MotionStageDirective, PtahButtonDirective, PtahIconButtonDirective],
+        imports: [
+          MotionStageDirective,
+          PtahButtonDirective,
+          PtahIconButtonDirective,
+        ],
         schemas: [CUSTOM_ELEMENTS_SCHEMA],
       },
     });
@@ -640,7 +727,17 @@ describe('SettingsComponent header', () => {
     });
     TestBed.overrideComponent(SettingsComponent, {
       set: {
-        imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, MotionStageDirective, PtahButtonDirective, PtahIconButtonDirective],
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
+          MotionStageDirective,
+          PtahButtonDirective,
+          PtahIconButtonDirective,
+        ],
         schemas: [CUSTOM_ELEMENTS_SCHEMA],
       },
     });
@@ -653,15 +750,24 @@ describe('SettingsComponent header', () => {
   it('shows the workspace name (full path in title) and the Desktop app label', () => {
     const element = render(true, 'C:\\work\\ptah-extension');
     const context = element.querySelector('[data-testid="settings-context"]');
-    expect(Array.from(context?.querySelectorAll('dt, dd') ?? [], (node) => node.textContent?.trim())).toEqual(['Workspace', 'ptah-extension', 'App', 'Desktop']);
-    expect(context?.getAttribute('title')).toBe(
-      'C:\\work\\ptah-extension',
-    );
+    expect(
+      Array.from(context?.querySelectorAll('dt, dd') ?? [], (node) =>
+        node.textContent?.trim(),
+      ),
+    ).toEqual(['Workspace', 'ptah-extension', 'App', 'Desktop']);
+    expect(context?.querySelector('dd')?.getAttribute('title')).toBe('C:\\work\\ptah-extension');
   });
 
   it('shows only the VS Code app label when no folder is open', () => {
     const element = render(false, null);
-    expect(Array.from(element.querySelectorAll('[data-testid="settings-context"] dt, [data-testid="settings-context"] dd'), (node) => node.textContent?.trim())).toEqual(['App', 'VS Code']);
+    expect(
+      Array.from(
+        element.querySelectorAll(
+          '[data-testid="settings-context"] dt, [data-testid="settings-context"] dd',
+        ),
+        (node) => node.textContent?.trim(),
+      ),
+    ).toEqual(['App', 'VS Code']);
   });
 
   it('keeps Back and four enabled tab buttons with their names (D9)', () => {
@@ -683,23 +789,109 @@ describe('SettingsComponent header', () => {
       'Search & Voice',
     ]);
     expect(tabs.every((tab) => !tab.disabled)).toBe(true);
-    expect(element.querySelector('[data-testid="settings-tabs"]')?.getAttribute('aria-label')).toBe('Settings sections');
-    expect(element.querySelector('[data-testid="settings-back"]')?.closest('[nav-header]')).not.toBeNull();
+    expect(
+      element
+        .querySelector('[data-testid="settings-tabs"]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Settings sections');
+    expect(
+      element
+        .querySelector('[data-testid="settings-back"]')
+        ?.closest('[nav-header]'),
+    ).not.toBeNull();
     expect(tabs[0].classList.contains('tab-active')).toBe(true);
     expect(tabs[0].getAttribute('data-active')).toBe('true');
     expect(tabs[0].getAttribute('aria-current')).toBe('page');
   });
 
+  it('F35/F37: shows the icon of the open page before the title, on a page with a stable scrollbar gutter', () => {
+    const element = render(false, null);
+    const header = element.querySelector('[data-testid="settings-layout-header"]');
+    expect(header?.querySelector('[data-testid="settings-layout-icon"]')).not.toBeNull();
+    expect(renderedFixture.componentInstance.activeTabIcon()).toBe(
+      renderedFixture.componentInstance.settingsTabs()[0].icon,
+    );
+    renderedFixture.componentInstance.setActiveTab('pro-features');
+    expect(renderedFixture.componentInstance.activeTabIcon()).toBe(
+      renderedFixture.componentInstance.settingsTabs().find((tab) => tab.id === 'pro-features')?.icon,
+    );
+    expect(
+      element.querySelector('.settings-page')?.classList.contains('[scrollbar-gutter:stable_both-edges]'),
+    ).toBe(true);
+  });
+
+  it('F34: Back and the nav title share the nav inset', () => {
+    const element = render(false, null);
+    const back = element.querySelector('[data-testid="settings-back"]');
+    expect(back?.classList.contains('[--ptah-control-px:var(--ptah-settings-nav-px)]')).toBe(true);
+    const title = back?.closest('[nav-header]')?.querySelector('h2');
+    expect(title?.textContent).toBe('Settings');
+    expect(title?.classList.contains('px-[var(--ptah-settings-nav-px)]')).toBe(true);
+  });
+
+  it('F36: no state mark on Advanced', () => {
+    const element = render(false, null);
+    expect(element.querySelector('[data-testid="settings-layout-state-mark"]')).toBeNull();
+  });
+
+  describe('Setup (A-32)', () => {
+    function openAdvanced(isElectron: boolean): HTMLElement {
+      const element = render(isElectron, null);
+      renderedFixture.componentInstance.setActiveTab('pro-features');
+      renderedFixture.detectChanges();
+      return element;
+    }
+
+    it('is a card with the shared inset: no inline padding, a section icon, one section gap', () => {
+      const element = openAdvanced(true);
+      const setup = element.querySelector('[data-testid="settings-setup"]');
+      expect(setup?.getAttribute('data-glass-surface')).toBe('content');
+      expect(setup?.hasAttribute('style')).toBe(false);
+      expect(setup?.querySelector('[data-testid="form-section-icon"]')).not.toBeNull();
+      expect(setup?.parentElement?.classList.contains('gap-[var(--ptah-gap-section)]')).toBe(true);
+    });
+
+    it('Run onboarding again opens onboarding; Check Claude Code opens the install check (Electron)', () => {
+      const element = openAdvanced(true);
+      const appState = TestBed.inject(AppStateManager);
+      const setView = jest.spyOn(appState, 'setCurrentView').mockImplementation(() => undefined);
+      const openReady = jest.spyOn(appState, 'openOnboardingReady').mockImplementation(() => undefined);
+      const run = element.querySelector<HTMLButtonElement>('[data-testid="settings-run-onboarding-again"]');
+      const check = element.querySelector<HTMLButtonElement>('[data-testid="settings-check-claude-code"]');
+      expect(run?.textContent?.trim()).toBe('Run onboarding again');
+      expect(check?.textContent?.trim()).toBe('Check Claude Code');
+      expect(run?.querySelector('lucide-angular[aria-hidden="true"]')).not.toBeNull();
+      expect(check?.querySelector('lucide-angular[aria-hidden="true"]')).not.toBeNull();
+      run?.click();
+      expect(setView).toHaveBeenCalledWith('onboarding');
+      check?.click();
+      expect(openReady).toHaveBeenCalledTimes(1);
+    });
+
+    it('Check Claude Code is Electron-only', () => {
+      const element = openAdvanced(false);
+      expect(element.querySelector('[data-testid="settings-run-onboarding-again"]')).not.toBeNull();
+      expect(element.querySelector('[data-testid="settings-check-claude-code"]')).toBeNull();
+    });
+  });
+
   it('keeps one settings-back test id and a narrow-only Back in the header actions', () => {
     const element = render(false, null);
-    expect(element.querySelectorAll('[data-testid="settings-back"]')).toHaveLength(1);
-    const narrowBack = element.querySelector<HTMLButtonElement>('[data-narrow-back]');
+    expect(
+      element.querySelectorAll('[data-testid="settings-back"]'),
+    ).toHaveLength(1);
+    const narrowBack =
+      element.querySelector<HTMLButtonElement>('[data-narrow-back]');
     expect(narrowBack?.getAttribute('aria-label')).toBe('Back to Chat');
     expect(narrowBack?.hasAttribute('data-testid')).toBe(false);
     // The wrapper owns the hide rule: ptahButton's display rule beats a utility on the button.
-    expect(narrowBack?.classList.contains('[@container(min-width:640px)]:hidden')).toBe(false);
     expect(
-      narrowBack?.closest('[data-narrow-back-slot]')?.classList.contains('[@container(min-width:640px)]:hidden'),
+      narrowBack?.classList.contains('[@container(min-width:640px)]:hidden'),
+    ).toBe(false);
+    expect(
+      narrowBack
+        ?.closest('[data-narrow-back-slot]')
+        ?.classList.contains('[@container(min-width:640px)]:hidden'),
     ).toBe(true);
     expect(narrowBack?.closest('[nav-header]')).toBeNull();
   });
@@ -784,7 +976,17 @@ describe('SettingsComponent security copy', () => {
     });
     TestBed.overrideComponent(SettingsComponent, {
       set: {
-        imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, MotionStageDirective, PtahButtonDirective, PtahIconButtonDirective],
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
+          MotionStageDirective,
+          PtahButtonDirective,
+          PtahIconButtonDirective,
+        ],
         schemas: [CUSTOM_ELEMENTS_SCHEMA],
       },
     });
@@ -803,17 +1005,16 @@ describe('SettingsComponent security copy', () => {
     jest.clearAllMocks();
   });
 
-  it('keeps the built-in claim verbatim for a shipped provider', () => {
+  it('shows the short local note for a shipped provider', () => {
     const fixture = render();
     const builtIn = fixture.nativeElement.querySelector(
       '[data-testid="builtin-provider-security-copy"]',
     );
     expect(builtIn).toBeTruthy();
     expect(builtIn.textContent.replace(/\s+/g, ' ')).toContain(
-      'Your credentials go directly from this machine to the AI provider — no proxies, no Ptah servers involved.',
+      'Credentials go straight from this machine to your provider. No proxies, no Ptah servers.',
     );
-    // D10 (Batch 28) kept text-xs (12 px floor). In the narrow nav footer the claim wraps:
-    // one truncated line hid most of it.
+    expect(builtIn.querySelector('strong')?.textContent).toBe('Runs 100% locally');
     expect(builtIn.className).toContain('text-xs');
     expect(builtIn.querySelector('p')?.className).not.toContain('truncate');
     // The text is visible in full, so no title repeats it (a title is not reachable by keyboard or touch).
@@ -936,7 +1137,13 @@ describe('SettingsComponent deferred tabs', () => {
     });
     TestBed.overrideComponent(SettingsComponent, {
       set: {
-        imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, 
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
           MotionStageDirective,
           AdvancedStub,
           SearchVoiceStub,
@@ -962,29 +1169,41 @@ describe('SettingsComponent deferred tabs', () => {
     fixture.detectChanges();
     expect(stage?.getAttribute('data-motion-dir')).toBe('forward');
     expect(stage?.querySelector('.ptah-motion-panel')).not.toBeNull();
-    expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+    expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(
+      1,
+    );
 
     const [block] = await fixture.getDeferBlocks();
     await block.render(DeferBlockState.Complete);
-    expect(element.querySelector('ptah-advanced-settings')?.parentElement?.classList.contains('ptah-motion-panel')).toBe(true);
+    expect(
+      element
+        .querySelector('ptah-advanced-settings')
+        ?.parentElement?.classList.contains('ptah-motion-panel'),
+    ).toBe(true);
 
     fixture.componentInstance.setActiveTab('claude-auth');
     fixture.detectChanges();
     expect(stage?.getAttribute('data-motion-dir')).toBe('back');
-    expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+    expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(
+      1,
+    );
   });
 
   it('settles a rapid Providers to Advanced to Providers switch on one backward panel', () => {
     const fixture = create(DeferBlockBehavior.Manual);
     fixture.detectChanges();
-    const stage = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.ptah-motion-stage');
+    const stage = (
+      fixture.nativeElement as HTMLElement
+    ).querySelector<HTMLElement>('.ptah-motion-stage');
     fixture.componentInstance.setActiveTab('pro-features');
     fixture.detectChanges();
     expect(stage?.getAttribute('data-motion-dir')).toBe('forward');
     fixture.componentInstance.setActiveTab('claude-auth');
     fixture.detectChanges();
     expect(stage?.getAttribute('data-motion-dir')).toBe('back');
-    expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
+    expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(
+      1,
+    );
   });
 
   it('shows an aria-busy placeholder until the Advanced chunk renders, then wires modelChanged', async () => {
@@ -1032,11 +1251,19 @@ describe('SettingsComponent deferred tabs', () => {
     // Exactly one alert region (the panel's error section), so the error is announced one time.
     expect(error?.hasAttribute('role')).toBe(false);
     expect(error?.querySelectorAll('[role="alert"]').length).toBe(1);
-    expect(error?.querySelector('[role="alert"]')?.textContent).toContain('The Providers page could not load.');
-    expect(error?.querySelector('ptah-state-panel')?.getAttribute('state')).toBe('error');
+    expect(error?.querySelector('[role="alert"]')?.textContent).toContain(
+      'The Providers page could not load.',
+    );
+    expect(
+      error?.querySelector('ptah-state-panel')?.getAttribute('state'),
+    ).toBe('error');
     expect(error?.textContent).toContain('The Providers page could not load.');
     // One Reload button only: the panel has no action of its own.
-    expect(Array.from(error?.querySelectorAll('button') ?? [], (button) => button.textContent?.trim())).toEqual(['Reload']);
+    expect(
+      Array.from(error?.querySelectorAll('button') ?? [], (button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(['Reload']);
 
     const reload = jest
       .spyOn(fixture.componentInstance, 'reloadWindow')
@@ -1124,6 +1351,7 @@ describe('SettingsComponent deep-linked provider request', () => {
   })
   class ProvidersPageStub implements OnInit {
     readonly focusTarget = input<unknown>(null);
+    readonly focusTargetConsumed = output<void>();
     readonly requestedProviderId = input<string>('');
     readonly requestedProviderConsumed = output<string>();
     // ngOnInit, not the constructor: the deferred page is created before its inputs are bound.
@@ -1154,7 +1382,7 @@ describe('SettingsComponent deep-linked provider request', () => {
     opened.length = 0;
   });
 
-  it('opens the wizard once and does not reopen it after leaving and returning to Providers', async () => {
+  beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
         ...provideSurfaceRouterTesting(),
@@ -1172,8 +1400,47 @@ describe('SettingsComponent deep-linked provider request', () => {
       ],
     });
     TestBed.overrideComponent(SettingsComponent, {
-      set: { imports: [PtahSettingsLayoutComponent, PtahDescriptionListComponent, PtahStatusComponent, PtahStatePanelComponent, PtahSkeletonComponent, PtahFormSectionComponent, ProvidersPageStub, MotionStageDirective], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+      set: {
+        imports: [
+          PtahSettingsLayoutComponent,
+          PtahDescriptionListComponent,
+          PtahStatusComponent,
+          PtahStatePanelComponent,
+          PtahSkeletonComponent,
+          PtahFormSectionComponent,
+          ProvidersPageStub,
+          MotionStageDirective,
+        ],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+      },
     });
+  });
+
+  it('passes the same wizard focus target twice while Providers stays active', async () => {
+    const appState = TestBed.inject(AppStateManager);
+    const request = { tab: 'providers', section: 'more-providers' } as const;
+    appState.requestSettingsTab(request);
+    const fixture = TestBed.createComponent(SettingsComponent);
+    await fixture.componentInstance.ngOnInit();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const page: ProvidersPageStub = fixture.debugElement.query(
+      (node) => node.componentInstance instanceof ProvidersPageStub,
+    ).componentInstance;
+    expect(page.focusTarget()).toBe('more-providers');
+    page.focusTargetConsumed.emit();
+    fixture.detectChanges();
+    expect(page.focusTarget()).toBeNull();
+
+    appState.requestSettingsTab(request);
+    TestBed.tick();
+    expect(fixture.componentInstance.activeSettingsTab()).toBe('claude-auth');
+    expect(page.focusTarget()).toBe('more-providers');
+  });
+
+  it('opens the wizard once and does not reopen it after leaving and returning to Providers', async () => {
     const appState = TestBed.inject(AppStateManager);
     appState.requestSettingsTab({
       tab: 'orchestration',

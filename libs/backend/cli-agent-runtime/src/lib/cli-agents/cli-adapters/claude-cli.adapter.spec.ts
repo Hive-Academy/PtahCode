@@ -26,7 +26,9 @@ import {
   ClaudeCliAdapter,
   type ClaudeCliAdapterDependencies,
 } from './claude-cli.adapter';
+import { LANE_IMAGES_NAMED_RESUME_TEXT } from '../messaging/agent-effective-capabilities';
 import type { ClaudeCliCommandOptions } from './cli-adapter.interface';
+import { laneTurnInputContractViolations } from '../testing/lane-turn-input-contract';
 import {
   ClaudeSdkLaneRunner,
   type ClaudeSdkLaneRunContext,
@@ -179,9 +181,40 @@ describe('ClaudeCliAdapter constructibility', () => {
     });
     expect(f.query).not.toHaveBeenCalled();
   });
+  it('declares approval prompts unsupported for a yolo lane only (M1)', () => {
+    const f = fixture();
+    expect(f.adapter.capabilities('yolo').prompts?.approvals).toEqual({
+      state: 'unsupported',
+      reason: 'This lane runs in yolo mode: every tool runs without an approval prompt.',
+    });
+    expect(f.adapter.capabilities('ask').prompts?.approvals.state).toBe('supported');
+    expect(f.adapter.capabilities().prompts?.approvals.state).toBe('supported');
+  });
 });
 
 describe('ClaudeCliAdapter native SDK execution', () => {
+  it('lists native effort support only when the SDK reports a definite answer', async () => {
+    const f = fixture();
+    const description = 'fixture';
+    f.models.mockResolvedValue([
+      { value: 'none', displayName: 'None', description, supportsEffort: false },
+      {
+        value: 'supported', displayName: 'Supported', description,
+        supportsEffort: true, supportedEffortLevels: ['max', 'low'],
+      },
+      { value: 'absent-levels', displayName: 'Absent levels', description, supportsEffort: true },
+      { value: 'empty-levels', displayName: 'Empty levels', description, supportsEffort: true, supportedEffortLevels: [] },
+      { value: 'absent-flag', displayName: 'Absent flag', description, supportedEffortLevels: ['high'] },
+    ]);
+    await expect(f.adapter.listModels()).resolves.toStrictEqual([
+      { id: 'none', name: 'None', efforts: { provenance: 'native', supported: [], default: null } },
+      { id: 'supported', name: 'Supported', efforts: { provenance: 'native', supported: ['max', 'low'], default: null } },
+      { id: 'absent-levels', name: 'Absent levels' },
+      { id: 'empty-levels', name: 'Empty levels' },
+      { id: 'absent-flag', name: 'Absent flag' },
+    ]);
+  });
+
   it('passes phase denials into MCP assembly and SDK options', async () => {
     const f = fixture();
     const toolProfile = { disallowedTools: ['ptah_task_create'], permission: 'allow' as const };
@@ -230,6 +263,8 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       undefined,
     );
     const context = f.run.mock.calls[0][0];
+    // The manifest's steer reaches the runner (supported since live L4).
+    expect(context.manifestSteer).toEqual({ state: 'supported' });
     expect(f.query).toHaveBeenCalledWith({
       prompt: context.mailbox.prompt,
       options: context.options,
@@ -283,14 +318,44 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     expect(f.adapter.supportsMcp).toBe(true);
     expect(f.adapter.roleChannel).toBe('system-prompt');
     expect(handle.supportsContinuation?.()).toBe(true);
-    expect(handle.steer).toBeUndefined();
-    expect(handle.interrupt).toBeUndefined();
+    // Steer is exposed, but offered only from a proved turn with a tool running.
+    expect(typeof handle.steer).toBe('function');
+    expect(handle.supportsSteer?.()).toBe(false);
+    expect(typeof handle.interrupt).toBe('function');
     handle.setAgentId?.('tracked-id');
     expect(f.limits.attach).toHaveBeenCalledWith('tracked-id');
     const next = await handle.continue?.('follow up');
     f.finish(0);
     await expect(handle.done).resolves.toBe(0);
     await expect(next?.done).resolves.toBe(0);
+  });
+
+  it('starts a cold resume with the held images in its first turn (L3)', async () => {
+    const f = fixture();
+    expect(f.adapter.capabilities().turnInput?.images).toEqual({ state: 'supported', onSteer: false, onResume: true });
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const handle = await f.adapter.runSdk({
+      ...f.input, resumeSessionId: 'resume-1', turnImages: [{ data: png, mediaType: 'image/png' }],
+    });
+    const context = f.run.mock.calls[0]?.[0];
+    expect((await context?.mailbox.prompt.next())?.value).toMatchObject({
+      message: { content: [
+        { type: 'text', text: 'do work' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+      ] },
+    });
+    f.finish(0);
+    await expect(handle.done).resolves.toBe(0);
+  });
+
+  it('refuses resume images on a named-account lane instead of dropping them', async () => {
+    const f = fixture();
+    await expect(f.adapter.runSdk({
+      ...f.input, resumeSessionId: 'resume-1',
+      accountAdmission: { kind: 'omitted' } as unknown as ClaudeCliCommandOptions['accountAdmission'],
+      turnImages: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }],
+    })).rejects.toThrow(LANE_IMAGES_NAMED_RESUME_TEXT);
+    expect(f.run).not.toHaveBeenCalled();
   });
 
   it('reports adapter capabilities that match the handle it returns (D39)', async () => {
@@ -304,6 +369,24 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     // steer or interrupt must not expose either.
     expect(typeof handle.continue === 'function')
       .toBe(reported.messaging.continuation.state === 'supported');
+    expect(typeof handle.interrupt === 'function')
+      .toBe(reported.messaging.interrupt.state === 'supported');
+    expect(typeof handle.steer === 'function')
+      .toBe(reported.messaging.steer.state === 'supported');
+    expect(reported.messaging.steer.state).toBe('supported');
+    // Req 4.3: every claimed turn input item has its handle operation.
+    expect(laneTurnInputContractViolations(handle, reported)).toEqual([]);
+    expect(reported.turnInput).toMatchObject({
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported' },
+      files: { state: 'supported', delivery: 'path-text' },
+      commands: { state: 'supported' },
+      skills: { state: 'supported' },
+    });
+    expect(reported.usage).toEqual({ timing: 'live' });
+    expect(reported.prompts).toEqual({ approvals: { state: 'supported' }, questions: { state: 'supported' } });
+    expect(handle.turnInputSupport?.()).toEqual({ images: { state: 'supported' } });
     f.finish(0);
     await expect(handle.done).resolves.toBe(0);
   });
@@ -318,26 +401,56 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     async (request, setting, chat, expected) => {
       const f = fixture();
       f.defaults.mockReturnValue({ effort: setting, chatEffort: chat });
-      await f.adapter.runSdk({
+      const handle = await f.adapter.runSdk({
         ...f.input,
         model: 'native-model',
         reasoningEffort: request,
         role: { name: 'code-reviewer', body: '' } as AgentRoleDefinition,
       });
       expect(f.run.mock.calls[0][0].options.effort).toBe(expected);
+      expect(handle).not.toHaveProperty('effortDelivery');
       f.finish(0);
     },
   );
 
+  it.each(['native-model', 'future-model'])(
+    'keeps the spawn policy omission for %s even when adapter defaults are configured',
+    async (model) => {
+      const f = fixture();
+      const handle = await f.adapter.runSdk({
+        ...f.input,
+        model,
+        reasoningEffortResolved: true,
+        phaseKind: 'review',
+      });
+      expect(f.run.mock.calls[0][0].options.effort).toBeUndefined();
+      expect(handle).not.toHaveProperty('effortDelivery');
+      f.finish(0);
+    },
+  );
+
+  it('reports when the Claude transport refuses the only effort selected by spawn policy', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({
+      ...f.input,
+      reasoningEffort: 'unsupported',
+      reasoningEffortResolved: true,
+    });
+    expect(f.run.mock.calls[0][0].options.effort).toBeUndefined();
+    expect(handle.effortDelivery).toEqual({ sent: null, disposition: 'lane-refused' });
+    f.finish(0);
+  });
+
   it('does not infer reviewer effort from a name in an implement phase', async () => {
     const f = fixture();
     f.defaults.mockReturnValue({});
-    await f.adapter.runSdk({
+    const handle = await f.adapter.runSdk({
       ...f.input,
       phaseKind: 'implement',
       role: { name: 'custom-reviewer', body: '' } as AgentRoleDefinition,
     });
     expect(f.run.mock.calls[0][0].options.effort).toBeUndefined();
+    expect(handle).not.toHaveProperty('effortDelivery');
     f.finish(0);
   });
 
@@ -432,8 +545,9 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     const f = fixture();
     f.models.mockRejectedValue(new Error('unavailable'));
     await expect(f.adapter.listModels()).resolves.toEqual([]);
-    await f.adapter.runSdk({ ...f.input, reasoningEffort: 'high' });
+    const handle = await f.adapter.runSdk({ ...f.input, reasoningEffort: 'high' });
     expect(f.run.mock.calls[0][0].options.effort).toBeUndefined();
+    expect(handle.effortDelivery).toEqual({ sent: null, disposition: 'lane-refused' });
     f.finish(0);
   });
 
@@ -473,7 +587,7 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     const context = f.run.mock.calls[0][0];
     expect(context.options.abortController.signal.aborted).toBe(true);
     // A closed mailbox ends after the initial task drains; nothing new queues.
-    context.mailbox.push('late follow up');
+    context.mailbox.push({ content: 'late follow up' });
     const drained: unknown[] = [];
     for await (const message of context.mailbox.prompt) drained.push(message);
     expect(drained).toHaveLength(1);
@@ -1430,4 +1544,80 @@ describe('named Claude lane certified launch boundaries', () => {
       expect(f.persistence.commitRunBinding).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
+  const paused = () => ({
+    actor: 'ptah-budget' as const,
+    action: 'asked-handoff' as const,
+    reason: 'context-budget' as const,
+    nextStep: 'write-notes-and-return' as const,
+  });
+  type RunOptions = ClaudeSdkLaneRunContext['options'];
+  const preToolUse = async (options: RunOptions, toolName: string) => {
+    const results: unknown[] = [];
+    for (const matcher of options.hooks?.PreToolUse ?? []) {
+      for (const hook of matcher.hooks) {
+        results.push(
+          await hook(
+            { hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: {},
+              tool_use_id: 't', session_id: 's', transcript_path: '/t', cwd: '/workspace' } as never,
+            't',
+            { signal: new AbortController().signal },
+          ),
+        );
+      }
+    }
+    return results;
+  };
+  const deniedByPtah = expect.objectContaining({
+    hookSpecificOutput: expect.objectContaining({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/^Ptah budget monitor paused new work tools/),
+    }),
+  });
+
+  it('reports honorsLaneToolGate and hands the runner gated options', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, laneToolGate: paused });
+    expect(handle.honorsLaneToolGate).toBe(true);
+    const options = f.run.mock.calls[0][0].options;
+    await expect(preToolUse(options, 'Bash')).resolves.toEqual([deniedByPtah]);
+    await expect(preToolUse(options, 'mcp__ptah__ptah_agent_report')).resolves.toEqual([{}]);
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('leaves honorsLaneToolGate unset and adds no hook without a gate', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk(f.input);
+    expect(handle.honorsLaneToolGate).toBeUndefined();
+    expect(f.run.mock.calls[0][0].options.hooks?.PreToolUse).toBeUndefined();
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('gates the routed ask callback installed after the builder', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, permission: 'ask', laneToolGate: paused });
+    const options = f.run.mock.calls[0][0].options;
+    expect(f.permissionHandler.createCallback).toHaveBeenCalled();
+    await expect(
+      options.canUseTool?.('Bash', {}, { signal: new AbortController().signal } as never),
+    ).resolves.toMatchObject({ behavior: 'deny', interrupt: false });
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('keeps a yolo lane gated by the PreToolUse hook', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, permission: 'yolo', laneToolGate: paused });
+    const options = f.run.mock.calls[0][0].options;
+    expect(options.permissionMode).toBe('bypassPermissions');
+    expect(options.canUseTool).toBeUndefined();
+    expect(handle.honorsLaneToolGate).toBe(true);
+    await expect(preToolUse(options, 'Write')).resolves.toEqual([deniedByPtah]);
+    f.finish(0);
+    await handle.done;
+  });
 });

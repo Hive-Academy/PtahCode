@@ -13,7 +13,11 @@ import {
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { LucideAngularModule, Search } from 'lucide-angular';
-import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
+import {
+  AppStateManager,
+  ClaudeRpcService,
+  LoggingService,
+} from '@ptah-extension/core';
 import {
   CatalogCardComponent,
   CatalogCardSkeletonComponent,
@@ -67,6 +71,22 @@ function lastPathSegment(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+function normalizeInstallCount(installs: number): number {
+  return Number.isFinite(installs) && installs > 0 ? installs : 0;
+}
+
+/** Deterministic descending comparator by install count, with lexical tie-breakers. */
+function compareByInstallsDesc(a: SkillShEntry, b: SkillShEntry): number {
+  const diff =
+    normalizeInstallCount(b.installs) - normalizeInstallCount(a.installs);
+  if (diff !== 0) return diff;
+  return (
+    a.skillId.localeCompare(b.skillId) ||
+    a.source.localeCompare(b.source) ||
+    a.name.localeCompare(b.name)
+  );
+}
+
 function formatInstallCount(count: number): string {
   if (count >= 1_000_000) return (count / 1_000_000).toFixed(1) + 'M';
   if (count >= 1_000) return (count / 1_000).toFixed(1) + 'K';
@@ -75,8 +95,9 @@ function formatInstallCount(count: number): string {
 
 /** Card meta for one entry; the install count only when skills.sh has one. */
 function skillMeta(skill: SkillShEntry): readonly string[] {
-  return skill.installs > 0
-    ? [skill.source, `${formatInstallCount(skill.installs)} installs`]
+  const installs = normalizeInstallCount(skill.installs);
+  return installs > 0
+    ? [skill.source, `${formatInstallCount(installs)} installs`]
     : [skill.source];
 }
 
@@ -271,7 +292,9 @@ const SCOPE_BADGE_LABELS: Readonly<Record<InstalledSkill['scope'], string>> = {
         <div card-actions>
           @if (installedRecord(skill); as record) {
             <span
-              ptahBadge size="sm" appearance="outline"
+              ptahBadge
+              size="sm"
+              appearance="outline"
               [tone]="record.scope === 'global' ? 'warn' : 'neutral'"
               data-testid="skill-scope-badge"
               >{{ scopeBadgeLabel(record) }}</span
@@ -360,6 +383,7 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
   private readonly rpcService = inject(ClaudeRpcService);
   private readonly appState = inject(AppStateManager);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly logger = inject(LoggingService);
   private destroyed = false;
 
   /**
@@ -428,7 +452,7 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
     this.searchQuery() ? 'Search Results' : 'Popular Skills',
   );
 
-  /** Recommended skills, de-duplicated and pre-enriched with card meta */
+  /** Recommended skills, de-duplicated, sorted by installs descending, and pre-enriched with card meta */
   readonly recommendedDisplaySkills = computed<DisplaySkillEntry[]>(() => {
     const recs = this.recommendations()?.recommendedSkills;
     if (!recs) return [];
@@ -440,6 +464,7 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
       seen.add(key);
       entries.push({ ...s, key, meta: skillMeta(s) });
     }
+    entries.sort(compareByInstallsDesc);
     return entries;
   });
 
@@ -536,6 +561,8 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
         this.error.set(result.error || 'Install failed');
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Install failed — is npx available?"); a destroyed panel drops it.
       if (this.destroyed) return;
       this.error.set('Install failed — is npx available?');
     } finally {
@@ -566,6 +593,8 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
         this.error.set(result.data.error || 'Uninstall failed');
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Uninstall failed"); a destroyed panel drops it.
       if (this.destroyed) return;
       this.error.set('Uninstall failed');
     } finally {
@@ -614,6 +643,7 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
         meta: skillMeta(s),
       });
     }
+    entries.sort(compareByInstallsDesc);
     return entries;
   }
 
@@ -636,6 +666,8 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
         this.searchResults.set([]);
       }
     } catch {
+      // degradation-audit: reported - shown to the user through error
+      // ("Search failed") with an empty result list; a destroyed panel drops it.
       if (this.destroyed) return;
       this.error.set('Search failed');
       this.searchResults.set([]);
@@ -674,8 +706,13 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
       if (result.isSuccess()) {
         this.popularSkills.set(this.withDisplayFields(result.data.skills));
       }
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the popular list
+      // keeps its previous (possibly empty) rows.
       if (this.destroyed) return;
+      this.logger.warn('SkillShBrowser', 'skillsSh:getPopular failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     } finally {
       if (!this.destroyed) this.isLoadingPopular.set(false);
     }
@@ -695,8 +732,13 @@ export class SkillShBrowserComponent implements OnInit, OnDestroy {
       if (result.isSuccess() && result.data) {
         this.recommendations.set(result.data);
       }
-    } catch {
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the panel shows
+      // no recommendations.
       if (this.destroyed) return;
+      this.logger.warn('SkillShBrowser', 'skillsSh:detectRecommended failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     } finally {
       if (!this.destroyed) this.isLoadingRecommendations.set(false);
     }

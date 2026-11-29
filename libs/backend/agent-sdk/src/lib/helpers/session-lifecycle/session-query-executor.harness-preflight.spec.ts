@@ -93,6 +93,7 @@ function buildExecutor(opts: {
       permissionLevel: 'ask',
     }),
     remove: jest.fn(),
+    recordAbort: jest.fn(),
   };
   const streamPump = { createUserMessageStream: jest.fn() };
   const permissionHandler = {

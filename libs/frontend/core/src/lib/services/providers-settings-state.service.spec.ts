@@ -1,11 +1,15 @@
 import { TestBed } from '@angular/core/testing';
-import { CLI_LANE_DEFAULTS_PATCH_SCHEMA, setCustomProviderEntries } from '@ptah-extension/shared';
+import {
+  CLI_LANE_DEFAULTS_PATCH_SCHEMA,
+  setCustomProviderEntries,
+} from '@ptah-extension/shared';
 import type {
   AuthGetEffectiveRouteResult,
   AuthVerifyDraftConnectionResult,
   ConfigGetScopesResult,
   RpcMethodName,
   ScopedSettingEntry,
+  SetupPairState,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService, RpcResult } from './claude-rpc.service';
 import { ModelStateService } from './model-state.service';
@@ -164,6 +168,12 @@ describe('ProvidersSettingsStateService', () => {
       ['auth:getEffectiveRoute', async () => success(route())],
       ['config:getScopes', async () => success(scopeResponse)],
       ['config:model-get', async () => success({ model: 'pinned-model' })],
+      [
+        'wizard:get-setup-model',
+        async () => success({
+          state: { kind: 'unset', effective: { provider: 'first', model: 'pinned-model' } },
+        }),
+      ],
       ['config:effort-get', async () => success({ effort: undefined })],
       ['memory:getTriggers', async () => success({ triggers: memoryResponse })],
       ['ptahCli:list', async () => success({ agents: [] })],
@@ -203,12 +213,25 @@ describe('ProvidersSettingsStateService', () => {
         ProvidersSettingsStateService,
         WorkspaceScopeService,
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: CodexSignInService, useValue: { start: codexStart, cancel: codexCancel, state: () => null } },
+        {
+          provide: CodexSignInService,
+          useValue: {
+            start: codexStart,
+            cancel: codexCancel,
+            state: () => null,
+          },
+        },
         {
           provide: ModelStateService,
           useValue: { refreshModels: jest.fn(async () => undefined) },
         },
-        { provide: AuthStateService, useValue: { refreshAuthStatus, persistedAuthMethod: () => 'claudeCli' } },
+        {
+          provide: AuthStateService,
+          useValue: {
+            refreshAuthStatus,
+            persistedAuthMethod: () => 'claudeCli',
+          },
+        },
       ],
     });
     workspace = TestBed.inject(WorkspaceScopeService);
@@ -216,6 +239,178 @@ describe('ProvidersSettingsStateService', () => {
     service = TestBed.inject(ProvidersSettingsStateService);
   });
   afterEach(() => TestBed.resetTestingModule());
+
+  it('loads the Setup row on open and keeps the workspace fallback separate from the committed pair', async () => {
+    expect(service.setupModel().status).toBe('unloaded');
+    await service.open();
+
+    expect(call).toHaveBeenCalledWith('wizard:get-setup-model', {}, undefined);
+    expect(service.setupModel()).toEqual({
+      status: 'ready',
+      data: {
+        state: { kind: 'unset', effective: { provider: 'first', model: 'pinned-model' } },
+        committed: null,
+        undoBaseline: null,
+        commitSeq: 0,
+      },
+      error: null,
+    });
+  });
+
+  it('applies the Setup receipt and ignores a superseded load', async () => {
+    const pending = deferred<RpcResult<unknown>>();
+    handlers.set('wizard:get-setup-model', () => pending.promise);
+    const read = service.refreshSetupModel();
+    const pair = { provider: 'openrouter', model: 'setup-model' };
+    const state: SetupPairState = { kind: 'set', pair };
+    const receipt = { state, committed: pair, commitSeq: 7 };
+    handlers.set('wizard:set-setup-model', async () => success(receipt));
+
+    await expect(service.commitSetupPair(pair)).resolves.toBe(true);
+    pending.resolve(success({ state: { kind: 'unset', effective: pair } }));
+    await read;
+
+    expect(service.setupModel()).toEqual({
+      status: 'ready',
+      data: { ...receipt, undoBaseline: pair },
+      error: null,
+    });
+    expect(service.setupUndoEntry()).toEqual({
+      targetPair: null,
+      committedReceipt: pair,
+      commitSeq: 7,
+    });
+  });
+
+  it.each(['apiKey', 'claudeCli'])(
+    'seeds the Setup picker row with the canonical pair after reloading %s',
+    async (provider) => {
+      const committed = { provider, model: 'sonnet' };
+      const pair = { provider: 'anthropic', model: 'claude-sonnet-4-5' };
+      handlers.set('wizard:get-setup-model', async () =>
+        success({ state: { kind: 'set', pair }, committed }),
+      );
+
+      await service.refreshSetupModel();
+
+      expect(service.setupModel().data?.committed).toEqual(pair);
+    },
+  );
+
+  it.each(['apiKey', 'claudeCli'])(
+    'restores the stored %s Setup selector on Undo after a reload',
+    async (provider) => {
+      const original = { provider, model: 'claude-sonnet-4-5' };
+      const state: SetupPairState = {
+        kind: 'set',
+        pair: { ...original, provider: 'anthropic' },
+      };
+      const replacement = { provider: 'openrouter', model: 'setup-model' };
+      handlers.set('wizard:get-setup-model', async () =>
+        success({ state, committed: original }),
+      );
+      await service.refreshSetupModel();
+
+      handlers.set('wizard:set-setup-model', async () =>
+        success({
+          state: { kind: 'set', pair: replacement },
+          committed: replacement,
+          commitSeq: 1,
+        }),
+      );
+      await expect(service.commitSetupPair(replacement)).resolves.toBe(true);
+
+      handlers.set('wizard:set-setup-model', async () =>
+        success({ state, committed: original, commitSeq: 2 }),
+      );
+      await expect(service.undoSetupPair()).resolves.toBe(true);
+      expect(call).toHaveBeenLastCalledWith('wizard:set-setup-model', original);
+      expect(service.setupModel().data).toMatchObject({
+        committed: state.pair,
+        undoBaseline: original,
+      });
+      expect(service.setupCommit().message).toBe(
+        'Saved claude-sonnet-4-5 from anthropic for Setup.',
+      );
+    },
+  );
+
+  it('uses an external Setup clear as the baseline for the next save and Undo', async () => {
+    const first = { provider: 'openrouter', model: 'first-model' };
+    const second = { provider: 'openrouter', model: 'second-model' };
+    const unset: SetupPairState = { kind: 'unset', effective: first };
+    const firstReceipt = {
+      state: { kind: 'set', pair: first },
+      committed: first,
+      commitSeq: 7,
+    };
+    handlers.set('wizard:set-setup-model', async () => success(firstReceipt));
+    await expect(service.commitSetupPair(first)).resolves.toBe(true);
+
+    handlers.set('wizard:get-setup-model', async () =>
+      success({ state: { kind: 'set', pair: { ...first } } }),
+    );
+    await service.refreshSetupModel();
+    expect(service.setupCommit().status).toBe('saved');
+    expect(service.setupUndoEntry()?.committedReceipt).toEqual(first);
+
+    handlers.set('wizard:get-setup-model', async () => success({ state: unset }));
+    await service.refreshSetupModel();
+    expect(service.setupModel()).toEqual({
+      status: 'ready',
+      data: { state: unset, committed: null, undoBaseline: null, commitSeq: 7 },
+      error: null,
+    });
+    expect(service.setupCommit().status).toBe('idle');
+    expect(service.setupUndoEntry()).toBeNull();
+
+    handlers.set('wizard:set-setup-model', async () =>
+      success({ ...firstReceipt, commitSeq: 6 }),
+    );
+    await expect(service.commitSetupPair(first)).resolves.toBe(false);
+    expect(service.setupModel().data?.committed).toBeNull();
+
+    handlers.set('wizard:set-setup-model', async () =>
+      success({ state: { kind: 'set', pair: second }, committed: second, commitSeq: 9 }),
+    );
+    await expect(service.commitSetupPair(second)).resolves.toBe(true);
+    expect(service.setupUndoEntry()?.targetPair).toBeNull();
+
+    handlers.set('wizard:set-setup-model', async () =>
+      success({ state: unset, committed: null, commitSeq: 10 }),
+    );
+    await expect(service.undoSetupPair()).resolves.toBe(true);
+    expect(call).toHaveBeenLastCalledWith('wizard:set-setup-model', { provider: '', model: '' });
+    expect(service.setupModel().data?.committed).toBeNull();
+  });
+
+  it('loads typed invalid Setup state and maps a rejected pair to safe commit feedback', async () => {
+    const state: SetupPairState = {
+      kind: 'invalid',
+      source: 'setup',
+      provider: 'openrouter',
+      model: 'stale-model',
+      cause: 'model-stale',
+    };
+    handlers.set('wizard:get-setup-model', async () => success({ state }));
+    handlers.set('wizard:set-setup-model', async () =>
+      new RpcResult(false, undefined, 'private provider detail', 'SETUP_MODEL_INVALID'),
+    );
+    await service.refreshSetupModel();
+    const loaded = service.setupModel();
+    expect(loaded).toMatchObject({ status: 'ready', data: { state } });
+
+    await expect(
+      service.commitSetupPair({ provider: 'openrouter', model: 'another-stale-model' }),
+    ).resolves.toBe(false);
+
+    expect(service.setupCommit()).toEqual({
+      status: 'invalid',
+      message: 'Choose an available provider and model for Setup.',
+    });
+    expect(service.setupModel()).toEqual(loaded);
+    expect(service.setupUndoEntry()).toBeNull();
+  });
 
   it('loads enhancement file settings into its own section', async () => {
     enhancementResponse['skills.enhancement.provider'] = 'openrouter';
@@ -489,13 +684,21 @@ describe('ProvidersSettingsStateService', () => {
       credential: { kind: 'apiKey', value: 'private-key' },
     });
     call.mockClear();
-    handlers.set('auth:setDirectAnthropicApiKey', async () => success({ success: true }));
+    handlers.set('auth:setDirectAnthropicApiKey', async () =>
+      success({ success: true }),
+    );
     await service.connectProvider(
       connectionDraft({ providerId: 'anthropic' }),
       reviewed,
     );
-    expect(call).toHaveBeenCalledWith('auth:setDirectAnthropicApiKey', { apiKey: 'private-key' }, undefined);
-    expect(call.mock.calls.some(([method]) => method === 'auth:saveSettings')).toBe(false);
+    expect(call).toHaveBeenCalledWith(
+      'auth:setDirectAnthropicApiKey',
+      { apiKey: 'private-key' },
+      undefined,
+    );
+    expect(
+      call.mock.calls.some(([method]) => method === 'auth:saveSettings'),
+    ).toBe(false);
     call.mockClear();
     handlers.set('auth:saveSettings', async () => success({ success: true }));
     await service.connectProvider(
@@ -1143,7 +1346,9 @@ describe('ProvidersSettingsStateService', () => {
     );
     await service.performExternalAuth('openai-codex', 'sign-in');
     expect(codexStart).toHaveBeenCalledTimes(1);
-    expect(call.mock.calls.some(([method]) => method === 'auth:codexLogin')).toBe(false);
+    expect(
+      call.mock.calls.some(([method]) => method === 'auth:codexLogin'),
+    ).toBe(false);
     expect(service.externalAuth().data?.signInState).toBe('in-flight');
     expect(service.externalAuth().data?.message).toBeNull();
   });
@@ -1435,12 +1640,25 @@ describe('ProvidersSettingsStateService', () => {
           ProvidersSettingsStateService,
           WorkspaceScopeService,
           { provide: ClaudeRpcService, useValue: { call } },
-          { provide: CodexSignInService, useValue: { start: codexStart, cancel: codexCancel, state: () => null } },
+          {
+            provide: CodexSignInService,
+            useValue: {
+              start: codexStart,
+              cancel: codexCancel,
+              state: () => null,
+            },
+          },
           {
             provide: ModelStateService,
             useValue: { refreshModels: jest.fn(async () => undefined) },
           },
-          { provide: AuthStateService, useValue: { refreshAuthStatus, persistedAuthMethod: () => 'claudeCli' } },
+          {
+            provide: AuthStateService,
+            useValue: {
+              refreshAuthStatus,
+              persistedAuthMethod: () => 'claudeCli',
+            },
+          },
           { provide: VSCodeService, useValue: { isElectron } },
         ],
       });
@@ -1559,25 +1777,39 @@ describe('ProvidersSettingsStateService', () => {
   });
 
   describe('CLI lane default row read-back', () => {
-    let persisted: { permission?: 'plan' | 'ask' | 'auto-edit' | 'yolo'; network?: 'allow' | 'deny' } | undefined;
+    let persisted:
+      | {
+          permission?: 'plan' | 'ask' | 'auto-edit' | 'yolo';
+          network?: 'allow' | 'deny';
+        }
+      | undefined;
     let afterWrite: (() => void) | undefined;
 
     beforeEach(() => {
       persisted = { permission: 'plan', network: 'allow' };
       afterWrite = undefined;
-      handlers.set('agent:getConfig', async () => success({ cliLaneDefaults: persisted === undefined ? {} : { codex: persisted } }));
+      handlers.set('agent:getConfig', async () =>
+        success({
+          cliLaneDefaults: persisted === undefined ? {} : { codex: persisted },
+        }),
+      );
       handlers.set('agent:setConfig', async (params) => {
         const patch = CLI_LANE_DEFAULTS_PATCH_SCHEMA.parse(
-          params && typeof params === 'object' && 'cliLaneDefaults' in params ? params.cliLaneDefaults : undefined,
+          params && typeof params === 'object' && 'cliLaneDefaults' in params
+            ? params.cliLaneDefaults
+            : undefined,
         ).codex;
         if (patch === null) persisted = undefined;
         else if (patch) {
           persisted = { ...persisted };
           if (patch.permission === null) delete persisted.permission;
-          else if (patch.permission !== undefined) persisted.permission = patch.permission;
+          else if (patch.permission !== undefined)
+            persisted.permission = patch.permission;
           if (patch.network === null) delete persisted.network;
-          else if (patch.network !== undefined) persisted.network = patch.network;
-          if (!persisted.permission && !persisted.network) persisted = undefined;
+          else if (patch.network !== undefined)
+            persisted.network = patch.network;
+          if (!persisted.permission && !persisted.network)
+            persisted = undefined;
         }
         afterWrite?.();
         return success({ success: true });
@@ -1586,38 +1818,95 @@ describe('ProvidersSettingsStateService', () => {
 
     it('confirms a partial edit with its retained field', async () => {
       const reviewed = await context();
-      await service.saveSettings({ orchestration: { cliLaneDefaults: { codex: { permission: 'ask' } } } }, reviewed);
+      await service.saveSettings(
+        {
+          orchestration: { cliLaneDefaults: { codex: { permission: 'ask' } } },
+        },
+        reviewed,
+      );
       expect(service.commit().status).toBe('saved');
-      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({ permission: 'ask', network: 'allow' });
+      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
+        permission: 'ask',
+        network: 'allow',
+      });
     });
 
     it('detects an external change to a retained field and displays the persisted row', async () => {
       const reviewed = await context();
-      afterWrite = () => { persisted = { permission: 'ask', network: 'deny' }; };
-      await service.saveSettings({ orchestration: { cliLaneDefaults: { codex: { permission: 'ask' } } } }, reviewed);
-      expect(service.commit()).toMatchObject({ status: 'failed', saved: [], unsaved: ['agentOrchestration.cliLaneDefaults.codex'] });
-      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({ permission: 'ask', network: 'deny' });
+      afterWrite = () => {
+        persisted = { permission: 'ask', network: 'deny' };
+      };
+      await service.saveSettings(
+        {
+          orchestration: { cliLaneDefaults: { codex: { permission: 'ask' } } },
+        },
+        reviewed,
+      );
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['agentOrchestration.cliLaneDefaults.codex'],
+      });
+      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
+        permission: 'ask',
+        network: 'deny',
+      });
     });
 
     it('checks the retained field when undoing a partial edit', async () => {
       const reviewed = await context();
-      await service.saveSettings({ orchestration: { cliLaneDefaults: { codex: { permission: 'ask' } } } }, reviewed);
-      afterWrite = () => { persisted = { permission: 'plan', network: 'deny' }; };
-      await service.saveSettings({ orchestration: { cliLaneDefaults: { codex: { permission: 'plan' } } } }, reviewed);
-      expect(service.commit()).toMatchObject({ status: 'failed', saved: [], unsaved: ['agentOrchestration.cliLaneDefaults.codex'] });
-      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({ permission: 'plan', network: 'deny' });
+      await service.saveSettings(
+        {
+          orchestration: { cliLaneDefaults: { codex: { permission: 'ask' } } },
+        },
+        reviewed,
+      );
+      afterWrite = () => {
+        persisted = { permission: 'plan', network: 'deny' };
+      };
+      await service.saveSettings(
+        {
+          orchestration: { cliLaneDefaults: { codex: { permission: 'plan' } } },
+        },
+        reviewed,
+      );
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['agentOrchestration.cliLaneDefaults.codex'],
+      });
+      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
+        permission: 'plan',
+        network: 'deny',
+      });
     });
 
     it('confirms a reset only when read-back has no row', async () => {
       const reviewed = await context();
-      await service.saveSettings({ orchestration: { cliLaneDefaults: { codex: null } } }, reviewed);
+      await service.saveSettings(
+        { orchestration: { cliLaneDefaults: { codex: null } } },
+        reviewed,
+      );
       expect(service.commit().status).toBe('saved');
-      expect(service.orchestration().data?.cliLaneDefaults?.codex).toBeUndefined();
+      expect(
+        service.orchestration().data?.cliLaneDefaults?.codex,
+      ).toBeUndefined();
       persisted = { permission: 'ask' };
-      afterWrite = () => { persisted = { permission: 'ask' }; };
-      await service.saveSettings({ orchestration: { cliLaneDefaults: { codex: null } } }, reviewed);
-      expect(service.commit()).toMatchObject({ status: 'failed', saved: [], unsaved: ['agentOrchestration.cliLaneDefaults.codex'] });
-      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({ permission: 'ask' });
+      afterWrite = () => {
+        persisted = { permission: 'ask' };
+      };
+      await service.saveSettings(
+        { orchestration: { cliLaneDefaults: { codex: null } } },
+        reviewed,
+      );
+      expect(service.commit()).toMatchObject({
+        status: 'failed',
+        saved: [],
+        unsaved: ['agentOrchestration.cliLaneDefaults.codex'],
+      });
+      expect(service.orchestration().data?.cliLaneDefaults?.codex).toEqual({
+        permission: 'ask',
+      });
     });
   });
 
@@ -1736,6 +2025,22 @@ describe('ProvidersSettingsStateService', () => {
       refreshFailed: true,
     });
     expect(service.activeProviderId()).toBeNull();
+  });
+
+  it('includes a failed Setup read in the post-commit refresh warning', async () => {
+    const reviewed = await context();
+    handlers.set('auth:saveSettings', async () => success({ success: true }));
+    handlers.set(
+      'wizard:get-setup-model',
+      async () => new RpcResult(false, undefined, 'raw failure'),
+    );
+    await service.saveSettings({ auth: { authMethod: 'apiKey' } }, reviewed);
+
+    expect(service.setupModel().status).toBe('error');
+    expect(service.commit()).toMatchObject({
+      saved: ['authMethod'],
+      refreshFailed: true,
+    });
   });
 
   it('uses draft verification without saving, aborts superseded work and discards late results', async () => {
@@ -1881,7 +2186,15 @@ describe('ProvidersSettingsStateService', () => {
       service.clearScopeOverride('authMethod', 'nearest', reviewed),
       service.saveCursorCredential('key', reviewed),
     ]);
-    expect(refused).toEqual([false, false, false, { started: false, selectionReread: 'not-run' }, false, false, false]);
+    expect(refused).toEqual([
+      false,
+      false,
+      false,
+      { started: false, selectionReread: 'not-run' },
+      false,
+      false,
+      false,
+    ]);
     expect(service.commit().status).toBe('saving');
     expect(call).not.toHaveBeenCalled();
     pending.resolve(success({ success: true }));
@@ -2153,7 +2466,12 @@ describe('ProvidersSettingsStateService', () => {
       // A host without the TTL fields reads as 'auto' with no env override.
       expect(service.orchestration()).toEqual({
         status: 'ready',
-        data: { ...expected, cliLaneDefaults: {}, missingFields: ['cliLaneDefaults'], subagentPromptCacheTtl: 'auto' },
+        data: {
+          ...expected,
+          cliLaneDefaults: {},
+          missingFields: ['cliLaneDefaults'],
+          subagentPromptCacheTtl: 'auto',
+        },
         error: null,
       });
       expect(
@@ -2237,6 +2555,69 @@ describe('ProvidersSettingsStateService', () => {
         data: detected,
       });
       expect(service.orchestration().data?.detectedClis).toEqual(detected);
+    });
+
+    it('keeps cliRedetecting true through the read-backs, after detection settles', async () => {
+      let finishRead: () => void = () => undefined;
+      handlers.set('agent:detectClis', async () => success({ clis: detected }));
+      handlers.set(
+        'agent:getConfig',
+        () =>
+          new Promise((resolve) => {
+            finishRead = () => resolve(success(fullConfig));
+          }),
+      );
+      handlers.set('ptahCli:list', async () => success({ agents: [] }));
+      handlers.set('settings:get', async () =>
+        success({ success: true, value: [] }),
+      );
+      expect(service.cliRedetecting()).toBe(false);
+      const run = service.redetectClis();
+      expect(service.cliRedetecting()).toBe(true);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(service.cliDetection().status).toBe('ready');
+      expect(service.cliRedetecting()).toBe(true);
+      finishRead();
+      await run;
+      expect(service.cliRedetecting()).toBe(false);
+    });
+
+    it('waits for a newer lane read that supersedes its read-back (PR 1454 review D)', async () => {
+      const old = deferred<RpcResult<unknown>>();
+      const retry = deferred<RpcResult<unknown>>();
+      const pending = [old, retry];
+      handlers.set('agent:detectClis', async () => success({ clis: detected }));
+      handlers.set('agent:getConfig', () => {
+        const next = pending.shift();
+        if (!next) throw new Error('Unexpected read');
+        return next.promise;
+      });
+      handlers.set('ptahCli:list', async () => success({ agents: [] }));
+      handlers.set('settings:get', async () =>
+        success({ success: true, value: [] }),
+      );
+      let settled = false;
+      const run = service.redetectClis().then((ok) => {
+        settled = true;
+        return ok;
+      });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(pending).toHaveLength(1);
+      // The table's Retry starts a newer read: the read-back of the Re-detect publishes nothing.
+      const newer = service.refreshOrchestration();
+      old.resolve(success(fullConfig));
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(service.orchestration().status).toBe('loading');
+      expect(settled).toBe(false);
+      expect(service.cliRedetecting()).toBe(true);
+      retry.resolve(success({ ...fullConfig, detectedClis: [] }));
+      await newer;
+      await expect(run).resolves.toBe(true);
+      expect(service.orchestration()).toMatchObject({
+        status: 'ready',
+        data: { detectedClis: [] },
+      });
+      expect(service.cliRedetecting()).toBe(false);
     });
 
     it('rereads nothing when detection fails and reports it on cliDetection', async () => {
@@ -2381,6 +2762,136 @@ describe('ProvidersSettingsStateService', () => {
       expect(service.cliTest()).toMatchObject({ status: 'error', data: null });
     });
 
+    it('tests an installed system lane with detection, never the instance RPC', async () => {
+      handlers.set('agent:detectClis', async () =>
+        success({
+          clis: [{ cli: 'codex', installed: true, messagingMode: 'none' }],
+        }),
+      );
+      call.mockClear();
+      await service.testSystemLane('codex');
+      expect(service.cliTest().data).toEqual({
+        id: 'codex',
+        success: true,
+        latencyMs: expect.any(Number),
+        reason: null,
+      });
+      expect(
+        call.mock.calls.some(([method]) => method === 'ptahCli:testConnection'),
+      ).toBe(false);
+    });
+
+    it.each([[], [{ cli: 'codex', installed: false, messagingMode: 'none' }]])(
+      'fails with fixed copy when a system lane is absent or uninstalled (%j)',
+      async (...[clis]) => {
+        handlers.set('agent:detectClis', async () => success({ clis }));
+        await service.testSystemLane('codex');
+        expect(service.cliTest().data).toMatchObject({
+          id: 'codex',
+          success: false,
+          reason: 'Not detected.',
+        });
+      },
+    );
+
+    it('fails a named Claude account that is not signed in with fixed copy', async () => {
+      handlers.set('agent:detectClis', async () =>
+        success({
+          clis: [{ cli: 'claude', installed: true, messagingMode: 'none' }],
+        }),
+      );
+      handlers.set('provider:getAccountStatus', async () =>
+        success({
+          ok: true,
+          account: { state: 'signed-out', label: 'private host text' },
+        }),
+      );
+      await service.testSystemLane('claude', { profileId: 'profile-1' });
+      expect(call).toHaveBeenCalledWith(
+        'provider:getAccountStatus',
+        {
+          provider: 'claude',
+          profileId: 'profile-1',
+        },
+        undefined,
+      );
+      expect(service.cliTest().data).toMatchObject({
+        id: 'claude',
+        success: false,
+        reason: 'Account not ready.',
+      });
+      expect(JSON.stringify(service.cliTest())).not.toContain(
+        'private host text',
+      );
+    });
+
+    it('passes Claude with a signed-in ambient login', async () => {
+      handlers.set('agent:detectClis', async () =>
+        success({
+          clis: [{ cli: 'claude', installed: true, messagingMode: 'none' }],
+        }),
+      );
+      handlers.set('provider:getAmbientClaudeStatus', async () =>
+        success({
+          ok: true,
+          status: { state: 'connected', checkedAt: null },
+        }),
+      );
+      await service.testSystemLane('claude', 'ambient');
+      expect(service.cliTest().data).toMatchObject({
+        id: 'claude',
+        success: true,
+        reason: null,
+      });
+    });
+
+    it('drops an old result immediately and discards a cleared system probe', async () => {
+      handlers.set('ptahCli:testConnection', async () =>
+        success({ success: true }),
+      );
+      await service.testCliConnection('agent-1');
+      const pending = deferred<RpcResult<unknown>>();
+      handlers.set('agent:detectClis', () => pending.promise);
+      const run = service.testSystemLane('codex');
+      expect(service.cliTest()).toMatchObject({
+        status: 'loading',
+        data: null,
+      });
+      service.clearCliTest('codex');
+      pending.resolve(
+        success({
+          clis: [{ cli: 'codex', installed: true, messagingMode: 'none' }],
+        }),
+      );
+      await run;
+      expect(service.cliTest()).toMatchObject({
+        status: 'unloaded',
+        data: null,
+      });
+    });
+
+    it.each(['signed-out', 'unknown'])(
+      'fails a Claude ambient %s state with fixed copy',
+      async (state) => {
+        handlers.set('agent:detectClis', async () =>
+          success({
+            clis: [{ cli: 'claude', installed: true, messagingMode: 'none' }],
+          }),
+        );
+        handlers.set('provider:getAmbientClaudeStatus', async () =>
+          success({
+            ok: true,
+            status: { state, checkedAt: null, reason: 'private host text' },
+          }),
+        );
+        await service.testSystemLane('claude', 'ambient');
+        expect(service.cliTest().data).toMatchObject({
+          success: false,
+          reason: 'Account not signed in.',
+        });
+      },
+    );
+
     it('S1: the Test RPC timeout is above the host 30 s abort', async () => {
       handlers.set('ptahCli:testConnection', async () =>
         success({ success: true, latencyMs: 1 }),
@@ -2454,24 +2965,83 @@ describe('ProvidersSettingsStateService', () => {
       expect(byId('github-copilot')?.accountLabel).toBeNull();
     });
 
+    describe('provider-session connections', () => {
+      const byId = (id: string) =>
+        service.connections().data?.find((entry) => entry.id === id);
+
+      it('hides the Antigravity entry when the host reports no status row', async () => {
+        handlers.set('auth:getAuthStatus', async () =>
+          success({ authMethod: 'apiKey', hasApiKey: false }),
+        );
+        await service.refreshConnections();
+        expect(service.connections().data).not.toBeNull();
+        expect(byId('antigravity-cli')).toBeUndefined();
+      });
+
+      it.each([
+        { row: { installed: true, authenticated: true }, configured: true },
+        { row: { installed: true, authenticated: false }, configured: false },
+        { row: { installed: false, authenticated: false }, configured: false },
+      ])(
+        'lists Antigravity as a CLI connection from its row %#',
+        async ({ row, configured }) => {
+          handlers.set('auth:getAuthStatus', async () =>
+            success({
+              authMethod: 'apiKey',
+              hasApiKey: false,
+              providerSessionStatus: {
+                antigravity: { ...row, signInHint: 'run `agy` once' },
+              },
+            }),
+          );
+          await service.refreshConnections();
+          expect(byId('antigravity-cli')).toMatchObject({
+            name: 'Antigravity',
+            authMode: 'cli',
+            configured,
+            tokenStale: false,
+            hasKey: false,
+          });
+        },
+      );
+    });
+
     it.each([
       {
         name: 'CLI login only',
-        auth: { kimiCodeAuthenticated: true, kimiCodeCredentialSource: 'cli-login' },
+        auth: {
+          kimiCodeAuthenticated: true,
+          kimiCodeCredentialSource: 'cli-login',
+        },
         hasKey: false,
-        expected: { credentialSource: 'cli-login', configured: true, tokenStale: false },
+        expected: {
+          credentialSource: 'cli-login',
+          configured: true,
+          tokenStale: false,
+        },
       },
       {
         name: 'key only',
-        auth: { kimiCodeAuthenticated: false, kimiCodeCredentialSource: 'api-key' },
+        auth: {
+          kimiCodeAuthenticated: false,
+          kimiCodeCredentialSource: 'api-key',
+        },
         hasKey: true,
-        expected: { credentialSource: 'api-key', configured: true, tokenStale: false },
+        expected: {
+          credentialSource: 'api-key',
+          configured: true,
+          tokenStale: false,
+        },
       },
       {
         name: 'neither',
         auth: { kimiCodeCredentialSource: 'none' },
         hasKey: false,
-        expected: { credentialSource: 'none', configured: false, tokenStale: false },
+        expected: {
+          credentialSource: 'none',
+          configured: false,
+          tokenStale: false,
+        },
       },
       {
         name: 'stale CLI login with a fallback key',
@@ -2481,37 +3051,55 @@ describe('ProvidersSettingsStateService', () => {
           kimiCodeCredentialSource: 'api-key',
         },
         hasKey: true,
-        expected: { credentialSource: 'api-key', configured: true, tokenStale: true },
+        expected: {
+          credentialSource: 'api-key',
+          configured: true,
+          tokenStale: true,
+        },
       },
       {
         name: 'an unknown source from the host',
         auth: { kimiCodeCredentialSource: 'browser-cookie' },
         hasKey: false,
-        expected: { credentialSource: 'none', configured: false, tokenStale: false },
+        expected: {
+          credentialSource: 'none',
+          configured: false,
+          tokenStale: false,
+        },
       },
-    ])('maps the Kimi Code credential source: $name', async ({ auth, hasKey, expected }) => {
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ authMethod: 'apiKey', hasApiKey: false, ...auth }),
-      );
-      handlers.set('auth:getApiKeyStatus', async () =>
-        success({
-          providers: [
-            { provider: 'kimi-code', displayName: 'Kimi Code', hasApiKey: hasKey, isDefault: false },
-          ],
-        }),
-      );
-      await service.refreshConnections();
-      const connections = service.connections().data ?? [];
-      expect(connections.find((entry) => entry.id === 'kimi-code')).toMatchObject({
-        authMode: 'oauth',
-        hasKey,
-        ...expected,
-      });
-      // Only a sign-in connection with a fallback key carries a credential source.
-      expect(
-        connections.find((entry) => entry.id === 'openai-codex'),
-      ).not.toHaveProperty('credentialSource');
-    });
+    ])(
+      'maps the Kimi Code credential source: $name',
+      async ({ auth, hasKey, expected }) => {
+        handlers.set('auth:getAuthStatus', async () =>
+          success({ authMethod: 'apiKey', hasApiKey: false, ...auth }),
+        );
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({
+            providers: [
+              {
+                provider: 'kimi-code',
+                displayName: 'Kimi Code',
+                hasApiKey: hasKey,
+                isDefault: false,
+              },
+            ],
+          }),
+        );
+        await service.refreshConnections();
+        const connections = service.connections().data ?? [];
+        expect(
+          connections.find((entry) => entry.id === 'kimi-code'),
+        ).toMatchObject({
+          authMode: 'oauth',
+          hasKey,
+          ...expected,
+        });
+        // Only a sign-in connection with a fallback key carries a credential source.
+        expect(
+          connections.find((entry) => entry.id === 'openai-codex'),
+        ).not.toHaveProperty('credentialSource');
+      },
+    );
 
     it("maps the host's masked key hints onto stored-key connections and drops any other shape (Batch 28d)", async () => {
       const hint = '•••• 8f21';

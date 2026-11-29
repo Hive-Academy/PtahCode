@@ -4,7 +4,11 @@ import {
   type CodexReportedUsage,
   type CodexRuntimeEvent,
 } from '@ptah-extension/codex-runtime';
-import { completedTurnTelemetry, turnIdentity, type CliOutputSegment } from '@ptah-extension/shared';
+import {
+  completedTurnTelemetry,
+  turnIdentity,
+  type CliOutputSegment,
+} from '@ptah-extension/shared';
 
 export type CodexLaneTurnIdentity = Pick<
   CodexRuntimeEvent,
@@ -31,7 +35,7 @@ export class CodexLaneEvents {
   private usage?: CodexReportedUsage;
   private usageModelId?: string;
   private pendingTerminal = false;
-  private errorEmitted = false;
+  private sawError = false;
 
   constructor(private readonly identity: CodexLaneTurnIdentity) {}
 
@@ -42,12 +46,20 @@ export class CodexLaneEvents {
     return this.unavailableTelemetry();
   }
 
-  private unavailableTelemetry(usage?: CodexReportedUsage, modelId?: string): CliOutputSegment {
+  private unavailableTelemetry(
+    usage?: CodexReportedUsage,
+    modelId?: string,
+  ): CliOutputSegment {
     return {
-      type: 'info', content: 'Codex turn telemetry unavailable.',
+      type: 'info',
+      content: 'Codex turn telemetry unavailable.',
       turnTelemetry: completedTurnTelemetry({
-        ...turnIdentity({ provider: 'codex', turnId: this.identity.turnId,
-          modelId: modelId ?? this.usageModelId, source: 'stream' }),
+        ...turnIdentity({
+          provider: 'codex',
+          turnId: this.identity.turnId,
+          modelId: modelId ?? this.usageModelId,
+          source: 'stream',
+        }),
         ...(usage ? { usage: laneUsage(usage) } : {}),
       }),
     };
@@ -69,19 +81,40 @@ export class CodexLaneEvents {
       if (event.type !== 'usage') return { segments: [] };
       this.pendingTerminal = false;
       this.terminal = true;
-      if (event.usage.inputTokens === undefined || event.usage.outputTokens === undefined ||
-        !Number.isSafeInteger(event.usage.inputTokens) || !Number.isSafeInteger(event.usage.outputTokens) ||
-        event.usage.inputTokens < 0 || event.usage.outputTokens < 0)
-        return { segments: [this.unavailableTelemetry(event.usage, event.evidence?.modelId)], terminal: 'completed' };
-      return { segments: [{
-        type: 'info', content: 'Codex turn usage.',
-        usage: laneUsage(event.usage),
-        turnTelemetry: completedTurnTelemetry({
-          ...turnIdentity({ provider: 'codex', turnId: this.identity.turnId,
-            modelId: event.evidence?.modelId ?? this.usageModelId, source: 'stream' }),
-          usage: laneUsage(event.usage),
-        }),
-      }], terminal: 'completed' };
+      if (
+        event.usage.inputTokens === undefined ||
+        event.usage.outputTokens === undefined ||
+        !Number.isSafeInteger(event.usage.inputTokens) ||
+        !Number.isSafeInteger(event.usage.outputTokens) ||
+        event.usage.inputTokens < 0 ||
+        event.usage.outputTokens < 0
+      )
+        return {
+          segments: [
+            this.unavailableTelemetry(event.usage, event.evidence?.modelId),
+          ],
+          terminal: 'completed',
+        };
+      return {
+        segments: [
+          {
+            type: 'info',
+            content: 'Codex turn usage.',
+            usageScope: 'turn',
+            usage: laneUsage(event.usage),
+            turnTelemetry: completedTurnTelemetry({
+              ...turnIdentity({
+                provider: 'codex',
+                turnId: this.identity.turnId,
+                modelId: event.evidence?.modelId ?? this.usageModelId,
+                source: 'stream',
+              }),
+              usage: laneUsage(event.usage),
+            }),
+          },
+        ],
+        terminal: 'completed',
+      };
     }
     switch (event.type) {
       case 'textDelta':
@@ -214,37 +247,72 @@ export class CodexLaneEvents {
           ],
         };
       case 'usage':
-        // Core reports turn snapshots. CLI totals add segments, so emit only once,
-        // on terminal, instead of counting every snapshot (and terminal) again.
+        // Core reports turn-scoped snapshots (E25). Each valid snapshot goes out
+        // as `cumulative`, so the host turns it into an increment; the terminal
+        // total is the `turn` correction (B4).
         this.usage = event.usage;
         this.usageModelId = event.evidence?.modelId ?? this.usageModelId;
-        return { segments: [] };
+        return validUsage(event.usage)
+          ? {
+              segments: [
+                {
+                  type: 'info',
+                  content: 'Codex usage update.',
+                  usageScope: 'cumulative',
+                  usage: laneUsage(event.usage),
+                },
+              ],
+            }
+          : { segments: [] };
       case 'error':
-        return { segments: this.error() };
+        // The terminal can supply a more specific quota error for this turn.
+        this.sawError = true;
+        return { segments: [] };
       case 'subagentActivity':
         // Native Codex subagent cards render in the chat UI, not in lane output.
         return { segments: [] };
       case 'terminal': {
         this.terminal = true;
         const usage = event.usage ?? this.usage;
-        if (event.status === 'completed' &&
-          (usage === undefined || usage.inputTokens === undefined || usage.outputTokens === undefined ||
-            !Number.isSafeInteger(usage.inputTokens) || !Number.isSafeInteger(usage.outputTokens) ||
-            usage.inputTokens < 0 || usage.outputTokens < 0)) {
+        const segments: CliOutputSegment[] =
+          this.sawError || event.error || event.status === 'failed'
+            ? this.error(event.error?.limitReached)
+            : [];
+        if (
+          event.status === 'completed' &&
+          (usage === undefined ||
+            usage.inputTokens === undefined ||
+            usage.outputTokens === undefined ||
+            !Number.isSafeInteger(usage.inputTokens) ||
+            !Number.isSafeInteger(usage.outputTokens) ||
+            usage.inputTokens < 0 ||
+            usage.outputTokens < 0)
+        ) {
           this.pendingTerminal = true;
-          return { segments: [], awaitingUsage: true };
+          return { segments, awaitingUsage: true };
         }
         const telemetry = completedTurnTelemetry({
-          ...turnIdentity({ provider: 'codex', turnId: this.identity.turnId,
-            modelId: event.evidence?.modelId ?? this.usageModelId, source: 'stream' }),
+          ...turnIdentity({
+            provider: 'codex',
+            turnId: this.identity.turnId,
+            modelId: event.evidence?.modelId ?? this.usageModelId,
+            source: 'stream',
+          }),
           usage: usage ? laneUsage(usage) : undefined,
         });
-        const segments: CliOutputSegment[] =
-          event.error || event.status === 'failed' ? this.error() : [];
-        if (usage !== undefined && Number.isSafeInteger(usage.inputTokens) && Number.isSafeInteger(usage.outputTokens) && usage.inputTokens !== undefined && usage.outputTokens !== undefined && usage.inputTokens >= 0 && usage.outputTokens >= 0)
+        if (
+          usage !== undefined &&
+          Number.isSafeInteger(usage.inputTokens) &&
+          Number.isSafeInteger(usage.outputTokens) &&
+          usage.inputTokens !== undefined &&
+          usage.outputTokens !== undefined &&
+          usage.inputTokens >= 0 &&
+          usage.outputTokens >= 0
+        )
           segments.push({
             type: 'info',
             content: 'Codex turn usage.',
+            usageScope: 'turn',
             usage: laneUsage(usage),
             turnTelemetry: telemetry,
           });
@@ -258,10 +326,26 @@ export class CodexLaneEvents {
     }
   }
 
-  private error(): CliOutputSegment[] {
-    if (this.errorEmitted) return [];
-    this.errorEmitted = true;
+  private error(limitReached?: {
+    readonly reachedType: string;
+    readonly resetsAt?: number;
+  }): CliOutputSegment[] {
     // No vendor payload, error code, credentials or subprocess output crosses here.
+    if (limitReached) {
+      // Worded for the shared lane-limit classifier (`/usage limit/`, `try again at`),
+      // so the lane's limit hit reaches the plan-limit ledger. The clock-only retry
+      // hint is given only within 24 h; a later reset would land on the wrong day.
+      const ms = limitReached.resetsAt;
+      const now = Date.now();
+      const soon =
+        ms !== undefined &&
+        Math.floor(ms / 60_000) > Math.floor(now / 60_000) &&
+        ms - now < 86_400_000;
+      const retry = soon
+        ? ` Try again at ${new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`
+        : '';
+      return [{ type: 'error', content: `Codex usage limit reached.${retry}` }];
+    }
     return [{ type: 'error', content: 'Codex reported a runtime error.' }];
   }
 
@@ -282,6 +366,18 @@ export class CodexLaneEvents {
       segments: content === '' ? [] : [{ type, content, messageId: id }],
     };
   }
+}
+
+/** Both counters present, safe and non-negative: the same test the turn total uses. */
+function validUsage(usage: CodexReportedUsage): boolean {
+  return (
+    usage.inputTokens !== undefined &&
+    usage.outputTokens !== undefined &&
+    Number.isSafeInteger(usage.inputTokens) &&
+    Number.isSafeInteger(usage.outputTokens) &&
+    usage.inputTokens >= 0 &&
+    usage.outputTokens >= 0
+  );
 }
 
 function laneUsage(

@@ -17,6 +17,7 @@ import {
   AgentMessageBodySchema,
   AgentMessageEnvelopeIndexSchema,
   AgentMessageEnvelopeSchema,
+  hasStoredBody,
   type AgentMessageEnvelope,
   type EnvelopeAckPatch,
   type EnvelopePatch,
@@ -33,6 +34,8 @@ const MAX_BODYLESS = 256;
 const MAX_BODYLESS_PER_AGENT = 64;
 /** States `markDispatching` may leave; anything else was decided elsewhere. */
 const DISPATCHABLE: readonly AgentMessageEnvelopeState[] = ['not-started', 'blocked-retryable'];
+/** States after which nothing more is delivered for an envelope on its own. */
+const TERMINAL = new Set<AgentMessageEnvelopeState>(['settled', 'cancelled', 'failed', 'expired']);
 const UNDELIVERED = new Set<AgentMessageEnvelopeState>([
   'not-started', 'dispatching', 'blocked-retryable', 'outcome-unknown', 'failed', 'expired',
 ]);
@@ -46,10 +49,11 @@ export function isSendTimeRefusal(envelope: {
   readonly state?: string;
   readonly mode?: string;
   readonly bodyBytes?: number;
+  readonly bodyStored?: true;
   readonly everDispatched?: boolean;
 }): boolean {
   return envelope.state === 'failed' && envelope.mode === 'unsupported' &&
-    (envelope.bodyBytes ?? 0) === 0 && envelope.everDispatched !== true;
+    !hasStoredBody(envelope) && envelope.everDispatched !== true;
 }
 
 /**
@@ -62,9 +66,10 @@ export function isSendTimeRefusal(envelope: {
 export function isBodylessTerminal(envelope: {
   readonly state?: string;
   readonly bodyBytes?: number;
+  readonly bodyStored?: true;
 }): boolean {
   return (envelope.state === 'failed' || envelope.state === 'expired') &&
-    (envelope.bodyBytes ?? 0) === 0;
+    !hasStoredBody(envelope);
 }
 
 export interface AgentMessagePersistence {
@@ -106,6 +111,7 @@ export class AgentMessageValidationError extends Error {
 export class AgentMessageEnvelopeStore {
   private readonly envelopes = new Map<string, AgentMessageEnvelope>();
   private chain: Promise<void> = Promise.resolve();
+  private terminalListener?: (envelope: AgentMessageEnvelope) => void;
   readonly ready: Promise<void>;
 
   constructor(
@@ -128,6 +134,15 @@ export class AgentMessageEnvelopeStore {
     logger?: Logger,
   ): AgentMessageEnvelopeStore {
     return new AgentMessageEnvelopeStore(storage, sink, Date.now, logger);
+  }
+
+  /**
+   * Called with every envelope that reaches a terminal state (settled,
+   * cancelled, failed, expired), including a send-time refusal. Used to
+   * release what the host holds beside the envelope (images). One listener.
+   */
+  setTerminalListener(listener: (envelope: AgentMessageEnvelope) => void): void {
+    this.terminalListener = listener;
   }
 
   async put(
@@ -155,6 +170,7 @@ export class AgentMessageEnvelopeStore {
         updatedAt: input.updatedAt ?? now,
         attemptCount: input.attemptCount ?? 0,
         bodyBytes: body === undefined ? 0 : Buffer.byteLength(body, 'utf8'),
+        ...(body === '' ? { bodyStored: true } : {}),
       });
       if (body !== undefined) {
         try {
@@ -198,7 +214,7 @@ export class AgentMessageEnvelopeStore {
     return this.serialize(async () => {
       await this.pruneExpiredLocked();
       const envelope = this.envelopes.get(id);
-      if (!envelope || !envelope.bodyBytes) return undefined;
+      if (!envelope || !hasStoredBody(envelope)) return undefined;
       const parsed = AgentMessageBodySchema.safeParse(
         this.storage.get<unknown>(`${AGENT_MESSAGE_BODY_PREFIX}${id}`),
       );
@@ -254,9 +270,14 @@ export class AgentMessageEnvelopeStore {
     });
   }
 
+  /**
+   * Journal an attempt as `dispatching`. `marker` is written in the same
+   * record (the raw-delivery decision), so a storage failure leaves neither.
+   */
   async markDispatching(
     id: string,
     fromStates: readonly AgentMessageEnvelopeState[] = DISPATCHABLE,
+    marker: Pick<EnvelopePatch, 'rawDelivery'> = {},
   ): Promise<AgentMessageEnvelope> {
     await this.ready;
     return this.serialize(async () => {
@@ -276,6 +297,7 @@ export class AgentMessageEnvelopeStore {
         everDispatched: true,
         attemptCount: existing.attemptCount + 1,
         nextRetryAt: undefined,
+        ...(marker.rawDelivery ? { rawDelivery: marker.rawDelivery } : {}),
       }, fromStates, true);
       if (!next || next.state !== 'dispatching')
         throw new AgentMessageStorageError('storage-unavailable');
@@ -366,6 +388,16 @@ export class AgentMessageEnvelopeStore {
       const parsed = AgentMessageBodySchema.safeParse(this.storage.get<unknown>(key));
       if (!parsed.success || this.envelopes.has(parsed.data.envelopeId)) continue;
       const body = parsed.data;
+      // An empty body belonged to an image-only message, whose images lived only
+      // in memory: without them there is nothing to deliver. Drop the record so
+      // it can never go out as a header-only turn.
+      if (body.text === '') {
+        if (await this.deleteBodyLocked(body.envelopeId))
+          this.logger?.warn('[AgentMessageEnvelopeStore] Dropped an orphaned image-only body', {
+            id: body.envelopeId,
+          });
+        continue;
+      }
       const now = this.clock();
       const envelope = AgentMessageEnvelopeSchema.parse({
         id: body.envelopeId,
@@ -415,7 +447,7 @@ export class AgentMessageEnvelopeStore {
     }
     if (!hasBody) return;
     const bodies = [...this.envelopes.values()].filter((envelope) =>
-      (envelope.bodyBytes ?? 0) > 0 &&
+      hasStoredBody(envelope) &&
       (UNDELIVERED.has(envelope.state) || envelope.state === 'settled'));
     if (bodies.length < MAX_BODY_RECORDS) return;
     const nextCapacityAt = Math.min(...bodies.filter((envelope) =>
@@ -452,6 +484,8 @@ export class AgentMessageEnvelopeStore {
     const next = AgentMessageEnvelopeSchema.parse({
       ...existing,
       ...patch,
+      // A patch that drops the body (`bodyBytes: 0`) drops the empty-text marker too.
+      ...(patch.bodyBytes === 0 ? { bodyStored: undefined } : {}),
       updatedAt: now,
       ...((state === 'settled' || state === 'cancelled') && !patch.terminalAt
         ? { terminalAt: now } : {}),
@@ -473,10 +507,10 @@ export class AgentMessageEnvelopeStore {
         return existing;
       }
     }
-    if (next.state === 'cancelled' && (existing.bodyBytes ?? 0) > 0) {
+    if (next.state === 'cancelled' && hasStoredBody(existing)) {
       try {
         await this.storage.update(`${AGENT_MESSAGE_BODY_PREFIX}${id}`, undefined);
-        const withoutBody = { ...next, bodyBytes: 0 };
+        const withoutBody = { ...next, bodyBytes: 0, bodyStored: undefined };
         await this.persistReplacementLocked(withoutBody);
         this.emit(withoutBody);
         return withoutBody;
@@ -510,22 +544,22 @@ export class AgentMessageEnvelopeStore {
       // A body-less terminal record written without terminalAt expires from its last update.
       const terminalAt = envelope.terminalAt ?? (bodyless ? envelope.updatedAt : undefined);
       const expiry = terminalAt === undefined ? undefined : terminalAt + RETENTION_MS;
-      if (envelope.state === 'cancelled' && (envelope.bodyBytes ?? 0) > 0) {
+      if (envelope.state === 'cancelled' && hasStoredBody(envelope)) {
         if (!(await this.deleteBodyLocked(id))) continue;
-        this.envelopes.set(id, { ...envelope, bodyBytes: 0 });
+        this.envelopes.set(id, { ...envelope, bodyBytes: 0, bodyStored: undefined });
         changed = true;
       }
       if (expiry !== undefined && now >= expiry &&
         (envelope.state === 'settled' || envelope.state === 'cancelled' || bodyless)) {
         // A body-less failed record may still have an unreadable body key; drop it too.
-        if (((envelope.bodyBytes ?? 0) > 0 || (bodyless && !isSendTimeRefusal(envelope))) &&
+        if ((hasStoredBody(envelope) || (bodyless && !isSendTimeRefusal(envelope))) &&
           !(await this.deleteBodyLocked(id))) continue;
         this.envelopes.delete(id);
         changed = true;
       }
     }
     const bodyless = [...this.envelopes.values()].filter((envelope) =>
-      (envelope.bodyBytes ?? 0) === 0 &&
+      !hasStoredBody(envelope) &&
       (envelope.state === 'cancelled' || isBodylessTerminal(envelope)));
     const remove = new Set<string>();
     const global = bodyless.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -572,6 +606,13 @@ export class AgentMessageEnvelopeStore {
     } catch (error: unknown) {
       // Degradation: a push sink cannot reverse a durable envelope transition.
       this.logger?.error('[AgentMessageEnvelopeStore] Receipt sink failed', this.error(error));
+    }
+    if (!TERMINAL.has(envelope.state)) return;
+    try {
+      this.terminalListener?.(envelope);
+    } catch (error: unknown) {
+      // Degradation: a release hook cannot reverse a durable envelope transition.
+      this.logger?.error('[AgentMessageEnvelopeStore] Terminal listener failed', this.error(error));
     }
   }
 

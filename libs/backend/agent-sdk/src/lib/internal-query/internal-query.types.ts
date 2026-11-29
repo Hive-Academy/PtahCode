@@ -14,6 +14,7 @@
  * @module @ptah-extension/agent-sdk
  */
 
+import type { ModelPair } from '@ptah-extension/shared';
 import type {
   SDKMessage,
   OutputFormat,
@@ -100,6 +101,9 @@ export interface InternalQueryConfig {
    */
   dispatch?: ModelDispatchRoute;
 
+  /** Called synchronously at SDK submission with the effective provider and model. */
+  onProviderSubmit?: (submitted: ModelPair) => void;
+
   /**
    * Which tools the model may call. Omitted means `'claude-code'`: the Claude
    * Code tools and the allowed MCP servers, auto-approved. A caller whose
@@ -108,6 +112,15 @@ export interface InternalQueryConfig {
    * prompt asks for.
    */
   toolAccess?: OneShotToolAccess;
+
+  /**
+   * `true` lets the run call the user's own MCP servers (connectors, intents,
+   * file-declared servers) that `ptah` serves. The run is unattended, so no
+   * one is asked before such a call; only a caller that opted in on the
+   * user's behalf (a cron job) sets it. Omitted: no gateway tool is listed or
+   * callable.
+   */
+  includeConnectors?: boolean;
 }
 
 /**

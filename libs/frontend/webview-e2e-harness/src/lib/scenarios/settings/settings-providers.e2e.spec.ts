@@ -1,3 +1,4 @@
+import { choosePtahSelect } from '../../choose-ptah-select';
 /**
  * E2E: Providers tab interaction scenes (TASK_2026_555 Batch 28, Task 28.1 "Validation notes").
  *
@@ -17,17 +18,14 @@ import {
 } from './settings.fixtures';
 import {
   card,
-  catalogDialog,
   chooseMainAgentModel,
   closeConnectionDrawer,
   confirmWrite,
   connectProviderButton,
   credentialsOf,
   expectCall,
-  expectCatalogOpen,
   mainAgentModelInput,
   openCardDrawer,
-  openCatalog,
   openMainAgentPopover,
   providersTab,
   visibleEnabled,
@@ -60,11 +58,17 @@ for (const host of HOSTS) {
     });
 
     if (host === 'electron') {
-      test('Codex settings opens the OpenAI Codex Credentials drawer', async ({ page }) => {
+      test('Codex settings opens the OpenAI Codex Credentials drawer', async ({
+        page,
+      }) => {
         await expandMatrixDetail(page, 'codex');
         await page.getByRole('button', { name: 'Codex settings' }).click();
-        await expect(page.locator('[data-testid="connection-drawer-title"]')).toContainText('OpenAI Codex');
-        await expect(page.getByRole('tab', { name: 'Credentials' })).toHaveAttribute('aria-selected', 'true');
+        await expect(
+          page.locator('[data-testid="connection-drawer-title"]'),
+        ).toContainText('OpenAI Codex');
+        await expect(
+          page.getByRole('tab', { name: 'Credentials' }),
+        ).toHaveAttribute('aria-selected', 'true');
       });
     }
 
@@ -120,48 +124,50 @@ for (const host of HOSTS) {
       });
     });
 
-    test('catalog -> wizard: choosing a provider closes the modal and opens setup preselected on it', async ({
+    test('Connect provider opens an unselected wizard and selecting a provider creates a draft', async ({
       page,
     }) => {
-      const dialog = await openCatalog(page);
-      await dialog
-        .getByRole('button', { name: 'Connect OpenRouter', exact: true })
-        .click();
-      await expectCatalogOpen(page, false);
-      await expect(page.locator('[data-testid="wizard-body"]')).toBeVisible();
-      await expect(
-        page.locator(
-          '[data-testid="wizard-step-provider"] input[type="radio"]:checked',
-        ),
-      ).toHaveCount(1);
+      await connectProviderButton(page).click();
+      const step = page.locator('[data-testid="wizard-step-provider"]');
+      await expect(step).toBeVisible();
+      await expect(step.locator('input[type="radio"]:checked')).toHaveCount(0);
+      const openRouter = step.locator('[data-provider="openrouter"] input[type="radio"]');
+      await openRouter.check();
+      await expect(openRouter).toBeChecked();
       await page.locator('[data-testid="wizard-cancel"]').click();
-      // A preselected provider is a draft, so Cancel asks to discard it. Wait for that review to render
-      // (an instant visibility check races it, as `closeWizard` in the reachability table explains).
-      const discard = page.locator('[data-testid="wizard-discard-confirm"]');
-      await discard
-        .waitFor({ state: 'visible', timeout: 2000 })
-        .then(() => discard.click())
-        .catch(() => undefined);
-      await expect(page.locator('[data-testid="wizard-body"]')).toHaveCount(0);
+      await page.getByRole('dialog', { name: 'Discard this setup?' })
+        .getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(step).toHaveCount(0);
+      await expect(connectProviderButton(page)).toBeFocused();
     });
 
-    test('catalog modal (Batch 14 finding 3): Tab stays inside; the backdrop closes it and focus returns to the opener', async ({
+    test('the discard dialog traps focus and Escape returns to the open wizard', async ({
       page,
     }) => {
-      const dialog = await openCatalog(page);
-      for (let i = 0; i < 12; i += 1) {
-        await page.keyboard.press('Tab');
-        expect(
-          await dialog.evaluate((node) =>
-            node.contains(document.activeElement),
-          ),
-        ).toBe(true);
-      }
-      // The backdrop is the dialog's own ::backdrop area: a click outside the panel.
+      await connectProviderButton(page).click();
+      const step = page.locator('[data-testid="wizard-step-provider"]');
+      await step.locator('[data-provider="openrouter"] input[type="radio"]').check();
+      const cancel = page.locator('[data-testid="wizard-cancel"]');
+      const dialog = page.getByRole('dialog', { name: 'Discard this setup?' });
+      const keepEditing = dialog.getByRole('button', { name: 'Keep editing' });
+      const discard = dialog.getByRole('button', { name: 'Discard', exact: true });
+
+      await cancel.click();
+      await expect(keepEditing).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(discard).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(keepEditing).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(cancel).toBeFocused();
+
+      await page.keyboard.press('Escape');
+      await expect(keepEditing).toBeFocused();
       await page.mouse.click(5, 5);
-      await expectCatalogOpen(page, false);
-      await expect(connectProviderButton(page)).toBeFocused();
-      await expect(catalogDialog(page)).not.toHaveAttribute('open');
+      await expect(dialog).toHaveCount(0);
+      await expect(step).toBeVisible();
+      await expect(cancel).toBeFocused();
     });
 
     test('popover model: nothing is written before Save; Save shows a toast, and Undo sends a second config:model-switch with the previous model', async ({
@@ -222,9 +228,10 @@ for (const host of HOSTS) {
     }) => {
       const popover = await openMainAgentPopover(page);
       const before = getFixtureState(page).calls.length;
-      await popover
-        .locator('[data-testid="main-agent-provider"]')
-        .selectOption('kimi-code');
+      await choosePtahSelect(
+        popover.locator('[data-testid="main-agent-provider"]'),
+        'Kimi Code \u00b7 OAuth',
+      );
       await expect(
         popover.locator('[data-testid="main-agent-provider-copy"]'),
       ).toHaveText(
@@ -408,7 +415,9 @@ for (const host of HOSTS) {
         page.locator('[data-testid="connection-detail-drawer"]'),
       ).toHaveCount(0);
       await expect(
-        card(page, 'Kimi Code').locator('[data-testid="provider-card-details-trigger"]'),
+        card(page, 'Kimi Code').locator(
+          '[data-testid="provider-card-details-trigger"]',
+        ),
       ).toBeFocused();
     });
   });
@@ -476,7 +485,9 @@ for (const host of HOSTS) {
           .filter((call) => call.method === 'auth:checkConnection'),
       ).toHaveLength(1);
       // Focus stays on the card (its action left the face while it read "Checking…").
-      await expect(kimiCode.locator('[data-testid="provider-card-details-trigger"]')).toBeFocused();
+      await expect(
+        kimiCode.locator('[data-testid="provider-card-details-trigger"]'),
+      ).toBeFocused();
     });
   });
 }

@@ -51,7 +51,7 @@ const SIZE_CLASSES: Readonly<Record<AgentAvatarSize, SizeClasses>> = {
     tile: 'h-6 w-6',
     glyph: 'h-3.5 w-3.5',
     monogram: 'text-[11px]',
-    badge: 'h-[11px] w-[11px]',
+    badge: 'h-[0.6875rem] w-[0.6875rem]',
     badgeGlyph: 'h-[7px] w-[7px]',
   },
   28: {
@@ -66,7 +66,7 @@ const SIZE_CLASSES: Readonly<Record<AgentAvatarSize, SizeClasses>> = {
     glyph: 'h-[18px] w-[18px]',
     monogram: 'text-sm',
     badge: 'h-[15px] w-[15px]',
-    badgeGlyph: 'h-[11px] w-[11px]',
+    badgeGlyph: 'h-[0.6875rem] w-[0.6875rem]',
   },
 };
 
@@ -80,6 +80,7 @@ const RING_BY_STATUS: Readonly<Record<AgentStatusWord, RingKind | null>> = {
   waiting: 'waiting',
   failed: 'solid',
   done: null,
+  stopping: null,
   stopped: null,
   queued: null,
 };
@@ -90,6 +91,7 @@ const RING_INK_BY_STATUS: Readonly<Record<AgentStatusWord, string>> = {
   waiting: 'text-state-need',
   failed: 'text-state-err',
   done: 'text-state-done',
+  stopping: 'text-state-idle',
   stopped: 'text-state-idle',
   queued: 'text-state-idle',
 };
@@ -100,6 +102,10 @@ const BADGE_BY_STATUS: Readonly<Record<AgentStatusWord, StatusBadge | null>> = {
   done: { icon: Check, inkClass: 'border-state-done text-state-done' },
   failed: { icon: CircleAlert, inkClass: 'border-state-err text-state-err' },
   waiting: { icon: Hand, inkClass: 'border-state-need text-state-need' },
+  stopping: {
+    icon: CirclePause,
+    inkClass: 'border-state-idle text-state-idle',
+  },
   stopped: {
     icon: CirclePause,
     inkClass: 'border-state-idle text-state-idle',

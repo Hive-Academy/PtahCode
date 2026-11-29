@@ -98,6 +98,8 @@ jest.mock('fs', () => {
 
 import * as fs from 'fs';
 import { CursorCliAdapter } from './cursor-cli.adapter';
+import { laneTurnInputContractViolations } from '../testing/lane-turn-input-contract';
+import type { CliOutputSegment } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SdkHandle } from './cli-adapter.interface';
 import type { AgentRoleDefinition } from '@ptah-extension/shared';
@@ -133,6 +135,10 @@ describe('CursorCliAdapter', () => {
 
   afterEach(() => {
     process.env = ORIGINAL_ENV;
+  });
+
+  it('advertises an empty effort list for routing', () => {
+    expect(adapter.laneEfforts()).toEqual([]);
   });
 
   describe('API key resolution (env → injected resolver)', () => {
@@ -199,6 +205,7 @@ describe('CursorCliAdapter', () => {
     it('never reads ~/.ptah/settings.json for the key', async () => {
       delete process.env['CURSOR_API_KEY'];
       resolveKey.mockResolvedValue('secret-key');
+      mockModelsList.mockResolvedValue([]);
 
       await adapter.detect();
       await adapter.ensureTokensFresh();
@@ -246,11 +253,39 @@ describe('CursorCliAdapter', () => {
       expect(models.every((model) => model.isFallback !== true)).toBe(true);
     });
 
-    it('falls back to the curated list when the API throws', async () => {
+    it('lists nothing without an API key and never calls the SDK', async () => {
+      delete process.env['CURSOR_API_KEY'];
+      const debugMock = jest.fn();
+      const warnMock = jest.fn();
+      const logged = new CursorCliAdapter(
+        { debug: debugMock, info: jest.fn(), warn: warnMock, error: jest.fn() } as unknown as Logger,
+        resolveKey,
+      );
+
+      await expect(logged.listModels()).resolves.toEqual([]);
+      expect(mockModelsList).not.toHaveBeenCalled();
+      expect(debugMock).toHaveBeenCalledWith(expect.stringContaining('not configured'));
+      expect(warnMock).not.toHaveBeenCalled();
+    });
+
+    it('returns [] and warns (without a fallback) when the API lists nothing', async () => {
+      mockModelsList.mockResolvedValue([{ id: '' }]);
+      const warnMock = jest.fn();
+      const logged = new CursorCliAdapter(
+        { debug: jest.fn(), info: jest.fn(), warn: warnMock, error: jest.fn() } as unknown as Logger,
+        resolveKey,
+      );
+
+      await expect(logged.listModels()).resolves.toEqual([]);
+      expect(warnMock).toHaveBeenCalledWith(expect.stringContaining('returned no models'));
+      expect(JSON.stringify(warnMock.mock.calls)).not.toMatch(/fallback/i);
+    });
+
+    it('rethrows a fixed error when the API throws', async () => {
       mockModelsList.mockRejectedValue(new Error('network'));
-      const models = await adapter.listModels();
-      expect(models.some((m) => m.id === 'composer-2.5')).toBe(true);
-      expect(models.every((model) => model.isFallback === true)).toBe(true);
+      await expect(adapter.listModels()).rejects.toThrow(
+        new Error('Cursor models.list() failed'),
+      );
     });
   });
 
@@ -345,7 +380,8 @@ describe('CursorCliAdapter', () => {
       currentRun?.end();
       await handle.done;
       expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
-        mode: 'agent', local: { cwd: '/proj', sandboxOptions: { enabled: false } },
+        mode: 'agent',
+        local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
       }));
     });
 
@@ -518,7 +554,10 @@ describe('CursorCliAdapter', () => {
 
       expect(mockResume).toHaveBeenCalledWith(
         'agent-resumed',
-        expect.objectContaining({ mode: 'agent', local: { cwd: '/proj', sandboxOptions: { enabled: false } } }),
+        expect.objectContaining({
+          mode: 'agent',
+          local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
+        }),
       );
       expect(mockCreate).not.toHaveBeenCalled();
     });
@@ -577,6 +616,31 @@ describe('CursorCliAdapter', () => {
       expect(createArg.mcpServers?.['ptah']?.headers).toEqual({
         Authorization: 'Bearer lane-token',
       });
+    });
+
+    // A5 (TASK_2026_979): `@cursor/sdk` loads project and user
+    // `.cursor/mcp.json` and plugin MCP only for the matching
+    // `local.settingSources` entries, so an empty list leaves `ptah` alone.
+    it('loads no ambient Cursor settings, so `ptah` is the only MCP server', async () => {
+      const handle = await adapter.runSdk({
+        ...defaultOptions,
+        mcpPort: 4321,
+        mcpToken: 'lane-token',
+      });
+      handle.onOutput(() => {
+        /* drain */
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      currentRun?.end();
+      await handle.done;
+
+      const createArg = mockCreate.mock.calls[0][0] as {
+        local?: { settingSources?: unknown };
+        mcpServers?: Record<string, unknown>;
+      };
+      expect(createArg.local?.settingSources).toEqual([]);
+      expect(Object.keys(createArg.mcpServers ?? {})).toEqual(['ptah']);
     });
 
     it.each([undefined, 'agent-resumed'])(
@@ -809,7 +873,8 @@ describe('CursorCliAdapter', () => {
       expect(code).toBe(0);
       expect(mockCreate).toHaveBeenCalledTimes(1);
       expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
-        mode: 'agent', local: { cwd: '/proj', sandboxOptions: { enabled: false } },
+        mode: 'agent',
+        local: { cwd: '/proj', settingSources: [], sandboxOptions: { enabled: false } },
       }));
       expect(mockSend).toHaveBeenCalledTimes(2);
       expect(mockSend.mock.calls[1][0]).toContain('Follow-up');
@@ -1184,20 +1249,113 @@ describe('CursorCliAdapter', () => {
         new Error(`models request rejected for ${SECRET}`),
       );
 
-      const models = await guarded.listModels();
-      expect(models.some((m) => m.id === 'composer-2.5')).toBe(true);
+      const thrown = await guarded.listModels().then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe('Cursor models.list() failed');
 
-      // The fallback is no longer silent, and the warning is redacted.
-      expect(warnMock).toHaveBeenCalledWith(
-        expect.stringContaining('showing the fallback list'),
+      // The SDK message reaches the debug log redacted.
+      expect(debugMock).toHaveBeenCalledWith(
+        expect.stringContaining('models.list() failed'),
         expect.anything(),
       );
-      expect(JSON.stringify(warnMock.mock.calls)).toContain(
+      expect(JSON.stringify(debugMock.mock.calls)).toContain(
         'models request rejected',
       );
+      expect(JSON.stringify(debugMock.mock.calls)).toContain('[REDACTED]');
       expect(JSON.stringify(debugMock.mock.calls)).not.toContain(SECRET);
       expect(JSON.stringify(warnMock.mock.calls)).not.toContain(SECRET);
       expect(JSON.stringify(errorMock.mock.calls)).not.toContain(SECRET);
     });
+  });
+});
+
+describe('CursorCliAdapter lane turn input (B9)', () => {
+  let adapter: CursorCliAdapter;
+  let currentRun: FakeRunControls | null = null;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    currentRun = null;
+    process.env = { ...ORIGINAL_ENV, CURSOR_API_KEY: 'test-key' };
+    mockCreate.mockImplementation(async () => ({
+      agentId: 'agent-abc',
+      send: (...args: unknown[]) => {
+        mockSend(...args);
+        currentRun = createFakeRun('agent-abc');
+        return Promise.resolve(currentRun.run);
+      },
+      close: mockClose,
+    }));
+    adapter = new CursorCliAdapter(undefined, jest.fn(async () => undefined));
+  });
+
+  afterEach(() => {
+    process.env = ORIGINAL_ENV;
+  });
+
+  async function firstTurn(): Promise<SdkHandle> {
+    const handle = await adapter.runSdk({ task: 'Refactor module', workingDirectory: '/proj', model: 'cursor-a' });
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1) await Promise.resolve();
+    currentRun?.end();
+    await handle.done;
+    return handle;
+  }
+
+  it('declares per-send model, images and turn-end usage', async () => {
+    const manifest = adapter.capabilities();
+    expect(manifest.turnInput).toMatchObject({
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'unsupported' },
+      images: { state: 'supported', onSteer: false },
+      files: { state: 'unsupported' },
+      commands: { state: 'unsupported' },
+      skills: { state: 'unsupported' },
+    });
+    expect(manifest.usage).toEqual({ timing: 'turn-end', reason: 'Cursor reports usage once, when the turn ends.' });
+    const handle = await firstTurn();
+    expect(laneTurnInputContractViolations(handle, manifest)).toEqual([]);
+  });
+
+  it('sends the applied model and inline images on the next send of the same agent', async () => {
+    const handle = await firstTurn();
+    mockModelsList.mockResolvedValue([{ id: 'cursor-a' }, { id: 'cursor-b' }]);
+    await expect(handle.applyTurnSettings?.({ model: 'cursor-b' }))
+      .resolves.toEqual({ model: 'cursor-b', appliesAt: 'next-turn' });
+    const next = await handle.continue?.('Follow-up', { images: [{ data: 'iVBORw0KGgo=', mediaType: 'image/png' }] });
+    for (let tick = 0; tick < 10 && mockSend.mock.calls.length < 2; tick += 1) await Promise.resolve();
+    currentRun?.end();
+    await next?.done;
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    const [message, sendOptions] = mockSend.mock.calls[1] as [{ text: string; images: unknown[] }, unknown];
+    expect(message.text).toContain('Follow-up');
+    expect(message.images).toEqual([{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }]);
+    expect(sendOptions).toEqual({ model: { id: 'cursor-b' } });
+    expect(mockSend.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('refuses effort, an unknown model and an unreadable model list', async () => {
+    const handle = await firstTurn();
+    await expect(handle.applyTurnSettings?.({ reasoningEffort: 'high' }))
+      .rejects.toMatchObject({ field: 'reasoningEffort' });
+    mockModelsList.mockResolvedValue([{ id: 'cursor-a' }]);
+    await expect(handle.applyTurnSettings?.({ model: 'cursor-z' }))
+      .rejects.toMatchObject({ field: 'model', reason: 'Cursor has no model "cursor-z".' });
+    mockModelsList.mockRejectedValue(new Error('network'));
+    await expect(handle.applyTurnSettings?.({ model: 'cursor-a' }))
+      .rejects.toMatchObject({ field: 'model', reason: 'Cursor models could not be read; the model was not changed.' });
+  });
+
+  it('marks the one turn-end usage segment as the turn total', async () => {
+    const handle = await adapter.runSdk({ task: 'Refactor module', workingDirectory: '/proj' });
+    const segments: CliOutputSegment[] = [];
+    handle.onSegment?.((value) => segments.push(value));
+    for (let tick = 0; tick < 10 && !currentRun; tick += 1) await Promise.resolve();
+    currentRun?.push({ type: 'usage', agent_id: 'agent-abc', run_id: 'run-1', usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, totalTokens: 15 } });
+    currentRun?.end();
+    await handle.done;
+    expect(segments.filter((segment) => segment.usage).map((segment) => segment.usageScope)).toEqual(['turn']);
   });
 });

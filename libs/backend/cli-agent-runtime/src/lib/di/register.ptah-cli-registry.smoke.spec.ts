@@ -198,8 +198,9 @@ describe('registerCliAgentRuntimeServices — PtahCliRegistry DI smoke', () => {
     );
     expect(adapter.capabilities().messaging).toMatchObject({
       continuation: { state: 'supported' },
-      steer: { state: 'unsupported' },
-      interrupt: { state: 'unsupported' },
+      // Steer is supported since live L4; interrupt since Batch 23.
+      steer: { state: 'supported' },
+      interrupt: { state: 'supported' },
       resume: { state: 'supported' },
     });
   });

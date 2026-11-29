@@ -1782,9 +1782,17 @@ export class TabManagerService {
    * @param updates - Partial tab state updates
    */
   private updateTabInternal(tabId: string, updates: Partial<TabState>): void {
-    if (updates.status === 'streaming' || updates.claudeSessionId !== undefined) {
-      const tab = this._tabs().find((item) => item.id === tabId) ?? this.findTabByIdAcrossWorkspaces(tabId)?.tab;
-      const sessionId = updates.claudeSessionId === undefined ? tab?.claudeSessionId : updates.claudeSessionId;
+    if (
+      updates.status === 'streaming' ||
+      updates.claudeSessionId !== undefined
+    ) {
+      const tab =
+        this._tabs().find((item) => item.id === tabId) ??
+        this.findTabByIdAcrossWorkspaces(tabId)?.tab;
+      const sessionId =
+        updates.claudeSessionId === undefined
+          ? tab?.claudeSessionId
+          : updates.claudeSessionId;
       if (tab && (updates.status ?? tab.status) === 'streaming' && sessionId) {
         this.turnActivity.recordTurnActivity(sessionId);
       }
@@ -2061,8 +2069,13 @@ export class TabManagerService {
       )
     )
       return;
-    const boundSessionId = this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId;
-    if (options?.turnRan === true && boundSessionId && (sessionId ?? boundSessionId) === boundSessionId)
+    const boundSessionId =
+      this.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId;
+    if (
+      options?.turnRan === true &&
+      boundSessionId &&
+      (sessionId ?? boundSessionId) === boundSessionId
+    )
       this.turnActivity.recordTurnActivity(boundSessionId);
     this.updateTabInternal(tabId, {
       status: 'loaded',
@@ -3366,8 +3379,12 @@ export class TabManagerService {
       }
 
       if (state.tabs && Array.isArray(state.tabs)) {
-        this._tabs.set(sanitizeRestoredTabs(state.tabs as TabState[]));
-        this._activeTabId.set(state.activeTabId ?? null);
+        const tabs = sanitizeRestoredTabs(state.tabs as TabState[]);
+        const activeTabId: string | null = state.activeTabId ?? null;
+        this._tabs.set(tabs);
+        this._activeTabId.set(
+          tabs.some((tab) => tab.id === activeTabId) ? activeTabId : null,
+        );
       }
     } catch (error) {
       console.warn('[TabManager] Failed to load tab state:', error);

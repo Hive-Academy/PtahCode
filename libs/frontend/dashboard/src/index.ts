@@ -1,6 +1,4 @@
 export { DashboardGridComponent } from './lib/components/dashboard-grid/dashboard-grid.component';
-export { AnalyticsCardComponent } from './lib/components/analytics-card/analytics-card.component';
-export { BuildersCardComponent } from './lib/components/builders-card/builders-card.component';
 export { SkillSelectionCardComponent } from './lib/components/skill-selection-card/skill-selection-card.component';
 
 export {
@@ -17,7 +15,7 @@ export {
 } from './lib/services/thoth-status.service';
 
 export { type DashboardSessionEntry } from './lib/models/session-analytics.models';
-export { ProviderAccountCardComponent } from './lib/components/provider-account-card/provider-account-card.component';
+export { PlanLimitsPanelComponent } from './lib/components/plan-limits/plan-limits-panel.component';
 export {
   AnalyticsUsageStore,
   USAGE_RANGE_OPTIONS,

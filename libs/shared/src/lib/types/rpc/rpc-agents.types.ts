@@ -5,11 +5,20 @@
  */
 
 import { z } from 'zod';
-import type { CliLaneDefaults, CliLaneDefaultsPatch } from '../cli-lane-defaults.types';
+import type {
+  CliLaneDefaults,
+  CliLaneDefaultsPatch,
+} from '../cli-lane-defaults.types';
 import type { CodexSandboxMode } from '../advanced-settings.types';
 import type { PtahCliSummary } from '../ptah-cli.types';
-import type { AgentPermissionDecision } from '../agent-permission.types';
+import type {
+  AgentPermissionDecision,
+  LanePermissionResponse,
+} from '../agent-permission.types';
+import type { LaneTurnRequest } from '../agent-messaging.types';
 import type { EffortLevel } from '../ai-provider.types';
+import type { PhaseKind } from '../phase-contract.types';
+import type { TaskType } from '../task-spec.types';
 import type {
   AgentDeliveryReceipt,
   AgentId,
@@ -24,6 +33,11 @@ import type {
 } from '../provider-account.types';
 import type { CapabilityPolicyStatus } from '../capability-toggle.types';
 import type { CapabilityScope } from '../mcp-directory.types';
+import type {
+  ModelListFailureReason,
+  ProviderModelListSource,
+  ProviderModelTier,
+} from './rpc-providers.types';
 
 export type AgentSendMessageParams = AgentMessageRequest;
 export type AgentSendMessageResult = AgentMessageOutcome;
@@ -44,6 +58,43 @@ export interface AgentGetQueuedMessageBodyParams {
 
 export interface AgentGetQueuedMessageBodyResult {
   readonly text: string;
+  /**
+   * Per-turn settings and content of the held message. Images are present
+   * only while the host still holds them. Absent for a text-only message.
+   */
+  readonly turn?: LaneTurnRequest;
+}
+
+export interface AgentGetLaneComposerOptionsParams {
+  readonly agentId: AgentId;
+}
+
+/** One slash entry a lane accepts in its composer. */
+export interface LaneComposerCommandOption {
+  readonly name: string;
+  readonly description?: string;
+  readonly group: 'command' | 'skill';
+}
+
+/**
+ * Turn options a lane offers its composer: models, reasoning efforts and
+ * slash commands. A failed lookup returns the lists the host still has
+ * (possibly empty) with `error` set; the method does not throw.
+ */
+export interface AgentGetLaneComposerOptionsResult {
+  readonly models: readonly CliModelOption[];
+  readonly efforts: readonly string[];
+  /** Native values the lane cannot send; shown with a label. */
+  readonly unsendableEfforts?: readonly string[];
+  readonly currentModel?: string;
+  readonly currentEffort?: string;
+  readonly commands: readonly LaneComposerCommandOption[];
+  readonly error?: string;
+  /**
+   * Set for a stopped or restored lane with no cached catalog: which lists
+   * load only once the lane runs, in words the composer shows.
+   */
+  readonly unavailableReason?: string;
 }
 
 export interface AgentRetryMessageParams {
@@ -299,6 +350,51 @@ export const DECISION_MODEL_TIMEOUT_MIN_MS = 1_000;
 export const DECISION_MODEL_TIMEOUT_MAX_MS = 60_000;
 
 /**
+ * File-based setting (section `ptah`) holding ordered user routing rules.
+ * Validated by `@ptah-extension/lane-routing`; this is the shared plain type.
+ */
+export const ROUTING_RULES_SETTING_KEY = 'agentOrchestration.routingRules';
+
+/** One value or an array of values (OR inside a match field). */
+export type RoutingRuleMatchValue<T> = T | readonly T[];
+
+/** Canonical phase shapes matching `@ptah-extension/lane-routing`'s `PhaseShape`. */
+export type RoutingRulePhaseShape =
+  | 'mechanical'
+  | 'logic'
+  | 'contract'
+  | 'test'
+  | 'docs'
+  | 'review';
+
+/**
+ * Phase selector for a {@link RoutingRule}. Specified fields combine with AND;
+ * an array inside a field combines with OR; an empty object matches every phase.
+ */
+export interface RoutingRuleMatch {
+  readonly kind?: RoutingRuleMatchValue<PhaseKind>;
+  readonly shape?: RoutingRuleMatchValue<RoutingRulePhaseShape>;
+  readonly taskType?: RoutingRuleMatchValue<TaskType>;
+  readonly role?: RoutingRuleMatchValue<string>;
+}
+
+/** Policy and candidate overrides applied when a {@link RoutingRule} matches. */
+export interface RoutingRuleSet {
+  readonly minTier?: ProviderModelTier;
+  readonly maxTier?: ProviderModelTier;
+  readonly effort?: EffortLevel;
+  readonly prefer?: readonly string[];
+  readonly exclude?: readonly string[];
+}
+
+/** One user-authored routing rule in `ptah.agentOrchestration.routingRules`. */
+export interface RoutingRule {
+  readonly id: string;
+  readonly match: RoutingRuleMatch;
+  readonly set: RoutingRuleSet;
+}
+
+/**
  * `agent:setConfig` error when the decision-model selection write failed and
  * the previous TypeSafe Jev key could not be put back. Fixed text shared by
  * the host and the settings row, which shows it instead of "unchanged".
@@ -400,7 +496,7 @@ export interface AgentOrchestrationConfig {
   claudeReasoningEffort?: string;
   /** @deprecated Codex always runs in full-auto headless mode. Kept for backward compat. */
   codexAutoApprove: boolean;
-  /** Count of identical lane tool calls at which the lane is stopped. Default: `FILE_BASED_SETTINGS_DEFAULTS`. */
+  /** Count of identical lane tool calls at which the lane is asked to hand off (paused at twice the count). Default: `FILE_BASED_SETTINGS_DEFAULTS`. */
   laneRepeatCallStopAt?: number;
   /** Codex lane web search (`web_search` "live" when true, "disabled" when false; default true). */
   codexWebSearch?: boolean;
@@ -505,7 +601,11 @@ export interface AgentSetClaudeBuiltinResult {
 export interface CliModelOption {
   readonly id: string;
   readonly name: string;
-  /** When true, this model came from a hardcoded fallback list (API was unreachable). */
+  /**
+   * Set by classification when no account source confirmed the CLI's id.
+   * A classification marker only; it never means the id came from a
+   * hardcoded list.
+   */
   readonly isFallback?: boolean;
 }
 
@@ -588,9 +688,7 @@ export function isClaudeReasoningEffortSetting(
  *   present but unreadable. Refuse before spawn.
  */
 export type AgentResumeAccountSelectionDecision =
-  | 'inherit'
-  | 'conflict'
-  | 'invalid';
+  'inherit' | 'conflict' | 'invalid';
 
 /**
  * Classify a resume's supplied selection against the stored binding.
@@ -647,7 +745,7 @@ export interface AgentSetConfigParams {
   copilotAutoApprove?: boolean;
   /** Codex reasoning effort override */
   codexReasoningEffort?: string;
-  /** Count of identical lane tool calls at which the lane is stopped. Rejected, never clamped, when invalid. */
+  /** Count of identical lane tool calls at which the lane is asked to hand off (paused at twice the count). Rejected, never clamped, when invalid. */
   laneRepeatCallStopAt?: number;
   /** Codex lane web search on/off. */
   codexWebSearch?: boolean;
@@ -705,35 +803,6 @@ export interface AgentSetConfigParams {
    */
   decisionModelCustomApiKey?: string;
 }
-
-/**
- * Why `agent:continue` refused.
- *
- * The wire copy of `AgentContinueError`'s code in
- * `@ptah-extension/cli-agent-runtime`. Backend libs may not be imported from
- * here (this is the foundation layer), so the two unions are kept in step by
- * intent — a code added there and not here fails `agent-rpc.handlers.ts` at
- * compile time, which is the guard.
- */
-export type AgentContinueErrorCode =
-  | 'not_found'
-  | 'invalid_params'
-  | 'unsupported'
-  | 'busy'
-  /**
-   * The agent record is still live and still readable, but its CLI subprocess
-   * was released after idling to free memory. In-process continuation is gone;
-   * the conversation is not. Recover by resuming `cliSessionId` — the same
-   * fallback `not_found` takes (TASK_2026_323 B11).
-   */
-  | 'released'
-  /**
-   * The lane's named Claude account was refused at continuation (route
-   * changed, unsupported source or identity not proved). The agent is not
-   * continued on another account.
-   */
-  | 'account_refused'
-  | 'unknown';
 
 /** Parameters for ptahCli:list RPC method */
 export type PtahCliListParams = Record<string, never>;
@@ -832,7 +901,14 @@ export interface PtahCliListModelsResult {
     description?: string;
     contextLength?: number;
   }>;
-  isStatic: boolean;
+  /** Where `models` came from. */
+  source: ProviderModelListSource;
+  /** Set when `source` is `'persisted'` or `'unavailable'`. */
+  failureReason?: ModelListFailureReason;
+  /** `source: 'persisted'` only: epoch ms at which the saved list was fetched. */
+  savedAt?: number;
+  /** `source: 'persisted'` only: fixed-copy sentence explaining the saved list. */
+  notice?: string;
   error?: string;
 }
-export type { AgentPermissionDecision };
+export type { AgentPermissionDecision, LanePermissionResponse };

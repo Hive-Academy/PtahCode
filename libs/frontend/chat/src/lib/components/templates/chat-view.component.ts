@@ -26,7 +26,6 @@ import {
 import {
   connectDisplayWindowSource,
 } from './display-window-wiring';
-import { QueuedFollowUpsComponent } from '../molecules/queued-follow-ups/queued-follow-ups.component';
 import { ChatInputComponent } from '../molecules/chat-input/chat-input.component';
 import { BackgroundTaskTilesContainerComponent } from '../molecules/background-task-tiles/background-task-tiles-container.component';
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
@@ -43,6 +42,8 @@ import { ResumeNotificationBannerComponent } from '../molecules/notifications/re
 import { AuthRequiredBannerComponent } from '../molecules/notifications/auth-required-banner.component';
 import { CodexSignInBlockComponent } from '../../settings/providers/connection-drawer/codex-sign-in-block.component';
 import { SessionBudgetBannerComponent } from '../molecules/notifications/session-budget-banner.component';
+import { SessionOverdueBannerComponent } from '../molecules/notifications/session-overdue-banner.component';
+import { SessionOverdueStore } from '../../services/session-overdue.store';
 import {
   InstallScopeMigrationNoticeComponent,
   type InstallScopeMigrationNoticeAction,
@@ -63,8 +64,10 @@ import {
   ProviderCarryOverService,
   type CarryOverOffer,
 } from '../../services/provider-carry-over.service';
+import { ProviderSessionResumeNoticeService } from '../../services/provider-session-resume-notice.service';
 import { TranscriptRetentionService } from '../../services/transcript-retention.service';
 import { SessionLoaderService } from '../../services/chat-store/session-loader.service';
+import { FollowUpQueueService } from '../../services/chat-store/follow-up-queue.service';
 import { SessionHistoryReplayer } from '../../services/chat-store/session-history-replayer.service';
 import { HistoryPagingService } from '../../services/chat-store/history-paging.service';
 import {
@@ -104,7 +107,11 @@ import {
   RpcResult,
   VSCodeService,
 } from '@ptah-extension/core';
-import { SessionId, isLiveAgentStatus } from '@ptah-extension/shared';
+import {
+  SessionId,
+  isLiveAgentStatus,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import type {
   ChatSessionSummary,
   SubagentRecord,
@@ -205,6 +212,7 @@ const VIEW_PANEL_KEY = '';
     AuthRequiredBannerComponent,
     CodexSignInBlockComponent,
     SessionBudgetBannerComponent,
+    SessionOverdueBannerComponent,
     InstallScopeMigrationNoticeComponent,
     CompactionNotificationComponent,
     CompactionMarkerComponent,
@@ -212,7 +220,6 @@ const VIEW_PANEL_KEY = '';
     CompactSessionCardComponent,
     AgentOriginBannerComponent,
     HarnessProposalBannerComponent,
-    QueuedFollowUpsComponent,
     PtahButtonDirective,
   ],
   templateUrl: './chat-view.component.html',
@@ -334,6 +341,49 @@ export class ChatViewComponent implements OnDestroy {
   }
 
   private readonly _carryOver = inject(ProviderCarryOverService);
+  private readonly _resumeNotice = inject(ProviderSessionResumeNoticeService);
+
+  /**
+   * Banner text: for a provider session, the host's current sign-in hint for
+   * its profile (`providerSessionStatus`), else the refusal's own message.
+   */
+  protected readonly authBannerMessage = computed(() => {
+    const banner = this.authRequiredBanner();
+    if (!banner) return undefined;
+    return (
+      this._authState.providerSessionRow(banner.providerId)?.signInHint ||
+      banner.message
+    );
+  });
+
+  /** "Check again" of a provider-session banner, bound to the banner it ran for. */
+  private readonly providerSessionCheck = signal<{
+    banner: AuthRequiredBanner;
+    status: 'checking' | 'signed-out' | 'authentication-deferred' | 'failed';
+  } | null>(null);
+  protected readonly providerSessionChecking = computed(() => {
+    const check = this.providerSessionCheck();
+    return (
+      check?.status === 'checking' &&
+      check.banner === this.authRequiredBanner()
+    );
+  });
+  protected readonly providerSessionCheckNote = computed(() => {
+    const check = this.providerSessionCheck();
+    if (!check || check.banner !== this.authRequiredBanner()) return null;
+    if (check.status === 'authentication-deferred')
+      return 'ACP checks sign-in when you retry the session.';
+    if (check.status === 'signed-out')
+      return 'Still not signed in. Follow the steps above, then check again.';
+    if (check.status === 'failed')
+      return 'Ptah could not check your sign-in. Try again.';
+    return null;
+  });
+
+  /** The resume-failed notice of this view's tab, if its provider session could not be reopened. */
+  protected readonly resumeFailedNotice = computed(() =>
+    this._resumeNotice.noticeFor(this.resolvedTabId()),
+  );
 
   /**
    * The carry-over offer for the banner on screen, shown only in the refused
@@ -421,6 +471,10 @@ export class ChatViewComponent implements OnDestroy {
    */
   protected async onAuthReauth(): Promise<void> {
     const banner = this.authRequiredBanner();
+    if (banner?.providerId && isProviderSessionProviderId(banner.providerId)) {
+      await this.checkProviderSessionSignIn(banner);
+      return;
+    }
     if (banner?.providerId === 'openai-codex') {
       this.codexReauthBanner = banner;
       this.codexReauthFailure.set(null);
@@ -432,8 +486,41 @@ export class ChatViewComponent implements OnDestroy {
     this._authState.clearAuthRequiredBanner();
   }
 
+  /**
+   * Provider sessions sign in through their own CLI, outside Ptah: re-read
+   * `auth:getAuthStatus` and clear the banner only when the profile's row now
+   * reports a usable sign-in. Never starts Codex sign-in.
+   */
+  private async checkProviderSessionSignIn(
+    banner: AuthRequiredBanner,
+  ): Promise<void> {
+    this.providerSessionCheck.set({ banner, status: 'checking' });
+    const read = await this._authState.refreshAuthStatus();
+    if (this.providerSessionCheck()?.banner !== banner) return;
+    const row = this._authState.providerSessionRow(banner.providerId);
+    if (read && row?.installed && row.authenticated) {
+      this.providerSessionCheck.set(null);
+      this._authState.clearAuthRequiredBanner(banner.generation);
+      return;
+    }
+    this.providerSessionCheck.set({
+      banner,
+      status: !read ? 'failed' : row?.authenticationCheckedOnOpen ? 'authentication-deferred' : 'signed-out',
+    });
+  }
+
+  /** "Start a new session in this tab" after a provider session could not be reopened. */
+  protected onResumeFailedStartNew(tabId: string): void {
+    this._resumeNotice.startNewSession(tabId);
+  }
+
+  protected onResumeFailedDismiss(tabId: string): void {
+    this._resumeNotice.dismiss(tabId);
+  }
+
   /** Dismiss the re-auth banner. */
   protected onAuthBannerDismiss(): void {
+    this.providerSessionCheck.set(null);
     this.codexReauthStarted.set(false);
     this.codexReauthFailure.set(null);
     this.codexReauthBanner = null;
@@ -1075,6 +1162,7 @@ export class ChatViewComponent implements OnDestroy {
   }
 
   private readonly _harnessProposals = inject(HarnessChatProposalStore);
+  private readonly _followUps = inject(FollowUpQueueService);
 
   /** Staged harness proposal scoped to this view's resolved session. */
   protected readonly resolvedHarnessProposal = computed(() =>
@@ -1278,6 +1366,25 @@ export class ChatViewComponent implements OnDestroy {
     );
   });
 
+  private readonly _overdue = inject(SessionOverdueStore);
+
+  /**
+   * The host's "no activity" notice (TASK_2026_2310), shown only on the active
+   * tab of the main panel. Matched by this view's session id or tab id.
+   * Display only: nothing here stops the session.
+   */
+  protected readonly overdueNotice = computed(() => {
+    const tabId = this.resolvedTabId();
+    if (
+      !this.mainPanelShowing() ||
+      tabId === null ||
+      tabId !== this._tabManager.activeTabId()
+    ) {
+      return null;
+    }
+    return this._overdue.noticeFor(this.resolvedSessionId(), tabId);
+  });
+
   /**
    * Resolved isCompacting: tile-scoped when SESSION_CONTEXT is provided, otherwise global.
    * Prevents compaction banner from showing on ALL canvas tiles when only one session compacts.
@@ -1365,6 +1472,14 @@ export class ChatViewComponent implements OnDestroy {
   });
 
   constructor() {
+    // Load the backend's queued messages of the session view this renderer
+    // missed (after a reload or another window), so their cards show.
+    effect(() => {
+      const tabId = this.resolvedTabId();
+      const sessionId = this.resolvedSessionId();
+      if (!tabId || !sessionId) return;
+      untracked(() => void this._followUps.reconcile(tabId, sessionId));
+    });
     effect((onCleanup) => {
       const tabId = this.resolvedTabId();
       const dock = this.displayDock;

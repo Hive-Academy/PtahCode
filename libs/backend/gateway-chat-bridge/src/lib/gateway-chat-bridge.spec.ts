@@ -1913,8 +1913,8 @@ describe('GatewayChatBridge — turn watchdog (Task 2.3/3.3)', () => {
 // F4 — SDK context wiring: MCP + prompts/plugins (TASK_2026_155, Task 2.4/3.3)
 // ---------------------------------------------------------------------------
 //
-// Ptah is now fully open source: there is no premium/free tier and no
-// `isPremium` on the SDK config. The formerly premium-gated capabilities
+// Ptah is fully open source: there is no premium/free tier on the SDK
+// config. The formerly gated capabilities
 // (code-exec MCP, enhanced prompts) are unconditional — the ONLY governor is
 // the live MCP port + the resolved prompt wiring. These specs prove that
 // wiring drives the SDK config correctly.
@@ -1991,13 +1991,14 @@ describe('GatewayChatBridge — SDK context wiring (MCP + prompts) (Task 2.4/3.3
    * two layers down. The `catch` below this line in `resolveSdkContext` was
    * written specifically to degrade the flag and could never fire.
    *
-   * A live port plus an absent `.mcp.json` entry means the session is told it
-   * has Ptah tools and its subagents find none. `false` is the honest answer.
+   * A live port while the server reports not ready (being torn down) means
+   * the session would be told it has Ptah tools it cannot reach. `false` is
+   * the honest answer (TASK_2026_979 B19: a readiness answer, no file).
    */
-  it('live MCP port but the .mcp.json entry was NOT written: startChatSession receives mcpServerRunning false', async () => {
+  it('live MCP port but the server is not ready: startChatSession receives mcpServerRunning false', async () => {
     const h = setup({
       mcpPort: 4319,
-      mcpRegistration: { registered: false, reason: 'lock-timeout' },
+      mcpRegistration: { registered: false, reason: 'not-started' },
     });
     const binding = makeBinding({ workspaceRoot: '/ws/proj' });
     h.adapter.startChatSession.mockResolvedValue(
@@ -2016,8 +2017,8 @@ describe('GatewayChatBridge — SDK context wiring (MCP + prompts) (Task 2.4/3.3
     expect(h.codeExecutionMcp.ensureRegisteredForSubagents).toHaveBeenCalled();
     const config = h.adapter.startChatSession.mock.calls[0][0];
     expect(config.mcpServerRunning).toBe(false);
-    // The turn still runs — a contended config file must not cost the user
-    // their message.
+    // The turn still runs — an unready server must not cost the user their
+    // message.
     expect(h.gateway.completeOutboundTurn).toHaveBeenCalledTimes(1);
   });
 

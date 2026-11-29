@@ -6,7 +6,6 @@
 
 export const BASELINE_RPC_METHOD_NAMES: readonly string[] = [
   'agent:backgroundList',
-  'agent:continue',
   'agent:detectClis',
   'agent:e2eSeedPermission',
   'agent:getConfig',
@@ -189,9 +188,6 @@ export const BASELINE_RPC_METHOD_NAMES: readonly string[] = [
   'indexing:resume',
   'indexing:setPipelineEnabled',
   'indexing:start',
-  'license:clearKey',
-  'license:getStatus',
-  'license:setKey',
   'llm:clearProviderBaseUrl',
   'llm:getDefaultProvider',
   'llm:getProviderBaseUrl',
@@ -327,7 +323,6 @@ export const BASELINE_RPC_METHOD_NAMES: readonly string[] = [
   'skillsSh:search',
   'skillsSh:uninstall',
   'subagent:background',
-  'subagent:interrupt',
   'subagent:send-message',
   'subagent:stop',
   'subagent:transcript',

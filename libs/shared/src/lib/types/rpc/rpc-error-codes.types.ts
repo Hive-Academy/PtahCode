@@ -43,6 +43,12 @@ export const RPC_USER_ERROR_CODES = [
   'FOLLOW_UP_ID_CONFLICT',
   'TASK_NOT_FOUND',
   'SESSION_ENDED',
+  /**
+   * An idle-only `chat:continue` (`admission: 'require-idle'`) found a turn
+   * in flight or a message already held. Nothing was sent; the renderer
+   * queues the message instead.
+   */
+  'TURN_IN_FLIGHT',
   /** Codex already has an operation in progress. */
   'CODEX_BUSY',
   /** A named chat option is unsupported by Codex. */
@@ -51,6 +57,18 @@ export const RPC_USER_ERROR_CODES = [
   'CODEX_UNAVAILABLE',
   /** The Codex runtime could not complete the requested operation. */
   'CODEX_RUNTIME_FAILED',
+  /** The provider-session runtime or session is unavailable on this host. */
+  'PROVIDER_SESSION_UNAVAILABLE',
+  /** The provider session already has an operation in progress. */
+  'PROVIDER_SESSION_BUSY',
+  /** The provider-session runtime could not complete the requested operation. */
+  'PROVIDER_SESSION_RUNTIME_FAILED',
+  /** The provider could not resume or load the saved native session. */
+  'PROVIDER_SESSION_RESUME_FAILED',
+  /** The host already runs its maximum number of live provider sessions. */
+  'PROVIDER_SESSION_LIMIT',
+  /** A named chat option is unsupported by the provider session. */
+  'PROVIDER_SESSION_UNSUPPORTED_OPTION',
   'SEND_TIMEOUT',
   'SESSION_ATTACHED_TO_GATEWAY',
   'OUTPUT_CURSOR_STALE',
@@ -101,6 +119,13 @@ export const RPC_USER_ERROR_CODES = [
    * are refused.
    */
   'ROLE_RETIRED',
+  /** `review:updateSettings` lane settings are invalid; nothing was saved (`ReviewLaneErrorCode`). */
+  'REVIEW_LANES_INVALID',
+  /** The review operator settings were saved but the lane write failed (`ReviewLaneErrorCode`). */
+  'REVIEW_LANES_NOT_SAVED',
+  'SETUP_MODEL_INVALID',
+  'ANALYSIS_LOAD_FAILED',
+  'SKILLS_RECOMMEND_FAILED',
 ] as const;
 
 export type RpcUserErrorCode = (typeof RPC_USER_ERROR_CODES)[number];

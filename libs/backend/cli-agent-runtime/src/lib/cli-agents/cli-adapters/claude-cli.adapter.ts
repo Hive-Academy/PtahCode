@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { Logger } from '@ptah-extension/vscode-core';
-import { SessionId } from '@ptah-extension/shared';
+import { EFFORT_LEVELS, SessionId } from '@ptah-extension/shared';
 import type {
   CliAdapterManifest,
   EffectiveCapabilitySet,
   CliOutputSegment,
   FlatStreamEventUnion,
+  LanePermissionMode,
+  LaneTurnInputCapabilities,
   PhaseDispatchV1,
 } from '@ptah-extension/shared';
 import type {
@@ -22,11 +24,15 @@ import {
   buildClaudeLaneBootstrapOptions,
   buildClaudeSdkLaneOptions,
 } from '../../claude/claude-sdk-lane-options';
+import { gateLaneCanUseTool } from '../../claude/lane-admission-gate';
 import {
   ClaudeNamedLaneAdmission,
   claudeLaneRefusal,
   claudeLaneRefusalCode,
   claudeLaneForeignErrorClass,
+  claudeSdkLanePrompts,
+  claudeLaneTurnContent,
+  CLAUDE_SDK_LANE_TURN_INPUT,
   type ClaudeLaneAccountPersistence,
   type ClaudeSdkLaneRunner,
   type ClaudeSdkLaneRunContext,
@@ -38,13 +44,22 @@ import {
   isReviewerOrTester,
   translateLaneSpawnPolicy,
 } from '../lane-spawn-policy';
+import { LANE_IMAGES_NAMED_RESUME_TEXT } from '../messaging/agent-effective-capabilities';
 import { stripAnsiCodes } from './cli-adapter.utils';
 import type {
   ClaudeCliAdapterContract,
   ClaudeCliCommandOptions,
+  CliModelInfo,
   SdkHandle,
   LaneAccountBindingPort,
 } from './cli-adapter.interface';
+
+/** The native Claude lane's turn input: images also ride on a cold resume. */
+export const CLAUDE_NATIVE_LANE_TURN_INPUT: LaneTurnInputCapabilities = {
+  ...CLAUDE_SDK_LANE_TURN_INPUT,
+  images: { ...CLAUDE_SDK_LANE_TURN_INPUT.images, onResume: true },
+};
+
 
 export interface ClaudeCliAdapterDependencies {
   readonly loader: Pick<SdkModuleLoader, 'getQueryFunction' | 'getCliJsPath'>;
@@ -95,11 +110,11 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
     );
   }
 
-  capabilities(): CliAdapterManifest {
+  capabilities(permission?: LanePermissionMode): CliAdapterManifest {
     return {
       messaging: {
-        steer: { state: 'unsupported', reason: 'The SDK prompt mailbox starts turns; it has no mid-turn steer.' },
-        interrupt: { state: 'unsupported', reason: 'The SDK handle exposes no run-scoped interrupt.' },
+        steer: { state: 'supported' },
+        interrupt: { state: 'supported' },
         continuation: { state: 'supported' },
         resume: { state: 'supported' },
       },
@@ -116,6 +131,11 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       },
       limitReader: { state: 'available', source: 'anthropic' },
       mcp: { state: 'supported' },
+      // A cold resume starts a new SDK turn whose first prompt carries the
+      // images (`runSdk` seeds the mailbox with image blocks).
+      turnInput: CLAUDE_NATIVE_LANE_TURN_INPUT,
+      usage: { timing: 'live' },
+      prompts: claudeSdkLanePrompts(permission),
     };
   }
 
@@ -138,12 +158,26 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
     return stripAnsiCodes(raw);
   }
 
-  async listModels() {
+  /** Ptah fallback when the native model catalog has no effort metadata. */
+  laneEfforts(): readonly string[] {
+    return EFFORT_LEVELS;
+  }
+
+  async listModels(): Promise<CliModelInfo[]> {
     try {
-      return (await this.deps.models.getNativeClaudeModels()).map((model) => ({
-        id: model.value,
-        name: model.displayName,
-      }));
+      return (await this.deps.models.getNativeClaudeModels()).map((model) => {
+        const entry = { id: model.value, name: model.displayName };
+        if (model.supportsEffort === false) {
+          return { ...entry, efforts: { provenance: 'native', supported: [], default: null } };
+        }
+        if (model.supportsEffort === true && model.supportedEffortLevels?.length) {
+          return {
+            ...entry,
+            efforts: { provenance: 'native', supported: model.supportedEffortLevels, default: null },
+          };
+        }
+        return entry;
+      });
     } catch {
       // degradation-audit: optional-capability - listing never runs inference;
       // an unreadable native catalog is the specified empty model list.
@@ -156,6 +190,12 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
     input: ClaudeCliCommandOptions & { readonly phase?: PhaseDispatchV1 },
   ): Promise<SdkHandle> {
     const lanePolicy = translateLaneSpawnPolicy(this.name, this.capabilities(), input);
+    // Built before any process exists: an image of unknown type rejects the
+    // resume, it is never dropped. The named admission's first turn is text
+    // only, so a named lane refuses images instead of losing them.
+    const firstTurn = claudeLaneTurnContent(input.task, input.turnImages?.length ? { images: input.turnImages } : undefined);
+    if (input.turnImages?.length && input.accountAdmission)
+      throw new Error(LANE_IMAGES_NAMED_RESUME_TEXT);
     const abortController = new AbortController();
     const named = await this.prepareNamed(input, abortController);
     // Fixed word for the host step a named refusal happened in; the
@@ -185,7 +225,17 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       hostStep = 'assembly';
       const defaults = this.deps.defaults();
       const model = input.model?.trim() || defaults.model || '';
-      const effort = await this.resolveEffort(input, model, defaults);
+      const candidates = [input.reasoningEffort];
+      if (!input.reasoningEffortResolved) {
+        if (defaults.effort && defaults.effort !== 'inherit')
+          candidates.push(defaults.effort);
+        if (defaults.effort === 'inherit') candidates.push(defaults.chatEffort);
+        if (isReviewerOrTester(input.role?.name, input.phaseKind)) candidates.push('medium');
+        candidates.push(defaults.chatEffort);
+      }
+      const effort = candidates.some(Boolean)
+        ? await this.resolveEffort(candidates, model)
+        : undefined;
       const policy = await this.deps.policy(input.workingDirectory);
       await this.deps.syncHarness(policy);
       const assembly = await this.deps.assembly.assembleSpawnOptions(
@@ -237,6 +287,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         logger: this.logger,
         processSpawner: this.deps.processSpawner,
         executable,
+        laneToolGate: input.laneToolGate,
       });
       if (lanePolicy.cli === 'claude' && lanePolicy.permissionMode) {
         options.permissionMode = lanePolicy.permissionMode;
@@ -251,13 +302,18 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         ) {
           const permissionRoutingId = input.resumeSessionId ?? input.parentSessionId ?? routingId;
           const laneLevel = lanePolicy.requested.permission;
-          options.canUseTool = this.deps.permissionHandler.createCallback(
+          const routed = this.deps.permissionHandler.createCallback(
             SessionId.safeParse(permissionRoutingId) ?? undefined,
             () => agentIdHolder.value,
             undefined,
             () => laneLevel,
             permissionRoutingId,
           );
+          // Installed after the shared builder gated the options, so it is
+          // gated here; the yolo branch above relies on the PreToolUse hook.
+          options.canUseTool = input.laneToolGate
+            ? gateLaneCanUseTool(routed, input.laneToolGate)
+            : routed;
         }
       }
       // An unresolved native model is the SDK default, never a tier alias.
@@ -285,7 +341,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       hostStep = 'runner';
       // The named query owns its empty gate. The legacy mailbox remains seeded
       // only for ambient runs, including the configured native registry.
-      const mailbox = createPromptMailbox(named ? '' : input.task);
+      const mailbox = createPromptMailbox(named ? '' : firstTurn);
       const outputCallbacks: Array<(data: string) => void> = [];
       const segmentCallbacks: Array<(segment: CliOutputSegment) => void> = [];
       const streamCallbacks: Array<(event: FlatStreamEventUnion) => void> = [];
@@ -338,9 +394,17 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
           },
           disposeCallbacks,
           stopProxy: async () => undefined,
+          // The runner exposes steer only when the manifest supports it.
+          manifestSteer: this.capabilities().messaging.steer,
         }).handle;
         return {
           ...handle,
+          ...(input.reasoningEffort !== undefined && effort === undefined && {
+            effortDelivery: { sent: null, disposition: 'lane-refused' },
+          }),
+          // The shared builder gated every tool path of this lane: the
+          // PreToolUse hook (all permission modes) and `canUseTool`.
+          ...(input.laneToolGate && { honorsLaneToolGate: true }),
           toolProfileApplied: Boolean(
             input.phase?.toolProfile.disallowedTools.length &&
               assembly.mcpServers['ptah'] &&
@@ -527,17 +591,9 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
   }
 
   private async resolveEffort(
-    input: ClaudeCliCommandOptions,
+    candidates: readonly (string | undefined)[],
     model: string,
-    defaults: ReturnType<ClaudeCliAdapterDependencies['defaults']>,
   ): Promise<Options['effort']> {
-    const candidates = [input.reasoningEffort];
-    if (defaults.effort && defaults.effort !== 'inherit')
-      candidates.push(defaults.effort);
-    if (defaults.effort === 'inherit') candidates.push(defaults.chatEffort);
-    if (isReviewerOrTester(input.role?.name, input.phaseKind)) candidates.push('medium');
-    candidates.push(defaults.chatEffort);
-    if (!candidates.some(Boolean)) return undefined;
     try {
       const metadata = model
         ? (await this.deps.models.getNativeClaudeModels()).find(

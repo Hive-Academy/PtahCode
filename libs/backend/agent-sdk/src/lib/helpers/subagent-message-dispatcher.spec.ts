@@ -9,7 +9,6 @@
  *   - sendToSubagent bounds a never-settling streamInput with
  *     SUBAGENT_SEND_TIMEOUT_MS and reports RpcUserError('SEND_TIMEOUT')
  *     without wedging the per-session push chain
- *   - interruptSession wraps Query.interrupt failures in RpcUserError('SESSION_ENDED')
  *   - backgroundTask delegates to Query.backgroundTasks and surfaces
  *     SESSION_NOT_FOUND / SESSION_ENDED
  */
@@ -21,6 +20,8 @@ import {
   SubagentMessageDispatcher,
   SUBAGENT_SEND_TIMEOUT_MS,
 } from './subagent-message-dispatcher';
+import { FalseCancellationGuard } from './session-lifecycle/false-cancellation-guard';
+import type { SDKMessage } from '../types/sdk-types/claude-sdk.types';
 import type { SessionLifecycleManager } from './session-lifecycle-manager';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
@@ -54,6 +55,7 @@ function makeRegistry(
 function makeLifecycleWithQuery(query: object): SessionLifecycleManager {
   return {
     find: jest.fn().mockReturnValue({ query }),
+    recordSubagentStop: jest.fn(),
   } as unknown as SessionLifecycleManager;
 }
 
@@ -69,6 +71,47 @@ function buildDispatcher(
 // ---------------------------------------------------------------------------
 
 describe('SubagentMessageDispatcher.stopSubagent — Fix 3', () => {
+  it('suppresses continuation when stopTask produces a top-level cancellation', async () => {
+    const guard = new FalseCancellationGuard(makeLogger(), () => 0);
+    const query = { stopTask: jest.fn().mockResolvedValue(undefined) };
+    const lifecycle = makeLifecycleWithQuery(query);
+    const session = lifecycle.find('sess-1');
+    if (!session) throw new Error('Expected an active session');
+    jest.mocked(lifecycle.recordSubagentStop).mockImplementation((record) => {
+      guard.recordAbort(record, 'sess-1', 'subagent.stop-task');
+    });
+
+    await buildDispatcher(lifecycle).stopSubagent('sess-1', 'task-x');
+    guard.observe(session, {
+      type: 'user',
+      session_id: 'sess-1',
+      parent_tool_use_id: null,
+      message: {
+        role: 'user',
+        content: [{
+          type: 'tool_result', tool_use_id: 'task-tool', is_error: true,
+          content: "The user doesn't want to take this action right now. STOP.",
+        }],
+      },
+    } as SDKMessage);
+    expect(guard.observe(session, {
+      type: 'result', subtype: 'success', session_id: 'sess-1',
+    } as SDKMessage)).toBeUndefined();
+  });
+
+  it.each([false, true])('records the host stop before stopTask (recording throws: %s)', async (throws) => {
+    const query = { stopTask: jest.fn().mockResolvedValue(undefined) };
+    const lifecycle = makeLifecycleWithQuery(query);
+    const record = jest.mocked(lifecycle.recordSubagentStop).mockImplementation(() => {
+      if (throws) throw new Error('Recorder failed');
+    });
+
+    await expect(buildDispatcher(lifecycle).stopSubagent('sess-1', 'task-x')).resolves.toBeUndefined();
+    expect(record).toHaveBeenCalledWith({ query });
+    expect(query.stopTask).toHaveBeenCalledWith('task-x');
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(query.stopTask.mock.invocationCallOrder[0]);
+  });
+
   it('throws RpcUserError(TASK_NOT_FOUND) when stopTask rejects', async () => {
     const query = {
       stopTask: jest.fn().mockRejectedValue(new Error('task not running')),
@@ -457,27 +500,6 @@ describe('SubagentMessageDispatcher.backgroundTask', () => {
 
     const err = await dispatcher
       .backgroundTask('sess-1', 'toolu_fg')
-      .catch((e: unknown) => e);
-
-    expect(err).toBeInstanceOf(RpcUserError);
-    expect((err as RpcUserError).errorCode).toBe('SESSION_ENDED');
-    expect((err as RpcUserError).message).toContain('session already done');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// interruptSession — SESSION_ENDED on interrupt failure
-// ---------------------------------------------------------------------------
-
-describe('SubagentMessageDispatcher.interruptSession — Fix 3', () => {
-  it('throws RpcUserError(SESSION_ENDED) when interrupt rejects', async () => {
-    const query = {
-      interrupt: jest.fn().mockRejectedValue(new Error('session already done')),
-    };
-    const dispatcher = buildDispatcher(makeLifecycleWithQuery(query));
-
-    const err = await dispatcher
-      .interruptSession('sess-3')
       .catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(RpcUserError);

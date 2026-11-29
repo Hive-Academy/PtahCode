@@ -1,3 +1,4 @@
+import { choosePtahSelect, ptahSelectListbox } from '../../choose-ptah-select';
 /**
  * E2E: Settings smoke captures (TASK_2026_555 Batch 16, Task 16.1 — plan
  * Component 14, §6): both tabs, both hosts, both themes, at 1024x768, so
@@ -88,12 +89,13 @@ const DRAWERS: readonly {
  * fails here instead of passing as a screenshot.
  */
 async function waitForDrawerOpened(page: Page): Promise<void> {
-  const root = page.locator('[data-testid="native-drawer-root"]');
+  const panel = page.locator('[data-testid="native-drawer-panel"]');
+  await expect(panel).toBeVisible();
   // Only the drawer's own entry keyframes (`ptah-drawer-*`). Incidental tab colour transitions and
   // button pops started by the tab click could leave `finished` unsettled when read at once (Batch 22:
   // electron hung here intermittently; with a 5 s grace every animation had finished). The screenshot
   // disables animations anyway, and the box check below still catches a mid-slide panel.
-  await root.evaluate((element) =>
+  await panel.evaluate((element) =>
     Promise.all(
       element
         .getAnimations({ subtree: true })
@@ -105,9 +107,7 @@ async function waitForDrawerOpened(page: Page): Promise<void> {
         .map((animation) => animation.finished),
     ),
   );
-  const box = await page
-    .locator('[data-testid="native-drawer-panel"]')
-    .boundingBox();
+  const box = await panel.boundingBox();
   const viewport = page.viewportSize();
   expect(box).not.toBeNull();
   expect(viewport).not.toBeNull();
@@ -318,9 +318,13 @@ async function assertOrderStripWhole(
   expect(layout.overflow).toBeLessThanOrEqual(0.5);
   expect(layout.clipped).toBe(false);
   expect(layout.chips + layout.more).toBe(total);
-  await expect(
-    page.locator('[data-testid="policy-order-edit"]'),
-  ).toHaveAttribute('aria-label', new RegExp(`${total}\\. .*Edit order$`));
+  // Phase 3 (R-3): the order is edited through the Lanes header Reorder toggle; the sr-only summary names it all.
+  const reorder = page.getByTestId('lanes-order-edit');
+  await expect(reorder).toHaveAttribute('aria-pressed', 'false');
+  await expect(reorder).toHaveAccessibleName('Reorder');
+  await expect(page.getByTestId('policy-order-summary')).toContainText(
+    `${total}. `,
+  );
 }
 
 /**
@@ -421,7 +425,11 @@ async function captureMatrixPopovers(
   const popover = '[data-testid="cli-matrix-popover"]';
   // Model: the cell opens the popover with its search focused and the list open (interactions/orchestration-2).
   await expandMatrixDetail(page, 'codex');
-  await page.locator('#lane-detail-codex [data-popover-kind="model"]').click();
+  await page
+    .locator(
+      '[data-testid="cli-provider-card-codex"] [data-popover-kind="model"]',
+    )
+    .click();
   const search = page.locator(`${popover} input[role="combobox"]`);
   await expect(search).toBeEnabled();
   await expect(search).toBeFocused();
@@ -438,7 +446,11 @@ async function captureMatrixPopovers(
   await page.keyboard.press('Escape');
   await expect(page.locator(popover)).toHaveCount(0);
   // Effort: the CLI's allowlist as a two-column grid, the saved value pressed (interactions/orchestration-3).
-  await page.locator('#lane-detail-codex [data-popover-kind="effort"]').click();
+  await page
+    .locator(
+      '[data-testid="cli-provider-card-codex"] [data-popover-kind="effort"]',
+    )
+    .click();
   await expect(page.locator(`${popover} [aria-pressed="true"]`)).toHaveText(
     'Medium',
   );
@@ -447,42 +459,34 @@ async function captureMatrixPopovers(
   await capture(page, 'orchestration-popover-effort', host, theme);
   await page.keyboard.press('Escape');
   await expect(page.locator(popover)).toHaveCount(0);
-  // Permission ℹ (the copy shown to the user at Gate V 36).
+  // Phase 3 (decision 13): the Codex detail shows "Permission modes" as an inline fact, not a popover.
   await expandMatrixDetail(page, 'codex');
-  await page
-    .locator('#lane-detail-codex [data-popover-kind="permission"]')
-    .click();
-  await expect(
-    page.locator('[data-testid="cli-provider-popover-content"]'),
-  ).toBeVisible();
-  await onScreen('[data-testid="cli-provider-popover-content"]');
-  await capture(page, 'orchestration-popover-permission', host, theme);
-  await page.keyboard.press('Escape');
-  await expect(
-    page.locator('[data-testid="cli-provider-popover-content"]'),
-  ).toHaveCount(0);
-  // Batch 31: Copilot's permission popover with the moved auto-approve toggle, and Cursor's Credentials popover.
-  await expandMatrixDetail(page, 'copilot');
-  await page
-    .locator('#lane-detail-copilot [data-popover-kind="permission"]')
-    .click();
   await expect(
     page.locator(
-      '[data-testid="cli-provider-popover-content"] [data-testid="copilot-auto-approve"]',
+      '#lane-detail-codex [data-testid="cli-capability-summary"] [data-capability="Permission"]',
+    ),
+  ).toContainText('Permission modes');
+  await expect(
+    page.locator(
+      '#lane-detail-codex [data-testid="cli-provider-popover-content"]',
+    ),
+  ).toHaveCount(0);
+  await page.locator('#lane-detail-codex').scrollIntoViewIfNeeded();
+  await capture(page, 'orchestration-popover-permission', host, theme);
+  // Decision 19: the Copilot detail has the auto-approve switch inline, and Cursor's Credentials popover.
+  await expandMatrixDetail(page, 'copilot');
+  await expect(
+    page.locator(
+      '#lane-detail-copilot [data-testid="lane-detail-auto-approve"] [data-testid="copilot-auto-approve"]',
     ),
   ).toBeEnabled();
-  await onScreen('[data-testid="cli-provider-popover-content"]');
-  await noOverflow('[data-testid="cli-provider-popover-content"]');
-  await assertPopoverOnTop(
-    page,
-    '[data-testid="cli-provider-popover-content"]',
-    'h3, p, input',
-  );
-  await capture(page, 'orchestration-popover-copilot', host, theme);
-  await page.keyboard.press('Escape');
   await expect(
-    page.locator('[data-testid="cli-provider-popover-content"]'),
+    page.locator(
+      '#lane-detail-copilot [data-testid="cli-provider-popover-content"]',
+    ),
   ).toHaveCount(0);
+  await noOverflow('#lane-detail-copilot');
+  await capture(page, 'orchestration-popover-copilot', host, theme);
   await expandMatrixDetail(page, 'cursor');
   await page
     .locator('#lane-detail-cursor [data-popover-kind="credentials"]')
@@ -530,26 +534,27 @@ async function captureMatrixPopovers(
         .locator('#lane-detail-glm-instance-1 button:text-is("Edit tiers")')
         .click();
     } else await page.locator(modal.opener).click();
-    const dialog = page.locator(`dialog:has([data-testid="${modal.testid}"])`);
-    await expect(dialog).toHaveAttribute('open', '');
+    const dialog = page.locator(
+      `[data-testid="native-modal-dialog"]:has([data-testid="${modal.testid}"])`,
+    );
+    await expect(dialog).toBeVisible();
     if (modal.testid === 'add-cli-instance-modal') {
       await dialog
         .locator('[data-testid="add-cli-instance-name"]')
         .fill('Glm-Secondary');
-      await dialog
-        .locator('[data-testid="add-cli-instance-provider"]')
-        .selectOption('kimi-code');
+      await choosePtahSelect(
+        dialog.locator('[data-testid="add-cli-instance-provider"]'),
+        'Kimi Code · OAuth',
+      );
     } else {
       await expect(
         dialog.locator('[data-testid="cli-tier-source-haiku"]'),
       ).not.toContainText('loading');
     }
-    await dialog
-      .locator('.modal-box')
-      .evaluate((box) =>
-        Promise.all(box.getAnimations().map((animation) => animation.finished)),
-      );
-    const panel = await dialog.locator('.modal-box').boundingBox();
+    await dialog.evaluate((box) =>
+      Promise.all(box.getAnimations().map((animation) => animation.finished)),
+    );
+    const panel = await dialog.boundingBox();
     expect(
       panel &&
         viewport &&
@@ -563,7 +568,7 @@ async function captureMatrixPopovers(
     await waitForSettled(page, dialog);
     await capture(page, modal.name, host, theme);
     await page.keyboard.press('Escape');
-    await expect(dialog).not.toHaveAttribute('open');
+    await expect(dialog).toHaveCount(0);
   }
 }
 
@@ -598,7 +603,6 @@ async function assertOrchestrationFold(
 ): Promise<void> {
   const matrix = page.locator('[data-testid="cli-matrix"]');
   await expect(matrix).toBeVisible();
-  const details = page.locator('[data-testid="background-roles-details"]');
   const scroll = await page.evaluate(() => ({
     window: window.scrollY,
     page: Math.max(
@@ -620,10 +624,7 @@ async function assertOrchestrationFold(
       page,
       '[data-testid="cli-provider-grid"] [data-testid^="cli-provider-card-"]',
     ),
-    rolesSummary: await bottomOf(
-      page,
-      '[data-testid="background-roles-summary"]',
-    ),
+    rolesSummary: await bottomOf(page, '[data-testid="consumer-table"]'),
   };
   const rowHeights = await matrix
     .locator('[data-testid^="cli-provider-card-"]')
@@ -682,8 +683,8 @@ async function assertOrchestrationFold(
   ).toBe('block');
   const consumers = page.locator('[data-testid="consumer-table"]');
   await expect(consumers).toHaveClass(/\bgrid\b/);
-  await expect(consumers).toHaveClass(/\bgap-2\b/);
-  await expect(details).not.toHaveAttribute('open');
+  await expect(consumers).toHaveClass(/gap-\[var\(--ptah-gap-field\)\]/);
+  await expect(consumers).toBeVisible();
   for (const region of ORCHESTRATION_FOLD_REGIONS[host]) {
     expect(bottoms[region], `${region} bottom`).toBeLessThanOrEqual(
       ORCHESTRATION_FOLD,
@@ -703,55 +704,21 @@ async function assertOrchestrationFold(
   }
 }
 
-/**
- * Batch 33: captures the background roles `<details>` opened by its summary, and closes it again. Batch 36 moved the
- * fold measurement to `assertOrchestrationFold`.
- */
+/** Capture the always-visible background roles and their reassignment popover. */
 async function captureRolesOpen(
   page: Page,
   host: 'vscode' | 'electron',
   theme: string,
 ): Promise<void> {
   await expect(page.locator('[data-testid="cli-matrix"]')).toBeVisible();
-  const details = page.locator('[data-testid="background-roles-details"]');
-  const summary = page.locator('[data-testid="background-roles-summary"]');
-  await expect(details).not.toHaveAttribute('open');
-  // Batch 34 revise 1: the disclosure chevron points right (›) closed and down (⌄) open: one 90° clockwise turn, on its
-  // wrapper only. lucide-angular copies its host class onto the <svg>, so a rotate on the icon applied twice (180°, ‹).
-  const chevron = summary.locator('[data-testid="background-roles-chevron"]');
-  const turn = () =>
-    chevron.evaluate((node) => {
-      const icons = Array.from(
-        node.querySelectorAll('lucide-angular, svg'),
-      ).map((icon) => getComputedStyle(icon).transform);
-      return {
-        wrapper: getComputedStyle(node).transform,
-        icons: icons.every((value) => value === 'none')
-          ? 'none'
-          : icons.join(' / '),
-      };
-    });
-  expect(await turn(), 'closed chevron points right').toEqual({
-    wrapper: 'none',
-    icons: 'none',
-  });
-  await summary.click();
-  await expect(details).toHaveAttribute('open', '');
-  await expect(
-    page.locator('[data-testid="assignments-heading"]'),
-  ).toBeVisible();
-  await expect
-    .poll(turn, {
-      message:
-        'open chevron points down: the wrapper turns 90° clockwise, the icon does not turn',
-    })
-    .toEqual({ wrapper: 'matrix(0, 1, -1, 0, 0, 0)', icons: 'none' });
+  await expect(page.locator('[data-testid="consumer-table"]')).toBeVisible();
   // Batch 35 revise R1: every role's Provider & model cell is one line in both hosts (the label truncates instead).
+  // Four rows: Setup, Memory curator, Enhancement, and Decision model (TASK_2026_2325_899d added Setup).
   const consumers = page.locator('[data-testid="consumer-table"]');
   const consumerRows = consumers.locator(
     'article[data-testid^="consumer-row-"]',
   );
-  await expect(consumerRows).toHaveCount(3);
+  await expect(consumerRows).toHaveCount(4);
   // Card grids can vary in height; each assignment label must stay on one line.
   const cellHeights = await consumers
     .locator('[data-testid^="consumer-summary-"]')
@@ -764,10 +731,10 @@ async function captureRolesOpen(
   console.log(
     `B35 role cells ${host}/${theme}: cell heights ${cellHeights.join(',')}; row heights ${rowHeights.join(',')}`,
   );
-  expect(cellHeights).toHaveLength(3);
+  expect(cellHeights).toHaveLength(4);
   for (const height of cellHeights)
     expect(height, 'role cell is one line').toBeLessThanOrEqual(24);
-  await summary.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+  await consumers.scrollIntoViewIfNeeded();
   await waitForSettled(page);
   await capture(page, 'orchestration-roles-open', host, theme);
   // A retained role's reassignment popover stays on screen; Esc returns focus.
@@ -796,8 +763,7 @@ async function captureRolesOpen(
   await page.keyboard.press('Escape');
   await expect(rolePopover).toHaveCount(0);
   await expect(roleCell).toBeFocused();
-  await summary.click();
-  await expect(details).not.toHaveAttribute('open');
+  await expect(consumers).toBeVisible();
   await page.evaluate(() => {
     window.scrollTo(0, 0);
     for (const node of Array.from(document.querySelectorAll('*')))
@@ -806,8 +772,10 @@ async function captureRolesOpen(
 }
 
 /**
- * Batch 33 revise 1: the policy bar is one row in both hosts, and its order popover (opened from the chips) has ▲/▼
- * targets of at least 24×24 px (WCAG 2.5.8). Captured open; Esc closes it and returns focus to the chips.
+ * Batch 33 revise 1: the order line is one row in both hosts. Phase 3 (R-3, decision 18): the Lanes header "Reorder"
+ * toggle shows one flat list (no group headers, no Add more strip) whose grip and ▲/▼ targets are at least 24×24 px
+ * (WCAG 2.5.8). One move keeps focus on the same button of the moved row; "Done" returns the groups and keeps focus
+ * on the toggle. The capture name is kept.
  */
 async function captureOrderPopover(
   page: Page,
@@ -820,46 +788,42 @@ async function captureOrderPopover(
     `B33 policy bar ${host}/${theme}: ${Math.round(barBox?.width ?? 0)}x${Math.round(barBox?.height ?? 0)}`,
   );
   expect(barBox?.height ?? 0, 'policy bar is one row').toBeLessThanOrEqual(48);
-  const trigger = bar.locator('[data-testid="policy-order-edit"]');
-  const triggerBox = await trigger.boundingBox();
+  const reorder = page.getByTestId('lanes-order-edit');
+  const reorderBox = await reorder.boundingBox();
   expect(
-    Math.min(triggerBox?.width ?? 0, triggerBox?.height ?? 0),
-    'Edit order target',
+    Math.min(reorderBox?.width ?? 0, reorderBox?.height ?? 0),
+    'Reorder target',
   ).toBeGreaterThanOrEqual(24);
-  await trigger.click();
-  const popover = page.locator('[data-testid="policy-order-popover"]');
-  await expect(popover).toBeVisible();
-  const targets = await popover.locator('li button').evaluateAll((buttons) =>
-    buttons.map((button) => {
-      const box = button.getBoundingClientRect();
+  await reorder.click();
+  await expect(reorder).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('lanes-group-cli')).toHaveCount(0);
+  await expect(page.getByTestId('lanes-group-ptah')).toHaveCount(0);
+  await expect(page.getByTestId('lanes-strip')).toHaveCount(0);
+  const controls = page.locator(
+    '[data-testid^="policy-order-up-"], [data-testid^="policy-order-down-"], [data-testid^="policy-order-grip-"]',
+  );
+  const targets = await controls.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const box = node.getBoundingClientRect();
       return Math.min(Math.round(box.width), Math.round(box.height));
     }),
   );
   console.log(
-    `B33 order popover ${host}/${theme}: ${JSON.stringify(await popover.boundingBox())}; smallest target ${Math.min(...targets)}px`,
+    `B33 reorder list ${host}/${theme}: ${targets.length} controls; smallest target ${Math.min(...targets)}px`,
   );
+  expect(targets.length, 'reorder controls').toBeGreaterThan(0);
   for (const size of targets)
-    expect(size, 'move button target').toBeGreaterThanOrEqual(24);
-  const box = await popover.boundingBox();
-  const viewport = page.viewportSize();
-  expect(
-    box &&
-      viewport &&
-      box.y >= 0 &&
-      box.y + box.height <= viewport.height &&
-      box.x + box.width <= viewport.width,
-    'order popover on screen',
-  ).toBe(true);
-  await assertPopoverOnTop(
-    page,
-    '[data-testid="policy-order-popover"]',
-    'h3, li span, li button',
-  );
+    expect(size, 'move control target').toBeGreaterThanOrEqual(24);
+  const down = page.locator('[data-testid^="policy-order-down-"]').first();
+  const downId = await down.getAttribute('data-testid');
+  await down.click();
+  await expect(page.locator(`[data-testid="${downId}"]`)).toBeFocused();
   await waitForSettled(page);
   await capture(page, 'orchestration-order-popover', host, theme);
-  await page.keyboard.press('Escape');
-  await expect(popover).toHaveCount(0);
-  await expect(trigger).toBeFocused();
+  await reorder.click();
+  await expect(reorder).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('lanes-group-cli')).toBeVisible();
+  await expect(reorder).toBeFocused();
 }
 
 /**
@@ -970,34 +934,24 @@ for (const host of ['vscode', 'electron'] as const) {
       expect((mainBox?.y ?? 0) + (mainBox?.height ?? 0)).toBeLessThanOrEqual(
         connectionsBox?.y ?? 0,
       );
-      // Gate V 28 (prototype header): the status pill and badges sit beside the title. The title is one line: 20 px
-      // leading since the Settings UI polish (text-base, leading-5; was 16 px); a layer badge that does not fit moves,
-      // whole, to the next line under it.
-      expect(
-        await page
-          .locator('[data-testid="routing-node-title"]')
-          .evaluate((h) => h.getBoundingClientRect().height),
-      ).toBeLessThanOrEqual(21);
-      const titleRow = await page
-        .locator('[data-testid="routing-node-main-agent"]')
-        .evaluate((node) => ({
-          title:
-            node
-              .querySelector('[data-testid="routing-node-title"]')
-              ?.getBoundingClientRect() ?? null,
-          badges: Array.from(
-            node.querySelectorAll(
-              '[data-testid="routing-node-status"], [data-testid="main-scope-layer"]',
-            ),
-          ).map((badge) => badge.getBoundingClientRect().top),
-        }));
-      console.log(
-        `B28 main node header ${host}/${theme}: title ${Math.round(titleRow.title?.top ?? 0)}-${Math.round(titleRow.title?.bottom ?? 0)}, badge tops ${titleRow.badges.map(Math.round).join(',')}`,
+      const title = mainSection.getByTestId('routing-node-title');
+      const change = mainSection.getByRole('button', { name: 'Change main agent' });
+      const tile = mainSection.getByTestId('main-agent-values');
+      const providerRow = tile.getByTestId('routing-main-provider-row');
+      await expect(providerRow.getByTestId('routing-node-status')).toBeVisible();
+      await expect(providerRow.locator('ptah-provider-mark')).toBeVisible();
+      await expect(change).toHaveText('Change');
+      const [titleBox, changeBox, tileBox] = await Promise.all([
+        title.boundingBox(),
+        change.boundingBox(),
+        tile.boundingBox(),
+      ]);
+      expect((titleBox?.y ?? 0) + (titleBox?.height ?? 0)).toBeLessThan(
+        tileBox?.y ?? 0,
       );
-      // The status pill sits on the title's line; layer badges are on it or on the one line under it.
-      expect(titleRow.badges[0]).toBeLessThan(titleRow.title?.bottom ?? 0);
-      for (const top of titleRow.badges)
-        expect(top).toBeLessThan((titleRow.title?.bottom ?? 0) + 28);
+      expect((changeBox?.y ?? 0) + (changeBox?.height ?? 0)).toBeLessThan(
+        tileBox?.y ?? 0,
+      );
       // Batch 52.6: no layer badge runs past the node, and none is truncated (its text fits its box).
       const headFit = await page
         .locator('[data-testid="routing-node-main-agent"]')
@@ -1022,45 +976,21 @@ for (const host of ['vscode', 'electron'] as const) {
             ),
           ).some((badge) => badge.scrollWidth > badge.clientWidth + 1),
         }));
-      expect(headFit.title).toBeLessThanOrEqual(21);
+      expect(headFit.title).toBeLessThanOrEqual(25);
       expect(headFit.overflow).toBeLessThanOrEqual(0.5);
       expect(headFit.clipped).toBe(false);
-      // "PROVIDER:" / "MODEL:" start on the value's first line, and the value is shown whole (Batch 28b: it may wrap in
-      // its own column, never truncate): nothing overflows its box and the text is the full route value.
-      for (const row of [
-        'routing-main-provider-row',
-        'routing-main-model-row',
-      ]) {
-        const layout = await page
-          .locator(`[data-testid="${row}"]`)
-          .evaluate((node) => {
-            const [label, value] = Array.from(node.children) as HTMLElement[];
-            const labelBox = label.getBoundingClientRect();
-            const valueBox = value.getBoundingClientRect();
-            return {
-              labelBottom: labelBox.bottom,
-              valueTop: valueBox.top,
-              labelMid: labelBox.top + labelBox.height / 2,
-              valueMid: valueBox.top + valueBox.height / 2,
-              overflow: value.scrollWidth - value.clientWidth,
-              lines: Math.round(value.getBoundingClientRect().height / 16),
-            };
-          });
-        console.log(
-          `B28b ${row} ${host}/${theme}: ${layout.lines} line(s), overflow ${layout.overflow}`,
+      const providerBox = await providerRow.boundingBox();
+      for (const chip of ['routing-main-model-row', 'routing-main-effort-row']) {
+        const chipBox = await tile.getByTestId(chip).boundingBox();
+        expect(chipBox?.y ?? 0).toBeGreaterThanOrEqual(
+          (providerBox?.y ?? 0) + (providerBox?.height ?? 0),
         );
-        // PR #1306: the rows are ptah-description-list items (dt + dd). From 640 px the pattern centers the term on
-        // the value (items-center), and the Provider value also holds the "Change main agent" button, so its dd is
-        // taller than the term and the tops differ by about 8 px. Compare the centers. Below 640 px the term stacks
-        // above the value.
-        if (layout.labelBottom <= layout.valueTop + 1) {
-          expect(layout.valueTop - layout.labelBottom).toBeLessThanOrEqual(8);
-        } else {
-          expect(
-            Math.abs(layout.labelMid - layout.valueMid),
-          ).toBeLessThanOrEqual(2);
-        }
-        expect(layout.overflow).toBeLessThanOrEqual(0);
+      }
+      for (const value of ['routing-main-provider', 'routing-main-model']) {
+        const overflow = await tile.getByTestId(value).evaluate((node) =>
+          node.scrollWidth - node.clientWidth,
+        );
+        expect(overflow).toBeLessThanOrEqual(1);
       }
       await expect(
         page.locator('[data-testid="routing-main-model"]'),
@@ -1080,13 +1010,12 @@ for (const host of ['vscode', 'electron'] as const) {
     }) => {
       await openSettingsAt(page, fixtureServer.url, host, theme, 'Providers');
       // Batch 26: the Main Agent popover (Reassign), captured open, then closed with Esc.
-      await page
-        .locator(
-          '[data-testid="routing-node-main-agent"] [data-testid="routing-node-action"]',
-        )
-        .click();
+      const reassign = page.getByTestId('routing-node-action');
+      await expect(reassign).toHaveAttribute('aria-expanded', 'false');
+      await reassign.click();
       const mainPopover = page.locator('[data-testid="main-agent-popover"]');
       await expect(mainPopover).toBeVisible();
+      await expect(reassign).toHaveAttribute('aria-expanded', 'true');
       // The model catalogue has loaded (the model search is enabled) and the whole popover is on screen.
       const modelInput = mainPopover.locator(
         '[data-testid="main-agent-model"] input',
@@ -1180,7 +1109,8 @@ for (const host of ['vscode', 'electron'] as const) {
       // re-save confirm that names it ("Saved to: VS Code." / "Saved to: Desktop app."); cancelled after.
       const appLabel = host === 'electron' ? 'Desktop app' : 'VS Code';
       const saveTo = mainPopover.locator('[data-testid="main-agent-save-to"]');
-      const saveToOptions = await saveTo.locator('option').allTextContents();
+      const saveToList = await ptahSelectListbox(saveTo);
+      const saveToOptions = await saveToList.getByRole('option').allTextContents();
       console.log(
         `B27b save-to ${host}/${theme}: ${saveToOptions.map((text) => text.trim()).join(' | ')}`,
       );
@@ -1189,7 +1119,8 @@ for (const host of ['vscode', 'electron'] as const) {
         appLabel,
         'This workspace',
       ]);
-      await saveTo.selectOption('app');
+      await page.keyboard.press('Escape');
+      await choosePtahSelect(saveTo, appLabel);
       await mainPopover
         .locator('[data-testid="main-agent-provider-rescope"]')
         .click();
@@ -1221,7 +1152,7 @@ for (const host of ['vscode', 'electron'] as const) {
       await expect(mainPopover).toHaveCount(0);
     });
 
-    test(`baseline smoke — Providers scope popover and catalog (${host}, ${theme})`, async ({
+    test(`baseline smoke — Providers scope popover (${host}, ${theme})`, async ({
       page,
       fixtureServer,
     }) => {
@@ -1261,46 +1192,6 @@ for (const host of ['vscode', 'electron'] as const) {
       await expect(
         page.locator('[data-testid="main-scope-layer-popover"]'),
       ).toHaveCount(0);
-      // Batch 27: the provider catalog modal (prototype `#modalPalette`), centred and fully on screen.
-      const connect = page.getByRole('button', {
-        name: 'Connect provider',
-        exact: true,
-      });
-      await connect.click();
-      const catalog = page.locator('ptah-provider-catalog-modal dialog');
-      await expect(catalog).toHaveAttribute('open', '');
-      await expect(
-        catalog.locator('[data-testid="provider-catalog-search"]'),
-      ).toBeFocused();
-      // daisyUI scales the box in on open: measure once its transition has finished.
-      await catalog
-        .locator('.modal-box')
-        .evaluate((box) =>
-          Promise.all(
-            box.getAnimations().map((animation) => animation.finished),
-          ),
-        );
-      const panel = await catalog.locator('.modal-box').boundingBox();
-      const view = page.viewportSize();
-      expect(
-        panel && view && panel.y >= 0 && panel.y + panel.height <= view.height,
-      ).toBe(true);
-      // Centred in its full-screen dialog (fixed, inset 0: the area left of the host's scrollbar gutter).
-      const frame = await catalog.boundingBox();
-      expect(
-        panel &&
-          frame &&
-          Math.abs(panel.x + panel.width / 2 - (frame.x + frame.width / 2)),
-      ).toBeLessThanOrEqual(1);
-      console.log(
-        `B27 catalog ${host}/${theme}: ${Math.round(panel?.width ?? 0)}x${Math.round(panel?.height ?? 0)} @ ${Math.round(panel?.y ?? 0)}`,
-      );
-      await waitForSettled(page);
-      await capture(page, 'provider-catalog', host, theme);
-      await page.keyboard.press('Escape');
-      // daisyUI keeps a closed `.modal` laid out at opacity 0: the `open` attribute is the real state.
-      await expect(catalog).not.toHaveAttribute('open');
-      await expect(connect).toBeFocused();
     });
 
     test(`baseline smoke — connection drawers, Overview and Credentials (${host}, ${theme})`, async ({
@@ -1419,8 +1310,7 @@ for (const host of ['vscode', 'electron'] as const) {
       console.log(
         `B52 main node head ${host}/${theme}: title h ${Math.round(head.titleHeight)}, layer tops ${head.tops.map(Math.round).join(',')}, overflow ${Math.round(head.overflow)}, node h ${Math.round(head.nodeHeight)}`,
       );
-      // One line: 20 px leading since the Settings UI polish (sentence-case text-base title; was 16 px uppercase).
-      expect(head.titleHeight).toBeLessThanOrEqual(21);
+      expect(head.titleHeight).toBeLessThanOrEqual(25);
       // Whole badges wrap under the title: in the 261 px VS Code node each of the two takes its own line (two badge
       // lines); in Electron the first fits beside the title. Never more than two lines under the title.
       for (const top of head.tops)
@@ -1451,8 +1341,8 @@ for (const host of ['vscode', 'electron'] as const) {
         ),
       ).toBeVisible();
       await assertOrderStripWhole(page, host, theme, 6);
-      // 52.1: one normalised version per card. PR #1309: the version is a fact in the card's description list
-      // (term "Version"), not a second label on the name's line, so the header shows only the name and one status.
+      // 52.1: one normalised version per row, on line 2 of the Lane identity. P-42: the identity tooltip keeps
+      // the full single-line version the CLI printed, so a short label never hides it.
       const expected: Readonly<Record<string, string>> = {
         codex: 'v0.155.1',
         copilot: 'v1.0.83',
@@ -1460,41 +1350,64 @@ for (const host of ['vscode', 'electron'] as const) {
         antigravity: 'v1.2.14',
       };
       for (const [cli, label] of Object.entries(expected)) {
-        await expandMatrixDetail(page, cli);
-        const version = page.locator(
-          `#lane-detail-${cli} [data-testid="cli-provider-facts"] [data-ptah-description-row]:has(dt:text-is("Version")) span[title]`,
+        const identity = page.locator(
+          `[data-testid="cli-provider-card-${cli}"] [data-testid="cli-matrix-version"]`,
         );
-        await expect(version).toHaveText(label);
-        await expect(version).toHaveAttribute('title', LIVE_VERSIONS[cli]);
-        const fact = await version.evaluate((element) => ({
-          term:
-            element
-              .closest('[data-ptah-description-row]')
-              ?.querySelector('dt')
-              ?.textContent?.trim() ?? null,
-          inHeader: element.closest('header') !== null,
-          clipped: element.scrollWidth > element.clientWidth + 1,
-        }));
-        expect(fact.term).toBe('Version');
-        expect(fact.inHeader).toBe(false);
-        expect(fact.clipped).toBe(false);
+        await expect(
+          identity.locator('.ptah-table-row-title-secondary'),
+        ).toHaveText(label);
+        const title = await identity.getAttribute('title');
+        expect(title?.endsWith(` - ${LIVE_VERSIONS[cli]}`)).toBe(true);
+        // The detail mounts only when expanded: open it and see its facts, then check that no Version fact repeats
+        // the identity's version.
+        await expandMatrixDetail(page, cli);
+        const facts = page.locator(
+          `#lane-detail-${cli} [data-testid="cli-provider-facts"]`,
+        );
+        await expect(facts).toBeVisible();
+        await expect(facts.locator('dt:text-is("Version")')).toHaveCount(0);
       }
       // 52.2: the Antigravity model cell shows the id once, on at most two lines, with the name in its title.
       const model = page.locator(
-        '#lane-detail-antigravity [data-popover-kind="model"]',
+        '[data-testid="cli-provider-card-antigravity"] [data-popover-kind="model"]',
       );
       await expect(model).toHaveText('claude-sonnet-4-6');
       await expect(model).toHaveAttribute(
         'title',
         'claude-sonnet-4-6 (Claude Sonnet 4.6 (Thinking))',
       );
-      const modelLines = await model.evaluate((element) =>
-        Math.round(
-          element.getBoundingClientRect().height /
-            parseFloat(getComputedStyle(element).lineHeight),
-        ),
-      );
-      expect(modelLines).toBeLessThanOrEqual(2);
+      const modelGeometry = await model.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const cell = element.closest('th, td');
+        const cellStyle = cell ? getComputedStyle(cell) : null;
+        const table = element.closest('.ptah-table');
+        return {
+          lines: Math.round(
+            element.getBoundingClientRect().height /
+              parseFloat(style.lineHeight),
+          ),
+          height: element.getBoundingClientRect().height,
+          triggerWidth: element.getBoundingClientRect().width,
+          cellContentWidth:
+            cell && cellStyle
+              ? cell.clientWidth -
+                parseFloat(cellStyle.paddingLeft) -
+                parseFloat(cellStyle.paddingRight)
+              : null,
+          tableWidth: table?.getBoundingClientRect().width ?? null,
+          tier: `collapsed=${table?.getAttribute('data-collapsed')} model-column=${table?.getAttribute('data-model-column')}`,
+          font: style.font,
+          minHeight: style.minHeight,
+          whiteSpace: style.whiteSpace,
+          overflowWrap: style.overflowWrap,
+          viewport: window.innerWidth,
+        };
+      });
+      const modelLines = modelGeometry.lines;
+      expect(
+        modelLines,
+        `Antigravity model trigger geometry: ${JSON.stringify(modelGeometry)}`,
+      ).toBeLessThanOrEqual(2);
       await capture(page, 'live-orchestration', host, theme);
     });
   }

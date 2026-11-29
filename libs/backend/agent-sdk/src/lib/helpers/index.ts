@@ -55,7 +55,10 @@ export {
   isPreCompactHook,
   isPostCompactHook,
 } from './compaction-hook-handler';
-export type { SubagentBudgetMonitor, AgentBudgetState } from './compaction/subagent-budget-monitor';
+export type {
+  SubagentBudgetMonitor,
+  AgentBudgetState,
+} from './compaction/subagent-budget-monitor';
 export {
   adviseSubagentResume,
   buildBudgetResumeRefusal,
@@ -72,6 +75,7 @@ export {
   type TurnStopSnapshot,
   type TurnFailureSnapshot,
 } from './session-turn-state.registry';
+export { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
 export {
   SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
@@ -92,7 +96,11 @@ export {
   type McpServerBackoffRecord,
   type McpServerBackoffOptions,
 } from './mcp-server-backoff.service';
-export { redactMcpUrl, redactMcpOverrideMap } from './redact-mcp-url';
+export {
+  redactMcpUrl,
+  redactMcpOverrideMap,
+  redactMcpErrorText,
+} from './redact-mcp-url';
 export {
   SessionEndCallbackRegistry,
   SESSION_END_CAUSES,
@@ -225,9 +233,10 @@ export {
   TIER_METADATA_ENV_VAR_MAP,
   ALL_TIER_ENV_KEYS,
   buildTierEnvDefaults,
-  buildStaticTierCapabilityEnv,
+  buildTierCapabilityEnv,
   type ModelTier,
   type EnvMappedTier,
+  type ApiModelsRead,
 } from './sdk-model-service';
 export {
   SlashCommandInterceptor,

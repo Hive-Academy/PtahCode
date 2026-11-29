@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { CodexModelInfo } from '@ptah-extension/codex-runtime';
 import type { CliModelInfo } from '../cli-adapter.interface';
+import { validatedEffort } from './codex-app-server-lane-rejection';
 
 /**
  * Dynamic `model/list` rows, validated at the lane boundary. The optional
@@ -14,6 +15,7 @@ const modelListSchema = z.array(z.object({
   isDefault: z.boolean().optional(),
   description: z.string().optional(),
   supportedEfforts: z.array(z.string()).optional(),
+  defaultEffort: z.string().optional(),
 }));
 
 /**
@@ -27,8 +29,31 @@ export function codexLaneModels(input: readonly CodexModelInfo[]): CliModelInfo[
   const parsed = modelListSchema.parse(input);
   return parsed.map((model) => {
     const name = model.displayName?.trim() || model.model;
-    return model.isDefault === true
-      ? { id: model.model, name: `${name} (Codex default)` }
-      : { id: model.model, name };
+    return {
+      id: model.model,
+      ...(model.isDefault === true
+        ? { name: `${name} (Codex default)`, isDefault: true }
+        : { name }),
+      ...(model.supportedEfforts?.length ? {
+        efforts: {
+          provenance: 'native',
+          supported: model.supportedEfforts,
+          default: model.defaultEffort ?? null,
+        },
+      } : {}),
+    };
   });
+}
+
+/**
+ * The effort levels the live catalog advertises: the union of every model's
+ * `supportedEfforts` in catalog order. Empty when the
+ * catalog advertises none; Ptah adds no static list here.
+ */
+export function codexAdvertisedEfforts(catalog: readonly CodexModelInfo[]): string[] {
+  return [...new Set(catalog.flatMap((model) => model.supportedEfforts ?? []))];
+}
+
+export function codexUnsendableEfforts(efforts: readonly string[]): string[] {
+  return efforts.filter((effort) => validatedEffort(effort) === undefined);
 }

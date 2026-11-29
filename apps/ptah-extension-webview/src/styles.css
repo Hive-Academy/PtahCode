@@ -429,7 +429,9 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
   }
 
   :where(ptah-settings) .btn[aria-disabled='true'],
-  :where(ptah-settings) .btn[aria-disabled='true']:hover {
+  :where(ptah-settings) .btn[aria-disabled='true']:hover,
+  :where(.ptah-settings-overlay) .btn[aria-disabled='true'],
+  :where(.ptah-settings-overlay) .btn[aria-disabled='true']:hover {
     --tw-border-opacity: 0;
     background-color: var(--fallback-n, oklch(var(--n) / var(--tw-bg-opacity)));
     --tw-bg-opacity: 0.2;
@@ -438,14 +440,16 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
     cursor: not-allowed;
   }
 
-  :where(ptah-settings) button[aria-disabled='true']:not(.btn) {
+  :where(ptah-settings) button[aria-disabled='true']:not(.btn),
+  :where(.ptah-settings-overlay) button[aria-disabled='true']:not(.btn) {
     cursor: not-allowed;
     opacity: 0.6;
   }
 
   /* Batch 54.1: fields, selects, checkboxes, toggles and radios disabled while a save runs keep focus too
      (ptahBusyDisabled); they dim like a non-.btn button. */
-  :where(ptah-settings) :is(input, select, textarea)[aria-disabled='true'] {
+  :where(ptah-settings) :is(input, select, textarea)[aria-disabled='true'],
+  :where(.ptah-settings-overlay) :is(input, select, textarea)[aria-disabled='true'] {
     cursor: not-allowed;
     opacity: 0.6;
   }
@@ -997,15 +1001,9 @@ html.ptah-vt-active .ptah-msg-enter {
   z-index: 1;
 }
 
-/* The native drawer host has display: contents. Its manual popover stays open
-   during Angular's host leave; animate only the panel, never its blur backdrop. */
-ptah-native-drawer.ptah-motion-leave .ptah-drawer-panel {
-  animation: ptahMotionLeave var(--ptah-motion-out) var(--ptah-ease-gentle-in) forwards;
-}
-
-:root[data-glass='on'] ptah-native-drawer.ptah-motion-leave .ptah-drawer-panel {
-  animation: none;
-  display: none;
+.cdk-overlay-backdrop.ptah-drawer-backdrop {
+  background-color: rgb(0 0 0 / 60%);
+  backdrop-filter: blur(2px);
 }
 
 [data-motion-clone='pending'] {
@@ -2623,10 +2621,11 @@ Ensures proper contrast for buttons, icons, and text in warm cream backgrounds
   /* ===== Popover/Overlay Backgrounds ===== */
   /* Native popovers should have solid backgrounds. The substring match must not reach NativePopoverComponent's
      trigger wrapper (`popover-trigger`): it drew a square border around every popover trigger in light theme,
-     e.g. the Settings scope badge (TASK_2026_555 Gate V 28). Nor the full-viewport `ptah-popover-layer`:
-     an opaque layer blanked the whole app behind every open menu in light theme. */
+     e.g. the Settings scope badge (TASK_2026_555 Gate V 28). Skip the full-viewport CDK host:
+     an opaque layer blanked the whole app behind every open menu in light theme. Nor the CDK popover host
+     (`cdk-overlay-popover`), which is a full-viewport bounding box while a tooltip is open. */
   .ptah-native-popover-panel,
-  [class*='popover']:not(.popover-trigger):not(.ptah-popover-layer) {
+  [class*='popover']:not(.popover-trigger):not(.cdk-overlay-popover) {
     background-color: oklch(var(--b1));
     border: 1px solid oklch(var(--b3));
   }
@@ -3241,6 +3240,8 @@ END OF ANUBIS DESIGN SYSTEM
   box-shadow: var(--glass-content-shadow, inset 0 1px 0 var(--glass-glint), var(--glass-shadow));
   color: var(--glass-ink);
 }
+/* TASK_2026_2285_304a: one card inset for every content card of the Settings page. */
+:root[data-glass='on'] .settings-page [data-glass-surface='content'] { padding: var(--ptah-card-padding-lg); }
 /* tile: nested block, fill + hairline, no blur */
 :root[data-glass='on'] [data-glass-surface='tile'] {
   background: var(--glass-fill-tile);
@@ -3287,12 +3288,12 @@ END OF ANUBIS DESIGN SYSTEM
 /* Every surface role isolates, which traps the z-40/z-50 of a native
    popover (panel + fixed backdrop stay in the component DOM) inside the
    surface that hosts it — later siblings then paint above the panel and
-   intercept its clicks (marketplace provider cards, the settings license
-   card, the canvas rail menu over the board panes). `.popover-panel`
+   intercept its clicks (marketplace provider cards, the canvas rail menu
+   over the board panes). `.popover-panel`
    exists in the DOM only while a popover is open, so lift exactly the
    hosting surface for exactly that time. Same lift level as the bar.
    The surface's own z-index does not escape an inline custom-element host
-   (the license card host has no display), so the following block sibling
+   (a host with no display), so the following block sibling
    paints over the panel. Lift the host that directly wraps that surface. */
 :root[data-glass='on'] [data-glass-surface]:has(.popover-panel, .suggestions-panel) { z-index: 30; }
 :root[data-glass='on'] :has(> [data-glass-surface='content']:has(.popover-panel, .suggestions-panel)) {
@@ -3767,7 +3768,10 @@ END OF ANUBIS DESIGN SYSTEM
 :root .suggestions-panel ptah-suggestion-option.suggestion-active .opacity-70 {
   opacity: 1;
 }
-:root .suggestions-panel ptah-suggestion-option.suggestion-active .badge.badge {
+/* The row's badges are ptahBadge spans ([data-ptah-badge]); a raw DaisyUI
+   .badge is kept for any other caller. Without the attribute selector the
+   Built-in badge kept its gold tint on the gold selection fill (S5). */
+:root .suggestions-panel ptah-suggestion-option.suggestion-active :is(.badge.badge, [data-ptah-badge]) {
   background: oklch(var(--pc));
   color: oklch(var(--p));
   border-color: transparent;

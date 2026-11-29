@@ -211,6 +211,8 @@ const LANDMARK_SEGMENT_TYPES: ReadonlySet<string> = new Set([
   'file-change',
   'error',
   'info',
+  // The user's echoed message: kept so the transcript keeps what was sent.
+  'user',
 ]);
 
 /**
@@ -700,6 +702,9 @@ function foldToolInputOntoStart(
   try {
     parsed = JSON.parse(inputJson);
   } catch {
+    // degradation-audit: optional-capability - dropped input bytes that do
+    // not parse are "not a usable object" by contract; false makes the
+    // caller keep them as a synthetic delta, so nothing is lost.
     return false;
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {

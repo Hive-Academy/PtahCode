@@ -65,8 +65,7 @@ export type SubagentRegistration = Omit<
  * Thread safety:
  * - JavaScript single-threaded execution
  * - All operations are synchronous (no race conditions)
- *
- * Pattern Reference: LicenseService (vscode-core)
+
  */
 @injectable()
 export class SubagentRegistryService {
@@ -920,6 +919,11 @@ export class SubagentRegistryService {
     }
     this.store.lazyCleanup();
     this.store.holdUnboundStart({ ...start, startedAt: Date.now() });
+  }
+
+  /** Check a held foreground start without consuming it. */
+  hasHeldUnboundStart(agentId: string, parentSessionId: string): boolean {
+    return this.store.getHeldUnboundStarts(agentId).some((held) => held.parentSessionId === parentSessionId);
   }
 
   /** Whether any unbound SubagentStart is waiting for its Task tool result. */

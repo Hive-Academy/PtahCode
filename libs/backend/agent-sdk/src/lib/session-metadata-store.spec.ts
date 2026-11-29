@@ -47,6 +47,7 @@ import {
   type StateStorageSequenceReadOptions,
 } from '@ptah-extension/platform-core';
 import {
+  createMockSessionBlobStore,
   createMockSessionRecordRepository,
   createMockStateStorage,
 } from '@ptah-extension/platform-core/testing';
@@ -130,6 +131,137 @@ const RESTORE_MANIFEST: CliAdapterManifest = {
   limitReader: { state: 'no-reliable-source', reason: 'No limit reader.' },
   mcp: { state: 'unsupported', reason: 'No MCP transport.' },
 };
+
+/**
+ * Faithful copies of current `capabilities()` output (cli-agent-runtime):
+ * the Claude lane (yolo), the Codex app-server lane, and the two ACP lanes
+ * whose `turnInput`, `usage` and `prompts` come from `acpLaneManifestSections`.
+ */
+function acpSections(
+  blocked: string[],
+  usage: NonNullable<CliAdapterManifest['usage']>,
+  reason: string,
+): Required<Pick<CliAdapterManifest, 'turnInput' | 'usage' | 'prompts'>> {
+  return {
+    turnInput: {
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: false },
+      files: { state: 'supported', delivery: 'reference' },
+      commands: { state: 'supported', blocked },
+      skills: { state: 'supported' },
+    },
+    usage,
+    prompts: {
+      approvals: { state: 'unsupported', reason },
+      questions: { state: 'unsupported', reason },
+    },
+  };
+}
+const CURRENT_MANIFESTS: ReadonlyArray<[string, CliAdapterManifest]> = [
+  ['claude', {
+    messaging: {
+      steer: { state: 'supported' }, interrupt: { state: 'supported' },
+      continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'system-prompt',
+    permissionModes: {
+      plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
+      ask: { state: 'supported', nativeMode: 'default', networkModes: ['allow'] },
+      'auto-edit': { state: 'supported', nativeMode: 'acceptEdits', networkModes: ['allow'] },
+      yolo: { state: 'supported', nativeMode: 'bypassPermissions', networkModes: ['allow'] },
+    },
+    networkModes: {
+      allow: { state: 'supported' },
+      deny: { state: 'unsupported', reason: 'The Claude SDK has no verified general network sandbox.' },
+    },
+    limitReader: { state: 'available', source: 'anthropic' },
+    mcp: { state: 'supported' },
+    turnInput: {
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: false, onResume: true },
+      files: { state: 'supported', delivery: 'path-text' },
+      commands: { state: 'supported', blocked: [] },
+      skills: { state: 'supported' },
+    },
+    usage: { timing: 'live' },
+    prompts: {
+      approvals: { state: 'unsupported', reason: 'This lane runs in yolo mode: every tool runs without an approval prompt.' },
+      questions: { state: 'supported' },
+    },
+  }],
+  ['codex', {
+    messaging: {
+      steer: { state: 'supported' }, interrupt: { state: 'supported' },
+      continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'developer-instructions',
+    permissionModes: {
+      plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] },
+      ask: { state: 'unsupported', reason: 'Codex lanes force approvalPolicy never; no Ptah approval route exists.', networkModes: [] },
+      'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow', 'deny'] },
+      yolo: { state: 'supported', nativeMode: 'danger-full-access', networkModes: ['allow'] },
+    },
+    networkModes: { allow: { state: 'supported' }, deny: { state: 'supported' } },
+    limitReader: { state: 'available', source: 'openai-codex' },
+    mcp: { state: 'supported' },
+    turnInput: {
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: true },
+      files: { state: 'supported', delivery: 'reference' },
+      commands: { state: 'unsupported', reason: 'No slash commands in Codex lanes.' },
+      skills: { state: 'unsupported', reason: 'Codex lanes do not expose skills to the composer.' },
+    },
+    usage: { timing: 'live' },
+    prompts: {
+      approvals: { state: 'unsupported', reason: 'Codex lanes force approvalPolicy never; no Ptah approval route exists.' },
+      questions: { state: 'unsupported', reason: 'Codex lane questions do not reach Ptah.' },
+    },
+  }],
+  ['grok', {
+    messaging: {
+      steer: { state: 'unsupported', reason: 'ACP messages begin the next turn.' },
+      interrupt: { state: 'supported' }, continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'task-prompt',
+    permissionModes: {
+      plan: { state: 'unsupported', reason: 'Grok exposes no native read-only plan flag.', networkModes: [] },
+      ask: { state: 'unsupported', reason: 'Grok exposes no native per-lane ask flag.', networkModes: [] },
+      'auto-edit': { state: 'unsupported', reason: 'Grok exposes no native scoped edit flag.', networkModes: [] },
+      yolo: { state: 'supported', nativeMode: '--always-approve', networkModes: ['allow'] },
+    },
+    networkModes: {
+      allow: { state: 'supported' },
+      deny: { state: 'unsupported', reason: 'No verified ACP network sandbox exists.' },
+    },
+    limitReader: { state: 'available', source: 'grok' },
+    mcp: { state: 'supported' },
+    ...acpSections(['always-approve'], { timing: 'live' }, 'Grok exposes no native per-lane ask flag.'),
+  }],
+  ['antigravity', {
+    messaging: {
+      steer: { state: 'unsupported', reason: 'ACP messages begin the next turn.' },
+      interrupt: { state: 'supported' }, continuation: { state: 'supported' }, resume: { state: 'supported' },
+    },
+    roleChannel: 'task-prompt',
+    permissionModes: {
+      plan: { state: 'supported', nativeMode: 'ACP mode plan', networkModes: ['allow'] },
+      ask: { state: 'unsupported', reason: 'A lane has no approval route; tool approvals are decided headlessly.', networkModes: [] },
+      'auto-edit': { state: 'supported', nativeMode: 'ACP mode accept-edits', networkModes: ['allow'] },
+      yolo: { state: 'supported', nativeMode: '--dangerously-skip-permissions, ACP mode auto', networkModes: ['allow'] },
+    },
+    networkModes: {
+      allow: { state: 'supported' },
+      deny: { state: 'unsupported', reason: 'No verified general network sandbox exists.' },
+    },
+    limitReader: { state: 'available', source: 'antigravity' },
+    mcp: { state: 'supported' },
+    ...acpSections([], { timing: 'turn-end', reason: 'Antigravity reports token usage when the turn ends.' },
+      'A lane has no approval route; tool approvals are decided headlessly.'),
+  }],
+];
 
 function cliRef(
   overrides: Partial<CliSessionReference> = {},
@@ -1300,6 +1432,176 @@ describe('SessionMetadataStore', () => {
       ).toEqual([
         { tag: 'segment', value: { type: 'text', content: 'raw only' } },
       ]);
+    });
+
+    it('stores and pages optional blob header metadata while still loading legacy blobs without it', async () => {
+      const summary = {
+        totalCalls: 3,
+        ptahCalls: 2,
+        nativeCalls: 1,
+        otherMcpCalls: 0,
+        discoveryCalls: 0,
+        ptahErrors: 0,
+        nativeErrors: 0,
+        unknownOutcomes: 0,
+        callsBeforeFirstPtahSuccess: 1,
+        substitutableNative: {
+          textSearch: 0,
+          fileRead: 1,
+          pathListing: 0,
+          gitRead: 0,
+        },
+        byTool: {
+          Read: { calls: 1, errors: 0 },
+          ptah_grep: { calls: 2, errors: 0 },
+        },
+        byToolOverflow: 0,
+      };
+      await store.saveAgentOutput(FAT_AGENT, {
+        segments: segments(2),
+        cli: 'codex',
+        model: 'gpt-5-codex',
+        startedAt: '2026-11-27T00:00:00.000Z',
+        segmentsTruncated: true,
+        toolCallSummary: summary,
+      });
+
+      const stored = storage.__state.entries.get(
+        `ptah.agentOutput:${FAT_AGENT}`,
+      ) as PersistedAgentOutput;
+      expect(stored.cli).toBe('codex');
+      expect(stored.model).toBe('gpt-5-codex');
+      expect(stored.startedAt).toBe('2026-11-27T00:00:00.000Z');
+      expect(stored.segmentsTruncated).toBe(true);
+      expect(stored.toolCallSummary).toEqual(summary);
+
+      const paged = await store.getAgentOutputPage(FAT_AGENT, undefined, 4096);
+      expect(paged.done).toBe(true);
+      expect(paged.items).toHaveLength(2);
+
+      // Legacy blob shape without optional header fields still pages cleanly.
+      await storage.update(`ptah.agentOutput:${FAT_AGENT}`, {
+        agentId: FAT_AGENT,
+        savedAt: 1700000000000,
+        segments: segments(1),
+      });
+      const legacyPage = await store.getAgentOutputPage(
+        FAT_AGENT,
+        undefined,
+        4096,
+      );
+      expect(legacyPage.done).toBe(true);
+      expect(legacyPage.items).toHaveLength(1);
+    });
+
+    it('persists and reads header metadata across sync, async-sequence, and session-blob branches for structured and summary-only outputs', async () => {
+      const summary = {
+        totalCalls: 4,
+        ptahCalls: 3,
+        nativeCalls: 1,
+        otherMcpCalls: 0,
+        discoveryCalls: 1,
+        ptahErrors: 0,
+        nativeErrors: 0,
+        unknownOutcomes: 0,
+        callsBeforeFirstPtahSuccess: 1,
+        substitutableNative: {
+          textSearch: 0,
+          fileRead: 0,
+          pathListing: 0,
+          gitRead: 0,
+        },
+        byTool: {
+          ToolSearch: { calls: 1, errors: 0 },
+          ptah_grep: { calls: 3, errors: 0 },
+        },
+        byToolOverflow: 0,
+      };
+      const meta = {
+        cli: 'codex' as const,
+        model: 'gpt-5-codex',
+        startedAt: '2026-11-27T01:00:00.000Z',
+        segmentsTruncated: true,
+        toolCallSummary: summary,
+      };
+
+      // 1. Sync IStateStorage branch: structured output and summary-only save
+      await store.saveAgentOutput(FAT_AGENT, { segments: segments(1), ...meta });
+      expect(await store.getAgentOutputHeader(FAT_AGENT)).toMatchObject({
+        agentId: FAT_AGENT,
+        ...meta,
+      });
+      await store.saveAgentOutput('agent-sync-summary', { ...meta });
+      expect(
+        await store.getAgentOutputHeader('agent-sync-summary'),
+      ).toMatchObject({ agentId: 'agent-sync-summary', ...meta });
+      expect(
+        await store.getAgentOutputPage('agent-sync-summary', undefined, 4096),
+      ).toEqual({ items: [], nextCursor: null, done: true });
+
+      // 2. Async sequence IAsyncStateStorage branch: structured output, summary-only, and delete
+      const { asyncStore } = createAsyncFake();
+      await asyncStore.saveAgentOutput('agent-async-full', {
+        segments: segments(2),
+        ...meta,
+      });
+      expect(
+        await asyncStore.getAgentOutputHeader('agent-async-full'),
+      ).toMatchObject({ agentId: 'agent-async-full', ...meta });
+      expect(
+        (await asyncStore.getAgentOutputPage('agent-async-full', undefined, 4096))
+          .items,
+      ).toHaveLength(2);
+
+      await asyncStore.saveAgentOutput('agent-async-summary', { ...meta });
+      expect(
+        await asyncStore.getAgentOutputHeader('agent-async-summary'),
+      ).toMatchObject({ agentId: 'agent-async-summary', ...meta });
+      expect(
+        await asyncStore.getAgentOutputPage(
+          'agent-async-summary',
+          undefined,
+          4096,
+        ),
+      ).toEqual({ items: [], nextCursor: null, done: true });
+      await asyncStore.deleteAgentOutput('agent-async-summary');
+      expect(
+        await asyncStore.getAgentOutputHeader('agent-async-summary'),
+      ).toBeUndefined();
+
+      // 3. Session blob store branch: structured output and summary-only save
+      const records = createMockSessionRecordRepository();
+      const blobs = createMockSessionBlobStore();
+      const blobStore = new SessionMetadataStore(
+        createMockStateStorage(),
+        asLogger(logger),
+        records,
+        blobs,
+      );
+      await blobStore.saveAgentOutput(
+        'agent-blob-full',
+        { segments: segments(1), ...meta },
+        'sess-blob',
+      );
+      expect(
+        await blobStore.getAgentOutputHeader('agent-blob-full', 'sess-blob'),
+      ).toMatchObject({ agentId: 'agent-blob-full', ...meta });
+      await blobStore.saveAgentOutput(
+        'agent-blob-summary',
+        { ...meta },
+        'sess-blob',
+      );
+      expect(
+        await blobStore.getAgentOutputHeader('agent-blob-summary', 'sess-blob'),
+      ).toMatchObject({ agentId: 'agent-blob-summary', ...meta });
+      expect(
+        await blobStore.getAgentOutputPage(
+          'agent-blob-summary',
+          undefined,
+          4096,
+          'sess-blob',
+        ),
+      ).toEqual({ items: [], nextCursor: null, done: true });
     });
 
     it('writes nothing when there is no output to store', async () => {
@@ -2712,6 +3014,54 @@ describe('SessionMetadataStore', () => {
       expect(run.workspaceKey).toBe('/workspace/root');
     });
 
+    it.each(CURRENT_MANIFESTS)('round-trips a current %s manifest with turnInput, usage and prompts', async (_cli, manifest) => {
+      await seedRun(undefined, { potentialCapabilities: manifest });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.potentialCapabilities).toEqual(manifest);
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        '[SessionMetadataStore] Dropped an invalid persisted lane manifest', expect.anything(),
+      );
+    });
+
+    it('still restores a manifest persisted before the optional sections existed', async () => {
+      const { turnInput: _turnInput, usage: _usage, prompts: _prompts, ...legacy } = CURRENT_MANIFESTS[0][1];
+      await seedRun(undefined, { potentialCapabilities: legacy });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run.potentialCapabilities).toEqual(legacy);
+    });
+
+    it.each<[string, (manifest: CliAdapterManifest) => unknown]>([
+      ['an unknown turn input key', (m) => ({ ...m, turnInput: { ...m.turnInput, extra: { state: 'supported' } } })],
+      ['an unknown image flag', (m) => ({ ...m, turnInput: { ...m.turnInput, images: { state: 'supported', secret: true } } })],
+      ['a bad usage timing', (m) => ({ ...m, usage: { timing: 'sometimes' } })],
+      ['a prompts section without questions', (m) => ({ ...m, prompts: { approvals: { state: 'supported' } } })],
+      ['an unknown top-level key', (m) => ({ ...m, commands: [] })],
+    ])('drops a manifest with %s and warns with its issue paths', async (_name, mutate) => {
+      await seedRun(undefined, { potentialCapabilities: mutate(CURRENT_MANIFESTS[0][1]) });
+      const [run] = await store.getCliSessionsForRestore('sess-1');
+      expect(run).not.toHaveProperty('potentialCapabilities');
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[SessionMetadataStore] Dropped an invalid persisted lane manifest',
+        { agentId: expect.any(String), issuePaths: expect.arrayContaining([expect.any(String)]) },
+      );
+    });
+
+    it('logs no persisted value when it drops a manifest', async () => {
+      await seedRun(undefined, {
+        potentialCapabilities: {
+          ...RESTORE_MANIFEST,
+          messaging: { ...RESTORE_MANIFEST.messaging, secret: 'do-not-restore' },
+        },
+      });
+      await store.getCliSessionsForRestore('sess-1');
+      const warned = logger.warn.mock.calls.filter(
+        ([message]) => message === '[SessionMetadataStore] Dropped an invalid persisted lane manifest',
+      );
+      expect(warned).toHaveLength(1);
+      expect(warned[0][1]).toEqual({ agentId: expect.any(String), issuePaths: ['messaging'] });
+      expect(JSON.stringify(warned)).not.toContain('do-not-restore');
+    });
+
     it('drops only a malformed manifest and keeps a valid workspace key', async () => {
       await seedRun(undefined, {
         potentialCapabilities: {
@@ -3020,6 +3370,83 @@ describe('Codex metadata identity', () => {
       ),
     };
   }
+
+  it('stores a duration-only write beside the checkpoint without touching usage', async () => {
+    const contributions: unknown[] = [];
+    const { storage } = fixture();
+    const store = new SessionMetadataStore(
+      storage, asLogger(createMockLogger()), undefined, undefined, undefined,
+      { recordUsage: (value) => { contributions.push(value); } },
+    );
+    await store.updateCodexExecution(threadId, () => execution);
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    const before = await store.get(threadId);
+    const sunk = contributions.length;
+    await store.updateCodexTurnDuration(threadId, { completedMs: 0, turnId: 'turn-1', turnMs: 7_000 });
+    // A shorter replay keeps the stored time.
+    await store.updateCodexTurnDuration(threadId, { completedMs: 0, turnId: 'turn-1', turnMs: 2_000 });
+    const row = await store.get(threadId);
+    expect(row?.codexTurnDuration).toEqual({ completedMs: 0, turnId: 'turn-1', turnMs: 7_000 });
+    expect(row?.codexUsageCheckpoint).toEqual(before?.codexUsageCheckpoint);
+    expect(row?.totalCost).toEqual(before?.totalCost);
+    expect(row?.totalTokens).toEqual(before?.totalTokens);
+    expect(contributions).toHaveLength(sunk);
+    // Reopen: a new store over the same storage restores the time.
+    const reloaded = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+    const saved = await reloaded.get(threadId);
+    expect(saved?.codexTurnDuration?.turnMs).toBe(7_000);
+    const restored = CodexSessionUsageOwner.restore(
+      threadId, 'native-root', saved?.codexUsageCheckpoint,
+    );
+    restored.restoreDuration(saved?.codexTurnDuration);
+    expect(restored.snapshot().durationMs).toBe(7_000);
+  });
+
+  it('accepts a duration-only write for a native session with no checkpoint yet', async () => {
+    const { storage, store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    expect((await store.get(threadId))?.codexUsageCheckpoint).toBeUndefined();
+    await store.updateCodexTurnDuration(threadId, { completedMs: 0, turnId: 'turn-1', turnMs: 3_000 });
+    const reloaded = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+    const row = await reloaded.get(threadId);
+    expect(row?.codexUsageCheckpoint).toBeUndefined();
+    expect(row?.codexTurnDuration).toEqual({ completedMs: 0, turnId: 'turn-1', turnMs: 3_000 });
+  });
+
+  it('refuses a duration-only write for a session that is not native Codex', async () => {
+    const { store } = fixture();
+    await expect(store.updateCodexTurnDuration(
+      SessionId.from('77777777-7777-4777-8777-777777777777'),
+      { completedMs: 0, turnMs: 1 },
+    )).rejects.toThrow('non-native');
+  });
+
+  it('stores Codex turn time beside the checkpoint and never lowers it', async () => {
+    const { storage, store } = fixture();
+    await store.updateCodexExecution(threadId, () => execution);
+    const owner = new CodexSessionUsageOwner(threadId, 'native-root');
+    owner.recordTurnDuration('turn-1', 4_000);
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), owner.serializeDuration());
+    const row = await store.get(threadId);
+    expect(row?.codexTurnDuration).toEqual({ completedMs: 0, turnId: 'turn-1', turnMs: 4_000 });
+    expect(row?.codexUsageCheckpoint).not.toHaveProperty('duration');
+    // A stale or replayed write with a shorter time keeps the stored one.
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize(),
+      { completedMs: 0, turnId: 'turn-1', turnMs: 1_000 });
+    expect((await store.get(threadId))?.codexTurnDuration?.turnMs).toBe(4_000);
+    // A write without a duration (an older caller) keeps it as well.
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
+    expect((await store.get(threadId))?.codexTurnDuration?.turnMs).toBe(4_000);
+    owner.recordTurnDuration('turn-2', 500);
+    await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), owner.serializeDuration());
+    const reloaded = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+    const saved = await reloaded.get(threadId);
+    expect(saved?.codexTurnDuration).toEqual({ completedMs: 4_000, turnId: 'turn-2', turnMs: 500 });
+    // A later unrelated metadata write keeps the turn time.
+    await reloaded.updateCodexExecution(threadId, () => execution);
+    expect((await reloaded.get(threadId))?.codexTurnDuration?.completedMs).toBe(4_000);
+  });
 
   it('persists a native usage checkpoint and restores sidebar totals after reload', async () => {
     const { storage, store } = fixture();

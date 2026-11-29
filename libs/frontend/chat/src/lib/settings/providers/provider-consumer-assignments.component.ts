@@ -4,17 +4,19 @@ import {
   ElementRef,
   Injector,
   afterNextRender,
+  afterRenderEffect,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import {
   AlertTriangle,
-  ArrowRight,
   ChevronDown,
   Clock,
   LucideAngularModule,
@@ -27,17 +29,25 @@ import {
   PtahButtonDirective,
   PtahBadgeDirective,
   PtahFieldComponent,
+  PtahFieldGridDirective,
   PtahIconButtonDirective,
   PtahInputDirective,
+  SetupActionDirective,
   type ProviderIdentityOption,
   type ProviderModelSelection,
 } from '@ptah-extension/ui';
 import {
+  AppStateManager,
   ProvidersSettingsStateService,
+  WorkspaceScopeService,
   type ProvidersEditContext,
   type ProvidersSettingsPatch,
 } from '@ptah-extension/core';
-import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
+import type { ModelPair } from '@ptah-extension/shared';
+import {
+  SettingsSaveFeedbackService,
+  settingNotSavedMessage,
+} from '../feedback/settings-save-feedback.service';
 import {
   SettingScopeRowComponent,
   type SettingScopeDisplay,
@@ -46,39 +56,25 @@ import {
   buildConsumerRows,
   consumerPatch,
   formatProviderDisplayName,
+  inheritedConsumerProvider,
   providerReadiness,
+  setupModelIssue,
   type ProviderConsumerId,
   type BackgroundConsumerRow,
+  type SettingsPatchConsumerId,
 } from './provider-consumer-rows';
+import { settingsProviderConnections } from './provider-connection-options';
 import { DecisionModelRowComponent } from './decision-model-row.component';
-
+import { DRAWER_WRITE_NO_CONTEXT } from './connection-drawer/drawer-write';
 const FOCUS =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
 const ACTION = `btn btn-ghost btn-sm px-2 text-xs font-medium text-base-content underline underline-offset-2 ${FOCUS}`;
-/** Reassignment cell: an own provider shows as a value with a chevron, "Follows main agent →" as a link-styled chip. */
-const CELL = `flex w-full min-w-0 items-center gap-1 whitespace-nowrap rounded px-1 text-left text-xs text-base-content hover:bg-base-200 hover:underline ${FOCUS}`;
-/** Background roles are settings for every Ptah app (`supportedTargets: ['global']`). */
+const CELL = `flex w-full min-w-0 items-center justify-between gap-2 text-left ${FOCUS}`;
 const SAVE_SCOPE = 'global';
 // Matches the ENHANCE_TIMEOUT_* values in file-settings-keys.ts.
 const TIMEOUT_MIN_SEC = 15;
 const TIMEOUT_MAX_SEC = 600;
 const TIMEOUT_DEFAULT_SEC = 120;
-
-/**
- * Background model roles: Memory curator and Enhancement appear inside the Providers tab's roles `<details>`, then the Decision model
- *   card (`DecisionModelRowComponent`, TASK_2026_646 Req 1), which owns its own `agent:getConfig` read and writes.
- * - The Provider & model cell opens the row's reassignment popover (the shared provider/model picker). A choice saves
- *   at once through `SettingsSaveFeedbackService` with Undo (D2); a provider that is not ready is not saved and the
- *   popover says why, with its "Set up" link (fixed sentences only). A role without its own provider shows the
- *   "Follows main agent →" chip, which opens the same popover.
- * - `initialEditingConsumerId` (a role deep link) opens that row's popover. Esc, the backdrop and Close return focus
- *   to the row's cell, also while a save runs: the cell is then `aria-disabled`, never natively disabled (Gate V 36,
- *   M-2), so it can take focus back.
- * - Scope badges sit inline after the cell, only for a role with a non-inherited value (D16; no Scope column, V36-6).
- * - The Enhancement time limit sits under Enhancement and displays the loaded effective value. It saves with Undo.
- *   A write that did not save puts the input back on the saved limit and says so (D15, Gate V 36 S-1).
- * Row derivation is pure, in `provider-consumer-rows.ts`.
- */
 @Component({
   selector: 'ptah-provider-consumer-assignments',
   standalone: true,
@@ -88,19 +84,24 @@ const TIMEOUT_DEFAULT_SEC = 120;
     NativePopoverComponent,
     PtahBadgeDirective,
     PtahFieldComponent,
+    PtahFieldGridDirective,
     ProviderMarkComponent,
     ProviderModelPickerComponent,
     PtahButtonDirective,
     PtahIconButtonDirective,
     PtahInputDirective,
     SettingScopeRowComponent,
+    SetupActionDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="space-y-2" data-testid="provider-consumer-assignments">
+    <section
+      class="background-layout grid min-w-0 items-start gap-[var(--ptah-gap-field)]"
+      data-testid="provider-consumer-assignments"
+    >
       <header class="space-y-0.5">
         <h2
-          class="text-xs font-semibold text-base-content"
+          class="text-base font-semibold text-base-content"
           data-testid="assignments-heading"
         >
           Background models
@@ -109,13 +110,12 @@ const TIMEOUT_DEFAULT_SEC = 120;
           class="text-xs text-base-content-muted"
           data-testid="assignments-copy"
         >
-          These assignments run background work. They do not select the main
-          agent.
+          Small jobs that run outside the chat. A fast model keeps them cheap.
         </p>
+        <span ptahBadge size="xs">{{ rows().length + 1 }} roles</span>
       </header>
-
       <div
-        class="consumer-grid grid items-stretch gap-2"
+        class="consumer-grid grid min-w-0 gap-[var(--ptah-gap-field)]"
         aria-label="Background model roles"
         data-testid="consumer-table"
       >
@@ -123,32 +123,38 @@ const TIMEOUT_DEFAULT_SEC = 120;
           <article
             [attr.data-testid]="'consumer-row-' + row.id"
             [class.border-primary]="activeEditId() === row.id"
-            class="flex min-w-0 flex-col gap-2 rounded-lg border border-base-content/10 p-3 hover:bg-base-content/5"
+            class="consumer-role grid min-w-0 items-center border-b border-base-content/10"
           >
-            <div class="flex min-w-0 items-start justify-between gap-2">
-              <div class="min-w-0">
+            <div class="min-w-0">
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
                 <h3
                   class="text-sm font-medium text-base-content"
                   [attr.data-testid]="'consumer-name-' + row.id"
                 >
                   {{ row.name }}
                 </h3>
-                @if (row.helperCopy) {
-                  <p
-                    class="mt-0.5 line-clamp-2 text-xs leading-snug text-base-content-muted"
-                    [title]="row.helperCopy"
-                    [attr.data-testid]="'consumer-helper-' + row.id"
-                  >
-                    {{ row.helperCopy }}
-                  </p>
-                }
+                <span
+                  ptahBadge
+                  class="shrink-0 whitespace-nowrap"
+                  [attr.data-testid]="'consumer-tier-' + row.id"
+                  >{{ row.tierLabel }}</span
+                >
               </div>
-              <span
-                ptahBadge
-                class="shrink-0 whitespace-nowrap"
-                [attr.data-testid]="'consumer-tier-' + row.id"
-                >{{ row.tierLabel }}</span
-              >
+              @if (row.helperCopy) {
+                <p
+                  class="mt-[var(--ptah-gap-label)] text-sm leading-snug text-base-content-muted"
+                  [title]="row.helperCopy"
+                  [attr.data-testid]="'consumer-helper-' + row.id"
+                >
+                  {{ row.helperCopy }}
+                </p>
+              } @else {
+                <p
+                  class="mt-[var(--ptah-gap-label)] text-sm leading-snug text-base-content-muted"
+                >
+                  Keeps useful context for future chats.
+                </p>
+              }
             </div>
             @if (!row.loaded) {
               <!-- Not loaded: no effective value renders, only the section's state and its own Retry. -->
@@ -180,20 +186,25 @@ const TIMEOUT_DEFAULT_SEC = 120;
                 }
               </div>
             } @else {
-              <div class="mt-auto min-w-0 space-y-1.5">
+              <div ptahFieldGrid minColumn="md" class="min-w-0">
                 <ptah-native-popover
                   class="consumer-cell-popover block w-full min-w-0"
                   [isOpen]="activeEditId() === row.id"
                   placement="bottom-start"
                   [hasBackdrop]="true"
                   backdropClass="transparent"
+                  (opened)="onPopoverOpened(row.id)"
                   (closed)="cancelEdit()"
                 >
                   <button
                     trigger
+                    ptahButton
+                    variant="outline"
+                    align="start"
+                    size="sm"
                     type="button"
                     [class]="cell + (row.followsMain ? ' font-medium' : '')"
-                    [attr.aria-disabled]="busy() ? 'true' : null"
+                    [attr.aria-disabled]="(row.id === 'setup' ? setupActionsDisabled() : busy()) ? 'true' : null"
                     [attr.aria-label]="
                       row.name + ': ' + row.resolvedSummary + '. Reassign'
                     "
@@ -205,25 +216,21 @@ const TIMEOUT_DEFAULT_SEC = 120;
                   >
                     <ptah-provider-mark
                       [providerId]="
-                        row.provider ||
-                        state.route().data?.driverProviderId ||
-                        ''
+                        row.id === 'setup'
+                          ? setupDisplayProvider()
+                           : row.fallbackProvider?.id || row.provider || inheritedProvider()?.id || ''
                       "
                       fallback="Bot"
+                      size="sm"
                     />
                     <span
-                      class="min-w-0 truncate"
+                      class="min-w-0 flex-1 truncate text-left"
                       [attr.data-testid]="'consumer-summary-' + row.id"
                       >{{ row.cellLabel }}</span
                     >
                     <lucide-angular
-                      [img]="row.followsMain ? ArrowIcon : ChevronIcon"
-                      [class]="
-                        'h-3 w-3 shrink-0 ' +
-                        (row.followsMain
-                          ? 'text-primary'
-                          : 'text-base-content-muted')
-                      "
+                      [img]="ChevronIcon"
+                      class="h-3 w-3 shrink-0 text-base-content-muted"
                       aria-hidden="true"
                     />
                   </button>
@@ -233,10 +240,10 @@ const TIMEOUT_DEFAULT_SEC = 120;
                       content
                       role="dialog"
                       [attr.aria-label]="'Reassign ' + row.name"
-                      class="relative w-[27rem] max-w-[calc(100vw-2rem)] space-y-2 whitespace-normal p-2 text-left text-xs"
+                      class="relative w-[27rem] max-w-[calc(100vw-2rem)] space-y-2 whitespace-normal text-left text-xs [overflow-wrap:anywhere]"
                       [attr.data-testid]="'consumer-editor-' + row.id"
                     >
-                      <span class="absolute right-3 top-3 z-10">
+                      <span class="absolute right-2 top-1 z-10">
                         <button
                           type="button"
                           ptahIconButton
@@ -251,19 +258,42 @@ const TIMEOUT_DEFAULT_SEC = 120;
                           />
                         </button>
                       </span>
+                      @let fallback = currentDraft().provider === row.provider ? row.fallbackProvider : null;
+                      @if (fallback) {
+                        <p role="status" class="px-[var(--ptah-space-2)] text-base-content-muted" data-testid="saved-provider-fallback">
+                          The saved {{ providerName(row.provider) }} override is unavailable.
+                          Memory curation uses {{ fallback.name }} until the override is available.
+                        </p>
+                      }
                       <ptah-provider-model-picker
                         [label]="row.name"
                         [provider]="currentDraft().provider"
                         [model]="currentDraft().model"
+                        [inheritedProvider]="row.id === 'setup' ? null : inheritedProvider()"
+                        [savedProviderFallback]="fallback?.id ?? ''"
                         [defaultTier]="row.defaultTier"
+                        [richSelect]="true"
                         [requiresToolUse]="row.requiresToolUse"
-                        [extraProviders]="extraProviders()"
+                        [connectedProviders]="extraProviders()"
                         [excludedProviders]="row.unsupportedProviders"
-                        [disabled]="busy() || disabled()"
+                        [disabled]="
+                          row.id === 'setup'
+                            ? setupActionsDisabled()
+                            : disabled() || (busy() && !assignmentSaving())
+                        "
                         (selectionChange)="onDraftChange(row.id, $event)"
                         [attr.data-testid]="'picker-' + row.id"
                       />
-                      @if (draftProviderReadiness(); as readiness) {
+                      @if (state.connections().status === 'ready' && !extraProviders().length) {
+                        <p role="status">No providers connected.</p>
+                        <button type="button" ptahButton variant="link" size="sm" (click)="connectProvider()">
+                          Connect a provider
+                        </button>
+                      }
+                      @if (row.id !== 'setup' && !currentDraft().provider && state.route().status === 'loading') {
+                        <p role="status" class="px-[var(--ptah-space-2)] text-base-content-muted">Resolving the active provider…</p>
+                      }
+                      @if (!fallback && draftProviderReadiness(); as readiness) {
                         <div
                           class="flex flex-wrap items-center gap-1.5 rounded border border-base-content/10 p-2"
                           [attr.role]="readiness.blocking ? 'alert' : 'status'"
@@ -298,13 +328,137 @@ const TIMEOUT_DEFAULT_SEC = 120;
                           }
                         </div>
                       }
-                      <p class="px-1 text-xs text-base-content-muted">
-                        Each choice saves at once, with Undo. No provider
-                        follows the main agent.
-                      </p>
+                      @if (row.id === 'setup') {
+                        <p class="px-[var(--ptah-space-1)] text-xs text-base-content-muted">
+                          Choose a provider and model, then save them together.
+                          @if (row.provider || row.model) {
+                            Clearing the pair switches Setup to the workspace model.
+                          }
+                        </p>
+                        <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
+                          <button
+                            type="button"
+                            ptahButton
+                            variant="primary"
+                            [disabled]="setupActionsDisabled() || !setupDraftComplete()"
+                            (click)="saveSetupDraft()"
+                            data-testid="setup-save"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            ptahButton
+                            variant="outline"
+                            [disabled]="setupActionsDisabled()"
+                            (click)="commitSetup(null)"
+                            [attr.data-testid]="row.provider || row.model ? 'setup-clear' : 'setup-use-workspace'"
+                          >
+                            {{ row.provider || row.model ? 'Clear' : 'Use workspace model' }}
+                          </button>
+                        </div>
+                        @let commit = state.setupCommit();
+                        @if (commit.status === 'saving' || commit.status === 'invalid' || commit.status === 'failed') {
+                          <p
+                            class="px-[var(--ptah-space-1)] text-xs text-base-content"
+                            [attr.role]="commit.status === 'saving' ? 'status' : 'alert'"
+                            data-testid="setup-commit-feedback"
+                          >
+                            {{ commit.status === 'saving' ? 'Saving Setup model…' : commit.message }}
+                          </p>
+                        }
+                      } @else {
+                        <p class="px-1 text-xs text-base-content-muted">
+                          Each choice saves at once, with Undo. No provider
+                          follows the main agent.
+                        </p>
+                      }
                     </div>
                   }
                 </ptah-native-popover>
+                @if (row.id === 'setup') {
+                  @if (setupIssue(); as issue) {
+                    <div class="flex flex-wrap items-center gap-[calc(var(--ptah-space-1)*1.5)] rounded border border-base-content/10 p-[var(--ptah-space-2)] text-xs">
+                      <span class="min-w-0 basis-full" role="alert" data-testid="setup-model-issue">
+                        {{ issue.message }}
+                      </span>
+                      @switch (issue.action) {
+                        @case ('sign-in') {
+                          @if (issue.provider; as provider) {
+                            <button
+                              type="button"
+                              ptahSetupAction="ghostLink"
+                              [disabled]="setupActionsDisabled()"
+                              (click)="onSetupProvider(provider)"
+                              data-testid="readiness-setup-setup"
+                            >
+                              Set up {{ providerName(provider) }}
+                            </button>
+                          }
+                        }
+                        @case ('retry') {
+                          <button
+                            type="button"
+                            ptahSetupAction="ghostLink"
+                            [disabled]="setupActionsDisabled()"
+                            (click)="retrySection('setup')"
+                          >
+                            Retry loading Setup
+                          </button>
+                        }
+                        @default {
+                          <button
+                            type="button"
+                            ptahSetupAction="ghostLink"
+                            [disabled]="setupActionsDisabled()"
+                            (click)="chooseSetupPart(issue.action === 'provider' ? 'provider' : 'model')"
+                          >
+                            {{ issue.action === 'provider' ? 'Choose a provider' : 'Choose a model' }}
+                          </button>
+                        }
+                      }
+                      @if (issue.canUseWorkspace) {
+                        <button
+                          type="button"
+                          ptahSetupAction="ghostLink"
+                          [disabled]="setupActionsDisabled()"
+                          (click)="commitSetup(null)"
+                          data-testid="setup-use-workspace"
+                        >
+                          Use workspace model
+                        </button>
+                      }
+                    </div>
+                  } @else if (row.followsMain) {
+                    <p class="text-xs text-base-content-muted">
+                      No Setup model is chosen, so setup uses the workspace provider and its selected model.
+                    </p>
+                  }
+                  @let setupCommit = state.setupCommit();
+                  @if (setupCommit.status !== 'idle' && activeEditId() !== 'setup') {
+                    <div class="flex flex-wrap items-center gap-[calc(var(--ptah-space-1)*1.5)] rounded border border-base-content/10 p-[var(--ptah-space-2)] text-xs">
+                      <span
+                        class="min-w-0 flex-1"
+                        [attr.role]="setupCommit.status === 'invalid' || setupCommit.status === 'failed' ? 'alert' : 'status'"
+                        data-testid="setup-commit-feedback"
+                      >
+                        {{ setupCommit.status === 'saving' ? 'Saving Setup model…' : setupCommit.message }}
+                      </span>
+                      @if (setupCommit.status === 'saved' && state.setupUndoEntry()) {
+                        <button
+                          type="button"
+                          ptahSetupAction="ghostLink"
+                          [disabled]="setupActionsDisabled()"
+                          aria-label="Undo Setup model change"
+                          (click)="commitSetup('undo')"
+                          data-testid="setup-undo"
+                        >
+                          Undo
+                        </button>
+                      }
+                    </div>
+                  }
+                }
                 @if (row.scopeShown) {
                   <ptah-setting-scope-row
                     [fieldName]="row.providerFieldName"
@@ -426,7 +580,11 @@ const TIMEOUT_DEFAULT_SEC = 120;
               @if (isEditingTimeout()) {
                 <div class="space-y-1" data-testid="timeout-editor">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <ptah-field label="Time limit (sec)" size="sm" class="w-36 shrink-0">
+                    <ptah-field
+                      label="Time limit (sec)"
+                      size="sm"
+                      class="w-36 shrink-0"
+                    >
                       <input
                         ptahInput
                         size="sm"
@@ -504,26 +662,32 @@ const TIMEOUT_DEFAULT_SEC = 120;
       display: block;
       container-type: inline-size;
     }
-
-    @container (min-width: 24rem) {
-      .consumer-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+    .consumer-role {
+      gap: var(--ptah-gap-field);
+      min-height: 5.5rem;
+      padding-bottom: var(--ptah-gap-field);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .consumer-role > [ptahFieldGrid] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    @container (max-width: 400px) {
+      .consumer-role {
+        grid-template-columns: minmax(0, 1fr);
       }
     }
-
-    @container (min-width: 36rem) {
-      .consumer-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+    @container (min-width: 761px) {
+      .background-layout {
+        grid-template-columns: minmax(16rem, 1fr) minmax(24rem, 2fr);
       }
     }
-
     /* The popover wraps its trigger in an inline-block sized by its content, so the summary could not truncate and
        overflowed a one-third card. Block width lets the cell's label truncate (its full text is the title). */
     :host ::ng-deep .consumer-cell-popover > .popover-trigger {
       display: block;
+      width: 100%;
       min-width: 0;
     }
-
     .consumer-timeout-section {
       grid-column: 1 / -1;
       order: 1;
@@ -532,51 +696,68 @@ const TIMEOUT_DEFAULT_SEC = 120;
 })
 export class ProviderConsumerAssignmentsComponent {
   protected readonly state = inject(ProvidersSettingsStateService);
+  private readonly appState = inject(AppStateManager);
   private readonly feedback = inject(SettingsSaveFeedbackService);
+  private readonly workspace = inject(WorkspaceScopeService);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
-
   protected readonly AlertTriangleIcon = AlertTriangle;
   protected readonly ClockIcon = Clock;
   protected readonly ChevronIcon = ChevronDown;
-  protected readonly ArrowIcon = ArrowRight;
   protected readonly CloseIcon = X;
   protected readonly focusRing = FOCUS;
   protected readonly action = ACTION;
   protected readonly cell = CELL;
-
+  protected readonly providerName = formatProviderDisplayName;
   readonly timeoutNotice = input<{ seconds: number } | null>(null);
   readonly disabled = input<boolean>(false);
   readonly initialEditingConsumerId = input<ProviderConsumerId | null>(null);
-
   readonly setupProviderRequested = output<string>();
-  /** The `initialEditingConsumerId` deep link was applied: that row's popover is open. */
   readonly deepLinkOpened = output<ProviderConsumerId>();
   readonly retryEnhancementRequested = output<void>();
   readonly assignmentSaved = output<{
-    id: ProviderConsumerId;
+    id: SettingsPatchConsumerId;
     provider: string;
     model: string;
   }>();
   readonly timeoutSaved = output<number>();
-
-  /** The row whose reassignment popover is open. */
   protected readonly activeEditId = signal<ProviderConsumerId | null>(null);
-  /** The picker's current choice; it equals the saved value except while a choice is not ready to save. */
-  protected readonly currentDraft = signal<{ provider: string; model: string }>(
+  protected readonly currentDraft = signal<ModelPair>(
     { provider: '', model: '' },
   );
+  protected readonly assignmentSaving = signal(false);
   protected readonly isEditingTimeout = signal<boolean>(false);
-  /** Draft seed only; editTimeout() seeds it from the backend value. */
   protected readonly timeoutDraftSec = signal<number>(0);
-
   private readonly timeoutInputRef =
     viewChild<ElementRef<HTMLInputElement>>('timeoutInput');
+  private readonly popovers = viewChildren(NativePopoverComponent);
+  private readonly pickers = viewChildren(ProviderModelPickerComponent);
+  private readonly openPopover = computed(() =>
+    this.popovers().find((popover) => popover.isOpen()),
+  );
   private appliedDeepLinkId: ProviderConsumerId | null = null;
-  /** The edit context, taken when the popover opens (as the other Settings popovers). */
+  private readonly setupFocusTarget = signal<'cell' | 'provider' | 'model' | null>(null);
   private context: ProvidersEditContext | null = null;
-
+  private editScopeKey: string | null = null;
   constructor() {
+    effect(() => {
+      const scopeKey = this.workspace.scopeKey();
+      if (this.activeEditId() && this.editScopeKey !== scopeKey)
+        untracked(() => this.cancelEdit());
+    });
+    effect((onCleanup) => {
+      const popover = this.openPopover();
+      const panel = popover?.panel()?.nativeElement;
+      if (!panel || typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => popover.reposition());
+      observer.observe(panel);
+      onCleanup(() => observer.disconnect());
+    });
+    afterRenderEffect(() => {
+      // NativePopoverComponent focuses its panel before it emits `opened`.
+      // Cell focus belongs to that event; only field focus needs later retries.
+      if (this.setupFocusTarget() !== 'cell') this.focusSetupTarget();
+    });
     // Deep link stays reactive: a later input change still opens the popover.
     // Each new value applies once, so a user cancel is not fought.
     effect(() => {
@@ -590,34 +771,35 @@ export class ProviderConsumerAssignmentsComponent {
         // Waits for the row's data and for a running save to end (no popover opens while a save runs).
         if (
           !this.rows().find((row) => row.id === deepLinkId)?.loaded ||
-          this.busy()
+          (deepLinkId === 'setup' ? this.setupActionsDisabled() : this.busy())
         )
           return;
         this.appliedDeepLinkId = deepLinkId;
+        if (deepLinkId === 'setup') {
+          this.setupFocusTarget.set('cell');
+          if (this.activeEditId() === 'setup') {
+            afterNextRender(() => this.onPopoverOpened('setup'), {
+              injector: this.injector,
+            });
+          }
+        }
         // Opens it (a toggle would close a popover the user already opened on this row).
         if (this.activeEditId() !== deepLinkId) this.toggleEdit(deepLinkId);
         this.deepLinkOpened.emit(deepLinkId);
       }
     });
   }
-
-  /** Save triggers wait while any save runs (D3). */
-  protected readonly busy = this.feedback.saving;
-
+  protected readonly busy = computed(
+    () => this.assignmentSaving() || this.feedback.saving(),
+  );
   protected readonly extraProviders = computed<
     readonly ProviderIdentityOption[]
   >(() =>
-    (this.state.route().data?.providers ?? []).map((p) => ({
-      id: p.id,
-      name: formatProviderDisplayName(p.id),
+    settingsProviderConnections(this.state.connections().data ?? []).map((connection) => ({
+      id: connection.id,
+      name: connection.name,
     })),
   );
-
-  /**
-   * Bounds and effective value come only from the backend payload
-   * (Decision 8: the backend owns the bound; the UI never invents the range).
-   * Null while the enhancement read has not landed; no number renders then.
-   */
   protected readonly timeoutMeta = computed(
     () => this.state.enhancement().data?.timeoutMs ?? null,
   );
@@ -629,8 +811,7 @@ export class ProviderConsumerAssignmentsComponent {
   );
   protected readonly timeoutScope = computed<SettingScopeDisplay>(
     () =>
-      this.state.scopeEntry('skills.enhancement.timeoutMs')?.scope ??
-      'mixed',
+      this.state.scopeEntry('skills.enhancement.timeoutMs')?.scope ?? 'mixed',
   );
   protected readonly timeoutOverride = computed<boolean>(
     () =>
@@ -646,7 +827,6 @@ export class ProviderConsumerAssignmentsComponent {
       ? `Must be between ${min} and ${max} seconds.`
       : null;
   });
-  /** Lasting reasons the time limit cannot be saved (nothing loaded, invalid, unchanged); a pending write is `busy()`. */
   protected readonly isTimeoutSaveBlocked = computed<boolean>(
     () =>
       this.timeoutMeta() === null ||
@@ -657,31 +837,66 @@ export class ProviderConsumerAssignmentsComponent {
   protected readonly isTimeoutSaveDisabled = computed<boolean>(
     () => this.busy() || this.isTimeoutSaveBlocked(),
   );
-
   protected readonly rows = computed<readonly BackgroundConsumerRow[]>(() =>
     buildConsumerRows(
       {
+        setup: this.state.setupModel(),
         memory: this.state.memory(),
         enhancement: this.state.enhancement(),
       },
-      this.state.route().data,
+      this.effectiveRoute(),
       (key) => this.state.scopeEntry(key),
     ),
   );
-
-  /** `blocking: false` is an advisory note: the choice still saves. A provider the role cannot run on always blocks. */
-  protected readonly draftProviderReadiness = computed(() => {
-    const id = this.activeEditId();
-    if (!id) return null;
-    return providerReadiness(
-      this.currentDraft().provider,
-      this.state.route().data?.providers ?? [],
-      !!this.state.activeProviderId(),
-      this.rows().find((r) => r.id === id)?.unsupportedProviders ?? [],
-    );
+  private readonly effectiveRoute = computed(() => {
+    const { status, data } = this.state.route();
+    return status === 'ready' && data?.ready && data.route !== 'unresolved'
+      ? data
+      : null;
   });
-
+  protected readonly inheritedProvider = computed(() =>
+    inheritedConsumerProvider(this.effectiveRoute()),
+  );
+  protected readonly draftProviderReadiness = computed(() => {
+    const row = this.rows().find((r) => r.id === this.activeEditId());
+    if (!this.currentDraft().provider && this.state.route().status === 'loading')
+      return null;
+    return row && row.id !== 'setup' ? this.readinessFor(row) : null;
+  });
+  private readonly setupState = computed(
+    () => this.state.setupModel().data?.state,
+  );
+  protected readonly setupIssue = computed(() =>
+    setupModelIssue(this.setupState()),
+  );
+  protected readonly setupDisplayProvider = computed(() => {
+    const state = this.setupState();
+    if (state?.kind === 'unset') return state.effective.provider;
+    if (state?.kind === 'set') return state.pair.provider;
+    return state?.provider ?? '';
+  });
+  protected readonly setupActionsDisabled = computed(
+    () =>
+      this.disabled() ||
+      this.busy() ||
+      this.state.setupCommit().status === 'saving',
+  );
+  protected readonly setupDraftComplete = computed(
+    () => !!this.currentDraft().provider && !!this.currentDraft().model,
+  );
+  private readinessFor(row: BackgroundConsumerRow) {
+    const route = this.state.route().data;
+    const provider = this.currentDraft().provider;
+    const inheritedId = this.inheritedProvider()?.id;
+    return providerReadiness(
+      provider || (inheritedId && row.unsupportedProviders.includes(inheritedId) ? inheritedId : ''),
+      route?.providers ?? [],
+      !!inheritedId,
+      row.unsupportedProviders,
+    );
+  }
   protected toggleEdit(id: ProviderConsumerId): void {
+    if (id === 'setup' && this.setupActionsDisabled()) return;
     if (this.activeEditId() === id) {
       this.cancelEdit();
       return;
@@ -689,16 +904,17 @@ export class ProviderConsumerAssignmentsComponent {
     const row = this.rows().find((r) => r.id === id);
     // While a save runs the cell is only aria-disabled (so it can keep and take focus): the click is refused here (D3).
     if (!row || !row.loaded || this.busy()) return;
+    if (this.activeEditId() === 'setup') this.state.clearSetupDraftFeedback();
     this.context = this.state.reviewContext();
+    this.editScopeKey = this.workspace.scopeKey();
     this.currentDraft.set({ provider: row.provider, model: row.model });
     this.activeEditId.set(id);
   }
-
-  /** Closes the popover; focus goes back to the row's cell (also when a deep link opened it). */
   protected cancelEdit(): void {
     const id = this.activeEditId();
+    if (id === 'setup') this.state.clearSetupDraftFeedback();
+    this.setupFocusTarget.set(null);
     this.activeEditId.set(null);
-    this.currentDraft.set({ provider: '', model: '' });
     if (!id) return;
     afterNextRender(
       () =>
@@ -708,56 +924,143 @@ export class ProviderConsumerAssignmentsComponent {
       { injector: this.injector },
     );
   }
-
-  /** A picker choice saves at once unless its provider is not ready (then the popover says why and nothing is written). */
   protected onDraftChange(
     id: ProviderConsumerId,
     selection: ProviderModelSelection,
   ): void {
+    if (this.activeEditId() !== id) return;
     this.currentDraft.set({
       provider: selection.provider,
       model: selection.model,
     });
-    if (this.draftProviderReadiness()?.blocking) return;
-    void this.saveDraft(id);
+    if (id !== 'setup') void this.saveDraft(id);
+  }
+  protected connectProvider(): void {
+    this.cancelEdit();
+    this.appState.requestSettingsTab({ tab: 'providers', section: 'more-providers' });
   }
 
   protected onSetupProvider(providerId: string): void {
     this.setupProviderRequested.emit(providerId);
   }
-
-  /**
-   * Saves the draft with Undo (D2). `assignmentSaved` is emitted from each write's own result, never from an earlier
-   * save's `commit()` (Batch 17). A write that did not save puts the picker back on the read-back value (D15); the
-   * toast names what failed.
-   */
-  protected async saveDraft(id: ProviderConsumerId): Promise<void> {
-    const row = this.rows().find((r) => r.id === id);
-    const draft = this.currentDraft(),
-      context = this.context;
-    if (!row || !context || this.busy() || this.disabled()) return;
-    if (draft.provider === row.provider && draft.model === row.model) return;
-    // This save's own result decides the revert, never `commit()` (an earlier save may have left it `saved`).
-    const result = await this.feedback.save({
-      label: `${row.name} assignment`,
-      scope: SAVE_SCOPE,
-      write: () =>
-        this.writeAssignment(id, draft.provider, draft.model, context),
-      undo: () => this.writeAssignment(id, row.provider, row.model, context),
-    });
-    if (this.activeEditId() !== id || result === 'saved') return;
-    if (result === 'failed' && this.state.commit().status === 'blocked')
-      this.context = this.state.reviewContext();
-    const current = this.rows().find((r) => r.id === id);
-    if (current)
-      this.currentDraft.set({
-        provider: current.provider,
-        model: current.model,
-      });
+  protected chooseSetupPart(part: 'provider' | 'model'): void {
+    this.setupFocusTarget.set(part);
+    if (this.activeEditId() !== 'setup') this.toggleEdit('setup');
+    else this.onPopoverOpened('setup');
   }
-
+  protected onPopoverOpened(id: ProviderConsumerId): void {
+    if (id === 'setup') this.focusSetupTarget();
+  }
+  private focusSetupTarget(): void {
+    const target = this.setupFocusTarget();
+    const panel = this.openPopover()?.panel()?.nativeElement;
+    if (!target || this.activeEditId() !== 'setup' || !panel) return;
+    if (target === 'cell') {
+      const control = this.element.nativeElement.querySelector<HTMLElement>(
+        '[data-testid="consumer-edit-setup"]',
+      );
+      control?.focus();
+      if (control && document.activeElement === control) {
+        this.setupFocusTarget.set(null);
+      }
+      return;
+    }
+    const picker = this.pickers().at(0);
+    if (!picker || (target === 'model' && picker.modelsLoading())) return;
+    const control = panel.querySelector<HTMLElement>(
+      `[data-testid="provider-model-picker-${target}"] [role="combobox"]`,
+    );
+    if (
+      !control ||
+      control.matches(':disabled') ||
+      control.getAttribute('aria-disabled') === 'true'
+    )
+      return;
+    control.focus();
+    if (document.activeElement === control) this.setupFocusTarget.set(null);
+  }
+  protected saveSetupDraft(): void {
+    if (this.setupDraftComplete()) void this.commitSetup(this.currentDraft());
+  }
+  protected async commitSetup(pair: ModelPair | null | 'undo'): Promise<void> {
+    if (this.setupActionsDisabled()) return;
+    const draft = this.currentDraft();
+    const accepted =
+      pair === 'undo'
+        ? await this.state.undoSetupPair()
+        : await this.state.commitSetupPair(pair);
+    if (
+      accepted &&
+      this.activeEditId() === 'setup' &&
+      this.currentDraft() === draft
+    ) {
+      this.cancelEdit();
+    }
+  }
+  private async saveDraft(id: SettingsPatchConsumerId): Promise<void> {
+    if (this.busy() || this.disabled()) return;
+    this.assignmentSaving.set(true);
+    let savedAssignment = false;
+    try {
+      const scopeKey = this.editScopeKey;
+      while (!this.disabled() && this.activeEditId() === id && this.workspace.scopeKey() === scopeKey) {
+        // Each write (and its Undo) starts from the latest refreshed row.
+        const row = this.rows().find((r) => r.id === id);
+        if (!row) return;
+        if (this.readinessFor(row)?.blocking) {
+          if (savedAssignment) this.revertDraft(id);
+          return;
+        }
+        const draft = this.currentDraft();
+        if (draft.provider === row.provider && draft.model === row.model)
+          return;
+        const label = `${row.name} assignment`;
+        const context = this.context ?? this.state.reviewContext();
+        if (!context) {
+          this.feedback.announce(
+            `${settingNotSavedMessage(label)} ${DRAWER_WRITE_NO_CONTEXT}`,
+            'alert',
+          );
+          break;
+        }
+        this.context = context;
+        const result = await this.feedback.save({
+          label,
+          scope: SAVE_SCOPE,
+          write: () =>
+            this.writeAssignment(id, draft.provider, draft.model, context),
+          undo: () => this.writeAssignment(id, row.provider, row.model, context),
+        });
+        if (result === 'saved') savedAssignment = true;
+        if (result === 'failed' && this.state.commit().status === 'blocked')
+          this.context = this.state.reviewContext();
+        if (this.currentDraft() === draft) {
+          if (result === 'saved') return;
+          break;
+        }
+      }
+      this.revertDraft(id);
+    } finally {
+      this.assignmentSaving.set(false);
+    }
+  }
+  private revertDraft(id: ProviderConsumerId): void {
+    if (this.activeEditId() !== id) return;
+    const rejected = this.currentDraft();
+    // Let the picker receive the rejected inputs before resetting them to their original values.
+    afterNextRender(
+      () => {
+        if (this.activeEditId() !== id || this.currentDraft() !== rejected)
+          return;
+        const row = this.rows().find((r) => r.id === id);
+        if (row)
+          this.currentDraft.set({ provider: row.provider, model: row.model });
+      },
+      { injector: this.injector },
+    );
+  }
   private async writeAssignment(
-    id: ProviderConsumerId,
+    id: SettingsPatchConsumerId,
     provider: string,
     model: string,
     context: ProvidersEditContext,
@@ -770,15 +1073,13 @@ export class ProviderConsumerAssignmentsComponent {
       this.assignmentSaved.emit({ id, provider, model });
     return accepted;
   }
-
-  /** Re-reads only the section whose row requested the retry. */
   protected async retrySection(
     retryKey: BackgroundConsumerRow['retryKey'],
   ): Promise<void> {
-    if (retryKey === 'memory') await this.state.refreshMemory();
+    if (retryKey === 'setup') await this.state.refreshSetupModel();
+    else if (retryKey === 'memory') await this.state.refreshMemory();
     else await this.state.refreshEnhancement();
   }
-
   protected editTimeout(): void {
     if (this.timeoutMeta() === null) return;
     this.timeoutDraftSec.set(this.timeoutEffectiveSec());
@@ -787,21 +1088,13 @@ export class ProviderConsumerAssignmentsComponent {
       injector: this.injector,
     });
   }
-
   protected cancelTimeoutEdit(): void {
     this.isEditingTimeout.set(false);
     this.timeoutDraftSec.set(this.timeoutEffectiveSec());
   }
-
   protected onTimeoutInput(event: Event): void {
     this.timeoutDraftSec.set((event.target as HTMLInputElement).valueAsNumber);
   }
-
-  /**
-   * Saves the limit with Undo through `SettingsSaveFeedbackService` (D2; the toast names a failure). "Saved" comes from
-   * this write's own result (accepted and its commit `saved`), never from an earlier commit (D15). A write that was
-   * refused, failed or threw keeps the editor open on the saved limit; the toast alone says why (Gate V 36, S-1).
-   */
   protected async saveTimeout(): Promise<void> {
     if (this.isTimeoutSaveDisabled()) return;
     const sec = this.timeoutDraftSec(),
@@ -827,8 +1120,6 @@ export class ProviderConsumerAssignmentsComponent {
     const input = this.timeoutInputRef()?.nativeElement;
     if (input) input.value = String(savedSec);
   }
-
-  /** One limit write; `timeoutSaved` follows only this write's own confirmed save. */
   private async writeTimeout(
     sec: number,
     context: ProvidersEditContext,

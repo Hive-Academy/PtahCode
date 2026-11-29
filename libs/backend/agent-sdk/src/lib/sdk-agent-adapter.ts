@@ -37,6 +37,7 @@ import {
   type SessionBudgetState,
   type SessionStatsEntry,
   type LiveStatsCallback,
+  type AgentNoticeCallback,
   type SessionStatsLivePayload,
   blankToUndefined,
 } from '@ptah-extension/shared';
@@ -78,9 +79,11 @@ import {
   StreamTransformer,
   SdkModuleLoader,
   SdkModelService,
+  type ApiModelsRead,
   SessionForkService,
   SdkAdapterCallbackRegistry,
   SessionIdResolvedCallbackRegistry,
+  AgentNoticeCallbackRegistry,
   type SessionIdResolvedCallback,
   type ResultStatsCallback,
   type CompactionStartCallback,
@@ -311,6 +314,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
     private readonly compactionConfigProvider: {
       getConfig(): Pick<ReturnType<CompactionConfigProvider['getConfig']>, 'enabled' | 'contextTokenThreshold' | 'envWindow'>;
     } | null = null,
+    /** Carries subagent and overdue notices to the host UI (TASK_2026_2310). */
+    @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
+    private readonly agentNoticeRegistry: AgentNoticeCallbackRegistry | null = null,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
     this.statsOwner.setLiveSessionIdsProvider(() =>
@@ -897,12 +903,34 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return this.modelService.getNativeClaudeModels();
   }
 
+  /**
+   * {@link getSupportedModels} from a live fetch only, never a catalog
+   * restored from the cross-boot store. For the provider model-list chain,
+   * which saves what it is given as live.
+   */
+  async getLiveSupportedModels(): Promise<ModelInfo[]> {
+    return this.modelService.getLiveSupportedModels();
+  }
+
+  /** {@link getNativeClaudeModels} from a live fetch only (see above). */
+  async getLiveNativeClaudeModels(): Promise<ModelInfo[]> {
+    return this.modelService.getLiveNativeClaudeModels();
+  }
+
   async getDefaultModel(): Promise<string> {
     return this.modelService.getDefaultModel();
   }
 
   async getApiModels(): Promise<ModelInfo[]> {
     return this.modelService.getApiModelsNormalized();
+  }
+
+  /**
+   * /v1/models for the active API key, with the failure reason kept, for the
+   * provider model-list chain (see `SdkModelService.getLiveApiModels`).
+   */
+  async getLiveApiModels(): Promise<ApiModelsRead<ModelInfo>> {
+    return this.modelService.getLiveApiModels();
   }
 
   /**
@@ -1934,6 +1962,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
   setCompactionStartCallback(callback: CompactionStartCallback): void {
     this.callbacks.setCompactionStart(callback);
   }
+
+  /** Single slot: a later call replaces the earlier subscription. */
+  setAgentNoticeCallback(callback: AgentNoticeCallback): void {
+    this.stopAgentNoticeSubscription?.();
+    this.stopAgentNoticeSubscription =
+      this.agentNoticeRegistry?.register(callback) ?? null;
+  }
+
+  private stopAgentNoticeSubscription: (() => void) | null = null;
 
   setWorktreeCreatedCallback(callback: WorktreeCreatedCallback): void {
     this.callbacks.setWorktreeCreated(callback);

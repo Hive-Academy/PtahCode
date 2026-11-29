@@ -161,6 +161,11 @@ export const MESSAGE_TYPES = {
   SESSION_COMPACTION_COMPLETE: 'session:compactionComplete',
   /** Backend → Frontend: SDK Stop hook fired — turn ended, status pivot. */
   SESSION_TURN_ENDED: 'session:turnEnded',
+  /**
+   * Backend → Frontend: a live SDK session still waits on open work after its overdue window
+   * (TASK_2026_2310). The session stays alive; `overdue: false` clears the notice.
+   */
+  SESSION_ACTIVITY_OVERDUE: 'session:activity-overdue',
   /** Backend → Frontend: SDK StopFailure hook fired — turn failed with error. */
   SESSION_TURN_FAILED: 'session:turnFailed',
   /** Backend → Frontend: SDK SubagentStop hook fired — a backgrounded subagent finished. */
@@ -262,6 +267,11 @@ export const MESSAGE_TYPES = {
    * path rewrites it to the SDK id.
    */
   AGENT_MONITOR_REPARENTED: 'agent-monitor:reparented',
+  /**
+   * Backend → Frontend: a Ptah monitor asked a live lane for a handoff or paused its new work
+   * (TASK_2026_2297_920a, P5). The lane stays alive.
+   */
+  AGENT_MONITOR_ACTION_NOTICE: 'agent-monitor:action-notice',
   AGENT_MONITOR_MESSAGE_RECEIPT: 'agent-monitor:message-receipt',
   AGENT_MONITOR_PARENT_DELIVERY: 'agent-monitor:parent-delivery',
   AGENT_MONITOR_OUTPUT: 'agent-monitor:output',
@@ -269,8 +279,8 @@ export const MESSAGE_TYPES = {
   /**
    * Backend → Frontend: a completed agent's record was dropped from the
    * process manager's map after `COMPLETED_AGENT_TTL`. The card outlives the
-   * record, so without this the UI keeps offering `agent:continue` on an id the
-   * backend can only answer `not_found` for.
+   * record, so without this the UI keeps offering an in-process follow-up on an
+   * id the backend can only answer `not_found` for.
    */
   AGENT_MONITOR_EXPIRED: 'agent-monitor:expired',
   AGENT_MONITOR_PERMISSION_REQUEST: 'agent-monitor:permission-request',

@@ -63,23 +63,34 @@ import type { CliWindowsJobDependencies } from './cli-windows-job';
  * See: https://pi.dev/docs/latest/rpc , https://pi.dev/docs/latest/json ,
  *      https://github.com/earendil-works/pi
  */
-import { readFile } from 'fs/promises';
-import { homedir } from 'os';
-import { join } from 'path';
 import type {
   CliDetectionResult,
   CliOutputSegment,
+  LaneTurnSettings,
 } from '@ptah-extension/shared';
-import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
+import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  PI_REASONING_EFFORT_VALUES,
+  completedTurnTelemetry,
+  turnIdentity,
+} from '@ptah-extension/shared';
 import { z } from 'zod';
-import type {
-  CliAdapterManifest,
-  CliAdapter,
-  CliCommandOptions,
-  CliModelInfo,
-  ContinuationOutcome,
-  SdkHandle,
+import {
+  LaneTurnSettingRefusal,
+  type CliAdapterManifest,
+  type CliAdapter,
+  type CliCommandOptions,
+  type CliModelInfo,
+  type ContinuationOutcome,
+  type LaneTurnOptionsCatalog,
+  type LaneTurnSettingsResult,
+  type SdkHandle,
 } from './cli-adapter.interface';
+
+/** `pi --thinking` levels a lane may pick; `''` and `inherit` are spawn-time settings only. */
+const PI_LANE_EFFORTS: readonly string[] = PI_REASONING_EFFORT_VALUES.filter(
+  (value) => value !== '' && value !== 'inherit',
+);
 import { bestMessagingCapability } from './cli-adapter.interface';
 import { validateLaneSpawnPolicy } from '../lane-spawn-policy';
 import {
@@ -89,6 +100,7 @@ import {
   renderRoleBlock,
   fullPromptPreambles,
   probeCliVersion,
+  probeCliVersionDetailed,
   resolveCliPath,
   resolveDirectSpawn,
   spawnCli,
@@ -100,11 +112,12 @@ import {
   type IProcessSpawner,
 } from '@ptah-extension/platform-core';
 import { classifyCliStderr } from './cli-stderr-severity';
+import { UnverifiedLaneModel } from './lane-unverified-model';
 
 /**
- * Provider API-key env vars treated as a "credentials present" signal when no
- * on-disk auth.json is found. Non-exhaustive — Pi supports many providers via
- * env vars; these are the common ones.
+ * Provider API-key env vars treated as a "credentials present" signal
+ * alongside `pi auth check` (see `ensureTokensFresh`). Non-exhaustive — Pi
+ * supports many providers via env vars; these are the common ones.
  */
 const PI_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
@@ -116,6 +129,25 @@ const PI_PROVIDER_ENV_KEYS = [
   'XAI_API_KEY',
   'OPENROUTER_API_KEY',
 ] as const;
+
+/** Common provider IDs accepted by `pi auth check --provider <id>`. */
+const PI_PROVIDER_CANDIDATES = PI_PROVIDER_ENV_KEYS.map((key) =>
+  key === 'GEMINI_API_KEY'
+    ? 'google'
+    : key.replace(/_API_KEY$/, '').toLowerCase(),
+);
+
+/** Bound on one `pi auth check --provider <id>` probe (run in parallel per candidate). */
+const PI_AUTH_CHECK_TIMEOUT_MS = 8000;
+
+/**
+ * `pi auth check`'s per-provider result (docs.pi.dev/latest/cli): exit 0 is
+ * `ready`, exit 1 is a confident `not-ready` (Pi recognises the provider and
+ * has no usable credential for it). Everything else — exit 2 (`invalid`, e.g.
+ * an id Pi does not recognise), a timeout, a spawn error, or an older Pi
+ * without `auth check`/`--provider` at all — is `'unknown'`.
+ */
+type PiAuthCheckResult = 'ready' | 'not-ready' | 'unknown';
 
 /** A `message_update` event's inner assistant-message delta. */
 interface PiAssistantMessageEvent {
@@ -134,12 +166,7 @@ interface PiEvent {
   /** `response` lines: which request they answer (e.g. 'get_state'). */
   readonly command?: string;
   readonly success?: boolean;
-  /** `response` payload — get_state carries sessionId / sessionFile. */
-  readonly data?: {
-    readonly sessionId?: string;
-    readonly sessionFile?: string;
-    readonly [key: string]: unknown;
-  };
+  readonly data?: unknown;
   readonly assistantMessageEvent?: PiAssistantMessageEvent;
   readonly toolCallId?: string;
   readonly toolName?: string;
@@ -152,23 +179,51 @@ interface PiEvent {
   readonly message?: unknown;
 }
 
-const piMessageUsageSchema = z.object({
-  role: z.literal('assistant'),
-  model: z.string().optional(),
-  usage: z.object({
-    input: z.number().int().nonnegative(),
-    output: z.number().int().nonnegative(),
-    cacheRead: z.number().int().nonnegative().optional(),
-    cacheWrite: z.number().int().nonnegative().optional(),
-    cost: z.object({ total: z.number().finite().nonnegative() }).passthrough().optional(),
-  }).passthrough(),
-}).passthrough();
+// Zod `.catch(undefined)` below is a schema default, not a promise handler:
+// a malformed field reads as unknown and the rest of the state stays usable.
+const piSessionStateSchema = z.object({
+  // degradation-audit: optional-capability - Zod fallback, a bad field reads as unknown.
+  sessionId: z.string().optional().catch(undefined),
+  // degradation-audit: optional-capability - Zod fallback, a bad field reads as unknown.
+  sessionFile: z.string().optional().catch(undefined),
+  // degradation-audit: optional-capability - Zod fallback, a bad field reads as unknown.
+  model: z
+    .object({
+      provider: z.string().min(1),
+      id: z.string().min(1),
+    })
+    .optional()
+    .catch(undefined),
+  // degradation-audit: optional-capability - Zod fallback, a bad field reads as unknown.
+  thinkingLevel: z.string().min(1).optional().catch(undefined),
+});
+
+const piMessageUsageSchema = z
+  .object({
+    role: z.literal('assistant'),
+    model: z.string().optional(),
+    usage: z
+      .object({
+        input: z.number().int().nonnegative(),
+        output: z.number().int().nonnegative(),
+        cacheRead: z.number().int().nonnegative().optional(),
+        cacheWrite: z.number().int().nonnegative().optional(),
+        cost: z
+          .object({ total: z.number().finite().nonnegative() })
+          .passthrough()
+          .optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
 
 type PiMessageUsage = z.infer<typeof piMessageUsageSchema>;
-const piCompletionUsageSchema = z.object({
-  type: z.enum(['message_end', 'turn_end']),
-  message: piMessageUsageSchema,
-}).passthrough();
+const piCompletionUsageSchema = z
+  .object({
+    type: z.enum(['message_end', 'turn_end']),
+    message: piMessageUsageSchema,
+  })
+  .passthrough();
 
 /** Cap on the un-newlined stdout buffer before we discard it (runaway line). */
 const LINE_BUF_CAP = 1024 * 1024;
@@ -216,8 +271,14 @@ export class PiCliAdapter implements CliAdapter {
    *   every spawn below runs `cross-spawn` inline, which on Windows is a
    *   synchronous `CreateProcessW` that cost 300-900 ms of event-loop lag per
    *   rival-CLI launch (TASK_2026_367).
+   * @param logger - Optional; used only to log an `ensureTokensFresh` probe
+   *   that could not be read as ready/not-ready (never logs a credential).
    */
-  constructor(private readonly spawner?: IProcessSpawner, private readonly windowsJob?: CliWindowsJobDependencies) {}
+  constructor(
+    private readonly spawner?: IProcessSpawner,
+    private readonly windowsJob?: CliWindowsJobDependencies,
+    private readonly logger?: Logger,
+  ) {}
 
   async detect(): Promise<CliDetectionResult> {
     try {
@@ -258,27 +319,84 @@ export class PiCliAdapter implements CliAdapter {
    * No run-scoped abort exists that keeps the agent alive.
    */
   capabilities(): CliAdapterManifest {
-    const unverified = (reason: string) => ({ state: 'unsupported' as const, reason, networkModes: [] });
+    const unverified = (reason: string) => ({
+      state: 'unsupported' as const,
+      reason,
+      networkModes: [],
+    });
     return {
       messaging: {
         steer: { state: 'supported' },
-        interrupt: { state: 'unsupported', reason: 'Pi has no run-scoped abort that keeps its agent alive.' },
+        interrupt: {
+          state: 'unsupported',
+          reason: 'Pi has no run-scoped abort that keeps its agent alive.',
+        },
         continuation: { state: 'supported' },
         resume: { state: 'supported' },
       },
       roleChannel: this.roleChannel,
       permissionModes: {
-        plan: unverified('Pi has no native permission flag; sandboxing requires an opt-in extension.'),
-        ask: unverified('Pi has no native permission flag; sandboxing requires an opt-in extension.'),
-        'auto-edit': unverified('Pi has no native permission flag; sandboxing requires an opt-in extension.'),
-        yolo: unverified('Pi has no native permission flag; sandboxing requires an opt-in extension.'),
+        plan: unverified(
+          'Pi has no native permission flag; sandboxing requires an opt-in extension.',
+        ),
+        ask: unverified(
+          'Pi has no native permission flag; sandboxing requires an opt-in extension.',
+        ),
+        'auto-edit': unverified(
+          'Pi has no native permission flag; sandboxing requires an opt-in extension.',
+        ),
+        yolo: unverified(
+          'Pi has no native permission flag; sandboxing requires an opt-in extension.',
+        ),
       },
       networkModes: {
         allow: { state: 'supported' },
-        deny: { state: 'unsupported', reason: 'No verified general network sandbox exists.' },
+        deny: {
+          state: 'unsupported',
+          reason: 'No verified general network sandbox exists.',
+        },
       },
-      limitReader: { state: 'no-reliable-source', reason: 'No reliable noninteractive limit source exists.' },
-      mcp: { state: 'unsupported', reason: 'Pi RPC adapter does not configure Ptah MCP.' },
+      limitReader: {
+        state: 'no-reliable-source',
+        reason: 'No reliable noninteractive limit source exists.',
+      },
+      mcp: {
+        state: 'unsupported',
+        reason: 'Pi RPC adapter does not configure Ptah MCP.',
+      },
+      turnInput: {
+        // `--model` / `--thinking` are spawn flags; each turn spawns a new `pi --mode rpc`.
+        model: { state: 'supported', appliesAt: 'next-spawn' },
+        effort: { state: 'supported', appliesAt: 'next-spawn' },
+        // A7: `images` on the RPC `prompt`/`steer` is known from Pi's docs only (Pi not installed).
+        images: {
+          state: 'unsupported',
+          reason: 'Pi image input over RPC is not confirmed.',
+        },
+        files: {
+          state: 'unsupported',
+          reason: 'Pi lanes take no attached files per turn.',
+        },
+        commands: {
+          state: 'unsupported',
+          reason: 'Pi lanes take no slash commands over RPC.',
+        },
+        skills: {
+          state: 'unsupported',
+          reason: 'Pi lanes do not expose skills to the composer.',
+        },
+      },
+      usage: { timing: 'live' },
+      prompts: {
+        approvals: {
+          state: 'unsupported',
+          reason: 'Pi has no core permission events.',
+        },
+        questions: {
+          state: 'unsupported',
+          reason: 'Pi has no core question events.',
+        },
+      },
     };
   }
 
@@ -290,6 +408,11 @@ export class PiCliAdapter implements CliAdapter {
    * List available models from `pi --list-models` (see parsePiModelList).
    * Falls back to an empty list when the probe fails.
    */
+  /** Ptah fallback effort list, also available for a stopped lane. */
+  laneEfforts(): readonly string[] {
+    return PI_LANE_EFFORTS;
+  }
+
   async listModels(): Promise<CliModelInfo[]> {
     const binaryPath = (await resolveCliPath('pi')) ?? 'pi';
     const raw = await this.probeModels(binaryPath);
@@ -314,36 +437,60 @@ export class PiCliAdapter implements CliAdapter {
   }
 
   /**
-   * Path to Pi's auth file (`~/.pi/agent/auth.json`).
-   * Prefers $HOME / $USERPROFILE over os.homedir() so tests that reassign HOME
-   * are honoured (mirrors FileCodexLaneCredentialProbe.check()).
+   * Probe `pi auth check --provider <provider>` for one candidate id, bounded
+   * by PI_AUTH_CHECK_TIMEOUT_MS. Reuses `probeCliVersionDetailed`'s generic
+   * spawn/timeout/kill-tree/exit-code shape (its "version" field is unused
+   * here — it is just this command's stdout, which `auth check` is not
+   * documented to require parsing). Never throws.
    */
-  private static getAuthPath(): string {
-    const home = process.env['HOME'] || process.env['USERPROFILE'] || homedir();
-    return join(home, '.pi', 'agent', 'auth.json');
+  private async checkProviderAuth(
+    binaryPath: string,
+    provider: string,
+  ): Promise<PiAuthCheckResult> {
+    const { exitCode } = await probeCliVersionDetailed(
+      binaryPath,
+      ['auth', 'check', '--provider', provider],
+      PI_AUTH_CHECK_TIMEOUT_MS,
+      this.spawner,
+    ).catch(() => ({ exitCode: null }));
+    if (exitCode === 0) return 'ready';
+    if (exitCode === 1) return 'not-ready';
+    return 'unknown';
   }
 
   /**
-   * Check whether Pi credentials are available.
-   * Returns true if ~/.pi/agent/auth.json parses with at least one provider
-   * entry, or a known provider API-key env var is set. No active refresh —
-   * Pi refreshes its own OAuth tokens internally.
+   * Check whether Pi credentials are usable, via Pi's own documented
+   * `pi auth check --provider <provider>` (docs.pi.dev/latest/cli) instead of
+   * parsing the undocumented `~/.pi/agent/auth.json` layout. No active
+   * refresh — Pi refreshes its own OAuth tokens internally.
+   *
+   * This call site has no chosen provider/model in scope (it runs standalone,
+   * e.g. at extension startup), so every PI_PROVIDER_CANDIDATES id is probed
+   * in parallel and the most confident signal wins:
+   *  - any candidate `ready`                        -> signed in (true).
+   *  - otherwise a known provider API-key env var    -> signed in (true);
+   *    Pi can read some providers straight from the environment, which
+   *    `auth check` may not reflect.
+   *  - otherwise auth is unknown: the shortlist cannot rule out other providers.
+   *    Keep unknown usable under the adapter's boolean contract.
    */
   async ensureTokensFresh(): Promise<boolean> {
-    try {
-      const raw = await readFile(PiCliAdapter.getAuthPath(), 'utf8');
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        Object.keys(parsed).length > 0
-      ) {
-        return true;
-      }
-    } catch {
-      // Missing/malformed auth.json — fall through to the env-var check.
+    const binaryPath = (await resolveCliPath('pi')) ?? 'pi';
+    const results = await Promise.all(
+      PI_PROVIDER_CANDIDATES.map((provider) =>
+        this.checkProviderAuth(binaryPath, provider),
+      ),
+    );
+    if (results.some((result) => result === 'ready')) {
+      return true;
     }
-    return PI_PROVIDER_ENV_KEYS.some((key) => !!process.env[key]);
+    if (PI_PROVIDER_ENV_KEYS.some((key) => !!process.env[key])) {
+      return true;
+    }
+    this.logger?.debug(
+      '[PiCliAdapter] pi auth status unknown after checking common providers',
+    );
+    return true;
   }
 
   /**
@@ -366,12 +513,20 @@ export class PiCliAdapter implements CliAdapter {
     const abortController = new AbortController();
     const binary = options.binaryPath ?? 'pi';
     const fileChannel = !!options.instructionFileStore && !!options.agentId;
-    const instructionContent = [options.projectGuidance, options.role ? renderRoleBlock(options.role, this.name) : undefined, PTAH_LANE_POLICY]
+    const instructionContent = [
+      options.projectGuidance,
+      options.role ? renderRoleBlock(options.role, this.name) : undefined,
+      PTAH_LANE_POLICY,
+    ]
       .filter((part): part is string => !!part)
       .join('\n\n');
-    const writeInstruction = (): Promise<string> => options.instructionFileStore!.write(
-      options.workingDirectory, options.agentId!, 'pi-append-system.md', instructionContent,
-    );
+    const writeInstruction = (): Promise<string> =>
+      options.instructionFileStore!.write(
+        options.workingDirectory,
+        options.agentId!,
+        'pi-append-system.md',
+        instructionContent,
+      );
     let instructionPath: string | undefined;
     if (fileChannel) {
       try {
@@ -381,10 +536,17 @@ export class PiCliAdapter implements CliAdapter {
       }
     }
     const promptOptions: CliCommandOptions = instructionPath
-      ? { ...options, projectGuidance: undefined, role: undefined, lanePolicyDelivery: 'system-prompt' }
+      ? {
+          ...options,
+          projectGuidance: undefined,
+          role: undefined,
+          lanePolicyDelivery: 'system-prompt',
+        }
       : options;
     let capturedSessionId: string | undefined;
     let capturedSessionFile: string | undefined;
+    let reportedModel: string | null = null;
+    let reportedEffort: string | null = null;
     let activeChild: ReturnType<typeof spawnCli> | undefined;
 
     const output = createBufferedEmitter<string>();
@@ -437,19 +599,28 @@ export class PiCliAdapter implements CliAdapter {
     // so child.pid is the process taskkill /T should walk from. No-op off-Windows.
     const spawnDescriptor = await resolveDirectSpawn(binary);
 
+    /** Model and thinking level of the next spawned turn (`applyTurnSettings`, next-spawn). */
+    const nextTurn: { model?: string; reasoningEffort?: string } = {};
+    const unverifiedModel = new UnverifiedLaneModel('Pi', (item) =>
+      segment.emit(item),
+    );
     const runTurn = (
       message: string,
       resumeSessionId?: string,
       turnInstructionPath?: string,
     ): Promise<number> => {
       const args: string[] = ['--mode', 'rpc', '-a'];
-      if (turnInstructionPath) args.push('--append-system-prompt', turnInstructionPath);
-      if (options.model) {
-        args.push('--model', options.model);
+      if (turnInstructionPath)
+        args.push('--append-system-prompt', turnInstructionPath);
+      const appliedModel = nextTurn.model;
+      const spawnModel = appliedModel ?? options.model;
+      if (spawnModel) {
+        args.push('--model', spawnModel);
       }
-      if (options.reasoningEffort) {
+      const spawnEffort = nextTurn.reasoningEffort ?? options.reasoningEffort;
+      if (spawnEffort) {
         // Pi's thinking scale: off | minimal | low | medium | high | xhigh | max.
-        args.push('--thinking', options.reasoningEffort);
+        args.push('--thinking', spawnEffort);
       }
       if (resumeSessionId) {
         // See UNVERIFIED note in the header: assumes --mode rpc honours --session.
@@ -469,6 +640,27 @@ export class PiCliAdapter implements CliAdapter {
         },
       );
       activeChild = child;
+      reportedModel = null;
+      reportedEffort = null;
+      const onSessionId = (id: string | undefined): void => {
+        if (id && !capturedSessionId) capturedSessionId = id;
+      };
+      const capture = {
+        onSessionId,
+        onState: ({
+          sessionId,
+          sessionFile,
+          model,
+          thinkingLevel,
+        }: z.infer<typeof piSessionStateSchema>) => {
+          onSessionId(sessionId);
+          if (sessionFile && !capturedSessionFile)
+            capturedSessionFile = sessionFile;
+          if (activeChild !== child) return;
+          reportedModel = model ? `${model.provider}/${model.id}` : null;
+          reportedEffort = thinkingLevel ?? null;
+        },
+      };
       child.stdout?.setEncoding('utf8');
       child.stderr?.setEncoding('utf8');
       // Defensive no-op: an async EPIPE/ERR_STREAM_DESTROYED on a write into a
@@ -483,7 +675,7 @@ export class PiCliAdapter implements CliAdapter {
 
       let lineBuf = '';
       let stderrBuf = '';
-      let turnModel = options.model;
+      let turnModel = spawnModel;
       const messageUsage: PiMessageUsage[] = [];
       const endUsage: PiMessageUsage[] = [];
       let incompleteUsage = false;
@@ -502,6 +694,12 @@ export class PiCliAdapter implements CliAdapter {
           // into the just-killed child. onAbort reading undefined is a safe
           // no-op; continue()'s runTurn re-assigns activeChild on re-spawn.
           activeChild = undefined;
+          // A failed turn drops its unchecked model (M3); an aborted one proves nothing.
+          if (
+            !abortController.signal.aborted &&
+            unverifiedModel.settle(appliedModel, code === 0)
+          )
+            nextTurn.model = undefined;
           resolve(code);
         };
 
@@ -521,38 +719,103 @@ export class PiCliAdapter implements CliAdapter {
             if (completion) {
               if (!completion.usage) incompleteUsage = true;
               else {
-                if (completion.type === 'message_end') messageUsage.push(completion.usage);
-                else endUsage.push(completion.usage);
+                if (completion.type === 'message_end') {
+                  messageUsage.push(completion.usage);
+                  // Live (B9): each message's usage is a `message` increment;
+                  // the turn total below corrects the running sum.
+                  const { usage: counts } = completion.usage;
+                  segment.emit({
+                    type: 'info',
+                    content: 'Pi message usage.',
+                    usageScope: 'message',
+                    usage: {
+                      ...(completion.usage.model
+                        ? { model: completion.usage.model }
+                        : {}),
+                      inputTokens: counts.input,
+                      outputTokens: counts.output,
+                      ...(counts.cacheRead !== undefined
+                        ? { cacheReadTokens: counts.cacheRead }
+                        : {}),
+                      ...(counts.cacheWrite !== undefined
+                        ? { cacheWriteTokens: counts.cacheWrite }
+                        : {}),
+                    },
+                  });
+                } else endUsage.push(completion.usage);
                 turnModel = completion.usage.model || turnModel;
               }
             }
-            const isSettled = this.handleLine(line, output.emit, segment.emit, {
-              onSessionId: (id) => {
-                if (id && !capturedSessionId) capturedSessionId = id;
-              },
-              onSessionFile: (file) => {
-                if (file && !capturedSessionFile) capturedSessionFile = file;
-              },
-            });
+            const isSettled = this.handleLine(
+              line,
+              output.emit,
+              segment.emit,
+              capture,
+            );
             if (isSettled) {
               const records = messageUsage.length ? messageUsage : endUsage;
-              const usage = !incompleteUsage && records.length ? {
-                inputTokens: records.reduce((total, record) => total + record.usage.input, 0),
-                outputTokens: records.reduce((total, record) => total + record.usage.output, 0),
-                cacheReadTokens: records.every((record) => record.usage.cacheRead !== undefined)
-                  ? records.reduce((total, record) => total + (record.usage.cacheRead ?? 0), 0) : undefined,
-                cacheWriteTokens: records.every((record) => record.usage.cacheWrite !== undefined)
-                  ? records.reduce((total, record) => total + (record.usage.cacheWrite ?? 0), 0) : undefined,
-                costUsd: records.every((record) => record.usage.cost?.total !== undefined)
-                  ? records.reduce((total, record) => total + (record.usage.cost?.total ?? 0), 0) : undefined,
-              } : undefined;
+              const usage =
+                !incompleteUsage && records.length
+                  ? {
+                      inputTokens: records.reduce(
+                        (total, record) => total + record.usage.input,
+                        0,
+                      ),
+                      outputTokens: records.reduce(
+                        (total, record) => total + record.usage.output,
+                        0,
+                      ),
+                      cacheReadTokens: records.every(
+                        (record) => record.usage.cacheRead !== undefined,
+                      )
+                        ? records.reduce(
+                            (total, record) =>
+                              total + (record.usage.cacheRead ?? 0),
+                            0,
+                          )
+                        : undefined,
+                      cacheWriteTokens: records.every(
+                        (record) => record.usage.cacheWrite !== undefined,
+                      )
+                        ? records.reduce(
+                            (total, record) =>
+                              total + (record.usage.cacheWrite ?? 0),
+                            0,
+                          )
+                        : undefined,
+                      costUsd: records.every(
+                        (record) => record.usage.cost?.total !== undefined,
+                      )
+                        ? records.reduce(
+                            (total, record) =>
+                              total + (record.usage.cost?.total ?? 0),
+                            0,
+                          )
+                        : undefined,
+                    }
+                  : undefined;
               segment.emit({
                 type: 'info',
-                content: usage ? 'Pi turn usage.' : 'Pi turn telemetry unavailable.',
-                ...(usage ? { usage: { model: turnModel, ...usage } } : {}),
-                turnTelemetry: completedTurnTelemetry({ ...turnIdentity({ provider: 'pi',
-                  sessionId: resumeSessionId ?? capturedSessionId, runId: options.agentId, sequence: turnSequence,
-                  modelId: turnModel, source: 'sdk' }), usage }),
+                content: usage
+                  ? 'Pi turn usage.'
+                  : 'Pi turn telemetry unavailable.',
+                ...(usage
+                  ? {
+                      usage: { model: turnModel, ...usage },
+                      usageScope: 'turn' as const,
+                    }
+                  : {}),
+                turnTelemetry: completedTurnTelemetry({
+                  ...turnIdentity({
+                    provider: 'pi',
+                    sessionId: resumeSessionId ?? capturedSessionId,
+                    runId: options.agentId,
+                    sequence: turnSequence,
+                    modelId: turnModel,
+                    source: 'sdk',
+                  }),
+                  usage,
+                }),
               });
               finish(0);
             }
@@ -579,14 +842,7 @@ export class PiCliAdapter implements CliAdapter {
           // The process exited before an `agent_settled` — flush any trailing
           // line, then resolve with the exit code as a fallback.
           if (lineBuf.trim()) {
-            this.handleLine(lineBuf, output.emit, segment.emit, {
-              onSessionId: (id) => {
-                if (id && !capturedSessionId) capturedSessionId = id;
-              },
-              onSessionFile: (file) => {
-                if (file && !capturedSessionFile) capturedSessionFile = file;
-              },
-            });
+            this.handleLine(lineBuf, output.emit, segment.emit, capture);
             lineBuf = '';
           }
           const exitCode = code ?? (signal ? 1 : 0);
@@ -611,11 +867,17 @@ export class PiCliAdapter implements CliAdapter {
     };
 
     const done = runTurn(
-      buildTaskPrompt({
-        ...promptOptions,
-        resumeRestoresContext: !!options.resumeSessionId && !!instructionPath,
-        resumeDeliveredPreambles: options.resumeSessionId && instructionPath ? fullPromptPreambles(promptOptions) : undefined,
-      }, this.name),
+      buildTaskPrompt(
+        {
+          ...promptOptions,
+          resumeRestoresContext: !!options.resumeSessionId && !!instructionPath,
+          resumeDeliveredPreambles:
+            options.resumeSessionId && instructionPath
+              ? fullPromptPreambles(promptOptions)
+              : undefined,
+        },
+        this.name,
+      ),
       options.resumeSessionId,
       instructionPath,
     );
@@ -627,10 +889,12 @@ export class PiCliAdapter implements CliAdapter {
       onSegment: segment.subscribe,
       getSessionId: () => capturedSessionId,
       getPid: () => activeChild?.pid,
-      getLanePolicyDelivery: () => instructionPath ? 'system-prompt' : 'task-prompt',
+      getLanePolicyDelivery: () =>
+        instructionPath ? 'system-prompt' : 'task-prompt',
       // Pi's channel is shared: the role rides the same system-prompt file
       // (or the same task prompt) as the policy.
-      getRoleDelivery: () => instructionPath ? 'system-prompt' : 'task-prompt',
+      getRoleDelivery: () =>
+        instructionPath ? 'system-prompt' : 'task-prompt',
       steer: (message: string): void => {
         // Mid-run steering targets the CURRENT child's stdin. NEVER a bare
         // `prompt` (Pi errors on that mid-run) — the dedicated `steer` request.
@@ -650,14 +914,60 @@ export class PiCliAdapter implements CliAdapter {
             turnPath = undefined;
           }
         }
-        const turnMessage = fileChannel && !turnPath
-          ? buildTaskPrompt({ ...options, task: message, files: undefined }, this.name)
-          : message;
+        const turnMessage =
+          fileChannel && !turnPath
+            ? buildTaskPrompt(
+                { ...options, task: message, files: undefined },
+                this.name,
+              )
+            : message;
         return { done: runTurn(turnMessage, capturedSessionId, turnPath) };
+      },
+      applyTurnSettings: async (
+        settings: LaneTurnSettings,
+      ): Promise<LaneTurnSettingsResult> => {
+        const { model, reasoningEffort } = settings;
+        if (
+          reasoningEffort !== undefined &&
+          !PI_LANE_EFFORTS.includes(reasoningEffort)
+        )
+          throw new LaneTurnSettingRefusal(
+            'reasoningEffort',
+            `Pi has no thinking level "${reasoningEffort}".`,
+          );
+        if (model !== undefined) {
+          // An empty list (failed probe) takes the model unchecked and says so (M3).
+          unverifiedModel.accept(model, await this.listModels());
+          nextTurn.model = model;
+        }
+        if (reasoningEffort !== undefined)
+          nextTurn.reasoningEffort = reasoningEffort;
+        return {
+          ...(model !== undefined ? { model } : {}),
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          appliesAt: 'next-spawn',
+        };
+      },
+      listTurnOptions: async (): Promise<LaneTurnOptionsCatalog> => {
+        const currentModel = nextTurn.model ?? options.model;
+        const currentEffort =
+          nextTurn.reasoningEffort ?? options.reasoningEffort;
+        return {
+          models: await this.listModels(),
+          efforts: [...PI_LANE_EFFORTS],
+          ...(currentModel ? { currentModel } : {}),
+          ...(currentEffort ? { currentEffort } : {}),
+          commands: [],
+        };
       },
       outcomeUsageIsTurnTotal: true,
       usageScope: 'turn',
       getObservedNativeThreadId: () => capturedSessionId,
+      reportedSession: () => ({
+        model: reportedModel,
+        effort: reportedEffort,
+        efforts: { provenance: 'unknown' },
+      }),
     };
   }
 
@@ -666,8 +976,8 @@ export class PiCliAdapter implements CliAdapter {
    * Non-JSON / partial lines are skipped defensively. Returns `true` when the
    * line is the RPC-only `agent_settled` event (the caller resolves the turn).
    *
-   * Session id / file are surfaced via the `capture` callbacks from either the
-   * `session` header line or the `get_state` response payload.
+   * The `session` header carries the session id. The `get_state` response
+   * carries session identity and native model and effort values.
    */
   private handleLine(
     line: string,
@@ -675,7 +985,7 @@ export class PiCliAdapter implements CliAdapter {
     emitSegment: (segment: CliOutputSegment) => void,
     capture: {
       onSessionId: (id: string | undefined) => void;
-      onSessionFile: (file: string | undefined) => void;
+      onState: (state: z.infer<typeof piSessionStateSchema>) => void;
     },
   ): boolean {
     const trimmed = line.trim();
@@ -698,10 +1008,9 @@ export class PiCliAdapter implements CliAdapter {
         capture.onSessionId(event.id);
         return false;
       case 'response':
-        // RPC response envelope — get_state carries the session id / file.
-        if (event.command === 'get_state' && event.data) {
-          capture.onSessionId(event.data.sessionId);
-          capture.onSessionFile(event.data.sessionFile);
+        if (event.command === 'get_state' && event.success === true) {
+          const state = piSessionStateSchema.safeParse(event.data);
+          if (state.success) capture.onState(state.data);
         }
         return false;
       case 'agent_settled':
@@ -741,7 +1050,10 @@ export class PiCliAdapter implements CliAdapter {
         return false;
       }
       case 'error': {
-        const message = typeof event.message === 'string' ? event.message : 'Unknown Pi error';
+        const message =
+          typeof event.message === 'string'
+            ? event.message
+            : 'Unknown Pi error';
         emitOutput(`\n[Pi CLI Error] ${message}\n`);
         emitSegment({ type: 'error', content: message });
         return false;
@@ -752,7 +1064,9 @@ export class PiCliAdapter implements CliAdapter {
     }
   }
 
-  private readCompletionUsage(line: string): { type: 'message_end' | 'turn_end'; usage?: PiMessageUsage } | undefined {
+  private readCompletionUsage(
+    line: string,
+  ): { type: 'message_end' | 'turn_end'; usage?: PiMessageUsage } | undefined {
     let event: unknown;
     try {
       event = JSON.parse(line);
@@ -761,11 +1075,16 @@ export class PiCliAdapter implements CliAdapter {
       // completion event; the normal output handler processes it.
       return undefined;
     }
-    const assistantCompletion = z.object({ type: z.enum(['message_end', 'turn_end']),
-      message: z.object({ role: z.literal('assistant') }) }).safeParse(event);
+    const assistantCompletion = z
+      .object({
+        type: z.enum(['message_end', 'turn_end']),
+        message: z.object({ role: z.literal('assistant') }),
+      })
+      .safeParse(event);
     if (!assistantCompletion.success) return undefined;
     const parsed = piCompletionUsageSchema.safeParse(event);
-    return parsed.success ? { type: parsed.data.type, usage: parsed.data.message }
+    return parsed.success
+      ? { type: parsed.data.type, usage: parsed.data.message }
       : { type: assistantCompletion.data.type };
   }
 

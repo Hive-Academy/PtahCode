@@ -29,7 +29,6 @@ import type {
   McpInstallTarget,
   McpServerConfig,
 } from '@ptah-extension/shared';
-import { formatAstAnalysisResult } from '@ptah-extension/workspace-intelligence';
 import {
   countTokensPiecewise,
   fitsBudget,
@@ -57,7 +56,11 @@ import {
   type AgentSpawnTiming,
 } from './agent-spawn-dedupe';
 import { isSpawnReplayValid } from './agent-spawn-replay-status';
-import { admitAndRaceSpawn, raceSpawnReply, SPAWN_REPLY_DEADLINE_MS } from './agent-spawn-deadline';
+import {
+  admitAndRaceSpawn,
+  raceSpawnReply,
+  SPAWN_REPLY_DEADLINE_MS,
+} from './agent-spawn-deadline';
 import {
   AgentMessageAckArgsSchema,
   AgentMessageArgsSchema,
@@ -103,6 +106,12 @@ import type {
   SymbolIndexPage,
 } from '../types';
 import { parseSymbolIndexQuery } from '../namespace-builders/symbol-index-query';
+import {
+  renderSymbolSearchText,
+  toSymbolSearchWireAnswer,
+} from './symbol-search-answer';
+import { FileNotInGraphError } from '../namespace-builders/analysis-namespace.builders';
+import { readOnlyCronNamespace } from '../namespace-builders/cron-namespace.builder';
 import { AgentMessageControlIdentityError } from '../namespace-builders/agent-message-control-actor';
 import {
   buildExecuteCodeTool,
@@ -183,7 +192,7 @@ import {
   handleArtifactPublish,
   type ArtifactNotification,
 } from './artifact-tool-handlers';
-import type { IArtifactStore } from '@ptah-extension/platform-core';
+import type { IArtifactStore, LiveChatSessionResolver } from '@ptah-extension/platform-core';
 import type { McpToolProfile } from '@ptah-extension/shared';
 import {
   APPS_ONLY_TOOL_NAMES,
@@ -215,6 +224,12 @@ import { handleSessionToolCall } from './session-tool-handlers';
 import { lifecycleTools } from './lifecycle-tools';
 import { ROUTE_DECIDE_TOOL_NAME, buildRouteDecideTool } from './route-tools';
 import { describeZodIssues, handleRouteToolCall } from './route-tool-handlers';
+import { handleGrep } from './nav/grep';
+import { GREP_TOOL_NAME } from './nav/grep.limits';
+import { handleReadSymbol } from './nav/read-symbol';
+import { handleInspect } from './nav/inspect';
+import { INSPECT_TOOL_NAME } from './nav/inspect.limits';
+import { READ_SYMBOL_TOOL_NAME } from './nav/read-symbol.limits';
 import {
   OUTCOME_REPORT_TOOL_NAME,
   buildOutcomeReportTool,
@@ -233,23 +248,39 @@ import {
   isMcpRequestInFlight,
   runWithMcpRequestContext,
 } from './mcp-request-context';
+import { renderAstAnalyzeResult } from './ast-analyze-output';
 import {
   resolveMcpCaller,
   type McpCaller,
   type McpCallerKind,
 } from './mcp-caller';
-import { isToolPermitted } from './mcp-caller-policy';
 import {
-  composeEffectiveToolList,
-  buildToolDefinitions,
-} from './effective-tool-list';
+  isCronWriteDenied,
+  isToolPermitted,
+  MCP_CRON_WRITE_DENIED_MESSAGE,
+} from './mcp-caller-policy';
+import { composeEffectiveToolList } from './effective-tool-list';
+import {
+  ANTIGRAVITY_CALLER_CLI,
+  compactToolsForAntigravity,
+} from './antigravity-tool-compaction';
 import { childPhasePolicyRefusal } from './child-phase-policy';
 import {
   MCP_CALLER_FORBIDDEN_CODE,
   MCP_TOOL_DENIED_MESSAGE,
 } from './mcp-caller-auth.types';
-import type { McpCallerCapability } from '@ptah-extension/platform-core';
+import type {
+  IMcpGateway,
+  McpCallerCapability,
+} from '@ptah-extension/platform-core';
 import { isPhaseToolDenied } from './mcp-caller-phase-filter';
+import {
+  hostToolNames,
+  listGatewayToolsForList,
+  routeGatewayCall,
+  type GatewayBridgeContext,
+  type GatewayCallContext,
+} from './gateway-tool-bridge';
 import {
   applyToolResultBudget,
   getToolResultBudget,
@@ -364,6 +395,7 @@ export interface ProtocolHandlerDependencies {
    * another session or folder. Absent, or an unknown id: artifact publishing
    * refuses the call.
    */
+  liveChatSessions?: LiveChatSessionResolver;
   getSessionWorkspace?: (idOrTabId: string) => string | undefined;
   /** Resolve an SDK session id to its routing tab id. */
   getSessionTabId?: (idOrTabId: string) => string | undefined;
@@ -405,6 +437,11 @@ export interface ProtocolHandlerDependencies {
    * suite (see `mcpSlowToolWarnMs`). Absent → no breadcrumbs.
    */
   hangBreadcrumbs?: Pick<HangBreadcrumbs, 'begin' | 'end'>;
+  /**
+   * The user's own MCP servers served through `ptah`. Absent (a host without
+   * auth secrets): `tools/list` and `tools/call` serve Ptah's tools only.
+   */
+  gateway?: IMcpGateway;
 }
 
 /**
@@ -433,7 +470,7 @@ export async function handleMCPRequest(
         return handleInitialize(request, logger);
 
       case 'tools/list':
-        return handleToolsList(request, deps);
+        return await handleToolsList(request, deps);
 
       case 'tools/call': {
         const caller = resolveMcpCaller(request);
@@ -553,13 +590,13 @@ function handleInitialize(request: MCPRequest, logger: Logger): MCPResponse {
  * - ptah_get_diagnostics: Uses IDiagnosticsProvider abstraction (works on both platforms)
  */
 
-function handleToolsList(
+async function handleToolsList(
   request: MCPRequest,
   deps: ProtocolHandlerDependencies,
-): MCPResponse {
+): Promise<MCPResponse> {
   const profile = resolveMcpToolProfile(request);
   const capability = requestCapability(request);
-  const tools = composeEffectiveToolList(
+  let tools = composeEffectiveToolList(
     resolveMcpCaller(request),
     profile,
     capability,
@@ -569,33 +606,68 @@ function handleToolsList(
 
   markEagerTools(tools, deps, profile);
   declareResultBudgets(tools);
+  // agy silently drops any oversized tool declaration (TASK_2026_2331); shorten
+  // only this caller's descriptions, as a separate post-processing pass. Every
+  // other caller's `tools` array is untouched. Reassigned, not mutated in
+  // place: some tool definitions are module-level singletons shared by every
+  // caller, so compactToolsForAntigravity returns a new array instead.
+  if (request._callerCli === ANTIGRAVITY_CALLER_CLI) {
+    tools = compactToolsForAntigravity(tools);
+  }
+  // Appended after the eager and budget passes: gateway tools stay deferred
+  // and pass through unchanged, after Ptah's byte-stable list.
+  const gatewayTools = await listGatewayToolsForList(
+    request,
+    gatewayBridgeContext(request, deps),
+  );
 
   return {
     jsonrpc: '2.0',
     id: request.id,
-    result: { tools },
+    result: { tools: [...tools, ...gatewayTools] },
+  };
+}
+
+/** What `gateway-tool-bridge` needs from this request and these deps. */
+function gatewayBridgeContext(
+  request: MCPRequest,
+  deps: ProtocolHandlerDependencies,
+): GatewayBridgeContext {
+  return {
+    gateway: deps.gateway,
+    capability: requestCapability(request),
+    warn: (message, meta) => runObserver(() => deps.logger.warn(message, meta)),
+    debug: (message, meta) =>
+      runObserver(() => deps.logger.debug(message, 'CodeExecutionMCP', meta)),
   };
 }
 
 /**
- * Every tool name the dispatcher serves (all namespaces and capabilities on).
- * Built on first use; the telemetry line logs only these names.
+ * {@link gatewayBridgeContext} plus the tool-result budget, applied under the
+ * gateway tool's name (the default budget), the same as host tool results.
  */
-let registeredToolNames: ReadonlySet<string> | undefined;
+function gatewayCallContext(
+  request: MCPRequest,
+  deps: ProtocolHandlerDependencies,
+): GatewayCallContext {
+  return {
+    ...gatewayBridgeContext(request, deps),
+    budgetText: async (text) =>
+      (await budgetToolText(request, text, deps)).text,
+  };
+}
 
 /** Label the telemetry uses for a requested name that is not a registered tool. */
 const UNKNOWN_TOOL_LABEL = '<unknown>';
 
 /**
- * The tool identity the telemetry may log: a registered tool name, else
+ * The tool identity the telemetry may log: a registered tool name (every
+ * name the dispatcher serves, see `hostToolNames`), else
  * {@link UNKNOWN_TOOL_LABEL}. A requested name is caller input — it can carry
  * a path or a secret — so an unregistered one is never logged verbatim.
  */
 function telemetryToolName(requestedName: string): string {
-  registeredToolNames ??= new Set(
-    buildToolDefinitions({ hasIDECapabilities: true }).map((tool) => tool.name),
-  );
-  return registeredToolNames.has(requestedName)
+  return hostToolNames().has(requestedName)
     ? requestedName
     : UNKNOWN_TOOL_LABEL;
 }
@@ -609,15 +681,28 @@ const APPROVAL_PROMPT_TOOL_NAME = 'approval_prompt';
  *
  * Lane discovery and spawning are eager so delegation is visible without
  * tool search. Other agent tools, route_decide and outcome_report stay deferred.
+ * The navigation tools (read, grep, outline, dependents, symbol index) are
+ * eager for the same reason: a deferred tool loses to a shell command.
  */
 const ALWAYS_EAGER_TOOLS: ReadonlySet<string> = new Set([
   'ptah_search_files',
+  INSPECT_TOOL_NAME,
+  READ_SYMBOL_TOOL_NAME,
+  GREP_TOOL_NAME,
   'ptah_ast_analyze',
   'ptah_context_enrich_file',
   'ptah_get_diagnostics',
   'ptah_workspace_analyze',
+  // Navigation set (TASK_2026_2299): measured, one deferred tool cost an
+  // agent a tool-search round trip, so it ran `rg` instead.
+  'ptah_get_dependents',
+  'ptah_get_symbol_index',
+  'ptah_relevance_rank_files',
   'ptah_agent_list',
   'ptah_agent_spawn',
+  'ptah_agent_read',
+  'ptah_agent_status',
+  'ptah_session_handoff_ack',
 ]);
 
 /** Eager only where VS Code IDE capabilities are present. */
@@ -835,6 +920,14 @@ async function handleToolsCall(
       );
       return response;
     }
+    if (isCronWriteDenied(toolNameOf(request), request._callerBinding)) {
+      response = createErrorResponse(
+        request.id,
+        MCP_CALLER_FORBIDDEN_CODE,
+        MCP_CRON_WRITE_DENIED_MESSAGE,
+      );
+      return response;
+    }
     response = await dispatchToolsCall(request, deps);
     return response;
   } finally {
@@ -982,6 +1075,15 @@ async function dispatchToolsCall(
   if (APPS_ONLY_TOOL_NAMES.has(name) && getCallerToolProfile() !== 'apps') {
     return toolErrorResponse(request, appsOnlyToolMessage(name));
   }
+  // Gateway first: a name its reverse map holds is never a host tool name.
+  const gatewayResult = await routeGatewayCall(
+    request,
+    gatewayCallContext(request, deps),
+    name,
+    args,
+    false,
+  );
+  if (gatewayResult) return gatewayResult;
   const individualResult = await handleIndividualTool(
     name,
     args || {},
@@ -1036,6 +1138,14 @@ async function dispatchToolsCall(
     );
   }
 
+  const relisted = await routeGatewayCall(
+    request,
+    gatewayCallContext(request, deps),
+    name,
+    args,
+    true,
+  );
+  if (relisted) return relisted;
   return createErrorResponse(request.id, -32602, `Unknown tool: ${name}`);
 }
 
@@ -1101,6 +1211,67 @@ async function handleIndividualTool(
           formatSearchFiles(files.slice(0, limit), files.length > limit),
           deps,
         );
+      }
+
+      case READ_SYMBOL_TOOL_NAME:
+      case GREP_TOOL_NAME:
+      case INSPECT_TOOL_NAME: {
+        // Validation, path containment and bounds live in the handlers.
+        // The caller-declared root is a URL segment (caller input), so it
+        // is used only once it resolves inside an open folder of the host.
+        const callerRoot = await resolveNavCallerRoot(deps);
+        if ('error' in callerRoot) {
+          return toolErrorResponse(request, callerRoot.error);
+        }
+        const navDeps = {
+          analyze: (absolutePath: string) => ptahAPI.ast.analyze(absolutePath),
+          // The caller's own root first: a lane in a git worktree must read
+          // its worktree, not the main checkout.
+          defaultWorkspaceRoot: async () =>
+            callerRoot.root ?? (await ptahAPI.workspace.getInfo())?.path,
+          allowedWorkspaceRoots: async () => callerRoot.root
+            ? [callerRoot.root]
+            : [
+                (await ptahAPI.workspace.getInfo())?.path,
+                ...knownWorkspaceFolders(deps),
+              ].filter((root): root is string => !!root && root.trim() !== ''),
+        };
+        // A supplied `workspaceRoot` is the containment boundary of the
+        // handlers, so it must lie inside a root the host or the caller
+        // already has. A caller with a declared root is held to that root.
+        // With no known root it is refused (fail closed).
+        const suppliedRoot = (args as { workspaceRoot?: unknown })
+          .workspaceRoot;
+        if (typeof suppliedRoot === 'string' && suppliedRoot.trim() !== '') {
+          const allowedRoots = (
+            callerRoot.root !== undefined
+              ? [callerRoot.root]
+              : [
+                  (await ptahAPI.workspace.getInfo())?.path,
+                  ...knownWorkspaceFolders(deps),
+                ]
+          ).filter((root): root is string => !!root && root.trim() !== '');
+          if (allowedRoots.length === 0) {
+            return toolErrorResponse(
+              request,
+              'Error: "workspaceRoot" cannot be checked: no workspace is open and the caller declared none, so a supplied root is refused. Open a workspace folder first.',
+            );
+          }
+          if (!(await isInsideKnownRoot(suppliedRoot.trim(), allowedRoots))) {
+            return toolErrorResponse(
+              request,
+              'Error: "workspaceRoot" is not inside the open workspace or the caller workspace. Omit it to use the current workspace.',
+            );
+          }
+        }
+        const reply = name === INSPECT_TOOL_NAME
+          ? await handleInspect(args, navDeps)
+          : name === GREP_TOOL_NAME
+            ? await handleGrep(args, navDeps)
+            : await handleReadSymbol(args, navDeps);
+        return reply.isError
+          ? toolErrorResponse(request, reply.text)
+          : await createToolSuccessResponse(request, reply.text, deps);
       }
 
       case 'ptah_get_diagnostics': {
@@ -1236,7 +1407,13 @@ async function handleIndividualTool(
             const root = knownWorkspaceFolders(deps)[0] ?? process.cwd();
             const callerAgentId = getCallerAgentId();
             const binding = request._callerBinding;
-            const scope = httpSpawnOwnerScope(root, callerSessionId, callerAgentId, binding, request._externalOwner);
+            const scope = httpSpawnOwnerScope(
+              root,
+              callerSessionId,
+              callerAgentId,
+              binding,
+              request._externalOwner,
+            );
             let agentSpawnDedupe = agentSpawnDedupes.get(ptahAPI);
             if (!agentSpawnDedupe) {
               agentSpawnDedupe = new AgentSpawnDedupe();
@@ -1267,51 +1444,58 @@ async function handleIndividualTool(
                   effort: spawnArgs.effort,
                   taskKind: spawnArgs.taskKind,
                   routingSource: spawnArgs.routingSource,
+                  route: spawnArgs.route,
                   accountSelection: spawnArgs.accountSelection,
                   permission: spawnArgs.permission,
                   network: spawnArgs.network,
                 };
                 const force = spawnArgs.force;
                 const admitted = typeof ptahAPI.agent.beginSpawn === 'function';
-                const ticket = admitted ? ptahAPI.agent.beginSpawn(spawnRequest) : undefined;
+                const ticket = admitted
+                  ? ptahAPI.agent.beginSpawn(spawnRequest)
+                  : undefined;
                 const pipeline = async () => {
-                try {
-                  gate = await evaluateSpawnLimitGate(
-                    target,
-                    spawnArgs.force,
-                    (namedTarget) => {
-                      const lookup = lookupAgentLimits(ptahAPI, undefined, {
-                        target: namedTarget,
-                        model: spawnArgs.model,
-                      });
-                      void lookup.then(
-                        () => {
-                          limitLookupSettled = true;
-                        },
-                        () => {
-                          limitLookupSettled = true;
-                        },
-                      );
-                      return lookup;
-                    },
-                  );
-                  gatedAt = performance.now();
-                  if (gate.refusal) throw new SpawnGateRefusal(gate.refusal);
                   try {
-                    return await agentSpawnTiming.run(namespaceTiming, () =>
-                      ticket
-                        ? ptahAPI.agent.executeSpawn(ticket, spawnRequest, force)
-                        : ptahAPI.agent.spawn(spawnRequest, force),
+                    gate = await evaluateSpawnLimitGate(
+                      target,
+                      spawnArgs.force,
+                      (namedTarget) => {
+                        const lookup = lookupAgentLimits(ptahAPI, undefined, {
+                          target: namedTarget,
+                          model: spawnArgs.model,
+                        });
+                        void lookup.then(
+                          () => {
+                            limitLookupSettled = true;
+                          },
+                          () => {
+                            limitLookupSettled = true;
+                          },
+                        );
+                        return lookup;
+                      },
                     );
-                  } finally {
-                    spawnedAt = performance.now();
+                    gatedAt = performance.now();
+                    if (gate.refusal) throw new SpawnGateRefusal(gate.refusal);
+                    try {
+                      return await agentSpawnTiming.run(namespaceTiming, () =>
+                        ticket
+                          ? ptahAPI.agent.executeSpawn(
+                              ticket,
+                              spawnRequest,
+                              force,
+                            )
+                          : ptahAPI.agent.spawn(spawnRequest, force),
+                      );
+                    } finally {
+                      spawnedAt = performance.now();
+                    }
+                  } catch (error: unknown) {
+                    if (ticket && error instanceof SpawnGateRefusal) {
+                      ptahAPI.agent.failSpawn(ticket, error);
+                    }
+                    throw new SpawnAttemptError(error, gate);
                   }
-                } catch (error: unknown) {
-                  if (ticket && error instanceof SpawnGateRefusal) {
-                    ptahAPI.agent.failSpawn(ticket, error);
-                  }
-                  throw new SpawnAttemptError(error, gate);
-                }
                 };
                 if (!ticket) return pipeline();
                 return admitAndRaceSpawn(
@@ -1324,7 +1508,9 @@ async function handleIndividualTool(
                     cliDetectionPending: !spawnRequest.cli && !ptahCliId,
                     status: 'starting' as const,
                     startedAt: admission.startedAt,
-                    ...(admission.waitingForMemory && { waitingForMemory: true }),
+                    ...(admission.waitingForMemory && {
+                      waitingForMemory: true,
+                    }),
                   }),
                 );
               },
@@ -1358,8 +1544,8 @@ async function handleIndividualTool(
                   (callerSessionId
                     ? ''
                     : request._externalOwner?.exclusive
-                    ? '\nExternal completion: check the next tool result for a Completion ID block, or call ptah_agent_wait to wait. Use ptah_agent_status / ptah_agent_read.'
-                    : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.'),
+                      ? '\nExternal completion: check the next tool result for a Completion ID block, or call ptah_agent_wait to wait. Use ptah_agent_status / ptah_agent_read.'
+                      : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.'),
                 deps,
               );
             }
@@ -1448,9 +1634,10 @@ async function handleIndividualTool(
             );
             return lookup.kind === 'settled' ? lookup.value : gate.peekLimits();
           };
-          const limits = target || result.status === 'starting'
-            ? gate?.peekLimits()
-            : await resolveAutoLimits();
+          const limits =
+            target || result.status === 'starting'
+              ? gate?.peekLimits()
+              : await resolveAutoLimits();
           const formattedSpawn = formatAgentSpawn(
             result,
             {
@@ -1471,8 +1658,8 @@ async function handleIndividualTool(
               (callerSessionId
                 ? ''
                 : request._externalOwner?.exclusive
-                    ? '\nExternal completion: check the next tool result for a Completion ID block, or call ptah_agent_wait to wait. Use ptah_agent_status / ptah_agent_read.'
-                    : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.'),
+                  ? '\nExternal completion: check the next tool result for a Completion ID block, or call ptah_agent_wait to wait. Use ptah_agent_status / ptah_agent_read.'
+                  : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.'),
             deps,
           );
         } finally {
@@ -1827,8 +2014,14 @@ async function handleIndividualTool(
               );
               for (const entry of result.entries) {
                 if (entry.state !== 'exited') continue;
-                if (entry.info.completedAt && request._externalOwner?.exclusive && !request._callerSessionId?.trim()) {
-                  terminalIds.push(`${entry.agentId}:${entry.info.completedAt}`);
+                if (
+                  entry.info.completedAt &&
+                  request._externalOwner?.exclusive &&
+                  !request._callerSessionId?.trim()
+                ) {
+                  terminalIds.push(
+                    `${entry.agentId}:${entry.info.completedAt}`,
+                  );
                 }
                 try {
                   const raw = request._callerSessionId;
@@ -1854,7 +2047,10 @@ async function handleIndividualTool(
               : {}),
           },
         );
-        return markWaitResponse(await createToolSuccessResponse(request, text, deps), terminalIds);
+        return markWaitResponse(
+          await createToolSuccessResponse(request, text, deps),
+          terminalIds,
+        );
       }
 
       case RUN_CHECK_TOOL_NAME: {
@@ -2715,17 +2911,20 @@ async function handleIndividualTool(
         const callerSessionId = getCallerSessionId()?.trim() || undefined;
         // Only the caller session's own registered workspace: an unknown
         // session must not fall back to the active session or open folder.
-        const callerWorkspace = callerSessionId
-          ? deps.getSessionWorkspace?.(callerSessionId)
-          : undefined;
+        const live = callerSessionId ? deps.liveChatSessions?.resolve(callerSessionId) : undefined;
+        const session = live?.kind === 'resolved' ? live.session : undefined;
+        const callerWorkspace = session
+          ? session.runtime === 'claude-sdk' ? session.cwd : session.workspaceRoot
+          : callerSessionId && !deps.liveChatSessions
+            ? deps.getSessionWorkspace?.(callerSessionId)
+            : undefined;
+        const sessionId = session ? session.tabId ?? session.sessionId
+          : callerSessionId && !deps.liveChatSessions
+            ? deps.getSessionTabId?.(callerSessionId) ?? callerSessionId
+            : undefined;
         const reply = await handleArtifactPublish(
           args,
-          {
-            workspaceRoot: callerWorkspace,
-            sessionId: callerSessionId
-              ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
-              : undefined,
-          },
+          { workspaceRoot: callerWorkspace, sessionId },
           deps.artifactStore,
           deps.notifyArtifactPublished,
           logger,
@@ -2770,14 +2969,17 @@ async function handleIndividualTool(
         if (!file || typeof file !== 'string' || !file.trim()) {
           return missingStringArgResponse(request, 'file');
         }
-        const result = await ptahAPI.ast.analyze(
-          file.trim(),
-          typeof workspaceRoot === 'string' ? workspaceRoot.trim() : undefined,
-        );
-        // Records as tables: the lossless form that meets the promised token saving.
+        const root =
+          typeof workspaceRoot === 'string' ? workspaceRoot.trim() : undefined;
+        const result = await ptahAPI.ast.analyze(file.trim(), root);
+        // Records as tables, cut at a record boundary to fit the budget.
         return await createToolSuccessResponse(
           request,
-          formatAstAnalysisResult(withCompactCoverage(result)),
+          renderAstAnalyzeResult(result, [
+            root,
+            getCallerWorkspaceRoot(),
+            ...knownWorkspaceFolders(deps),
+          ]),
           deps,
         );
       }
@@ -2823,7 +3025,9 @@ async function handleIndividualTool(
         // Both read the graph service when invoked, in the same turn, so the
         // coverage is that of the graph which answered (not the session's).
         const [dependents, fileCoverage] = await Promise.all([
-          ptahAPI.dependencies.getDependents(resolvedFile),
+          ptahAPI.dependencies
+            .getDependents(resolvedFile)
+            .catch(emptyWhenFileNotInGraph),
           ptahAPI.dependencies.getGraphCoverageForFile(resolvedFile),
         ]);
         return await createToolSuccessResponse(
@@ -2863,7 +3067,9 @@ async function handleIndividualTool(
         );
         // Same graph for answer and coverage, as in ptah_get_dependents.
         const [dependencies, fileCoverage] = await Promise.all([
-          ptahAPI.dependencies.getDependencies(resolvedFile, depth),
+          ptahAPI.dependencies
+            .getDependencies(resolvedFile, depth)
+            .catch(emptyWhenFileNotInGraph),
           ptahAPI.dependencies.getGraphCoverageForFile(resolvedFile),
         ]);
         return await createToolSuccessResponse(
@@ -2889,10 +3095,11 @@ async function handleIndividualTool(
             deps,
           );
         }
-        const { query, maxResults, filePath } = args as {
+        const { query, maxResults, filePath, includeCoverage } = args as {
           query: string;
           maxResults?: number;
           filePath?: string;
+          includeCoverage?: boolean;
         };
         if (!query || typeof query !== 'string' || !query.trim()) {
           return missingStringArgResponse(request, 'query');
@@ -2905,13 +3112,15 @@ async function handleIndividualTool(
           maxResults,
           filePath,
         });
-        return await createToolSuccessResponse(
-          request,
-          JSON.stringify(
-            'coverage' in result ? withCompactCoverage(result) : result,
-          ),
-          deps,
-        );
+        // Text by default; `includeCoverage` returns the JSON form with the
+        // index block and the compact coverage block.
+        const text =
+          'coverage' in result
+            ? includeCoverage === true
+              ? JSON.stringify(toSymbolSearchWireAnswer(result, true))
+              : renderSymbolSearchText(result)
+            : JSON.stringify(result);
+        return await createToolSuccessResponse(request, text, deps);
       }
 
       case 'ptah_code_reindex': {
@@ -3760,6 +3969,16 @@ function graphCompleteness(
 }
 
 /**
+ * The graph holds no node for the file: answer `[]`, which graphFileAnswer
+ * pairs with `fileInGraph: false` and the coverage census, so the empty list
+ * is not read as "no edges". Every other failure still rejects.
+ */
+function emptyWhenFileNotInGraph(error: unknown): string[] {
+  if (error instanceof FileNotInGraphError) return [];
+  throw error;
+}
+
+/**
  * The answer of `ptah_get_dependents` / `ptah_get_dependencies`. Field order
  * is the budget order (Decision 15, Batch 22): `count`, the Batch 9 cap
  * fields, `fileInGraph`, the graph's `coverage` (verdict first), and only
@@ -4203,6 +4422,36 @@ function clampRunCheckWaitSummary(text: string): string {
     : `${text.slice(0, WAIT_SUMMARY_MAX_CHARS - 1)}…`;
 }
 
+/**
+ * The navigation tools' caller root. A caller that declares no root gets
+ * `{ root: undefined }` (the host's open workspace applies). A declared root
+ * (a URL segment, so caller input) is used only when it is an open folder of
+ * the host or an existing directory inside one, and then by its validated
+ * path; otherwise the call is refused, so a declared `/` cannot widen the
+ * containment boundary of `ptah_grep` or `ptah_read_symbol`.
+ */
+async function resolveNavCallerRoot(
+  deps: ProtocolHandlerDependencies,
+): Promise<{ readonly root: string | undefined } | { readonly error: string }> {
+  const declared = getCallerWorkspaceRoot()?.trim();
+  if (declared === undefined || declared === '') {
+    return { root: undefined };
+  }
+  const known = knownWorkspaceFolders(deps);
+  const match =
+    (await findKnownWorkspaceFolder(declared, known)) ??
+    (await findDirectoryInsideKnownFolder(declared, known));
+  if (match !== undefined) {
+    return { root: match };
+  }
+  return {
+    error:
+      `Error: the caller declared workspace '${declared}', which is not an open folder of this ` +
+      `host or a directory inside one, so nothing was read. Re-read the 'ptah' entry in ` +
+      `.mcp.json of the tree you mean to search.`,
+  };
+}
+
 async function resolveRunCheckRoot(
   deps: ProtocolHandlerDependencies,
 ): Promise<{ readonly root: string } | { readonly error: string }> {
@@ -4333,6 +4582,82 @@ async function findKnownWorkspaceFolder(
 }
 
 /**
+ * True when `candidate` is one of `roots` or lies inside one, compared
+ * canonically ({@link canonicalFolderKey}). False when `roots` is empty:
+ * with nothing to compare with, a caller-named root is refused (fail closed).
+ * A UNC candidate keys lexically there, but the navigation handlers use the
+ * real path of the root, so a UNC candidate is also checked by real path; it
+ * is resolved only after it matched a known root lexically, so only a share
+ * the host already knows is touched. One that cannot be resolved is refused.
+ */
+async function isInsideKnownRoot(
+  candidate: string,
+  roots: readonly string[],
+): Promise<boolean> {
+  if (roots.length === 0) {
+    return false;
+  }
+  const plain = stripExtendedLengthPrefix(candidate);
+  if (!path.isAbsolute(plain)) {
+    return false;
+  }
+  if (!(await keyInsideAnyRoot(await canonicalFolderKey(plain), roots))) {
+    return false;
+  }
+  const resolved = path.resolve(plain);
+  if (!isUncPath(resolved)) {
+    // Not UNC: `canonicalFolderKey` already used the real path.
+    return true;
+  }
+  try {
+    const realKey = folderKeyOf(
+      stripExtendedLengthPrefix(await fs.promises.realpath(resolved)),
+    );
+    return await keyInsideAnyRoot(realKey, roots, true);
+  } catch {
+    // degradation-audit: reported - a UNC root that cannot be resolved is
+    // refused; the caller gets an error reply that says so.
+    return false;
+  }
+}
+
+/**
+ * Whether `key` equals or lies inside one of `roots`, each keyed by
+ * {@link canonicalFolderKey}, or by its real path when `real` is set (a root
+ * whose real path cannot be read then matches nothing).
+ */
+async function keyInsideAnyRoot(
+  key: string,
+  roots: readonly string[],
+  real = false,
+): Promise<boolean> {
+  for (const root of roots) {
+    let rootKey: string;
+    if (real) {
+      try {
+        rootKey = folderKeyOf(
+          stripExtendedLengthPrefix(
+            await fs.promises.realpath(
+              path.resolve(stripExtendedLengthPrefix(root)),
+            ),
+          ),
+        );
+      } catch {
+        // degradation-audit: reported - an unreadable root matches nothing;
+        // when no root matches, the caller refuses with an error reply.
+        continue;
+      }
+    } else {
+      rootKey = await canonicalFolderKey(root);
+    }
+    if (key === rootKey || key.startsWith(rootKey + path.sep)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * A comparison key for a folder path: the win32 extended-length prefix
  * removed ({@link stripExtendedLengthPrefix}), `path.resolve` (collapses
  * `..`), then `realpath` where the folder exists (follows links and
@@ -4352,6 +4677,11 @@ async function canonicalFolderKey(folder: string): Promise<string> {
       // Does not exist (yet): the lexical form is the key.
     }
   }
+  return folderKeyOf(resolved);
+}
+
+/** `resolved` without trailing separators, case folded on win32. */
+function folderKeyOf(resolved: string): string {
   const trimmed = resolved.replace(/[\\/]+$/, '');
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
 }
@@ -4448,7 +4778,9 @@ async function handleExecuteCodeCall(
     // The request signal ends the run, and `ptah.agent.waitFor`, when the
     // caller stops waiting (TASK_2026_614 Batch 23).
     const result = await executeCode(code, actualTimeout, {
-      ptahAPI,
+      // Cron writes need the per-call user approval of their MCP tools, which
+      // a script would skip.
+      ptahAPI: { ...ptahAPI, cron: readOnlyCronNamespace(ptahAPI.cron) },
       logger,
       signal: getRequestAbortSignal(),
     });

@@ -16,7 +16,13 @@ import { injectable, inject } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  normalizeOutputStyleSelection,
+  OUTPUT_STYLE_TOKENS,
+  type OutputStyleSessionActivationService,
+} from '@ptah-extension/output-styles';
 import {
   PLATFORM_TOKENS,
   INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
@@ -24,8 +30,15 @@ import {
   type HostKind,
   type IWorkspaceProvider,
   type IMcpCallerCredentials,
+  type IMcpGateway,
 } from '@ptah-extension/platform-core';
+import { createCronApprovalGate } from '../permission/cron-approval-gate';
+import {
+  createSessionGatewayGate,
+  gatewayServesPtah,
+} from './gateway-session-wiring';
 import { MemoryPromptInjector } from './memory-prompt-injector';
+import { findDuplicateClaudeMdExcludes } from './claude-md-dedup';
 import { CodeSymbolPromptInjector } from './code-symbol-prompt-injector';
 import { redactMcpUrl, redactMcpOverrideMap } from './redact-mcp-url';
 import {
@@ -56,6 +69,7 @@ import { SDK_TOKENS } from '../di/tokens';
 import {
   AUTH_PROVIDERS_TOKENS,
   type ClaudeAccountNamedRoute,
+  type ClaudeAccountNamedResolvedResourceContext,
   type ClaudeAccountRoute,
   type ClaudeCertifiedLaunchContext,
 } from '@ptah-extension/auth-providers-tokens';
@@ -123,14 +137,19 @@ import {
   TIER_ENV_VAR_MAP,
   buildTierEnvDefaults,
 } from './sdk-model-service';
-import { experimentalBetaEnv } from './build-safe-env';
+import { experimentalBetaEnv, firstByteTimeoutEnv } from './build-safe-env';
 import {
+  CLAUDE_BUNDLED_SKILL_IDS,
   isSyncedClaudeSkillId,
   readClaudeBuiltinOptInSettings,
   resolveClaudeBuiltinPolicy,
+  withoutCollidingBuiltinSkillDenials,
   type ClaudeBuiltinPolicy,
 } from './claude-builtin-catalog';
-import { guardClaudeBuiltinSkillDenials } from './claude-skill-name-discovery';
+import {
+  discoverClaudeSkillNames,
+  guardClaudeBuiltinSkillDenials,
+} from './claude-skill-name-discovery';
 import {
   readSyncedClaudeSkills,
   resolveClaudeConfigDir,
@@ -143,6 +162,10 @@ import {
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
 } from '@ptah-extension/shared';
 import { PTAH_CORE_SYSTEM_PROMPT, PTAH_UI_HINT } from '../prompt-harness';
+import {
+  buildPtahFullPrompt,
+  SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
+} from '../prompt-harness/ptah-full-prompt';
 import { PTAH_MCP_PORT, PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
 
 /**
@@ -363,10 +386,7 @@ export function assembleSystemPrompt(
   if (userSystemPrompt) {
     appendParts.push(userSystemPrompt);
   }
-  // Output-style INJECT fallback. Pushed exactly once, from exactly one place:
-  // there is no other `appendParts.push(outputStyleBody)` in this file, which
-  // is what makes Req 5.3 ("applied exactly once") structural. The trim guard
-  // keeps an all-whitespace body from adding a stray blank section.
+  // Preset-route style injection; the flag route leaves this field unset.
   if (outputStyleBody?.trim()) {
     appendParts.push(outputStyleBody);
   }
@@ -418,11 +438,10 @@ export function assertSingleOutputStylePath(
  * style is merged into a FRESH spread and the shared constant is only ever
  * read.
  *
- * When no style is active the constant is returned unchanged, so `outputStyle`
- * is ABSENT rather than `undefined` or `'default'`. This matters: the flag tier
- * OUTRANKS user/project/local settings, so emitting the key when Ptah has no
- * opinion would silently clobber a style the user picked for their own Claude
- * Code CLI usage. Absence is the only correct "no opinion" value (G4b).
+ * When no style is active, a cached clone of the shared settings is returned
+ * with the skill listing cap; the shared constant is never mutated. `outputStyle`
+ * stays absent rather than `undefined` or `'default'`, so the flag tier does not
+ * clobber a style the user picked for their own Claude Code CLI usage (G4b).
  *
  * The same rule governs auto compaction: `autoCompact` comes from
  * `resolveAutoCompactControl`, which yields `{}` when Ptah has no opinion, and
@@ -431,16 +450,29 @@ export function assertSingleOutputStylePath(
  *
  * `subagentPromptCacheTtl` follows the same rule: only the main-session
  * `build()` passes it (the `sdkValue` of `resolveSubagentPromptCacheTtl`), and
- * an undefined value emits no key, so every other caller's output is unchanged.
+ * an undefined value emits no key. `disableBundledSkills` is also emitted only
+ * when the session has no enabled SDK bundled skill.
  */
+const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP: Settings = Object.freeze({
+  ...PTAH_DISABLE_SDK_AUTO_MEMORY,
+  skillListingMaxDescChars: 200,
+});
+
+const PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED: Settings = Object.freeze({
+  ...PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP,
+  disableBundledSkills: true,
+});
+
 export function buildFlagSettings(
   sessionConfig?: OutputStyleActivationFields,
   autoCompact?: AutoCompactSettings,
   capabilityFlags?: Partial<SessionCapabilityFlags>,
   subagentPromptCacheTtl?: SubagentPromptCacheTtl,
+  claudeMdExcludes?: readonly string[],
+  disableBundledSkills = false,
 ): Settings {
   assertSingleOutputStylePath(sessionConfig);
-  const styleName = sessionConfig?.outputStyleName?.trim();
+  const styleName = normalizeOutputStyleSelection(sessionConfig?.outputStyleName);
   const autoCompactKeys: AutoCompactSettings = {
     ...(autoCompact?.autoCompactEnabled === false
       ? { autoCompactEnabled: false }
@@ -454,9 +486,12 @@ export function buildFlagSettings(
     !styleName &&
     Object.keys(autoCompactKeys).length === 0 &&
     Object.keys(capabilityKeys).length === 0 &&
-    subagentPromptCacheTtl === undefined
+    subagentPromptCacheTtl === undefined &&
+    !claudeMdExcludes?.length
   ) {
-    return PTAH_DISABLE_SDK_AUTO_MEMORY;
+    return disableBundledSkills
+      ? PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_BUNDLED_SKILLS_DISABLED
+      : PTAH_DISABLE_SDK_AUTO_MEMORY_WITH_SKILL_CAP;
   }
   return {
     ...PTAH_DISABLE_SDK_AUTO_MEMORY,
@@ -464,7 +499,49 @@ export function buildFlagSettings(
     ...autoCompactKeys,
     ...capabilityKeys,
     ...(subagentPromptCacheTtl !== undefined ? { subagentPromptCacheTtl } : {}),
+    ...(claudeMdExcludes?.length
+      ? { claudeMdExcludes: [...claudeMdExcludes] }
+      : {}),
+    ...(disableBundledSkills ? { disableBundledSkills: true } : {}),
+    skillListingMaxDescChars: 200,
   };
+}
+
+/** Attach query-derived context once, at the SDK input boundary. */
+async function* withInitialQueryContext(
+  source: AsyncIterable<SDKUserMessage>,
+  context: string,
+): AsyncIterable<SDKUserMessage> {
+  let pendingContext = true;
+  for await (const turn of source) {
+    if (!pendingContext || turn.isSynthetic || turn.parent_tool_use_id !== null) {
+      yield turn;
+      continue;
+    }
+    pendingContext = false;
+    const { message } = turn;
+    const content = typeof message.content === 'string'
+      ? [{ type: 'text' as const, text: message.content }]
+      : message.content;
+    const firstText = content.find((block) => block.type === 'text');
+    if (firstText?.text.trimStart().startsWith('/')) {
+      // Preserve native slash-command dispatch, as for stop context in the stream pump.
+      yield {
+        type: 'user',
+        parent_tool_use_id: null,
+        session_id: turn.session_id,
+        isSynthetic: true,
+        shouldQuery: false,
+        message: { role: 'user', content: context },
+      };
+      yield turn;
+    } else {
+      yield {
+        ...turn,
+        message: { ...message, content: [{ type: 'text', text: context }, ...content] },
+      };
+    }
+  }
 }
 
 /** Tools that spawn a subagent; the SDK has shipped it under both names. */
@@ -603,16 +680,24 @@ export function withClaudeBuiltinSkillDenials(
 }
 
 /**
- * The options that isolate a session whose policy could not be verified:
- * only the MCP servers passed in `mcpServers` load, and no skill is listed.
- * Empty for a verified policy, which is enforced through the flag tier.
+ * The options that isolate a session's MCP and skill sources.
+ *
+ * - Unverified policy: only the MCP servers passed in `mcpServers` load, and
+ *   no skill is listed (`skills: []`), whatever the gateway does.
+ * - Verified policy with `ptah` served by the MCP gateway (C11): strict MCP,
+ *   so `ptah` is the only MCP source and the CLI does not also load its own
+ *   copies of the servers the gateway serves. Skills stay on the flag tier.
+ * - Verified policy without the gateway: empty, today's behaviour.
+ *
+ * Callers spread this before any narrower option (the `'none'` one-shot), and
+ * nothing spread after it sets `strictMcpConfig: false`.
  */
 export function capabilityIsolationOptions(
   policy: EffectiveCapabilitySet,
+  servedByGateway: boolean,
 ): Pick<Options, 'strictMcpConfig' | 'skills'> {
-  return policy.status === 'verified'
-    ? {}
-    : { strictMcpConfig: true, skills: [] };
+  if (policy.status !== 'verified') return { strictMcpConfig: true, skills: [] };
+  return servedByGateway ? { strictMcpConfig: true } : {};
 }
 
 /**
@@ -759,9 +844,8 @@ export type CrossSessionInbound = (typeof CROSS_SESSION_INBOUND_VALUES)[number];
  * TS union alone would not protect a value that arrives from a settings file at
  * runtime.
  *
- * With no style and no inbound value the result is
- * `JSON.stringify(PTAH_DISABLE_SDK_AUTO_MEMORY)` byte for byte — today's
- * behaviour, unchanged.
+ * The shared auto-memory settings constant is never mutated. The output always
+ * includes the skill description cap and optionally disables bundled skills.
  */
 export function buildFlagSettingsArg(
   sessionConfig?: OutputStyleActivationFields,
@@ -770,12 +854,16 @@ export function buildFlagSettingsArg(
   autoCompact?: AutoCompactSettings,
   capabilityFlags?: Partial<SessionCapabilityFlags>,
   subagentPromptCacheTtl?: SubagentPromptCacheTtl,
+  claudeMdExcludes?: readonly string[],
+  disableBundledSkills = false,
 ): string {
   const settings = buildFlagSettings(
     sessionConfig,
     autoCompact,
     capabilityFlags,
     subagentPromptCacheTtl,
+    claudeMdExcludes,
+    disableBundledSkills,
   );
   if (crossSessionInbound === undefined) {
     return JSON.stringify(settings);
@@ -809,6 +897,8 @@ export interface QueryOptionsInput {
    * refuses `identity-unproved`; an ambient route ignores it.
    */
   accountLaunch?: ClaudeCertifiedLaunchContext;
+  /** Certified resource context for resolving account-scoped prompt styles. */
+  accountResources?: ClaudeAccountNamedResolvedResourceContext;
   /** Async iterable stream of user messages */
   userMessageStream: AsyncIterable<SDKUserMessage>;
   /** Controller to abort the query */
@@ -839,10 +929,8 @@ export interface QueryOptionsInput {
    */
   mcpServerRunning?: boolean;
   /**
-   * Enhanced prompts content.
-   * AI-generated project-specific guidance appended as a top-up
-   * alongside the base prompt (either claude_code preset or PTAH_CORE_SYSTEM_PROMPT).
-   * Also triggers auto-selection of the Ptah harness path when no explicit preset is set.
+   * Enabled project guidance from the workspace's enhanced prompt service.
+   * The main chat marks its full-prompt route with `sessionConfig.preset`.
    */
   enhancedPromptsContent?: string;
   /**
@@ -906,9 +994,8 @@ export interface QueryOptionsInput {
   mcpServersOverride?: Record<string, McpHttpServerOverride>;
   /**
    * The user's initial message text for this turn.
-   * Used to drive a memory recall search so the top-K hits can be prepended to
-   * the system prompt. Only used when the string is non-empty. Multi-turn
-   * sessions should pass the most recent user message.
+   * Drives memory recall and workspace symbol lookup for the first user turn
+   * sent on this query's input stream.
    */
   initialUserQuery?: string;
   /**
@@ -1062,27 +1149,37 @@ export function withPhaseDelivery(
   skills?: readonly PhaseSkillV1[],
 ): Options['systemPrompt'] {
   if (!phase && !skills?.length) return systemPrompt;
-  if (!systemPrompt || typeof systemPrompt !== 'object' ||
-      Array.isArray(systemPrompt) || systemPrompt.type !== 'preset') {
+  if (
+    !systemPrompt ||
+    typeof systemPrompt !== 'object' ||
+    Array.isArray(systemPrompt) ||
+    systemPrompt.type !== 'preset'
+  ) {
     throw new SdkError('Phase delivery requires a preset system prompt.');
   }
   const preset = systemPrompt;
   return {
     ...preset,
-    append: [preset.append, phase?.text, ...(skills ?? phase?.skills ?? []).map(skill => {
-      if (skill.text) return `Skill ${skill.name}: ${skill.text}`;
-      if (!skill.path?.trim()) return undefined;
+    append: [
+      preset.append,
+      phase?.text,
+      ...(skills ?? phase?.skills ?? []).map((skill) => {
+        if (skill.text) return `Skill ${skill.name}: ${skill.text}`;
+        if (!skill.path?.trim()) return undefined;
 
-      const realCandidate = resolveWorkspaceSkillPath(cwd, skill.path);
-      if (!realCandidate) return undefined;
-      try {
-        return `Skill ${skill.name}: ${readFileSync(realCandidate, 'utf8')}`;
-      } catch {
-        // degradation-audit: optional-capability - an unreadable skill file is
-        // skipped like a missing one (decision O-6); the phase text still applies.
-        return undefined;
-      }
-    })].filter(Boolean).join('\n\n'),
+        const realCandidate = resolveWorkspaceSkillPath(cwd, skill.path);
+        if (!realCandidate) return undefined;
+        try {
+          return `Skill ${skill.name}: ${readFileSync(realCandidate, 'utf8')}`;
+        } catch {
+          // degradation-audit: optional-capability - an unreadable skill file is
+          // skipped like a missing one (decision O-6); the phase text still applies.
+          return undefined;
+        }
+      }),
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
   };
 }
 
@@ -1232,6 +1329,10 @@ export class SdkQueryOptionsBuilder {
     private readonly hostKind?: HostKind,
     @inject(PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS, { isOptional: true })
     private readonly mcpCallerCredentials?: IMcpCallerCredentials,
+    @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
+    private readonly mcpGateway?: IMcpGateway,
+    @inject(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { isOptional: true })
+    private readonly outputStyleActivation?: OutputStyleSessionActivationService,
   ) {}
 
   /**
@@ -1334,15 +1435,75 @@ export class SdkQueryOptionsBuilder {
         );
       }
     }
+    // The config dir the Claude child reads (D-B2): a named run's certified
+    // launch env alone (it never inherits the host env), otherwise the auth
+    // env then the host env the child inherits, else `~/.claude`.
+    const claudeConfigDir = resolveClaudeConfigDir(
+      named ? [named.launch.env] : [effectiveAuthEnv, process.env],
+    );
+    const fullPrompt =
+      sessionConfig.preset === 'enhanced' &&
+      !!enhancedPromptsContent?.trim() &&
+      !phase &&
+      !skills?.length &&
+      isFirstPartyAnthropicBaseUrl(effectiveAuthEnv.ANTHROPIC_BASE_URL);
+    assertSingleOutputStylePath(sessionConfig);
+    let fullPromptStyleBody = sessionConfig.outputStyleBody;
+    let flagStyleConfig: OutputStyleActivationFields | undefined = sessionConfig;
+    if (
+      fullPrompt &&
+      (named || (!fullPromptStyleBody && sessionConfig.outputStyleName))
+    ) {
+      // Named runs can read style files only through their admitted resources.
+      if (
+        named &&
+        (!this.outputStyleActivation || input.accountResources?.route !== named.route)
+      ) {
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Skipping named-account output style: activation or matching admitted resources are unavailable',
+        );
+        fullPromptStyleBody = undefined;
+        flagStyleConfig = undefined;
+      } else {
+        try {
+          const style = await this.outputStyleActivation?.resolveSessionFields(
+            {
+              workspaceRoot: cwd,
+              injectIntoSystemPrompt: true,
+              selectedStyleName: sessionConfig.outputStyleName,
+              selectionWorkspacePath: sessionConfig.projectPath,
+              ...(!named ? { ambientConfigDir: resolve(cwd, claudeConfigDir) } : {}),
+            },
+            input.accountResources,
+          );
+          fullPromptStyleBody = style?.outputStyleBody;
+          if (style?.outputStyleUnavailable) flagStyleConfig = undefined;
+        } catch (error) {
+          if (!named) throw error;
+          this.logger.warn(
+            '[SdkQueryOptionsBuilder] Named-account output style discovery failed; starting without a style',
+            { sessionId, reason: 'account output style unavailable' },
+          );
+          fullPromptStyleBody = undefined;
+          flagStyleConfig = undefined;
+        }
+      }
+    }
+    if (fullPrompt && fullPromptStyleBody) {
+      flagStyleConfig = undefined;
+    }
     const systemPrompt = await this.buildSystemPrompt(
       sessionConfig,
       enhancedPromptsContent,
       mcpServerRunning,
-      initialUserQuery,
       cwd,
       effectiveAuthEnv,
       model,
+      fullPrompt
+        ? { outputStyleBody: fullPromptStyleBody }
+        : undefined,
     );
+    const queryContext = await this.buildInitialQueryContext(initialUserQuery, cwd);
     const routingId = sessionConfig?.tabId ?? sessionId;
     const routingSessionId = SessionId.safeParse(routingId);
     const routingTabId = sessionConfig?.tabId
@@ -1360,29 +1521,52 @@ export class SdkQueryOptionsBuilder {
         { tabId: sessionConfig.tabId },
       );
     }
-    const gateToolCall: CanUseTool = this.permissionHandler.createCallback(
-      routingSessionId ?? undefined,
-      undefined,
-      routingTabId ?? undefined,
-      permissionLevelResolver,
-      sessionConfig?.tabId,
-      sessionIdResolver,
-    );
+    const permissionCallback: CanUseTool =
+      this.permissionHandler.createCallback(
+        routingSessionId ?? undefined,
+        undefined,
+        routingTabId ?? undefined,
+        permissionLevelResolver,
+        sessionConfig?.tabId,
+        sessionIdResolver,
+      );
     // Silence while `canUseTool` is parked is Ptah's own doing, not the
     // provider's — see `QueryOptionsInput.activityHold`. The hold is taken for
     // every tool call, not just the blocking ones: an auto-approved tool
     // resolves in the same tick, so the cost is a matched hold/release pair,
     // and there is no list of "which branches block" to keep in step.
-    const canUseToolCallback: CanUseTool = activityHold
+    const heldPermissionCallback: CanUseTool = activityHold
       ? async (toolName, input_, options) => {
           activityHold.hold();
           try {
-            return await gateToolCall(toolName, input_, options);
+            return await permissionCallback(toolName, input_, options);
           } finally {
             activityHold.release();
           }
         }
-      : gateToolCall;
+      : permissionCallback;
+    // An SDK allow rule (for example `mcp__ptah__*` in project settings)
+    // decides a call before `canUseTool`. `PreToolUse` runs first, so the
+    // cron write approval also runs there (permission/cron-approval-gate.ts).
+    const cronApprovalGate = createCronApprovalGate(heldPermissionCallback, {
+      onError: (error, toolName) =>
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Cron approval prompt failed; denying the call',
+          {
+            toolName,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        ),
+    });
+    // Gateway tools are asked ahead of allow rules too; the gate wraps the cron gate.
+    const gatewayGate = createSessionGatewayGate(
+      this.mcpGateway,
+      heldPermissionCallback,
+      cronApprovalGate.canUseTool,
+      this.logger,
+    );
+    const canUseToolCallback: CanUseTool =
+      gatewayGate?.canUseTool ?? cronApprovalGate.canUseTool;
     const hooks = this.createHooks(
       cwd,
       sessionId,
@@ -1409,10 +1593,15 @@ export class SdkQueryOptionsBuilder {
         if (!toolInput.success) return {};
         const budgetSession = sessionIdResolver?.() ?? sessionId;
         if (!budgetSession) {
-          this.logger.warn('[SdkQueryOptionsBuilder] SendMessage budget gate missing session id; allowing the call', {
-            hasSessionId: false, eventName: hookInput.hook_event_name,
-            agentId: toolInput.data.to, toolName: hookInput.tool_name,
-          });
+          this.logger.warn(
+            '[SdkQueryOptionsBuilder] SendMessage budget gate missing session id; allowing the call',
+            {
+              hasSessionId: false,
+              eventName: hookInput.hook_event_name,
+              agentId: toolInput.data.to,
+              toolName: hookInput.tool_name,
+            },
+          );
           // No session-independent stopped-target state is available here, so allow this call.
           return {};
         }
@@ -1446,8 +1635,44 @@ export class SdkQueryOptionsBuilder {
         return {};
       }
     };
+    // Bypass-permissions skips canUseTool, so a paused subagent or session is also
+    // denied here. Matcher-less: it sees every tool call, and does one cheap lookup.
+    const pausedToolGate: HookCallback = async (hookInput) => {
+      if (hookInput.hook_event_name !== 'PreToolUse') return {};
+      try {
+        const denial = await this.permissionHandler.budgetToolDenial(
+          hookInput.tool_name,
+          hookInput.tool_input,
+          sessionIdResolver?.() ?? sessionId,
+          hookInput.agent_id,
+          routingTabId ?? undefined,
+        );
+        if (!denial) return {};
+        return {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: denial,
+          },
+        };
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged at warn; the pause gate fails
+        // open so a defect in it never blocks every tool call.
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Paused-tool gate failed; allowing the call',
+          {
+            toolUseId: hookInput.tool_use_id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+        return {};
+      }
+    };
     hooks.PreToolUse = [
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
+      { hooks: [pausedToolGate] },
+      ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
+      cronApprovalGate.hookMatcher,
       ...(hooks.PreToolUse ?? []),
     ];
     const compactionConfig = this.compactionConfigProvider.getConfig();
@@ -1481,9 +1706,25 @@ export class SdkQueryOptionsBuilder {
       this.logger,
     );
     const builtinPolicy = resolveClaudeBuiltinPolicy(builtinOptIns);
+    const enabledBundledSkills = new Set(
+      builtinOptIns.enabledSkills.filter((name) =>
+        CLAUDE_BUNDLED_SKILL_IDS.includes(name),
+      ),
+    );
+    const deniedBundledSkills =
+      enabledBundledSkills.size === 0
+        ? []
+        : CLAUDE_BUNDLED_SKILL_IDS.filter(
+            (name) => !enabledBundledSkills.has(name),
+          );
     // Preserve Claude preset denials and apply the phase profile to every route.
-    if (phase && (!phase.toolProfile || !Array.isArray(phase.toolProfile.disallowedTools))) {
-      throw new SdkError('Phase tool profile requires a disallowedTools array.');
+    if (
+      phase &&
+      (!phase.toolProfile || !Array.isArray(phase.toolProfile.disallowedTools))
+    ) {
+      throw new SdkError(
+        'Phase tool profile requires a disallowedTools array.',
+      );
     }
     const phaseDisallowedTools = phase
       ? uniqueNames([...phase.toolProfile.disallowedTools])
@@ -1564,12 +1805,37 @@ export class SdkQueryOptionsBuilder {
         : ['project', 'local'];
 
     const policy = this.sessionCapabilityPolicy(capabilityPolicy, cwd);
-    // The config dir the Claude child reads (D-B2): a named run's certified
-    // launch env alone (it never inherits the host env), otherwise the auth
-    // env then the host env the child inherits, else `~/.claude`.
-    const claudeConfigDir = resolveClaudeConfigDir(
-      named ? [named.launch.env] : [effectiveAuthEnv, process.env],
-    );
+    const bundledSkillDiscovery =
+      policy.status === 'verified' && deniedBundledSkills.length > 0
+        ? await discoverClaudeSkillNames(
+            { cwds: [cwd], claudeConfigDir, settingSources },
+            deniedBundledSkills,
+          )
+        : undefined;
+    const safeDeniedBundledSkills =
+      policy.status !== 'verified' || bundledSkillDiscovery === undefined
+        ? []
+        : withoutCollidingBuiltinSkillDenials(
+            deniedBundledSkills,
+            bundledSkillDiscovery.status === 'known'
+              ? bundledSkillDiscovery.found
+              : null,
+            CLAUDE_BUNDLED_SKILL_IDS,
+          ).deniedSkillNames;
+    // Exact repeats of a nearer CLAUDE.md (a workspace nested in a copy of
+    // its own checkout) would be sent on every turn. The flag tier unions
+    // with the user's own `claudeMdExcludes`. The helper excludes nothing
+    // unless the kept copy is sure to load (see its doc).
+    const claudeMdExcludes = await findDuplicateClaudeMdExcludes(cwd, {
+      settingSources,
+      claudeConfigDir,
+    });
+    if (claudeMdExcludes.length > 0) {
+      this.logger.info(
+        '[SdkQueryOptionsBuilder] Excluding repeated CLAUDE.md copies',
+        { cwd, claudeMdExcludes },
+      );
+    }
     // Only the verified path emits skill denials, so only it pays for the
     // synced read and the same-name discovery. claude.ai account-synced
     // skills are denied by their qualified `anthropic-skills:<name>` key,
@@ -1647,11 +1913,15 @@ export class SdkQueryOptionsBuilder {
     }
 
     return {
-      prompt: userMessageStream,
+      prompt: queryContext
+        ? withInitialQueryContext(userMessageStream, queryContext)
+        : userMessageStream,
       // Builder evidence: the phase denials were merged into this options set.
       // This does not certify a later caller's mutations to Options before query().
-      ...(phaseDisallowedTools?.length && phaseDisallowedTools.every(tool => disallowedTools.includes(tool))
-        ? { toolProfileApplied: true as const } : {}),
+      ...(phaseDisallowedTools?.length &&
+      phaseDisallowedTools.every((tool) => disallowedTools.includes(tool))
+        ? { toolProfileApplied: true as const }
+        : {}),
       options: {
         abortController,
         cwd,
@@ -1675,19 +1945,32 @@ export class SdkQueryOptionsBuilder {
         // URL drops the `user` setting source, never the flag tier. The
         // subagent prompt-cache TTL is set here only (main session).
         settings: buildFlagSettingsArg(
-          sessionConfig,
+          flagStyleConfig,
           'accept',
           this.logger,
           autoCompact,
-          capabilityFlags,
+          {
+            ...capabilityFlags,
+            deniedSkillNames: uniqueNames([
+              ...(capabilityFlags.deniedSkillNames ?? []),
+              ...safeDeniedBundledSkills,
+            ]),
+          },
           subagentTtl.sdkValue,
+          claudeMdExcludes,
+          enabledBundledSkills.size === 0,
         ),
         tools: sessionTools,
         // Applies on the verified and the unverified path alike, and on every
         // route: it is an SDK option, not a setting source.
         disallowedTools,
         mcpServers: configuredMcpServers,
-        ...capabilityIsolationOptions(policy),
+        // Strict MCP when the gateway serves `ptah` here (C11): `ptah` is
+        // then the only MCP source, so no native copy duplicates a served one.
+        ...capabilityIsolationOptions(
+          policy,
+          gatewayServesPtah(this.mcpGateway, configuredMcpServers),
+        ),
         permissionMode,
         allowDangerouslySkipPermissions: permissionMode === 'bypassPermissions',
         canUseTool: canUseToolCallback,
@@ -1723,6 +2006,10 @@ export class SdkQueryOptionsBuilder {
               ...effectiveAuthEnv,
               NO_PROXY: '127.0.0.1,localhost',
               ...experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
+              // SDK first-byte wait below the no-activity watchdog window, so the
+              // SDK retry is announced before the watchdog can fire. A named run
+              // keeps the SDK default: its certified env takes '1' keys only.
+              ...firstByteTimeoutEnv({ ...process.env, ...effectiveAuthEnv }),
               // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
               // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
               // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
@@ -2160,29 +2447,25 @@ export class SdkQueryOptionsBuilder {
   /**
    * Build system prompt configuration.
    *
-   * Always uses SDK's `claude_code` preset as base (provides MCP handling, tool routing,
-   * environment context). Always appends PTAH_CORE_SYSTEM_PROMPT with Ptah-specific
-   * MCP mandates, orchestration, and formatting rules. Enhanced prompts
-   * (project-specific guidance) are also appended when available.
-   * Memory recall block injected whenever initialUserQuery is non-empty.
+   * Main Claude chat can opt into Ptah's full prompt. Other callers keep the
+   * Claude Code preset and its existing append.
    *
    * @param sessionConfig - Session configuration with optional custom system prompt and preset selection
    * @param enhancedPromptsContent - Optional AI-generated guidance from EnhancedPromptsService
    * @param mcpServerRunning - Whether MCP server is running
-   * @param initialUserQuery - First user message text for memory recall
    * @param cwd - Workspace root for workspace-scoped memory recall
    * @param resolvedModel - The concrete model id assigned to `Options.model`,
    *   so the identity clarification names the model the session actually runs on
-   * @returns System prompt configuration for SDK (always preset+append)
+   * @param fullPrompt - Resolved style for the full-prompt route
    */
   private async buildSystemPrompt(
     sessionConfig?: AISessionConfig,
     enhancedPromptsContent?: string,
     mcpServerRunning = true,
-    initialUserQuery?: string,
     cwd?: string,
     authEnvOverride?: AuthEnv,
     resolvedModel?: string,
+    fullPrompt?: { outputStyleBody?: string },
   ): Promise<SdkQueryOptions['systemPrompt']> {
     const effectiveAuthEnv: AuthEnv = authEnvOverride ?? this.authEnv;
     const activeProviderId = getActiveProviderId(effectiveAuthEnv);
@@ -2193,18 +2476,6 @@ export class SdkQueryOptionsBuilder {
       );
     }
 
-    const result = assembleSystemPrompt({
-      providerId: activeProviderId,
-      resolvedModel,
-      userSystemPrompt: sessionConfig?.systemPrompt,
-      mcpServerRunning,
-      enhancedPromptsContent,
-      preset: sessionConfig?.preset,
-      // Set only on the `inject` branch of ActivationDecision; the `flag`
-      // branch travels on options.settings instead (see buildFlagSettings).
-      outputStyleBody: sessionConfig?.outputStyleBody,
-      ptahUiHint: this.ptahUiHintEnabled(sessionConfig),
-    });
     let sessionStartBlock = '';
     if (cwd) {
       sessionStartBlock =
@@ -2216,31 +2487,39 @@ export class SdkQueryOptionsBuilder {
       corpusPrimeBlock =
         await this.memoryPromptInjector.buildCorpusBlock(corpusName);
     }
-    let memoryBlock = '';
-    if (initialUserQuery?.trim()) {
-      memoryBlock = await this.memoryPromptInjector.buildBlock(
-        initialUserQuery,
-        cwd,
-      );
+    const ptahUiHint = this.ptahUiHintEnabled(sessionConfig);
+    if (fullPrompt) {
+      const blocks = [
+        buildPtahFullPrompt(),
+        ptahUiHint ? PTAH_UI_HINT : undefined,
+        sessionConfig?.systemPrompt,
+        fullPrompt.outputStyleBody,
+        enhancedPromptsContent,
+        SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
+        `Today's date: ${new Date().toLocaleDateString('sv-SE')}`,
+        sessionStartBlock,
+        corpusPrimeBlock,
+      ].filter((block): block is string => !!block?.trim());
+      this.logger.info('[SdkQueryOptionsBuilder] System prompt assembled', {
+        mode: 'ptah-full',
+        staticBlockCount: blocks.indexOf(SYSTEM_PROMPT_DYNAMIC_BOUNDARY),
+        blockCount: blocks.length,
+      });
+      return blocks;
     }
-    let codeSymbolBlock = '';
-    if (initialUserQuery?.trim() && this.codeSymbolPromptInjector) {
-      codeSymbolBlock = await this.codeSymbolPromptInjector.buildBlock(
-        initialUserQuery,
-        cwd,
-      );
-    }
-    const finalContentJoined = [
-      sessionStartBlock,
-      corpusPrimeBlock,
-      memoryBlock,
-      codeSymbolBlock,
-      result.content ?? '',
-    ]
-      .filter((p) => p.length > 0)
-      .join('\n\n');
-    const finalContent =
-      finalContentJoined.length > 0 ? finalContentJoined : undefined;
+    const result = assembleSystemPrompt({
+      providerId: activeProviderId,
+      resolvedModel,
+      userSystemPrompt: sessionConfig?.systemPrompt,
+      mcpServerRunning,
+      enhancedPromptsContent,
+      preset: sessionConfig?.preset,
+      outputStyleBody: sessionConfig?.outputStyleBody,
+      ptahUiHint,
+    });
+    const append = [result.content, sessionStartBlock, corpusPrimeBlock]
+      .filter(Boolean)
+      .join('\n\n') || undefined;
 
     this.logger.info('[SdkQueryOptionsBuilder] System prompt assembled', {
       mcpServerRunning,
@@ -2253,17 +2532,26 @@ export class SdkQueryOptionsBuilder {
       sessionStartBlockLength: sessionStartBlock.length,
       hasCorpusPrimeBlock: !!corpusPrimeBlock,
       corpusPrimeBlockLength: corpusPrimeBlock.length,
-      hasMemoryBlock: !!memoryBlock,
-      memoryBlockLength: memoryBlock.length,
-      hasCodeSymbolBlock: !!codeSymbolBlock,
-      codeSymbolBlockLength: codeSymbolBlock.length,
-      totalAppendLength: finalContent?.length ?? 0,
+      totalAppendLength: append?.length ?? 0,
     });
     return {
       type: 'preset' as const,
       preset: 'claude_code' as const,
-      append: finalContent,
+      append,
     };
+  }
+
+  private async buildInitialQueryContext(
+    query?: string,
+    cwd?: string,
+  ): Promise<string | undefined> {
+    if (!query?.trim()) return undefined;
+    if (query.trimStart().startsWith('/')) return undefined;
+    const memoryBlock = await this.memoryPromptInjector.buildBlock(query, cwd);
+    const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(query, cwd);
+    const context = [memoryBlock, codeSymbolBlock].filter(Boolean).join('\n\n');
+    if (!context) return undefined;
+    return `<system-reminder>\n${context}\n</system-reminder>`;
   }
 
   /**
@@ -2347,11 +2635,19 @@ export class SdkQueryOptionsBuilder {
         sessionId: routingSessionId,
         workspaceRoot: cwd,
         ...(toolProfile === 'apps' ? { toolProfile: 'apps' as const } : {}),
-        ...(phase ? {
-          phaseKind: phase.kind,
-          disallowedTools: phaseDisallowedTools,
-        } : {}),
+        ...(phase
+          ? {
+              phaseKind: phase.kind,
+              disallowedTools: phaseDisallowedTools,
+            }
+          : {}),
         capability: 'privileged',
+        // This host asks the user before every cron write: the cron branch
+        // of `SdkPermissionHandler` runs in `canUseTool` and, ahead of SDK
+        // allow rules, in `PreToolUse` (permission/cron-approval-gate.ts).
+        cronWriteApproval: true,
+        // A bound gateway means the gateway gate is installed (see above).
+        ...(this.mcpGateway ? { gatewayApproval: true } : {}),
       },
       subject,
       INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
@@ -2435,7 +2731,11 @@ export class SdkQueryOptionsBuilder {
     phaseKind?: PhaseKind,
   ): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
     // Root tool lifetime, not child registration, owns watchdog protection.
-    const subagentHooks = this.subagentHookHandler.createHooks(cwd, sessionId, phaseKind);
+    const subagentHooks = this.subagentHookHandler.createHooks(
+      cwd,
+      sessionId,
+      phaseKind,
+    );
     const compactionHooks = this.compactionHookHandler.createHooks(
       sessionId,
       cwd,

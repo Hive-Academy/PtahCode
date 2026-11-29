@@ -6,9 +6,14 @@
  * in `decisionModelCustomApiKey`; Remove stored key follows `apiKeyStored`; host fixed sentences are repeated by
  * equality only; a newer suggestions request wins.
  */
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
+import { By } from '@angular/platform-browser';
+import {
+  PROVIDER_MODELS_LOADER,
+  PtahRichSelectComponent,
+} from '@ptah-extension/ui';
 import {
   ClaudeRpcService,
   LoggingService,
@@ -57,9 +62,16 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
   let setConfigResult: { success: boolean; error?: string };
 
   const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
+  const overlay = (): HTMLElement =>
+    TestBed.inject(OverlayContainer).getContainerElement();
   const byTestId = <T extends HTMLElement = HTMLElement>(
     id: string,
-  ): T | null => host().querySelector<T>(`[data-testid="${id}"]`);
+  ): T | null => {
+    const selector = `[data-testid="${id}"]`;
+    return (
+      host().querySelector<T>(selector) ?? overlay().querySelector<T>(selector)
+    );
+  };
   const text = (id: string): string =>
     byTestId(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
   const setConfigCalls = (): unknown[] =>
@@ -68,7 +80,7 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
       .map(([, params]) => params);
   const suggestionIds = (): (string | null)[] =>
     Array.from(
-      host().querySelectorAll('#decision-model-suggestions option'),
+      overlay().querySelectorAll('#decision-model-suggestions option'),
     ).map((option) => option.getAttribute('value'));
   const saveButton = (): HTMLButtonElement | null =>
     byTestId<HTMLButtonElement>('decision-save');
@@ -102,10 +114,11 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
   }
 
   async function pickKind(kind: string): Promise<void> {
-    const select = byTestId<HTMLSelectElement>('decision-kind');
+    const select: PtahRichSelectComponent<string> = fixture.debugElement.query(
+      By.css('ptah-select[data-testid="decision-kind"]'),
+    )?.componentInstance;
     if (!select) throw new Error('kind picker missing');
-    select.value = kind;
-    select.dispatchEvent(new Event('change'));
+    select.value.set(kind);
     await flush();
   }
 
@@ -342,13 +355,27 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
       await create();
       await open();
       await pickKind('custom');
+      for (const id of [
+        'decision-base-url',
+        'decision-model',
+        'decision-api-key',
+      ]) {
+        const input = byTestId(id);
+        expect(input?.hasAttribute('ptahInput')).toBe(true);
+        expect(
+          input
+            ?.closest('ptah-field')
+            ?.querySelector('label')
+            ?.getAttribute('for'),
+        ).toBe(input?.id);
+      }
       expect(byTestId('decision-base-url')).not.toBeNull();
       expect(byTestId('decision-model')).not.toBeNull();
       expect(byTestId<HTMLInputElement>('decision-api-key')?.type).toBe(
         'password',
       );
       expect(
-        host().querySelector('label[for="decision-model-api-key"]')
+        overlay().querySelector('label[for="decision-model-api-key"]')
           ?.textContent,
       ).toContain('Endpoint API key (optional)');
       expect(suggestionIds()).toEqual([]);
@@ -357,9 +384,17 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
           ([method]) => method === 'agent:listDecisionModels',
         ),
       ).toBe(false);
-      expect(text('decision-base-url-help')).toContain(
-        'unless the endpoint is on this machine',
+      const info = overlay().querySelector<HTMLButtonElement>(
+        'button[aria-label="More about Base URL"]',
       );
+      expect(info).not.toBeNull();
+      info?.click();
+      fixture.detectChanges();
+      expect(
+        overlay().querySelector(
+          '[role="dialog"][aria-label="More about Base URL"]',
+        )?.textContent,
+      ).toContain('unless the endpoint is on this machine');
     });
 
     it('marks an invalid base URL inline and keeps Save disabled; an empty field shows no hint', async () => {
@@ -377,7 +412,7 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
       );
       expect(field?.getAttribute('aria-invalid')).toBe('true');
       expect(field?.getAttribute('aria-describedby')).toBe(
-        'decision-model-base-url-help decision-model-base-url-error',
+        'decision-model-base-url-error decision-model-base-url-help',
       );
       expect(saveButton()?.disabled).toBe(true);
     });
@@ -448,6 +483,7 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
         },
       ]);
       expect(host().textContent).not.toContain('sk-secret');
+      expect(overlay().textContent).not.toContain('sk-secret');
       expect(feedback.toast()?.canUndo).toBe(false);
     });
 

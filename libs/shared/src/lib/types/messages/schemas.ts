@@ -103,6 +103,7 @@ export const AgentDeliveryReceiptSchema = z.object({
   ackState: z.enum(['pending', 'read', 'acted', 'rejected', 'unavailable']).optional(),
   ackAt: z.number().int().nonnegative().optional(),
   ackNote: z.string().max(500).optional(),
+  rawDelivery: z.boolean().optional(),
 }).strict();
 
 export const AgentMonitorMessageReceiptPayloadSchema = z.object({
@@ -132,7 +133,7 @@ export const AgentMonitorParentDeliveryPayloadSchema = z.object({
   everDispatched: z.boolean().optional(),
   removed: z.literal(true).optional(),
   preview: z.string().max(160).optional(),
-  verdict: z.enum(['delivered', 'no-deliverable', 'failed', 'unverified']).optional(),
+  verdict: z.enum(['delivered', 'no-deliverable', 'failed', 'unverified', 'stopped']).optional(),
   stopReason: z.enum(LANE_STOP_REASONS).optional(),
 }).strict();
 

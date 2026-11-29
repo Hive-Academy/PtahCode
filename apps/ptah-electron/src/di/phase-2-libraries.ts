@@ -32,7 +32,7 @@ import {
   type IWorkspaceProvider,
   type ISecretStorage,
 } from '@ptah-extension/platform-core';
-import { registerReviewCore, REVIEW_CORE_TOKENS, REVIEW_CONTEXT_TOKENS, REVIEW_LANE_TOKENS, ReviewWorktreeService, ReviewPolicyService, ReviewStatusCoordinatorService, type IReviewSettingsStore, type ReviewOrchestratorService, type ReviewStageEnvironment } from '@ptah-extension/review-core';
+import { registerReviewCore, findRepositoryWorkspaceFolder, REVIEW_CORE_TOKENS, REVIEW_CONTEXT_TOKENS, REVIEW_LANE_TOKENS, ReviewWorktreeService, ReviewPolicyService, ReviewStatusCoordinatorService, type IReviewSettingsStore, type ReviewOrchestratorService, type ReviewStageEnvironment } from '@ptah-extension/review-core';
 import { registerReviewGithubServices, REVIEW_GITHUB_TOKENS, REVIEW_GITHUB_TOKEN_KEY, type ReviewPublicationGuard } from '@ptah-extension/review-github';
 import type { IGitHubReviewPort } from '@ptah-extension/review-contracts';
 import { ReviewSecretPresence } from '../services/review/review-secret-presence';
@@ -63,6 +63,9 @@ import {
   type SdkCliAgentOwnerLookup,
   HARNESS_PREFLIGHT_TOKEN,
   type PluginLoaderService,
+  type CodexChatAdapter,
+  type ProviderSessionChatAdapter,
+  type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
 import {
   registerHarnessSyncServices,
@@ -85,6 +88,7 @@ import { CodexRolloutUsageCollector, selectedCodexUsageRoots, listCodexFiles } f
 import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
 import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
 import { RepositoryIdentityResolver, ReadOnlyGit, TASK_END_TOKENS, type GitReadRunner } from '@ptah-extension/task-end-hook';
+import { createLiveChatSessionResolver, toClaudeLiveChatSession } from './live-chat-session-resolver';
 import { listClaudeProjectFiles } from './claude-project-discovery';
 import {
   registerCliAgentRuntimeServices,
@@ -100,6 +104,7 @@ import {
   LANE_ROUTING_TOKENS,
   PhaseDefinitionFileReader,
   registerLaneRoutingServices,
+  type LaneModelListing,
 } from '@ptah-extension/lane-routing';
 import {
   LANE_OUTCOME_TOKENS,
@@ -175,6 +180,17 @@ import { createUserLayerRefresher } from '../activation/plugin-activation';
 import { registerClaudeNamedAccountBindings } from './claude-named-account-bindings';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
 
+/** `fs.promises.realpath`, or a rejection as soon as `signal` aborts; a late result is dropped. */
+function realpathUntilAborted(folder: string, signal: AbortSignal): Promise<string> {
+  return new Promise<string>((resolvePath, reject) => {
+    const onAbort = (): void => reject(new Error('Review usage folder lookup aborted'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort, { once: true });
+    void fs.promises.realpath(folder).then(resolvePath, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 /**
  * `harness.preflightTimeoutMs` — how long a session start may wait for the
  * harness check. `undefined` (unset, unreadable, or non-positive) means "use
@@ -241,6 +257,20 @@ export function registerPhase2Libraries(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  container.register(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, {
+    useValue: createLiveChatSessionResolver([
+      (callerId) => container
+        .resolve<SessionLifecycleManager>(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER)
+        .findMatches(callerId)
+        .map(toClaudeLiveChatSession),
+      (callerId) => container
+        .resolve<CodexChatAdapter | null>(SDK_TOKENS.CODEX_CHAT_ADAPTER)
+        ?.findLiveChatSessions(callerId) ?? [],
+      (callerId) => container
+        .resolve<ProviderSessionChatAdapter | null>(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER)
+        ?.findLiveChatSessions(callerId) ?? [],
+    ]),
+  });
   // Before workspace-intelligence: its registration resolves the parser,
   // which reads the optional worker factory once, at construction.
   registerElectronTreeSitterWorker(container, logger);
@@ -342,7 +372,6 @@ export function registerPhase2Libraries(
             loader.getEffectivePluginConfig(workspaceRoot),
         };
       },
-      undefined,
       undefined,
       createAgentModelSettingsGetter(container),
     ),
@@ -565,33 +594,58 @@ export function registerPhase2Libraries(
       },
     });
     container.register(REVIEW_LANE_TOKENS.GATEWAY, {
-      useFactory: (provider) => new ReviewLaneGateway(
-        provider.resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER),
-        provider.resolve(CliDetectionService),
-        provider.resolve<LaneLimitLookupService>(CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP),
-        provider.resolve(AgentSpawnEnvironment),
-        () => {
-          try {
-            return provider.resolve<ReviewPtahCliRegistry>(CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_REGISTRY);
-          } catch (error) {
-            logger.warn('[Electron DI] Review lanes cannot resolve the Ptah CLI registry', {
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return undefined;
-          }
-        },
-        () => {
+      useFactory: (provider) => {
+        const workspaceProvider = (): IWorkspaceProvider | undefined => {
           try {
             return provider.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
           } catch (error) {
+            // degradation-audit: reported - logged at warn here; review lanes
+            // get no workspace provider (undefined).
             logger.warn('[Electron DI] Review lanes cannot resolve the workspace provider', {
               error: error instanceof Error ? error.message : String(error),
             });
             return undefined;
           }
-        },
-        logger,
-      ),
+        };
+        return new ReviewLaneGateway(
+          provider.resolve<AgentProcessManager>(TOKENS.AGENT_PROCESS_MANAGER),
+          provider.resolve(CliDetectionService),
+          provider.resolve<LaneLimitLookupService>(CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP),
+          provider.resolve(AgentSpawnEnvironment),
+          () => {
+            try {
+              return provider.resolve<ReviewPtahCliRegistry>(CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_REGISTRY);
+            } catch (error) {
+              // degradation-audit: reported - logged at warn here; review lanes
+              // get no Ptah CLI registry (undefined).
+              logger.warn('[Electron DI] Review lanes cannot resolve the Ptah CLI registry', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return undefined;
+            }
+          },
+          workspaceProvider,
+          logger,
+          () => {
+            try {
+              return provider.resolve<LaneModelListing>(LANE_ROUTING_TOKENS.LANE_MODEL_LISTING);
+            } catch (error) {
+              // degradation-audit: reported - logged at warn here; review lanes
+              // read no model catalogs (undefined), so saved models pass unchecked.
+              logger.warn('[Electron DI] Review lanes cannot resolve the lane model listing', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return undefined;
+            }
+          },
+          // The checkout folder keys the lane's usage ledger rows; the folder read stops when the lane's signal aborts.
+          (repo, signal) => findRepositoryWorkspaceFolder({
+            environment: provider.resolve<ReviewStageEnvironment>(REVIEW_CORE_TOKENS.ENVIRONMENT), repo,
+            folders: workspaceProvider()?.getWorkspaceFolders() ?? [],
+            realpath: (folder) => realpathUntilAborted(folder, signal),
+          }),
+        );
+      },
     });
     container.register(ReviewFiles, {
       useFactory: (provider) => {

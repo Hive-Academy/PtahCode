@@ -13,6 +13,7 @@
  */
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
 import type {
+  AgentActionNotice,
   AgentSessionOpenedPayload,
   ChildSettingSource,
   EffortLevel,
@@ -25,6 +26,11 @@ import type {
   PhaseSkillV1,
 } from '@ptah-extension/shared';
 
+import type {
+  ChildSettingReason,
+  ChildWorkKind,
+} from './child-setting-router.port';
+
 export type SessionChildStatus =
   | 'starting'
   | 'queued'
@@ -32,6 +38,7 @@ export type SessionChildStatus =
   | 'awaiting-permission'
   | 'waiting'
   | 'idle'
+  | 'paused'
   | 'failed'
   | 'stopped'
   | 'timed-out'
@@ -73,6 +80,7 @@ export interface SessionChildSnapshot {
   readonly effort?: EffortLevel;
   readonly modelSource?: ChildSettingSource;
   readonly effortSource?: ChildSettingSource;
+  readonly settingReason?: ChildSettingReason;
   readonly taskId?: string;
   readonly branch: string;
   /** Resolved commit sha the branch was created from. */
@@ -96,6 +104,7 @@ export interface SessionChildSnapshot {
   /** Absolute deliverable paths, resolved at start. */
   readonly deliverables: readonly string[];
   readonly status: SessionChildStatus;
+  readonly notice?: AgentActionNotice;
   /** True while memory admission is waiting; no worktree or tab exists yet. */
   readonly waitingForMemory?: boolean;
   readonly pendingPermission?: SessionChildPendingPermission;
@@ -138,6 +147,20 @@ export function childSettingSources(
   };
 }
 
+/** Human-readable settings, including provenance for older records. */
+export function describeChildSetting(
+  child: Pick<
+    SessionChildSnapshot,
+    'model' | 'effort' | 'modelSource' | 'effortSource' | 'settingReason'
+  >,
+): string {
+  const sources = childSettingSources(child);
+  const reason = child.settingReason
+    ? `${child.settingReason.rule}: ${child.settingReason.input}`
+    : 'reason unavailable';
+  return `model ${child.model ?? 'default'} (${sources.modelSource}); effort ${child.effort ?? 'default'} (${sources.effortSource}); ${reason}`;
+}
+
 export interface SessionChildStartRequest {
   /** Transport-derived only — never a tool argument. */
   readonly callerSessionId: string | undefined;
@@ -150,6 +173,7 @@ export interface SessionChildStartRequest {
   readonly deliverables?: readonly string[];
   readonly model?: string;
   readonly effort?: SessionChildSnapshot['effort'];
+  readonly workKind?: ChildWorkKind;
   /** Host-resolved phase contract delivered through the selected executor. */
   readonly phase?: PhaseDispatchV1;
   readonly skills?: readonly PhaseSkillV1[];
@@ -179,7 +203,11 @@ export type SessionSpawnRefusalCode =
 /** Read-only checks shared with start before request-specific checks. */
 export type SessionChildEligibility =
   | { readonly ok: true }
-  | { readonly ok: false; readonly code: SessionSpawnRefusalCode; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly code: SessionSpawnRefusalCode;
+      readonly reason: string;
+    };
 
 export type SessionChildRollbackStepName =
   | 'remove-worktree'
@@ -270,6 +298,7 @@ export type SessionChildSendResult =
         | 'unknown-child'
         | 'unattributed-caller'
         | 'session-ended'
+        | 'session-paused'
         | 'busy'
         | 'interrupt-failed'
         | 'delivery-failed';
@@ -427,7 +456,8 @@ export interface SessionChildCompletionEnvelope {
   readonly verdict: LaneCompletionVerdict;
   readonly text: string;
   /** Present when this host built the envelope. Older held rows omit it. */
-  readonly completion?: ExecutorCompletionResultV1;
+  readonly completion?: ExecutorCompletionResultV1 & { readonly notice?: AgentActionNotice };
+  readonly notice?: AgentActionNotice;
 }
 
 /** Why a child completion was not delivered (the lane refusal reasons, unchanged). */
@@ -454,13 +484,24 @@ export type SessionChildCompletionDelivery =
 
 export interface ISessionSpawner {
   /** Notify once when a queued admission actually creates a child worktree. */
-  onQueuedStart?(childSessionId: string, listener: (child: SessionChildSnapshot) => void): void;
+  onQueuedStart?(
+    childSessionId: string,
+    listener: (child: SessionChildSnapshot) => void,
+  ): void;
   canStart(callerSessionId: string | undefined): SessionChildEligibility;
   start(request: SessionChildStartRequest): Promise<SessionChildStartResult>;
   /** Replace a live child with a successor in its existing worktree. */
   succeed(
     request: SessionChildSuccessionRequest,
   ): Promise<SessionChildSuccessionResult>;
+  /**
+   * A successor child acknowledged its handoff. Its handed-off predecessor is
+   * retired now unless its turn still runs; such a predecessor retires at its
+   * turn end. `none` when the caller has no predecessor that is still retiring.
+   */
+  retireAcknowledgedPredecessor?(
+    successorSessionId: string,
+  ): 'retired' | 'awaiting-turn-end' | 'none';
   send(request: SessionChildSendRequest): Promise<SessionChildSendResult>;
   status(
     query: SessionChildQuery,

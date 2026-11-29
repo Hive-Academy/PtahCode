@@ -26,11 +26,17 @@
  *   as a live read failure. An Anthropic API-key owner arrives as
  *   `unsupported-auth` with no windows and is shown as unsupported.
  */
-import type { QuotaOwnerRef } from '@ptah-extension/shared';
+import type { PlanLimitWindow, QuotaOwnerRef } from '@ptah-extension/shared';
 import {
+  activeWindowExhaustion,
   formatLocalAbsolute,
+  formatRelative,
+  formatToolUtc,
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
+  ownerKeySuffix,
+  planLimitReasonLabel,
+  resetPassage,
   windowObservedAt,
 } from '@ptah-extension/shared';
 import {
@@ -41,12 +47,13 @@ import {
   runRow,
   subtotalTile,
 } from './lane-tiles';
-import { sessionPlan } from './plan-limit-tiles';
+import { sessionPlan, type SessionPlan } from './plan-limit-tiles';
 import type {
   StatsLimitContext,
   StatsLimitViewModel,
   StatsLimitViewModelInput,
   ProviderLaneLimitModel,
+  PlanLimitTileModel,
   InspectorLaneRunDetail,
 } from './stats-limit-view-model.types';
 
@@ -117,27 +124,35 @@ export function buildStatsLimitViewModel(
     const ownerKey = ownerKeys[0];
     const ownerSnapshot = input.owners.find(snapshot => snapshot.owner.key === ownerKey);
     const scopes = [...new Set(runs.filter(run => run.quotaOwner?.key === ownerKey).map(run => run.modelScope ?? null))];
-    if (scopes.length > 1) return {
-      id: `provider:${providerKey}`, label: laneGroupLabel(runs),
-      ownerState: 'single' as const, windows: [], message: 'Multiple scopes · Usage unknown',
-      ownerDetails,
-    };
-    const ownerPlan = sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scopes.length === 1 ? scopes[0] : null }, ctx);
-    const windows = ownerPlan.tiles.filter(tile => tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence');
+    // Lanes of one owner on different models: each scope keeps its own
+    // windows (a model-scoped window carries its model in its label), and the
+    // account-wide windows render once.
+    const ownerPlan = mergePlans(scopes.map(scope =>
+      sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
+    const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
+      tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence'
+      || tile.id === `plan-status:${ownerKey}` && ownerSnapshot?.status !== 'no-usage-source');
+    const noSource = ownerSnapshot?.status === 'no-usage-source'
+      ? planLimitReasonLabel(ownerSnapshot.statusReason, ownerSnapshot.owner.providerId) ?? 'No usage source'
+      : undefined;
+    const accountId = ownerAccountId(ownerPlan.owner);
     return {
       id: `provider:${providerKey}`, label: laneGroupLabel(runs),
       ownerState: 'single' as const, windows,
-      message: windows.some(tile => tile.kind === 'window') ? ''
-        : ownerSnapshot?.status === 'no-usage-source' || ownerSnapshot?.status === 'provider-unsupported'
-          || ownerSnapshot?.status === 'unsupported-auth' || ownerSnapshot?.status === 'unsupported-config'
-          ? 'Limits not tracked' : 'Usage unknown',
+      ...(accountId && { accountId }),
+      ...(ownerPlan.source && { source: ownerPlan.source }),
+      ...(ownerPlan.indicator && { indicator: ownerPlan.indicator }),
+      message: noSource ?? (windows.length > 0 ? '' : 'Usage unknown'),
       ownerDetails,
     };
   });
+  const sessionProviderAccountId = ownerAccountId(session.owner);
   return {
     ...(session.indicator && { indicator: session.indicator }),
     ...(refreshNotice !== undefined && { refreshNotice }),
-    planTiles: session.tiles,
+    planTiles: inspectorPlanTiles(session, input.now),
+    ...(sessionProviderAccountId && { sessionProviderAccountId }),
+    ...(session.source && { sessionProviderSource: session.source }),
     ...(session.owner && {
       sessionProviderLabel: sessionProviderLabel(session.owner),
     }),
@@ -149,6 +164,77 @@ export function buildStatsLimitViewModel(
     }),
     lanesCount: input.laneRuns.length,
   };
+}
+
+/**
+ * One plan from the per-scope plans of a single owner: tiles deduplicated by
+ * id in first-seen order, and the most severe indicator (at-limit over near).
+ */
+function mergePlans(plans: readonly SessionPlan[]): SessionPlan {
+  const [first, ...rest] = plans;
+  if (rest.length === 0) return first;
+  const tiles = new Map<string, PlanLimitTileModel>();
+  const renderedWindows = new Map(first.renderedWindows);
+  const renderedEvidence = new Set(first.renderedEvidence);
+  const hasWindows = (plan: SessionPlan) => plan.tiles.some(tile => tile.kind === 'window');
+  const anyWindows = plans.some(hasWindows);
+  for (const plan of plans) {
+    // A scope with no windows of its own reports "usage unavailable"; that
+    // status is wrong for the owner when another scope rendered windows.
+    const skipStatus = anyWindows && !hasWindows(plan);
+    for (const tile of plan.tiles) {
+      if (skipStatus && tile.kind === 'status') continue;
+      if (!tiles.has(tile.id)) tiles.set(tile.id, tile);
+    }
+    for (const [key, entry] of plan.renderedWindows) renderedWindows.set(key, entry);
+    for (const evidence of plan.renderedEvidence) renderedEvidence.add(evidence);
+  }
+  const indicator = plans.find(plan => plan.indicator?.state === 'at-limit')?.indicator
+    ?? plans.find(plan => plan.indicator)?.indicator;
+  return {
+    ...first,
+    tiles: [...tiles.values()],
+    renderedWindows,
+    renderedEvidence,
+    ...(indicator && { indicator }),
+  };
+}
+
+/** The sibling producer may supply a group on newer snapshots. */
+function windowGroupOf(window: PlanLimitWindow): string | undefined {
+  if ('group' in window && typeof window.group === 'string') {
+    return window.group.trim() || undefined;
+  }
+  return undefined;
+}
+
+function inspectorPlanTiles(plan: SessionPlan, now: number): PlanLimitTileModel[] {
+  return plan.tiles.map(tile => {
+    if (!tile.window) return tile;
+    const window = plan.renderedWindows.get(tile.window.windowKey)?.window;
+    if (!window) return tile;
+    const reset = tile.window.state === 'limit-reached'
+      ? activeWindowExhaustion(window, now)?.resetsAt ?? window.resetsAt
+      : tile.window.state === 'reset-usage-unknown'
+        ? resetPassage(window, now)?.nextResetAt
+        : window.resetsAt;
+    const resetTime = reset === undefined ? undefined : {
+      short: formatRelative(reset, now).replace(/^in /, ''),
+      full: formatToolUtc(reset),
+    };
+    return {
+      ...tile,
+      window: {
+        ...tile.window,
+        group: windowGroupOf(window) ?? null,
+        ...(resetTime && resetTime.full !== 'unknown' && { reset: resetTime }),
+      },
+    };
+  });
+}
+
+function ownerAccountId(owner: QuotaOwnerRef | undefined): string | null {
+  return owner && owner.identityKind !== 'unknown' ? ownerKeySuffix(owner.key) : null;
 }
 
 /** Provider names of plan-limit owners, as the host labels them. */

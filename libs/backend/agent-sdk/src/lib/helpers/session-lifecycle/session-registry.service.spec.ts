@@ -31,6 +31,7 @@ import {
   type SessionRecord,
 } from './session-registry.service';
 import type { Query } from '../session-lifecycle-manager';
+import { NoActivityWatchdog, NO_ACTIVITY_TIMEOUT_MS } from '../no-activity-watchdog';
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -64,6 +65,74 @@ function makeRegistry(): { registry: SessionRegistry; logger: Logger } {
 // ---------------------------------------------------------------------------
 
 describe('SessionRegistry', () => {
+  it('returns every tab sharing a canonical session id and drops retired owners', () => {
+    const { registry } = makeRegistry();
+    const first = registry.register('tab-1', makeConfig(), new AbortController(), 'shared-sdk');
+    const second = registry.register('tab-2', makeConfig(), new AbortController());
+    registry.bindRealSessionId('tab-2', 'shared-sdk');
+
+    expect(registry.findMatches('shared-sdk')).toEqual([first, second]);
+    expect(registry.findMatches('tab-1')).toEqual([first]);
+    registry.remove(second);
+    expect(registry.findMatches('shared-sdk')).toEqual([first]);
+  });
+
+  it('excludes aborted registrations from both session and tab matches', () => {
+    const { registry } = makeRegistry();
+    const controller = new AbortController();
+    const retired = registry.register('retired', makeConfig(), controller, 'shared-sdk');
+    const live = registry.register('live', makeConfig(), new AbortController());
+    registry.bindRealSessionId('live', 'shared-sdk');
+
+    expect(registry.findMatches('shared-sdk')).toEqual([retired, live]);
+    controller.abort();
+
+    expect(registry.find('retired')).toBe(retired);
+    expect(registry.findMatches('retired')).toEqual([]);
+    expect(registry.findMatches('shared-sdk')).toEqual([live]);
+  });
+
+  it('preserves a permission hold across the transition to an open provider turn', () => {
+    jest.useFakeTimers();
+    try {
+      const { registry } = makeRegistry();
+      const rec = registry.register('permission-hold', makeConfig(), new AbortController());
+      const onTimeout = jest.fn();
+      const watchdog = new NoActivityWatchdog(NO_ACTIVITY_TIMEOUT_MS, onTimeout);
+      rec.activityHold = watchdog;
+      watchdog.start();
+      watchdog.hold();
+      registry.markTurnStarted(rec);
+      expect(watchdog.isTurnOpen).toBe(true);
+      jest.advanceTimersByTime(2 * NO_ACTIVITY_TIMEOUT_MS);
+      expect(onTimeout).not.toHaveBeenCalled();
+
+      watchdog.release();
+      jest.advanceTimersByTime(NO_ACTIVITY_TIMEOUT_MS - 1);
+      expect(onTimeout).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('evicts the oldest ended stop context after 256 entries', () => {
+    const { registry } = makeRegistry();
+    for (let i = 0; i <= 256; i++) {
+      const rec = registry.register('old-tab', makeConfig(), new AbortController(), `sdk-${i}`);
+      registry.recordExplicitUserStop(rec, true);
+      registry.remove(rec);
+    }
+    const resume = (id: string) =>
+      registry.register(`resume-${id}`, makeConfig(), new AbortController(), id);
+    expect(registry.takeStopContext(resume('sdk-0'))).toBeUndefined();
+    expect(registry.takeStopContext(resume('sdk-1'))).toMatch(/explicit user stop/);
+    const newest = resume('sdk-256');
+    expect(registry.takeStopContext(newest)).toMatch(/explicit user stop/);
+    expect(registry.takeStopContext(newest)).toBeUndefined();
+  });
+
   // -------------------------------------------------------------------------
   // Case 1: register() inserts into byTabId only
   // -------------------------------------------------------------------------
@@ -1199,6 +1268,9 @@ describe('SessionRegistry lifecycle notifications', () => {
     expect(listener).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenNthCalledWith(1, first);
     expect(listener).toHaveBeenNthCalledWith(2, second);
+    expect(registry.falseCancellation.recentAborts(first)).toEqual([
+      { sessionId: 'tab_one', origin: 'registry.evict-stale', time: 0 },
+    ]);
   });
 
   it('reports the displaced record and leaves its replacement registered', () => {
@@ -1222,6 +1294,9 @@ describe('SessionRegistry lifecycle notifications', () => {
     expect(listener).toHaveBeenCalledWith(old);
     expect(registry.find('tab_restart')).toBe(replacement);
     expect(registry.find('real-old')).toBeUndefined();
+    expect(registry.falseCancellation.recentAborts(old)).toEqual([
+      { sessionId: 'real-old', origin: 'registry.displace-existing', time: expect.any(Number) },
+    ]);
   });
 
   it('reports a successful bind only, and supports disposal', () => {

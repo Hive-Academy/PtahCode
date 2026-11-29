@@ -14,6 +14,7 @@
  */
 import type {
   AgentSessionOpenedPayload,
+  AgentSessionStartConfig,
   EffortLevel,
   PhaseDispatchV1,
   PermissionLevel,
@@ -54,6 +55,7 @@ export interface HandoffChatSessionStartInput {
   readonly descriptor: SessionHandoffOpenedPayload;
   /** The handing-off session's model; absent → the host default. */
   readonly model?: string;
+  readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   /** The handing-off session's permission level. */
   readonly permissionLevel?: PermissionLevel;
 }
@@ -87,4 +89,42 @@ export interface IChildChatSessionHost {
   startHandoffSession(
     input: HandoffChatSessionStartInput,
   ): Promise<ChildChatSessionStartOutcome>;
+  /** Check for an explicit stop or tab close at or after the watchdog cutoff. */
+  wasStoppedSince?(tabId: string, sinceMs: number): boolean;
+  /**
+   * Resume a session that the no-activity watchdog ended and send it one
+   * recovery prompt with a non-human origin (TASK_2026_2288 C). Hosts that
+   * omit it cannot automatically resume a bound session.
+   */
+  recoverAfterWatchdogStop?(
+    input: WatchdogRecoveryInput,
+  ): Promise<WatchdogRecoveryOutcome>;
 }
+
+export interface WatchdogRecoveryInput {
+  /** The SDK session id (or the tab id while none is known). */
+  readonly sessionId: string;
+  /** The tab that shows the session. */
+  readonly tabId: string;
+  /** The recovery prompt; it is sent with a `peer` origin, never as the user. */
+  readonly prompt: string;
+  /** The sender name the chat shows for the recovery prompt. */
+  readonly senderName: string;
+  /**
+   * Epoch ms of the watchdog end. A stop of the session at or after it (a
+   * `chat:abort`, for example a tab close) cancels the recovery.
+   */
+  readonly endedAt: number;
+}
+
+export type WatchdogRecoveryOutcome =
+  | { readonly recovered: true }
+  | {
+      readonly recovered: false;
+      /**
+       * `already-active`: the user or another path resumed it first.
+       * `stopped`: the session was stopped after the watchdog end.
+       */
+      readonly reason: 'already-active' | 'stopped' | 'resume-failed' | 'send-failed';
+      readonly detail?: string;
+    };

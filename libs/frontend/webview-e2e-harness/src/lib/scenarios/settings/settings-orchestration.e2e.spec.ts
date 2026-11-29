@@ -1,3 +1,4 @@
+import { choosePtahSelect } from '../../choose-ptah-select';
 /**
  * E2E: CLI matrix and background roles interaction scenes (TASK_2026_555; on the Providers tab since the Context
  * Management regroup). Batch 32 started this file with the Batch 14 review's
@@ -15,6 +16,7 @@ import { expandMatrixDetail } from './settings-matrix-detail';
 
 import { test, expect } from '../../test-fixtures';
 import {
+  AUTH_STATUS_FIXTURE,
   bootSettings,
   getFixtureState,
   waitForSettled,
@@ -59,13 +61,26 @@ const MODALS: readonly ModalCase[] = [
 ];
 
 const dialogOf = (page: Page, testid: string): Locator =>
-  page.locator(`dialog:has([data-testid="${testid}"])`);
+  page.locator(`[data-testid="native-modal-dialog"]:has([data-testid="${testid}"])`);
+
+/** The panel holds focus, or a listbox owned by a control inside the panel does. */
+async function dialogHasFocus(dialog: Locator): Promise<boolean> {
+  return dialog.evaluate((node) => {
+    const active = node.ownerDocument.activeElement;
+    if (!(active instanceof Element)) return false;
+    if (node.contains(active)) return true;
+    for (const control of node.querySelectorAll<HTMLElement>('[aria-controls]')) {
+      const id = control.getAttribute('aria-controls');
+      const popup = id ? node.ownerDocument.getElementById(id) : null;
+      if (popup && (popup === active || popup.contains(active))) return true;
+    }
+    return false;
+  });
+}
 const toastMessage = (page: Page): Locator =>
   page.locator('[data-testid="settings-toast-message"]').last();
 const toastUndo = (page: Page): Locator =>
   page.locator('[data-testid="settings-toast-undo"]').last();
-const rolesDetails = (page: Page): Locator =>
-  page.locator('[data-testid="background-roles-details"]');
 
 async function open(page: Page, modal: ModalCase): Promise<Locator> {
   const opener = modal.opener(page);
@@ -76,13 +91,9 @@ async function open(page: Page, modal: ModalCase): Promise<Locator> {
       .click();
   } else await opener.click();
   const dialog = dialogOf(page, modal.testid);
-  await expect(dialog).toHaveAttribute('open', '');
-  // showModal() moves focus into the dialog.
-  await expect
-    .poll(() =>
-      dialog.evaluate((node) => node.contains(document.activeElement)),
-    )
-    .toBe(true);
+  await expect(dialog).toBeVisible();
+  // The dialog moves focus onto its first control.
+  await expect.poll(() => dialogHasFocus(dialog)).toBe(true);
   return dialog;
 }
 
@@ -90,7 +101,7 @@ async function expectClosedToOpener(
   page: Page,
   modal: ModalCase,
 ): Promise<void> {
-  await expect(dialogOf(page, modal.testid)).not.toHaveAttribute('open');
+  await expect(dialogOf(page, modal.testid)).toHaveCount(0);
   await expect(modal.opener(page)).toBeFocused();
 }
 
@@ -129,11 +140,7 @@ for (const host of HOSTS) {
         const dialog = await open(page, modal);
         for (let i = 0; i < 14; i += 1) {
           await page.keyboard.press('Tab');
-          expect(
-            await dialog.evaluate((node) =>
-              node.contains(document.activeElement),
-            ),
-          ).toBe(true);
+          expect(await dialogHasFocus(dialog)).toBe(true);
         }
         // A tier field opens its list on focus, and its Esc closes only that list (the shared search field's rule);
         // the dialog stays open and the next Esc closes it.
@@ -144,7 +151,7 @@ for (const host of HOSTS) {
           )
         ) {
           await page.keyboard.press('Escape');
-          await expect(dialog).toHaveAttribute('open', '');
+          await expect(dialog).toBeVisible();
           await expect
             .poll(() =>
               page.evaluate(() =>
@@ -177,9 +184,10 @@ for (const host of HOSTS) {
         .locator('[data-testid="add-cli-instance-name"]')
         .fill('Llama-Local');
       // A local provider needs no key (#48).
-      await dialog
-        .locator('[data-testid="add-cli-instance-provider"]')
-        .selectOption('ollama');
+      await choosePtahSelect(
+        dialog.locator('[data-testid="add-cli-instance-provider"]'),
+        'Ollama · Local server',
+      );
       await expect(
         dialog.locator('[data-testid="add-cli-instance-key-help"]'),
       ).toContainText('No API key needed');
@@ -212,17 +220,14 @@ for (const host of HOSTS) {
       // TASK_2026_2256_159f: the wider content column no longer collapses the lane table at the
       // default viewport. These steps use the collapsed detail controls, as the More actions test does.
       await page.setViewportSize({ width: 1024, height: 768 });
-      // V36-7: Edit sits in the row's "More actions" popover; focus returns to that trigger.
+      // Phase 3 (decision 23): Edit sits in the expanded detail footer; focus returns to it.
       await expandMatrixDetail(page, GLM_ID);
       const more = page.locator(
-        `#lane-detail-${GLM_ID} ptah-table-row-actions button[aria-haspopup="menu"]`,
+        `#lane-detail-${GLM_ID} [data-testid="cli-matrix-edit-${GLM_ID}"]`,
       );
       await more.click();
-      await page
-        .locator(`#lane-detail-${GLM_ID} [role="menuitem"]:text-is("Edit")`)
-        .click();
       const dialog = dialogOf(page, 'add-cli-instance-modal');
-      await expect(dialog).toHaveAttribute('open', '');
+      await expect(dialog).toBeVisible();
       await expect(
         dialog.locator('[data-testid="add-cli-instance-provider-fixed"]'),
       ).toHaveText('Ollama Cloud');
@@ -235,7 +240,7 @@ for (const host of HOSTS) {
         id: GLM_ID,
         name: 'Glm-Main',
       });
-      await expect(dialog).not.toHaveAttribute('open');
+      await expect(dialog).toHaveCount(0);
       await expect(more).toBeFocused();
     });
 
@@ -361,22 +366,20 @@ for (const host of HOSTS) {
       });
     });
 
-    test('roles are collapsed by default: the summary shows, the roles table does not', async ({
+    test('roles are visible by default and after returning to Providers', async ({
       page,
     }) => {
-      const details = rolesDetails(page);
-      await expect(details).not.toHaveAttribute('open');
       await expect(
-        page.locator('[data-testid="background-roles-summary"]'),
+        page.locator('[data-testid="consumer-table"]'),
       ).toBeVisible();
       await expect(
-        page.locator('[data-testid="background-roles-summary"]'),
-      ).toContainText('3 roles');
-      await expect(page.locator('[data-testid="consumer-table"]')).toBeHidden();
-      // Leaving the tab and coming back keeps them closed.
+        page.locator('[data-testid="consumer-row-enhancement"]'),
+      ).toBeVisible();
       await contextManagementTab(page);
       await agentsRoutingTab(page);
-      await expect(rolesDetails(page)).not.toHaveAttribute('open');
+      await expect(
+        page.locator('[data-testid="consumer-table"]'),
+      ).toBeVisible();
     });
 
     test("More actions (visual re-check N1): the open menu's items sit inside the panel box and the viewport", async ({
@@ -386,16 +389,19 @@ for (const host of HOSTS) {
       await expandMatrixDetail(page, GLM_ID);
       await page
         .locator(
-          `#lane-detail-${GLM_ID} ptah-table-row-actions button[aria-haspopup="menu"]`,
+          `[data-testid="cli-matrix-row-${GLM_ID}"] ptah-table-row-actions button[aria-haspopup="menu"]`,
         )
         .click();
-      const menu = page.locator(`#lane-detail-${GLM_ID} [role="menu"]`);
+      const menu = page.locator(
+        `[data-testid="cli-matrix-row-${GLM_ID}"] [role="menu"]`,
+      );
       await expect(menu).toBeVisible();
       const panel = await menu.boundingBox();
       if (!panel) throw new Error('No More actions panel box');
-      // The detail menu has four items for an instance; viewport rules can hide two.
+      // Phase 3 (decision 23): the kebab holds the quick actions only (Test; Sign in when a key is needed).
       const items = menu.locator('button:visible');
-      expect([2, 4]).toContain(await items.count());
+      await expect(items).toHaveCount(1);
+      await expect(menu.getByRole('menuitem', { name: 'Test' })).toBeVisible();
       for (const item of await items.all()) {
         const box = await item.boundingBox();
         if (!box) throw new Error('No More actions item box');
@@ -411,29 +417,41 @@ for (const host of HOSTS) {
         expect(box.x + box.width).toBeLessThanOrEqual(1024);
         expect(box.y + box.height).toBeLessThanOrEqual(768);
       }
-      // A column: Delete sits under Edit, not beside it.
+      await page.keyboard.press('Escape');
+      // Edit tiers, Edit and Delete are in the detail footer, Delete after Edit.
+      const footer = page.locator(
+        `#lane-detail-${GLM_ID} [data-testid="lane-detail-footer"]`,
+      );
+      await expect(
+        footer.locator(`[data-testid="cli-matrix-tiers-${GLM_ID}"]`),
+      ).toBeVisible();
       const [edit, remove] = [
-        await menu.getByRole('menuitem', { name: 'Edit' }).boundingBox(),
-        await menu.getByRole('menuitem', { name: 'Delete' }).boundingBox(),
+        await footer
+          .locator(`[data-testid="cli-matrix-edit-${GLM_ID}"]`)
+          .boundingBox(),
+        await footer
+          .locator(`[data-testid="cli-matrix-delete-${GLM_ID}"]`)
+          .boundingBox(),
       ];
-      expect(remove?.y ?? 0).toBeGreaterThan(edit?.y ?? 0);
+      expect(edit).not.toBeNull();
+      expect(remove).not.toBeNull();
     });
 
-    test('order popover: a move writes the whole order, focus stays on the moved row, Esc returns focus, Undo restores', async ({
+    test('Reorder mode: a move writes the whole order, focus stays on the moved row, Done returns focus, Undo restores', async ({
       page,
     }) => {
       const bar = page.locator('[data-testid="orchestration-policy-bar"]');
-      const trigger = bar.locator('[data-testid="policy-order-edit"]');
+      const reorder = page.getByTestId('lanes-order-edit');
       const chips = bar.locator('[data-testid^="policy-order-chip-"]');
       await expect(chips.first()).toHaveText('1. Codex');
-      await trigger.click();
-      const popover = page.locator('[data-testid="policy-order-popover"]');
-      await expect(popover).toBeVisible();
+      await reorder.click();
+      await expect(reorder).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('lanes-group-cli')).toHaveCount(0);
       await expect(
-        popover.getByRole('button', { name: 'Move Codex up' }),
-      ).toBeDisabled();
+        page.getByRole('button', { name: 'Move Codex up' }),
+      ).toHaveAttribute('aria-disabled', 'true');
       const before = getFixtureState(page).calls.length;
-      const down = popover.getByRole('button', { name: 'Move Codex down' });
+      const down = page.getByRole('button', { name: 'Move Codex down' });
       await down.click();
       await expectCall(page, before, 'agent:setConfig', {
         preferredAgentOrder: [
@@ -445,12 +463,11 @@ for (const host of HOSTS) {
           'grok',
         ],
       });
-      // Focus never leaves the popover: during the save the move buttons are aria-disabled, not disabled (Batch 36 fix),
-      // so Esc closes the popover at any moment.
+      // During the save the move buttons are aria-disabled, not disabled, so focus stays on the moved row's button.
       await expect(down).toBeFocused();
-      await page.keyboard.press('Escape');
-      await expect(popover).toHaveCount(0);
-      await expect(trigger).toBeFocused();
+      await reorder.click();
+      await expect(reorder).toHaveAttribute('aria-pressed', 'false');
+      await expect(reorder).toBeFocused();
       await expect(chips.first()).toHaveText('1. Antigravity');
       await toastUndo(page).click();
       await expectCall(page, before, 'agent:setConfig', {
@@ -466,34 +483,26 @@ for (const host of HOSTS) {
   });
 
   test.describe(`webview > settings > orchestration scenes, changed reads (${host})`, () => {
-    test('adding a Copilot-backed instance requires a GitHub sign-in before Create is enabled', async ({
+    test('adding a Copilot-backed instance uses an existing GitHub sign-in', async ({
       page,
       fixtureServer,
     }) => {
-      // The shared fixture answers no Copilot login: this boot does, and the next auth read reports the sign-in.
       await bootOrchestration(page, fixtureServer.url, host, {
-        'auth:copilotLogin': () => {
-          getFixtureState(page).authStatus.copilotAuthenticated = true;
-          return { success: true };
-        },
+        'auth:getAuthStatus': { ...AUTH_STATUS_FIXTURE, copilotAuthenticated: true },
       });
       const modal = MODALS[0];
       const dialog = await open(page, modal);
       await dialog
         .locator('[data-testid="add-cli-instance-name"]')
         .fill('Copilot-agent');
-      await dialog
-        .locator('[data-testid="add-cli-instance-provider"]')
-        .selectOption('github-copilot');
+      await choosePtahSelect(
+        dialog.locator('[data-testid="add-cli-instance-provider"]'),
+        'GitHub Copilot · OAuth',
+      );
       const create = dialog.locator('[data-testid="add-cli-instance-submit"]');
       const signIn = dialog.locator(
         '[data-testid="add-cli-instance-copilot-state"]',
       );
-      await expect(signIn).toHaveText('Awaiting sign-in');
-      await expect(create).toBeDisabled();
-      await dialog
-        .locator('[data-testid="add-cli-instance-copilot-login"]')
-        .click();
       await expect(signIn).toHaveText('Signed in');
       await expect(create).toBeEnabled();
       const before = getFixtureState(page).calls.length;
@@ -538,9 +547,7 @@ for (const host of HOSTS) {
       );
       await expect(installedTrigger).toBeVisible();
       await expect(expander).toHaveAttribute('aria-expanded', 'true');
-      await expect(
-        detail.locator('[data-testid="cursor-credential-popover"]'),
-      ).toBeVisible();
+      await expect(popover).toBeVisible();
       await expect
         .poll(() =>
           popover.evaluate((node) => node.contains(document.activeElement)),
@@ -564,9 +571,7 @@ for (const host of HOSTS) {
         .click();
       await expect(toastMessage(page)).toHaveText('Stored key removed.');
       // The row now reports Not installed; the open popover keeps focus inside.
-      await expect(
-        detail.locator('[data-testid="cursor-credential-popover"]'),
-      ).toBeVisible();
+      await expect(popover).toBeVisible();
       await expect
         .poll(() =>
           popover.evaluate((node) => node.contains(document.activeElement)),

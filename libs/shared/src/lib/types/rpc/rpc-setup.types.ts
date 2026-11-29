@@ -7,6 +7,7 @@
 import type { ProjectAnalysisResult } from '../wizard';
 import type { HarnessTargetId } from '../harness-sync.types';
 import type { GenerationAgentOutcome } from '../wizard/phase';
+import type { ModelPair, SkillJudgeResult } from './rpc-skill-judge.types';
 import type {
   AgentModelPreview,
   FileDecisionEntry,
@@ -126,6 +127,8 @@ export interface SetupGenerationRunState {
   source: GenerationContextSource;
   effectiveProvider: string;
   effectiveModel: string;
+  /** Written outcomes already recorded by the agent generation checkpoint. */
+  agentsWritten?: number;
   result?: SetupGenerationResultFacts;
 }
 
@@ -177,9 +180,17 @@ export interface AnalysisStatus {
   analysisDir: string | null;
   checkedAt: string;
   analyzedAt: string | null;
+  /** Identity of the manifest qualified by this status, when readable. */
+  savedRun?: {
+    runId: string;
+    lifecycle: MultiPhaseManifestV4['lifecycle'];
+    updatedAt: string;
+  };
 }
 
-export type WizardAnalysisStatusParams = Record<string, never>;
+export interface WizardAnalysisStatusParams {
+  workspacePath?: string;
+}
 export type WizardAnalysisStatusResponse = AnalysisStatus;
 
 export interface PhaseResultV4 {
@@ -194,6 +205,7 @@ export interface PhaseResultV4 {
     promptSha256: string;
     priorPhaseSha256: string | null;
     model: string;
+    provider?: string;
   } | null;
   verification: {
     status: 'pending' | 'verified' | 'failed';
@@ -211,12 +223,14 @@ export interface MultiPhaseManifestV4 {
   updatedAt: string;
   lifecycle: 'running' | 'paused' | 'completed' | 'failed';
   model: string;
+  analysisPair?: ModelPair;
   totalDurationMs: number;
   workspaceFingerprint: WorkspaceFingerprint;
   phases: Record<string, PhaseResultV4>;
 }
 
-export type StackItemKind = 'language' | 'framework' | 'library' | 'test-tool' | 'pattern';
+export type StackItemKind =
+  'language' | 'framework' | 'library' | 'test-tool' | 'pattern';
 export interface StackSummaryItem {
   kind: StackItemKind;
   name: string;
@@ -229,14 +243,28 @@ export interface StackSummary {
 }
 export interface WizardRecommendAnalysisSkillsParams {
   runId: string;
+  workspacePath?: string;
 }
 export interface WizardRecommendAnalysisSkillsResult {
   skills: import('../rpc.types').SkillRecommendation[];
+  judge: SkillJudgeResult;
+  analysisPair: ModelPair | null;
+  /** Ranking source for the result set; omitted by older servers. */
+  rankedBy?: 'decision-model' | 'session-model' | 'heuristic';
   detectedItems: StackSummaryItem[];
   unmatchedItems: StackSummaryItem[];
   searchFailures: { item: string; reason: string }[];
   summarySource: 'structured' | 'legacy' | 'none';
   warning?: string;
+}
+export interface WizardGetSkillReviewParams {
+  runId: string;
+  workspacePath?: string;
+}
+/** Persisted judged skill review for one analysis run; both fields null when none is stored. */
+export interface WizardGetSkillReviewResult {
+  review: WizardRecommendAnalysisSkillsResult | null;
+  reviewedAt: string | null;
 }
 
 /**
@@ -273,6 +301,7 @@ export interface MultiPhaseAnalysisResponse {
   /** Phase file contents (markdown) keyed by phase ID */
   phaseContents: Record<string, string>;
   stackSummary?: StackSummary;
+  analysisPair?: ModelPair | null;
   /** Analysis directory path for downstream consumers (generation, enhanced prompts) */
   analysisDir: string;
 }
@@ -340,7 +369,9 @@ export interface WizardSubmitSelectionParams {
 }
 
 /** Parameters for the read-only resumable-run discovery RPC method. */
-export type WizardGetResumableRunParams = Record<string, never>;
+export interface WizardGetResumableRunParams {
+  workspacePath?: string;
+}
 
 /** A checkpoint agent record returned to the UI for generation recovery. */
 export interface ResumableGenerationAgent {
@@ -355,6 +386,8 @@ export interface ResumableGenerationAgent {
 /** Read-only DTO for a persisted generation checkpoint. */
 export interface ResumableGenerationRun {
   runId: string;
+  /** The tab identity required to reopen a bound checkpoint. */
+  ownerTabId?: string;
   /** `null` when the checkpoint carries no analysis directory. */
   analysisDirectory: string | null;
   outputDirectory: string;
@@ -367,6 +400,10 @@ export interface ResumableGenerationRun {
 export interface WizardGetResumableRunResponse {
   analysis: MultiPhaseAnalysisResponse | null;
   generation: ResumableGenerationRun | null;
+  /** True when an analysis run is currently executing in-process for this workspace. */
+  analysisActive?: boolean;
+  /** ISO 8601 timestamp when the active in-process analysis run started. */
+  activeAnalysisStartedAt?: string;
 }
 
 /** Response from wizard:submit-selection RPC method */

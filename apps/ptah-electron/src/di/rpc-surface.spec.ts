@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import {
   ELECTRON_CODEX_BOUND_TOKENS,
+  ELECTRON_NATIVE_CHAT_CORE_TOKENS,
   EXPECTED_RUNTIME_TOKENS,
   EXPECTED_RESOLVABLE_TOKENS,
 } from './expected-resolvable';
@@ -49,12 +50,17 @@ describe('Electron RPC surface', () => {
         'enhancedPrompts:cancel',
         'enhancedPrompts:getRunState',
         'wizard:get-generation-run-state',
+        'wizard:get-setup-model',
+        'wizard:set-setup-model',
+        'wizard:generate-skill-draft',
         'wizard:recommend-skills',
         'wizard:recommend-analysis-skills',
+        'wizard:get-skill-review',
         'wizard:search-skills',
         'wizard:get-project-guidance',
         'wizard:preview-skills-for-consent',
         'wizard:install-skills-with-consent',
+        'wizard:cancel-skill-install',
       ]),
     );
   });
@@ -100,6 +106,7 @@ describe('Electron RPC surface', () => {
         'agent:getMessageReceipt',
         'agent:listMessageReceipts',
         'agent:getQueuedMessageBody',
+        'agent:getLaneComposerOptions',
         'agent:retryMessage',
         'agent:cancelMessage',
         'agent:listParentDeliveries',
@@ -113,12 +120,13 @@ describe('Electron RPC surface', () => {
     );
   });
 
-  it('serves all fifteen review methods', () => {
+  it('serves all sixteen review methods', () => {
     const methods =
       RPC_HANDLER_MANIFEST.find((entry) => entry.key === 'review')?.methods ??
       [];
-    expect(methods).toHaveLength(15);
+    expect(methods).toHaveLength(16);
     expect(methods).toContain('review:respondToFinding');
+    expect(methods).toContain('review:listLanes');
     expect(surface.registered).toEqual(expect.arrayContaining(methods));
     expect(surface.excluded).toEqual(expect.not.arrayContaining(methods));
   });
@@ -192,14 +200,20 @@ describe('Electron RPC surface', () => {
 
 it('includes the complete Electron runtime binding in the DI census', () => {
   expect(EXPECTED_RUNTIME_TOKENS).toEqual(
-    expect.arrayContaining([...ELECTRON_CODEX_BOUND_TOKENS.slice(1)]),
+    expect.arrayContaining([
+      ...ELECTRON_NATIVE_CHAT_CORE_TOKENS,
+      ...ELECTRON_CODEX_BOUND_TOKENS.slice(1),
+    ]),
   );
-  expect(new Set(ELECTRON_CODEX_BOUND_TOKENS).size).toBe(8);
+  expect(new Set(ELECTRON_CODEX_BOUND_TOKENS).size).toBe(5);
+  expect(new Set(ELECTRON_NATIVE_CHAT_CORE_TOKENS).size).toBe(3);
 });
 
 it('includes all shared skill service tokens in the DI census', () => {
   for (const name of [
     'SKILL_RECOMMENDATION_SERVICE',
+    'SKILL_JUDGE_SERVICE',
+    'SKILL_DRAFT_GENERATION_SERVICE',
     'SKILL_PROJECT_GUIDANCE_SERVICE',
     'SKILL_SELECTION_SERVICE',
     'SKILL_CONSENT_SERVICE',

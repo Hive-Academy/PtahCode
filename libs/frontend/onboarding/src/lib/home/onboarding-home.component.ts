@@ -2,9 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  effect,
   inject,
-  untracked,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Router } from '@angular/router';
@@ -32,29 +30,17 @@ import { readyStripSettingsWord } from '../ready/ready-strip-state';
 import { onboardingStepLink } from '../shell/onboarding-step-link';
 import { WorkspaceHeaderComponent } from '../shell/workspace-header.component';
 import { OnboardingWorkspaceStore } from '../shell/onboarding-workspace.store';
-import { AnalysisFoundCardComponent } from './analysis-found-card.component';
 import { OnboardingPathTileComponent } from './path-tile.component';
-import {
-  OnboardingResumeStore,
-  type OnboardingResumeItem,
-} from './onboarding-resume.store';
-import { ResumeBannerComponent } from './resume-banner.component';
+import { SetupRunsListComponent } from './setup-runs-list.component';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
 const NO_WORKSPACE_REASON = 'Open a folder to use this path.';
 
-/** A known status check shown as a chip on the Analyze tile. */
-interface StatusChip {
-  readonly id: string;
-  readonly label: string;
-  readonly done: boolean;
-}
-
 /**
  * Onboarding Home (`/onboarding`): the three paths and the way out.
  *
- * Status chips come from the shared `SetupStatusStore`. A failed status read
- * replaces only the chips ("Status unavailable" with Retry) and leaves the
+ * The scan status comes from the shared `SetupStatusStore`. A failed status read
+ * replaces the scan status ("Status unavailable" with Retry) and leaves the
  * tiles usable; no open workspace disables the tiles with an inline reason.
  */
 @Component({
@@ -66,9 +52,8 @@ interface StatusChip {
     OnboardingPathTileComponent,
     ReadyStripComponent,
     ConnectionReadinessBannerComponent,
-    ResumeBannerComponent,
+    SetupRunsListComponent,
     WorkspaceHeaderComponent,
-    AnalysisFoundCardComponent,
     PtahButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -96,6 +81,7 @@ interface StatusChip {
           />
         </span>
         <h1
+          #homeTitle
           id="onboarding-home-title"
           tabindex="-1"
           class="text-[1.7rem] font-semibold leading-tight tracking-tight outline-none max-[720px]:text-[1.35rem]"
@@ -108,7 +94,6 @@ interface StatusChip {
         shows what is happening; you never need to read an agent transcript.
       </p>
       <ptah-workspace-header class="mt-5 block" [canSwitch]="true" />
-      <ptah-analysis-found-card />
 
       @if (readyAvailable) {
         <ptah-connection-readiness-banner
@@ -118,17 +103,10 @@ interface StatusChip {
         />
       }
 
-      @if (resume.items().length > 0) {
-        <div class="mt-5 grid gap-3" data-testid="onboarding-resume-banners">
-          @for (item of resume.items(); track item.id) {
-            <ptah-resume-banner
-              [title]="item.title"
-              [detail]="item.detail"
-              (resumeRequested)="resumeItem(item)"
-            />
-          }
-        </div>
-      }
+      <ptah-setup-runs-list
+        class="mt-5 block"
+        (lastRunDismissed)="homeTitle.focus()"
+      />
 
       @if (status.workspaceNotOpen()) {
         <div
@@ -164,7 +142,6 @@ interface StatusChip {
           testId="analyze"
           title="Analyze current project"
           description="Best when you already have code. Ptah reads your workspace, recommends project skills and prepares project guidance."
-
           callToAction="Start analysis"
           [icon]="icons.scanSearch"
           [link]="analyzeLink"
@@ -199,7 +176,6 @@ interface StatusChip {
             </li>
             <li class="flex items-center gap-2">
               <lucide-angular
-
                 [img]="icons.bookOpen"
                 class="size-4 text-base-content"
                 aria-hidden="true"
@@ -215,6 +191,7 @@ interface StatusChip {
             Analyze another project
           </button>
 
+          @let scanned = status.scanReady();
           @if (statusUnavailable()) {
             <div
               class="relative z-10 flex flex-wrap items-center gap-2 text-xs"
@@ -236,27 +213,25 @@ interface StatusChip {
                 Retry
               </button>
             </div>
-          } @else if (chips().length > 0) {
+          } @else if (scanned !== null) {
             <ul
               class="flex flex-wrap gap-2"
               aria-label="Project status"
               data-testid="onboarding-status-chips"
             >
-              @for (chip of chips(); track chip.id) {
-                <li
-                  class="inline-flex items-center gap-1.5 rounded-full border border-base-300 px-2.5 py-0.5 text-xs"
-                  [class.text-state-done]="chip.done"
-                  [class.text-state-idle]="!chip.done"
-                  data-glass-surface="tile"
-                >
-                  <lucide-angular
-                    [img]="chip.done ? icons.circleCheck : icons.circleDashed"
-                    class="size-[1.1em]"
-                    aria-hidden="true"
-                  />
-                  {{ chip.label }}
-                </li>
-              }
+              <li
+                class="inline-flex items-center gap-1.5 rounded-full border border-base-300 px-2.5 py-0.5 text-xs"
+                [class.text-state-done]="scanned"
+                [class.text-state-idle]="!scanned"
+                data-glass-surface="tile"
+              >
+                <lucide-angular
+                  [img]="scanned ? icons.circleCheck : icons.circleDashed"
+                  class="size-[1.1em]"
+                  aria-hidden="true"
+                />
+                {{ scanned ? 'Workspace analyzed' : 'Not analyzed yet' }}
+              </li>
             </ul>
           }
 
@@ -271,7 +246,6 @@ interface StatusChip {
               >
               <a
                 class="link link-hover"
-
                 [routerLink]="guidanceOnlyLink.commands"
                 [queryParams]="guidanceOnlyLink.queryParams"
                 data-testid="onboarding-link-guidance-only"
@@ -338,7 +312,6 @@ export class OnboardingHomeComponent {
   private readonly flag = inject(OnboardingFlagService);
   private readonly appState = inject(AppStateManager);
   private readonly readinessStore = inject(ProviderReadinessStore);
-  protected readonly resume = inject(OnboardingResumeStore);
   private readonly router = inject(Router);
   private readonly workspace = inject(OnboardingWorkspaceStore);
 
@@ -403,30 +376,6 @@ export class OnboardingHomeComponent {
       (this.status.error() !== null || this.status.scanError() !== null),
   );
 
-  /** The checks that are known; an unknown check shows no chip. */
-  protected readonly chips = computed<readonly StatusChip[]>(() => {
-    const chips: StatusChip[] = [];
-    const scanned = this.status.scanReady();
-    if (scanned !== null) {
-      chips.push({
-        id: 'scan',
-        label: scanned ? 'Workspace analyzed' : 'Not analyzed yet',
-        done: scanned,
-      });
-    }
-    const agents = this.status.status();
-    if (this.status.agentsReady() !== null && agents) {
-      chips.push({
-        id: 'agents',
-        label: agents.isConfigured
-          ? `${agents.agentCount} ${agents.agentCount === 1 ? 'agent' : 'agents'} set up`
-          : 'No agents yet',
-        done: agents.isConfigured,
-      });
-    }
-    return chips;
-  });
-
   constructor() {
     // The store refreshes on workspace changes itself; Home asks once more on
     // entry so the chips are current. Concurrent reads are de-duplicated.
@@ -434,21 +383,6 @@ export class OnboardingHomeComponent {
     // Read provider readiness on entry; the banner clears when the chosen
     // connection becomes ready without a flag write.
     if (this.readyAvailable) void this.readinessStore.refresh('mount');
-    effect(() => {
-      const path = this.workspace.activePath();
-      if (!path || !this.workspace.readyForActivePath()) {
-        this.resume.clear();
-        return;
-      }
-      // Track only the path and readiness, not the signals refresh() reads.
-      untracked(() => void this.resume.refresh());
-    });
-  }
-
-  protected resumeItem(item: OnboardingResumeItem): void {
-    void this.router.navigate(['/onboarding', ...item.target.subPath], {
-      queryParams: { ...item.target.queryParams },
-    });
   }
 
   protected retryStatus(): void {
@@ -473,4 +407,3 @@ export class OnboardingHomeComponent {
     this.appState.setCurrentView('chat');
   }
 }
-

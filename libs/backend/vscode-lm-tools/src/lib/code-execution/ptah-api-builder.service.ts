@@ -43,6 +43,7 @@ import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
+  type LiveChatSessionResolver,
   NON_AUTH_PROVIDER_KEY_SLOT_IDS,
 } from '@ptah-extension/platform-core';
 import type {
@@ -112,6 +113,11 @@ import {
 // Imported from the builder file, not the barrel: only this injection site
 // names the reader shape.
 import type { TaskEndRunReaderLike } from './namespace-builders/tasks-namespace.builder';
+import { buildCronNamespace } from './namespace-builders/cron-namespace.builder';
+import {
+  CRON_TOKENS,
+  type CronJobService,
+} from '@ptah-extension/cron-scheduler';
 import type { TaskCloseOutServiceLike } from './namespace-builders/task-close-out.namespace';
 import type {
   CallerWorktreeRecord,
@@ -134,6 +140,7 @@ import {
   CliDetectionService,
   McpRegistryProvider,
   McpInstallService,
+  refreshBoundMcpGateway,
   SmitheryRegistrySource,
   SkillsShApiClient,
 } from '@ptah-extension/cli-agent-runtime';
@@ -145,7 +152,10 @@ import type {
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
-import { buildRouteNamespace } from './namespace-builders/route-namespace.builder';
+import {
+  buildRouteNamespace,
+  resolveRouteDecideService,
+} from './namespace-builders/route-namespace.builder';
 import type { OutcomeReportDependencies } from './mcp-core/tools/outcome-report.tool';
 import { adaptOutcomeLogger } from './mcp-core/tools/outcome-report.handler';
 import {
@@ -176,9 +186,11 @@ import {
 const SDK_SESSION_LIFECYCLE_MANAGER = Symbol.for('SdkSessionLifecycleManager');
 /** Canonical token is SDK_TOKENS.CODEX_CHAT_ADAPTER; kept local to avoid a cycle. */
 const CODEX_CHAT_ADAPTER = Symbol.for('CodexChatAdapter');
+/** Canonical token is SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER; kept local to avoid a cycle. */
+const PROVIDER_SESSION_CHAT_ADAPTER = Symbol.for('ProviderSessionChatAdapter');
 
-/** The part of the native Codex chat adapter this builder reads. */
-interface CodexChatSessionReader {
+/** The read-only session lookup used by native chat adapters. */
+interface NativeChatSessionReader {
   getPermissionLevel(
     sessionId: string,
   ): 'ask' | 'auto-edit' | 'yolo' | 'plan' | undefined;
@@ -298,9 +310,7 @@ interface SdkSessionLifecycleManagerLike {
   getActiveSessionIds(): string[];
   getActiveSessionWorkspace(): string | undefined;
   getSessionWorkspace(idOrTabId: string): string | undefined;
-  find(
-    id: string,
-  ):
+  find(id: string):
     | {
         realSessionId: string | null;
         permissionLevel?: 'ask' | 'plan' | 'auto-edit' | 'yolo';
@@ -585,7 +595,7 @@ export class PtahAPIBuilder {
      * hosts without it keep SDK-only behavior.
      */
     @inject(CODEX_CHAT_ADAPTER, { isOptional: true })
-    private readonly codexChatSessions?: CodexChatSessionReader | null,
+    private readonly codexChatSessions?: NativeChatSessionReader | null,
 
     @inject(TASK_END_DETECTOR_TOKEN, { isOptional: true })
     private readonly taskEndDetector?: {
@@ -611,9 +621,18 @@ export class PtahAPIBuilder {
     },
     @inject(TASK_END_CLOSE_OUT_SERVICE_TOKEN, { isOptional: true })
     private readonly taskCloseOutService?: TaskCloseOutServiceLike,
+    @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
+    private readonly liveChatSessions?: LiveChatSessionResolver,
+    /**
+     * Native provider-session chat adapter (e.g. Antigravity), read through the
+     * same narrow port as `codexChatSessions`. Optional so existing
+     * positional constructor calls keep compiling.
+     */
+    @inject(PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
+    private readonly providerSessionChatSessions?: NativeChatSessionReader | null,
   ) {
     diagnosticsCacheInvalidator.start();
-    this.logger.info('PtahAPIBuilder initialized with 22 namespaces');
+    this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
   }
 
   /**
@@ -687,6 +706,7 @@ export class PtahAPIBuilder {
       dependencyGraph: this.dependencyGraph,
       workspaceProvider: sessionAwareWorkspaceProvider,
       fileSystemProvider: this.fileSystemProvider,
+      logger: this.logger,
     };
 
     const astDeps = {
@@ -702,6 +722,9 @@ export class PtahAPIBuilder {
       },
     };
 
+    const ast = this.buildNamespaceSafe('ast', () =>
+      buildAstNamespace(astDeps),
+    );
     const code = this.buildNamespaceSafe('code', () =>
       buildCodeNamespace({
         getCodeSymbolSearch: () => this.codeSymbolReader,
@@ -709,6 +732,8 @@ export class PtahAPIBuilder {
         getSymbolIndexer: () => this.symbolIndexer,
         getWorkspaceRoot: () => this.getWorkspaceRoot(),
         getHostWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+        getNavWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+        analyze: (absolutePath) => ast.analyze(absolutePath),
         logger: this.logger,
       }),
     );
@@ -741,7 +766,7 @@ export class PtahAPIBuilder {
       dependencies: this.buildNamespaceSafe('dependencies', () =>
         buildDependencyNamespace(analysisDeps),
       ),
-      ast: this.buildNamespaceSafe('ast', () => buildAstNamespace(astDeps)),
+      ast,
       ide: this.buildNamespaceSafe('ide', () =>
         // The desktop host answers definitions from the symbol index, so a
         // definition lookup (direct tool or execute_code) starts the lazy
@@ -766,22 +791,42 @@ export class PtahAPIBuilder {
               : undefined,
           agentProcessManager: this.agentProcessManager,
           cliDetectionService: this.cliDetectionService,
+          getRouteRecordReader: () => resolveRouteDecideService(this.container),
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           resolveSessionId: (tabIdOrSessionId: string) => {
             try {
+              if (this.liveChatSessions) {
+                const result = this.liveChatSessions.resolve(tabIdOrSessionId);
+                return result.kind === 'resolved'
+                  ? result.session.sessionId
+                  : tabIdOrSessionId;
+              }
               const rec =
                 this.sdkSessionLifecycleManager?.find(tabIdOrSessionId);
-              return rec?.realSessionId ?? this.resolveCodexCallerId(tabIdOrSessionId);
+              return (
+                rec?.realSessionId ??
+                this.resolveNativeCallerId(tabIdOrSessionId)
+              );
             } catch {
-              return this.resolveCodexCallerId(tabIdOrSessionId);
+              return this.liveChatSessions
+                ? tabIdOrSessionId
+                : this.resolveNativeCallerId(tabIdOrSessionId);
             }
           },
-          getParentLevel: (tabIdOrSessionId: string) =>
-            parentLanePermission(
+          getParentLevel: (tabIdOrSessionId: string) => {
+            if (this.liveChatSessions) {
+              const result = this.liveChatSessions.resolve(tabIdOrSessionId);
+              return result.kind === 'resolved'
+                ? result.session.permissionLevel ?? 'plan'
+                : 'plan';
+            }
+            return parentLanePermission(
               tabIdOrSessionId,
               this.sdkSessionLifecycleManager,
               this.codexChatSessions ?? undefined,
-            ),
+              this.providerSessionChatSessions ?? undefined,
+            );
+          },
           getProjectGuidance: async () => {
             if (!this.enhancedPromptsService) return undefined;
             try {
@@ -877,8 +922,14 @@ export class PtahAPIBuilder {
         return buildRouteNamespace({
           agent: builtAgent,
           childSession: {
-            canStart: () => this.resolveSessionSpawner()?.canStart(this.resolveChildSessionCallerId()) ??
-              { ok: false, code: 'chat-runtime-unavailable', reason: 'session spawner unavailable' },
+            canStart: () =>
+              this.resolveSessionSpawner()?.canStart(
+                this.resolveChildSessionCallerId(),
+              ) ?? {
+                ok: false,
+                code: 'chat-runtime-unavailable',
+                reason: 'session spawner unavailable',
+              },
           },
           container: this.container,
           hasIDECapabilities: this.ideCapabilities !== undefined,
@@ -888,7 +939,7 @@ export class PtahAPIBuilder {
         buildGitNamespace({
           getWorkspaceRoot: getWorkspaceRootLazy,
           onWorktreeChanged: this.buildWorktreeChangeHandler(),
-          resolveCallerSessionId: () => this.resolveCallerSdkSessionId(),
+          resolveCallerSessionId: () => this.resolveCallerLiveSessionId(),
           recordWorktreeForCaller: (record) =>
             this.recordWorktreeForCaller(record),
         }),
@@ -970,9 +1021,19 @@ export class PtahAPIBuilder {
           logger: this.logger,
         }),
       ),
+      cron: this.buildNamespaceSafe('cron', () =>
+        buildCronNamespace({
+          getService: () => this.resolveCronJobService(),
+          // The caller id can be a tab id; a job records the canonical session.
+          getSessionId: () => this.resolveCallerLiveSessionId(),
+          // Not `getWorkspaceRoot()`: its home-directory fallback must never
+          // become the workspace of a scheduled job.
+          getWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+        }),
+      ),
       sessionOrganization: this.buildNamespaceSafe('sessionOrganization', () =>
         buildSessionOrganizationNamespace({
-          resolveCallerSessionId: () => this.resolveCallerSdkSessionId(),
+          resolveCallerSessionId: () => this.resolveCallerLiveSessionId(),
           getRecorder: () => this.sessionOrganizationRecorder,
           getWorkspaceRootHint: () => this.resolveSessionWorkspaceRoot(),
         }),
@@ -1001,13 +1062,21 @@ export class PtahAPIBuilder {
           smitheryRegistry,
           // Same installer that backs the marketplace MCP directory and
           // harness:apply, so an agent-initiated install records the same
-          // intent in ~/.ptah/mcp-installed.json and reaches the config files
-          // through the same reconcile pass.
-          mcpInstaller: new McpInstallService(this.harnessReconciler ?? null),
+          // intent in ~/.ptah/mcp-installed.json, which the MCP gateway
+          // serves. No config file is written.
+          mcpInstaller: new McpInstallService(
+            this.harnessReconciler ?? null,
+            undefined,
+            {
+              onIntentsChanged: () => {
+                if (this.container) refreshBoundMcpGateway(this.container);
+              },
+            },
+          ),
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           // Same root source as `getPluginPaths`: never the home fallback.
           getPolicyWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
-          getCallerSdkSessionId: () => this.resolveCallerSdkSessionId(),
+          getCallerSdkSessionId: () => this.resolveCallerLiveSessionId(),
           getProposingTurnStartedAt: (sessionId, workspaceRoot) => {
             if (!workspaceRoot) {
               return { release: () => undefined };
@@ -1204,53 +1273,61 @@ export class PtahAPIBuilder {
    */
   private resolveChildSessionCallerId(): string | undefined {
     const raw = getCallerSessionId();
-    return raw ? this.resolveCodexCallerId(raw) : raw;
+    return raw ? this.resolveNativeCallerId(raw) : raw;
   }
 
-  private resolveCodexCallerId(raw: string): string {
+  private resolveNativeCallerId(raw: string): string {
     try {
-      return this.codexChatSessions?.resolveLiveSessionId?.(raw) ?? raw;
+      return (
+        this.codexChatSessions?.resolveLiveSessionId?.(raw) ??
+        this.providerSessionChatSessions?.resolveLiveSessionId?.(raw) ??
+        raw
+      );
     } catch (error: unknown) {
       // degradation-audit: reported - preserve the transport-bound caller when lookup fails.
-      this.logger.debug('[PtahAPIBuilder] Codex caller lookup failed', error);
+      this.logger.debug(
+        '[PtahAPIBuilder] Native chat caller lookup failed',
+        error,
+      );
       return raw;
     }
   }
 
-  /**
-   * Session id of the session that issued the current MCP call. The request
-   * context carries the caller's tab id (or its session id). Only a proved
-   * session id is returned, so a tab id never reaches a recorder: the
-   * lifecycle manager's SDK `realSessionId` first, else the id of a live
-   * native Codex chat session that owns the caller (Codex sessions are not
-   * in the SDK lifecycle manager). A caller that does not resolve (unknown
-   * tab, SDK id not assigned yet, no lifecycle manager and no Codex adapter,
-   * a lookup that throws) yields `undefined` and is logged. Never throws:
-   * callers treat an unresolved caller as unattributed.
-   */
-  private resolveCallerSdkSessionId(): string | undefined {
+  /** Resolve the authenticated caller to a canonical id for recorders. */
+  private resolveCallerLiveSessionId(): string | undefined {
     const callerId = getCallerSessionId();
     if (!callerId) {
       return undefined;
     }
     let realSessionId: string | undefined;
     try {
+      if (this.liveChatSessions) {
+        const result = this.liveChatSessions.resolve(callerId);
+        if (result.kind === 'resolved') {
+          if (!result.session.sessionIdIsProvisional) return result.session.sessionId;
+          this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is awaiting a session id`);
+          return undefined;
+        }
+        this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is ${result.kind}`);
+        return undefined;
+      }
       realSessionId =
         this.sdkSessionLifecycleManager?.find(callerId)?.realSessionId ??
         this.codexChatSessions?.resolveLiveSessionId?.(callerId) ??
+        this.providerSessionChatSessions?.resolveLiveSessionId?.(callerId) ??
         undefined;
     } catch (error: unknown) {
       // degradation-audit: reported - the lookup error is debug-logged below,
       // and undefined becomes an explicit unattributed-caller result for the agent.
       this.logger.debug(
-        `[PtahAPIBuilder] Resolving the SDK session id of MCP caller ${callerId} failed; caller not attributed`,
+        `[PtahAPIBuilder] Resolving the live session id of MCP caller ${callerId} failed; caller not attributed`,
         error,
       );
       return undefined;
     }
     if (!realSessionId) {
       this.logger.debug(
-        `[PtahAPIBuilder] MCP caller ${callerId} has no SDK session id; caller not attributed`,
+        `[PtahAPIBuilder] MCP caller ${callerId} has no live session id; caller not attributed`,
       );
       return undefined;
     }
@@ -1355,6 +1432,18 @@ export class PtahAPIBuilder {
     const container = this.container;
     if (!container?.isRegistered(token, true)) return undefined;
     return container.resolve<ISessionSpawner>(token);
+  }
+
+  /**
+   * The cron job service (issue #1400), resolved on EVERY call for the same
+   * reason as `resolveSessionSpawner`. `undefined` when the host never
+   * registered the scheduler; the cron namespace turns that into a refusal.
+   */
+  private resolveCronJobService(): CronJobService | undefined {
+    const token = CRON_TOKENS.CRON_JOB_SERVICE;
+    const container = this.container;
+    if (!container?.isRegistered(token, true)) return undefined;
+    return container.resolve<CronJobService>(token);
   }
 
   /**

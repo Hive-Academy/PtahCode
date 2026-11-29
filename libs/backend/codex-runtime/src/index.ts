@@ -65,6 +65,21 @@ export {
 } from './lib/codex-resume-profile-error';
 export { CodexAccountUsageClient } from './lib/codex-account-usage-client';
 export {
+  CodexAccountProbe,
+  codexQuotaExhausted,
+  CODEX_ACCOUNT_PROBE_CACHE_MS,
+  CODEX_ACCOUNT_PROBE_TIMEOUT_MS,
+  type CodexAccountProbeOptions,
+  type CodexAccountProbeProcess,
+  type CodexAccountProbeResult,
+} from './lib/codex-account-probe';
+export {
+  codexAccountIdentityDigest,
+  codexSignedInDigest,
+  type CodexAccountIdentity,
+  type CodexSignedInAccount,
+} from './lib/codex-account-identity';
+export {
   registerCodexRuntime,
   type CodexRuntimeRegistrationPorts,
 } from './lib/di/registration';
@@ -100,6 +115,7 @@ export {
   type CodexExecutableProbes,
   type CodexSelection,
   type CodexSelectionSnapshotPort,
+  type NodeCodexExecutableProbeOptions,
 } from './lib/select-codex-executable';
 export {
   normalizeCodexHomeKey,
@@ -119,4 +135,10 @@ export {
   type CodexChildBudgetSettingKey,
 } from './lib/codex-child-budget-observer';
 
-export { presentCodexApproval, presentCodexTool, presentCodexToolResult, CODEX_DENIED_TOOL_RESULT_TEXT, type CodexCompletedTool } from './lib/codex-tool-presentation';
+export {
+  presentCodexApproval,
+  presentCodexTool,
+  presentCodexToolResult,
+  CODEX_DENIED_TOOL_RESULT_TEXT,
+  type CodexCompletedTool,
+} from './lib/codex-tool-presentation';

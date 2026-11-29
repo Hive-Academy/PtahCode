@@ -15,6 +15,7 @@ import type { ElectronPlatformOptions } from '@ptah-extension/platform-electron'
 import { registerElectronSettings } from '@ptah-extension/platform-electron';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
+  IProcessSpawner,
   IWorkspaceProvider,
   IWorkspaceLifecycleProvider,
   IStateStorage,
@@ -45,6 +46,22 @@ import {
   createElectronCodexSelectionSnapshot,
   resolveElectronCodexBundledRoot,
 } from '../di/codex-runtime-composition';
+import type { ElectronCodexPendingBinding } from '../di/codex-binding.types';
+import {
+  bindElectronNativeChatCore,
+  finishElectronNativeChatCore,
+  type ElectronNativeChatCore,
+} from '../di/native-chat-core-composition';
+import {
+  bindElectronProviderSessionChat,
+  type ElectronProviderSessionPendingBinding,
+} from '../di/provider-session-composition';
+import { createElectronProviderSessionPidLedgerStore } from '../di/provider-session-pid-ledger-store';
+import { trackElectronProviderSessionPidLedger } from '../di/provider-session-binding-registry';
+import {
+  defaultProviderSessionOrphanSweepDeps,
+  startProviderSessionOrphanSweep,
+} from '../di/provider-session-orphan-sweep';
 import { ElectronDIContainer } from '../di/container';
 import { restoreWorkspaces } from './workspace-restore';
 import { resolveInitialWorkspaceArg } from './initial-workspace-arg';
@@ -108,54 +125,6 @@ export function loadCustomProviders(container: DependencyContainer): void {
 }
 
 /**
- * Prime the membership/licence cache for the membership card.
- *
- * NETWORK, and deliberately not on the critical path (TASK_2026_331 B1.T2).
- * This is identity only — it never gates activation or the initial view, and
- * Ptah's local features are available to everyone — so awaiting it put a
- * round-trip (and, on a blocked network, a full request timeout) between the
- * user's click and the window. The renderer renders the membership card from
- * the cache whenever it lands; until then it shows the unresolved state it
- * already had to handle for an offline start.
- *
- * Never rejects: the caller starts it with `void` and has nowhere to put a
- * rejection.
- *
- * `skip` is set from `PTAH_E2E=1`: a harness boot has no licence to prime, and
- * the specs that read licence state call `license:getStatus`, which runs its
- * own `verifyLicense()` (TASK_2026_389).
- */
-export async function startMembershipVerification(
-  container: DependencyContainer,
-  options: { skip?: boolean } = {},
-): Promise<void> {
-  if (options.skip === true) {
-    console.log(
-      '[Ptah Electron] Membership status priming skipped — e2e harness (PTAH_E2E=1)',
-    );
-    return;
-  }
-  try {
-    const licenseService = container.resolve(TOKENS.LICENSE_SERVICE) as {
-      verifyLicense: () => Promise<{
-        valid: boolean;
-        reason?: string;
-        tier?: string;
-      }>;
-    };
-    const licenseStatus = await licenseService.verifyLicense();
-    console.log(
-      `[Ptah Electron] Membership status resolved (valid: ${licenseStatus.valid}, tier: ${licenseStatus.tier ?? 'none'})`,
-    );
-  } catch (error: unknown) {
-    console.warn(
-      '[Ptah Electron] Membership status resolution failed (non-fatal):',
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-}
-
-/**
  * Initialize the agent adapters and, on success, preload the SDK.
  *
  * NETWORK, and deliberately not on the critical path (TASK_2026_331 B1.T2).
@@ -163,8 +132,8 @@ export async function startMembershipVerification(
  * WAITS for it. The renderer shows "not configured" until it completes, which
  * is the exact state it already showed when `initialize()` resolved `false`.
  *
- * Never rejects, for the same reason as
- * {@link startMembershipVerification}.
+ * Never rejects: the caller starts it with `void` and has nowhere to put a
+ * rejection.
  */
 export async function startAgentAdapterInitialization(
   container: DependencyContainer,
@@ -547,14 +516,6 @@ async function runBootstrap(
     },
   );
 
-  // Started, NOT awaited — see `startMembershipVerification`. The settings
-  // migration and `restoreWorkspaces()` above stay awaited because the renderer
-  // reads `workspaceRoot` out of `get-startup-config` the moment it loads; this
-  // one feeds a card that has always had an unresolved state.
-  void startMembershipVerification(container, {
-    skip: process.env['PTAH_E2E'] === '1',
-  });
-
   const ipcBridge = new IpcBridge(
     container,
     createMainWindowHandleGetter(getMainWindow),
@@ -593,14 +554,32 @@ async function runBootstrap(
     env: process.env,
     platform: { platform: process.platform, arch: process.arch },
   };
+  // Native chat order (A13): core, Codex, provider sessions, core finish. All
+  // of it completes before the first ROUTING_AGENT_ADAPTER resolution.
+  let nativeChatCore: ElectronNativeChatCore | undefined;
   try {
+    nativeChatCore = await bindElectronNativeChatCore(container);
+  } catch (error) {
+    container.resolve<Logger>(TOKENS.LOGGER).error(
+      '[Ptah Electron] Native chat core binding failed; continuing Claude-only',
+      error instanceof Error ? error : new Error('Native chat core binding failed'),
+    );
+  }
+  // Built but unregistered: the core finish registers it with the core.
+  let codexBinding: ElectronCodexPendingBinding | undefined;
+  if (nativeChatCore) try {
     const bundledRoot = resolveElectronCodexBundledRoot({
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
       appPath: app.getAppPath(),
     });
     const selectionSnapshot = createElectronCodexSelectionSnapshot(
-      bundledRoot, container.resolve<Logger>(TOKENS.LOGGER),
+      bundledRoot,
+      container.resolve<Logger>(TOKENS.LOGGER),
+      // Optional: without it the probes spawn inline, and Codex chat still binds.
+      container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER, true)
+        ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
+        : undefined,
     );
     container.register(CODEX_RUNTIME_TOKENS.SelectionSnapshot, {
       useValue: selectionSnapshot,
@@ -608,7 +587,7 @@ async function runBootstrap(
     container.resolve<CodexAccountUsageService>(
       AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE,
     ).setSelectionSnapshot(selectionSnapshot);
-    await bindElectronCodexChat(container, {
+    codexBinding = await bindElectronCodexChat(container, {
         ...codexRoutingInput,
         bundledRoot,
         selectionSnapshot,
@@ -618,12 +597,86 @@ async function runBootstrap(
         settingsStore: container.resolve<NativeSessionControlsDeps['store']>(
           SETTINGS_TOKENS.SETTINGS_STORE,
         ),
-    });
+    }, nativeChatCore.lookup);
   } catch (error) {
     container.resolve<Logger>(TOKENS.LOGGER).error(
       '[Ptah Electron] Codex chat binding failed; continuing startup',
       error instanceof Error ? error : new Error('Codex chat binding failed'),
     );
+  }
+  // Provider-session binding (P8): its own try/catch. A failure leaves
+  // `providerSessions: []`; Claude and Codex are unaffected.
+  let providerSessionBinding: ElectronProviderSessionPendingBinding | undefined;
+  if (nativeChatCore) try {
+    const providerSessionLogger = container.resolve<Logger>(TOKENS.LOGGER);
+    const pidLedgerStore = createElectronProviderSessionPidLedgerStore(
+      container.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
+      providerSessionLogger,
+    );
+    // Shutdown awaits its queued writes after the agents closed.
+    trackElectronProviderSessionPidLedger(() => pidLedgerStore.flush());
+    // Agents a crashed run left behind; runs once, in the background.
+    void startProviderSessionOrphanSweep(
+      pidLedgerStore,
+      defaultProviderSessionOrphanSweepDeps(providerSessionLogger),
+      (sweepError) =>
+        providerSessionLogger.error(
+          '[Ptah Electron] Provider-session orphan sweep failed; continuing startup',
+          sweepError,
+        ),
+    );
+    providerSessionBinding = bindElectronProviderSessionChat(
+      container,
+      nativeChatCore,
+      {
+        scopeResolver: container.resolve<WorkspaceScopeResolver>(
+          SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
+        ),
+        settingsStore: container.resolve<NativeSessionControlsDeps['store']>(
+          SETTINGS_TOKENS.SETTINGS_STORE,
+        ),
+        pidLedger: pidLedgerStore.ledger,
+      },
+    );
+  } catch (error) {
+    container.resolve<Logger>(TOKENS.LOGGER).error(
+      '[Ptah Electron] Provider-session chat binding failed; continuing startup',
+      error instanceof Error ? error : new Error('Provider-session chat binding failed'),
+    );
+  }
+  if (nativeChatCore) {
+    try {
+      finishElectronNativeChatCore(nativeChatCore, {
+        codex: codexBinding,
+        providerSession: providerSessionBinding,
+      });
+    } catch (error) {
+      // Finish refuses before registering anything, so Claude-only defaults stay.
+      container.resolve<Logger>(TOKENS.LOGGER).error(
+        '[Ptah Electron] Native chat core registration failed; continuing Claude-only',
+        error instanceof Error ? error : new Error('Native chat core registration failed'),
+      );
+      if (codexBinding) {
+        await codexBinding.dispose().catch((disposeError: unknown) => {
+          container.resolve<Logger>(TOKENS.LOGGER).error(
+            '[Ptah Electron] Unregistered Codex chat binding cleanup failed',
+            disposeError instanceof Error
+              ? disposeError
+              : new Error('Codex chat binding cleanup failed'),
+          );
+        });
+      }
+      if (providerSessionBinding) {
+        await providerSessionBinding.dispose().catch((disposeError: unknown) => {
+          container.resolve<Logger>(TOKENS.LOGGER).error(
+            '[Ptah Electron] Unregistered provider-session chat binding cleanup failed',
+            disposeError instanceof Error
+              ? disposeError
+              : new Error('Provider-session chat binding cleanup failed'),
+          );
+        });
+      }
+    }
   }
   // Detached Display window (TASK_2026_853_3401). Bound here, beside
   // WEBVIEW_MANAGER, because it needs the bridge; `DisplayWindowRpcHandlers`

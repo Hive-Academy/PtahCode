@@ -1,3 +1,4 @@
+import { choosePtahSelect, ptahSelectListbox } from '../../choose-ptah-select';
 /**
  * The Gate G reachability table (TASK_2026_555 Batch 16, Task 16.1 — D14,
  * plan Component 14, implementation-plan.md:797-820).
@@ -41,10 +42,8 @@ import {
   card,
   chooseMainAgentModel,
   expectHostAppScope,
-  closeCatalog,
+  connectProviderButton,
   closeConnectionDrawer,
-  expectCatalogOpen,
-  openCatalog,
   confirmWrite,
   credentialsOf,
   expectCall,
@@ -92,17 +91,26 @@ async function openThenClose(
 
 const wizardBody = (page: Page) => page.locator('[data-testid="wizard-body"]');
 
+async function openBlankWizard(page: Page): Promise<Locator> {
+  await providersTab(page);
+  await visibleEnabled(connectProviderButton(page));
+  await connectProviderButton(page).click();
+  const step = page.locator('[data-testid="wizard-step-provider"]');
+  await expect(step).toBeVisible();
+  return step;
+}
+
 /**
- * Clicks Cancel, then discards the "Discard this setup?" review
+ * Clicks Cancel, then discards via the "Discard this setup?" dialog
  * (`wizard-discard-review`) if it appears — `requestWizardClose()`
- * (`provider-setup-wizard.component.ts:2321-2334`) always shows it once a
+ * always shows it once a
  * provider is selected (`hasUserDraft()` is true the moment `_selection()`
  * is non-null, before any field is even touched), so every deep-linked or
  * card-triggered wizard session this table opens hits it on close.
  */
 async function closeWizard(page: Page): Promise<void> {
   // code-logic-review Blocking/Serious FM-4: this is called from a `finally`
-  // inside `throughCard`/`throughCatalog`, so it must NEVER throw an
+  // inside `throughCard`/`throughProviderPicker`, so it must NEVER throw an
   // unhandled error — a crashed or already-unmounted wizard here would
   // otherwise cascade every remaining reachability entry into failure. Each
   // recovery step is its own best-effort attempt; the final assertion is the
@@ -111,11 +119,11 @@ async function closeWizard(page: Page): Promise<void> {
     .locator('[data-testid="wizard-cancel"]')
     .click({ timeout: 5000 })
     .catch(() => undefined);
-  const discardConfirm = page.locator('[data-testid="wizard-discard-confirm"]');
+  const discardConfirm = page.getByRole('dialog', { name: 'Discard this setup?' })
+    .locator('[data-testid="wizard-discard-confirm"]');
   // A synchronous `.count()` right after the click races Angular's own
-  // re-render: when a draft is present the click flips `_closeReview` and
-  // wizard-body swaps to the discard-review CHILD content (still counted as
-  // 1 wizard-body), so an immediate .count() can read 0 discard buttons
+  // re-render: when a draft is present the dialog opens asynchronously,
+  // so an immediate .count() can read 0 discard buttons
   // before that render lands, silently skip the discard click, and leave the
   // whole wizard stuck open for every entry after this one. `waitFor` gives
   // that render its own timeout instead of trusting an instant snapshot.
@@ -237,43 +245,29 @@ async function advancePastProviderStep(page: Page): Promise<void> {
   }
 }
 
-/** Opens the setup wizard for `providerName` from the catalog modal's Connect (Batch 27) and closes it after `assertion`. */
-async function throughCatalog(
+/** Opens the setup wizard for `providerName` from the blank provider picker and closes it after `assertion`. */
+async function throughProviderPicker(
   page: Page,
   providerName: string,
   assertion: (page: Page) => Promise<void>,
   advance = true,
 ): Promise<void> {
-  const setupButton = (await openCatalog(page)).getByRole('button', {
-    name: 'Connect ' + providerName,
-    exact: true,
-  });
-  await visibleEnabled(setupButton);
-  await setupButton.click();
-  await expectCatalogOpen(page, false);
-  await visibleEnabled(wizardBody(page));
+  const step = await openBlankWizard(page);
   await withWizardClosed(page, async () => {
+    await step.getByText(providerName, { exact: true }).click();
     if (advance) await advancePastProviderStep(page);
     await assertion(page);
   });
 }
 
 /**
- * Opens the wizard with NO deep link (`openWizard('')`, the catalog modal's
- * "Custom endpoint gateway" Configure) so it lands on the provider step with
- * nothing preselected, selects the "Custom endpoint" radio, then closes.
+ * Opens a blank wizard, selects the "Custom endpoint" radio, then closes.
  */
 async function throughBlankWizardCustomOption(
   page: Page,
   assertion: (page: Page) => Promise<void>,
 ): Promise<void> {
-  const customEntry = (await openCatalog(page)).getByRole('button', {
-    name: 'Configure a custom endpoint',
-    exact: true,
-  });
-  await visibleEnabled(customEntry);
-  await customEntry.click();
-  await visibleEnabled(wizardBody(page));
+  await openBlankWizard(page);
   await withWizardClosed(page, async () => {
     const radio = page.locator('[data-testid="wizard-provider-custom-radio"]');
     await visibleEnabled(radio);
@@ -310,17 +304,12 @@ const providersAuth: readonly ReachabilityEntry[] = [
   {
     id: '#1',
     capability:
-      'All providers visible (configured cards + More providers catalog)',
+      'All providers visible in the wizard picker, with configured connection cards on the page',
     status: 'present',
-    // Since Batch 27 the catalog is a modal: the unconfigured providers are listed there, searchable.
     reach: async (page) => {
-      const dialog = await openCatalog(page);
-      await visibleEnabled(
-        dialog
-          .locator('[data-provider="openrouter"]')
-          .getByRole('button', { name: 'Connect OpenRouter', exact: true }),
-      );
-      await closeCatalog(page);
+      const step = await openBlankWizard(page);
+      await visibleEnabled(step.locator('[data-provider="openrouter"] input[type="radio"]'));
+      await closeWizard(page);
     },
   },
   {
@@ -343,9 +332,10 @@ const providersAuth: readonly ReachabilityEntry[] = [
     // Gate V 28: the card has no "Use for main agent" (prototype); Reassign -> the popover's provider select -> D6 confirm.
     reach: async (page) => {
       const popover = await openMainAgentPopover(page);
-      await popover
-        .locator('[data-testid="main-agent-provider"]')
-        .selectOption('kimi-code');
+      await choosePtahSelect(
+        popover.locator('[data-testid="main-agent-provider"]'),
+        'Kimi Code',
+      );
       await visibleEnabled(
         popover.getByRole('button', { name: 'Use for main agent' }),
       );
@@ -370,7 +360,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     capability: 'Enter and save an API key (wizard credential step)',
     status: 'present',
     reach: (page) =>
-      throughCatalog(page, 'OpenRouter', async (p) =>
+      throughProviderPicker(page, 'OpenRouter', async (p) =>
         visibleEnabled(p.locator('[data-testid="wizard-api-key"]')),
       ),
   },
@@ -400,7 +390,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     capability: 'Key help (prefix hint)',
     status: 'present',
     reach: (page) =>
-      throughCatalog(page, 'OpenRouter', async (p) => {
+      throughProviderPicker(page, 'OpenRouter', async (p) => {
         // The hint only renders once a non-matching key is typed
         // (`provider-setup-wizard.component.ts:1617-1625`).
         await p
@@ -437,7 +427,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     capability: 'GitHub Copilot sign-in (OAuth)',
     status: 'present',
     reach: (page) =>
-      throughCatalog(page, 'GitHub Copilot', async (p) =>
+      throughProviderPicker(page, 'GitHub Copilot', async (p) =>
         visibleEnabled(
           p.locator(
             '[data-testid="wizard-sign-in"], [data-testid="wizard-sign-in-waiting"]',
@@ -473,7 +463,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     capability: 'Local provider (no key needed) with editable endpoint',
     status: 'present',
     reach: (page) =>
-      throughCatalog(page, 'Ollama', async (p) =>
+      throughProviderPicker(page, 'Ollama', async (p) =>
         visibleEnabled(p.locator('[data-testid="wizard-base-url"]')),
       ),
   },
@@ -506,12 +496,14 @@ const providersAuth: readonly ReachabilityEntry[] = [
     // Batch 27b: 3 targets in both hosts (the App target is the host's own layer); RUX-5 pins their names per host.
     reach: async (page) => {
       const popover = await openMainAgentPopover(page);
-      await expect(
-        popover.locator('[data-testid="main-agent-save-to"] option'),
-      ).toHaveCount(3);
-      await popover
-        .locator('[data-testid="main-agent-save-to"]')
-        .selectOption('workspace');
+      const saveTo = popover.locator('[data-testid="main-agent-save-to"]');
+      const saveToList = await ptahSelectListbox(saveTo);
+      await expect(saveToList.getByRole('option')).toHaveCount(3);
+      await page.keyboard.press('Escape');
+      await choosePtahSelect(
+        popover.locator('[data-testid="main-agent-save-to"]'),
+        'This workspace',
+      );
       await openThenClose(
         popover.locator('[data-testid="main-agent-provider-rescope"]'),
         popover.getByRole('button', { name: 'Use for main agent' }),
@@ -572,7 +564,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     // Actually reaches and runs Verify — no comma-fallback to the credential
     // step's key input, which is a different step entirely.
     reach: (page) =>
-      throughCatalog(page, 'OpenRouter', async (p) => {
+      throughProviderPicker(page, 'OpenRouter', async (p) => {
         await p
           .locator('[data-testid="wizard-api-key"]')
           .fill('sk-or-e2e-test-key');
@@ -594,7 +586,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     // the failure copy that only renders on `outcome === 'failed'` — no
     // fallback to the credential step's key input.
     reach: (page) =>
-      throughCatalog(page, 'OpenRouter', async (p) => {
+      throughProviderPicker(page, 'OpenRouter', async (p) => {
         await p
           .locator('[data-testid="wizard-api-key"]')
           .fill(INVALID_PROBE_KEY);
@@ -826,7 +818,7 @@ const cliAgents: readonly ReachabilityEntry[] = [
     capability: 'Deep link opens setup for a preselected provider',
     status: 'present',
     reach: (page) =>
-      throughCatalog(page, 'OpenRouter', async (p) =>
+      throughProviderPicker(page, 'OpenRouter', async (p) =>
         visibleEnabled(p.locator('[data-testid="wizard-title"]')),
       ),
   },
@@ -836,7 +828,7 @@ const cliAgents: readonly ReachabilityEntry[] = [
 // Table 4: Agent orchestration policy (#72-79)
 // ---------------------------------------------------------------------------
 
-/** Batch 33: the CLI matrix's policy bar (`orchestration-policy-bar`), on the Providers tab. */
+/** Batch 33: the CLI matrix's order line (`orchestration-policy-bar`), on the Providers tab. */
 const policyBar = (page: Page): Locator =>
   page.locator('[data-testid="orchestration-policy-bar"]');
 
@@ -848,9 +840,8 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
     status: 'present',
     reach: async (page) => {
       await agentsRoutingTab(page);
-      const redetect = policyBar(page).getByRole('button', {
-        name: 'Re-detect CLI agents',
-      });
+      // Phase 3: Re-detect moved to the CLI agents group header of the Lanes table (name "Re-detect CLIs").
+      const redetect = page.getByTestId('policy-redetect');
       await visibleEnabled(redetect);
       await redetect.click();
       await visibleEnabled(redetect);
@@ -864,22 +855,22 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
     id: '#73',
     capability: 'Preferred agent order (up/down)',
     status: 'present',
-    // Batch 33: the bar's chips open the order popover; ▲/▼ per row (24 px, deviation 5). One move writes the whole
-    // order; Esc returns focus to the chips; the toast's Undo writes the previous order back.
+    // Phase 3 (R-3, decision 18): the Lanes header "Reorder" toggle shows one flat list with ▲/▼ per row. One move
+    // writes the whole order and focus stays on the moved row's button; "Done" returns the groups; the toast's Undo
+    // writes the previous order back and the read-only order line shows it.
     reach: async (page) => {
       await agentsRoutingTab(page);
-      const trigger = policyBar(page).locator(
-        '[data-testid="policy-order-edit"]',
-      );
-      await visibleEnabled(trigger);
-      await trigger.click();
-      const popover = page.locator('[data-testid="policy-order-popover"]');
-      await expect(popover).toBeVisible();
+      const reorder = page.getByTestId('lanes-order-edit');
+      await visibleEnabled(reorder);
+      await expect(reorder).toHaveAttribute('aria-pressed', 'false');
+      await reorder.click();
+      await expect(reorder).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('lanes-group-cli')).toHaveCount(0);
       await expect(
-        popover.getByRole('button', { name: 'Move Codex up' }),
-      ).toBeDisabled();
+        page.getByRole('button', { name: 'Move Codex up' }),
+      ).toHaveAttribute('aria-disabled', 'true');
       const before = getFixtureState(page).calls.length;
-      const down = popover.getByRole('button', { name: 'Move Codex down' });
+      const down = page.getByRole('button', { name: 'Move Codex down' });
       await visibleEnabled(down);
       await down.click();
       await expectCall(page, before, 'agent:setConfig', {
@@ -893,11 +884,12 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
         ],
       });
       await expect(
-        popover.getByRole('button', { name: 'Move Codex down' }),
+        page.getByRole('button', { name: 'Move Codex down' }),
       ).toBeFocused();
-      await page.keyboard.press('Escape');
-      await expect(popover).toHaveCount(0);
-      await expect(trigger).toBeFocused();
+      await reorder.click();
+      await expect(reorder).toHaveAttribute('aria-pressed', 'false');
+      await expect(page.getByTestId('lanes-group-cli')).toBeVisible();
+      await expect(reorder).toBeFocused();
       await page.locator('[data-testid="settings-toast-undo"]').click();
       await expectCall(page, before, 'agent:setConfig', {
         preferredAgentOrder: [
@@ -918,7 +910,8 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
     status: 'present',
     reach: async (page) => {
       await agentsRoutingTab(page);
-      const field = page.locator('#agent-max-concurrent');
+      // Phase 3: the field moved to the Lanes card header (`ptah-lanes-max-concurrent`).
+      const field = page.locator('[data-testid="policy-max-concurrent-input"]');
       await visibleEnabled(field);
       const before = getFixtureState(page).calls.length;
       await field.fill('5');
@@ -958,8 +951,8 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
     id: '#77',
     capability: '"No CLI agents found" install help',
     status: 'present',
-    // A second page where detection finds no CLI installed: each system CLI sits in the Uninstalled group with its
-    // install guide (#71, #77 copy).
+    // A second page where detection finds no CLI installed: each system CLI is a card of the "Add more CLI agents"
+    // strip with its install guide (#71, #77 copy; Phase 3, decision 8).
     reach: (page) =>
       throughVariantBoot(
         page,
@@ -974,14 +967,13 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
         },
         'Providers',
         async (variantPage) => {
-          // Gate V 36 decision 1: the Uninstalled group opens from its disclosure first.
           const guide = variantPage.locator(
-            '[data-testid="cli-provider-card-codex"] button:text-is("Install guide")',
+            '[data-testid="lanes-strip"] [data-testid="lanes-strip-install-codex"]',
           );
           await visibleEnabled(guide);
           await guide.click();
           await expect(
-            variantPage.locator('[data-testid="cli-install-popover"]'),
+            variantPage.locator('[data-testid="cli-provider-popover-content"]'),
           ).toContainText('npm install -g @openai/codex');
         },
       ),
@@ -991,24 +983,21 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
     capability:
       'Ptah CLI agents managed inside Orchestration (moved to Providers)',
     status: 'present',
-    // V36-7: an instance's Edit sits in its "More actions" popover; Esc closes it again.
+    // Phase 3 (decision 23): an instance's Edit tiers, Edit and Delete sit in its expanded detail footer.
     reach: async (page) => {
       await agentsRoutingTab(page);
       const row = page.locator('[data-testid="cli-matrix-row-glm-instance-1"]');
       const details = row.locator('ptah-table-row-expander button');
-      if (await details.isVisible()) await details.click();
-      else {
-        await row.locator('ptah-table-row-actions button[aria-haspopup="menu"]').click();
-        await row.getByRole('menuitem', { name: 'Details' }).click();
-      }
-      await page.locator('#lane-detail-glm-instance-1 ptah-table-row-actions button[aria-haspopup="menu"]').click();
-      await visibleEnabled(
-        page.locator('#lane-detail-glm-instance-1 [role="menuitem"]:text-is("Edit")'),
+      await visibleEnabled(details);
+      if ((await details.getAttribute('aria-expanded')) !== 'true')
+        await details.click();
+      const footer = page.locator(
+        '#lane-detail-glm-instance-1 [data-testid="lane-detail-footer"]',
       );
-      await page.keyboard.press('Escape');
-      await expect(
-        page.locator('#lane-detail-glm-instance-1 [role="menu"]'),
-      ).toHaveCount(0);
+      for (const action of ['tiers', 'edit', 'delete'])
+        await visibleEnabled(
+          footer.locator(`[data-testid="cli-matrix-${action}-glm-instance-1"]`),
+        );
     },
   },
   {
@@ -1022,7 +1011,9 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
       await agentsRoutingTab(page);
       await expect(page.locator('[data-read-loading]')).toHaveCount(0);
       await expect(page.locator('[data-read-error]')).toHaveCount(0);
-      await expect(page.locator('#agent-max-concurrent')).toHaveValue('3');
+      await expect(
+        page.locator('[data-testid="policy-max-concurrent-input"]'),
+      ).toHaveValue('3');
       let failing = true;
       await throughVariantBoot(
         page,
@@ -1056,11 +1047,14 @@ const orchestrationPolicy: readonly ReachabilityEntry[] = [
 const other: readonly ReachabilityEntry[] = [
   {
     id: '#80',
-    capability: 'License status card',
+    capability: 'Import & export card',
     status: 'present',
     reach: async (page) => {
       await advancedTab(page);
-      await visibleEnabled(page.locator('ptah-license-status-card'));
+      const section = page.locator('[data-testid="data-section"]');
+      await expect(section).toContainText('Import & export');
+      await visibleEnabled(section.getByRole('button', { name: 'Export settings' }));
+      await visibleEnabled(section.getByRole('button', { name: 'Import settings' }));
     },
   },
   {
@@ -1108,16 +1102,18 @@ const other: readonly ReachabilityEntry[] = [
       await expect(
         page.getByRole('button', { name: 'Providers', exact: true }),
       ).toHaveClass(/tab-active/);
-      const details = page.locator('[data-testid="background-roles-details"]');
-      await expect(details).toHaveAttribute('open', '');
+      await expect(
+        page.locator('[data-testid="consumer-table"]'),
+      ).toBeVisible();
       const editor = page.locator(
         '[data-testid="consumer-editor-enhancement"]',
       );
       await expect(editor).toBeVisible();
       await page.locator('[data-testid="consumer-close-enhancement"]').click();
       await expect(editor).toHaveCount(0);
-      await page.locator('[data-testid="background-roles-summary"]').click();
-      await expect(details).not.toHaveAttribute('open');
+      await expect(
+        page.locator('[data-testid="consumer-table"]'),
+      ).toBeVisible();
     },
   },
   {
@@ -1372,29 +1368,25 @@ const regressedUx: readonly ReachabilityEntry[] = [
   {
     id: 'RUX-3',
     capability:
-      'Unconfigured providers shown up front (hint strip + catalog modal), not in a collapsed disclosure',
+      'Unconfigured providers shown up front in the page hint and wizard picker',
     status: 'restored',
-    // Batch 27: the catalog caption names them; the modal opens with its search focused and Esc returns focus to the
-    // opener (`openCatalog` / `closeCatalog`). Batch 28 moved the Tab-trap and backdrop checks (Batch 14 finding 3)
-    // to `settings-providers.e2e.spec.ts`.
     reach: async (page) => {
       await providersTab(page);
-      await expect(page.locator('[data-testid="catalog-hint"]')).toContainText(
-        'OpenRouter',
-      );
-      const dialog = await openCatalog(page);
-      await expect(dialog.locator('[data-provider]')).not.toHaveCount(0);
-      await dialog
-        .locator('[data-testid="provider-catalog-search"]')
-        .fill('no-such-provider');
+      // The catalog names moved into the popover of the "N available in catalog" badge.
+      await page.locator('[data-testid="catalog-hint"]').click();
       await expect(
-        dialog.locator('[data-testid="provider-catalog-empty"]'),
-      ).toContainText('No matching providers.');
-      await dialog
-        .getByRole('button', { name: 'Clear search', exact: true })
-        .click();
-      await expect(dialog.locator('[data-provider]')).not.toHaveCount(0);
-      await closeCatalog(page);
+        page.locator('[data-testid="catalog-hint-text"]'),
+      ).toContainText('OpenRouter');
+      await page.keyboard.press('Escape');
+      const step = await openBlankWizard(page);
+      await expect(step.locator('[data-provider]')).not.toHaveCount(0);
+      const search = step.locator('[data-testid="wizard-provider-search"]');
+      await search.fill('no-such-provider');
+      await expect(step.locator('[data-testid="wizard-provider-no-match"]')).toContainText('No providers match');
+      await step.getByRole('button', { name: 'Clear search', exact: true }).click();
+      await expect(search).toBeFocused();
+      await expect(step.locator('[data-provider]')).not.toHaveCount(0);
+      await closeWizard(page);
     },
   },
   {
@@ -1407,17 +1399,21 @@ const regressedUx: readonly ReachabilityEntry[] = [
     reach: async (page) => {
       const popover = await openMainAgentPopover(page);
       const target = popover.locator('[data-testid="main-agent-save-to"]');
+      const targetList = await ptahSelectListbox(target);
       const label = await expectHostAppScope(
         page,
         popover,
-        target.locator('option[value="app"]'),
+        targetList
+          .getByRole('option')
+          .filter({ hasText: /^(VS Code|Desktop app)$/ }),
       );
-      await expect(target.locator('option')).toHaveText([
+      await expect(targetList.getByRole('option')).toHaveText([
         'Global · all apps',
         label,
         'This workspace',
       ]);
-      await target.selectOption('workspace');
+      await page.keyboard.press('Escape');
+      await choosePtahSelect(target, 'This workspace');
       await popover
         .locator('[data-testid="main-agent-provider-rescope"]')
         .click();
@@ -1703,7 +1699,6 @@ export const KEPT_SELECTORS: readonly KeptSelector[] = [
   {
     selector: '[data-testid="assignments-heading"]',
     tab: 'Providers',
-    reveal: '[data-testid="background-roles-summary"]',
   },
 ];
 
@@ -1737,8 +1732,9 @@ export const REACHABILITY_TABLE: readonly ReachabilityEntry[] = [
  * Settings UI polish removed RM-2 and RM-3 with the routing map's Background roles and CLI agents tiles (the Background
  * Model Roles section and the CLI matrix below them show the same data): 138.
  * TASK_2026_853 added ADV-25 for the Claude Code tools & skills card: 139.
+ * TASK_2026_2335 removed ADV-1..4 with the deleted membership card; #80 now checks the Import & export card: 135.
  */
-export const EXPECTED_CAPABILITY_COUNT = 139;
+export const EXPECTED_CAPABILITY_COUNT = 135;
 
 /**
  * The frozen S4 baseline (D14 rule 3): every id that was `'present'` in THIS

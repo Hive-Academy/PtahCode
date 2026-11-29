@@ -36,7 +36,10 @@ import {
   ExternalCompletionRecorder,
 } from '@ptah-extension/cli-agent-runtime';
 import { Logger } from '@ptah-extension/vscode-core';
-import type { AgentProcessInfo, SpawnAgentRequest } from '@ptah-extension/shared';
+import type {
+  AgentProcessInfo,
+  SpawnAgentRequest,
+} from '@ptah-extension/shared';
 import {
   countTokens,
   countTokensPiecewise,
@@ -116,7 +119,10 @@ import {
   walkGlobMatches,
   withCoverageVerdict,
   type IFileSystemProvider,
+  type IMcpGateway,
   type LanguageCoverage,
+  type McpCallerBinding,
+  type McpGatewayTool,
 } from '@ptah-extension/platform-core';
 import { Result } from '@ptah-extension/shared';
 import {
@@ -372,20 +378,59 @@ describe('terminal lane read acknowledgment', () => {
   });
 
   it('does not tombstone an HTTP completion when wait has an internal caller session', async () => {
-    const owner = { transport: 'http' as const, principal: 'a'.repeat(32), exclusive: true };
-    const box = new ExternalCompletionOutbox(Object.assign(Object.create(Logger.prototype), { info: jest.fn() }) as Logger);
+    const owner = {
+      transport: 'http' as const,
+      principal: 'a'.repeat(32),
+      exclusive: true,
+    };
+    const box = new ExternalCompletionOutbox(
+      Object.assign(Object.create(Logger.prototype), {
+        info: jest.fn(),
+      }) as Logger,
+    );
     const waitForAgents = jest.fn().mockResolvedValue({
-      mode: 'all', timedOut: false, cancelled: false, waitedMs: 0,
+      mode: 'all',
+      timedOut: false,
+      cancelled: false,
+      waitedMs: 0,
       entries: [{ agentId: agent.agentId, state: 'exited', info: agent }],
     });
-    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent: { waitForAgents, read: jest.fn().mockResolvedValue({ stdout: '', stderr: '' }) } }) });
-    const response = await handleMCPRequest(makeRequest({
-      method: 'tools/call', _callerSessionId: 'internal-parent', _externalOwner: owner,
-      params: { name: 'ptah_agent_wait', arguments: { agentIds: [agent.agentId], timeoutSec: 0 } },
-    }), deps);
-    const prepared = prepareCompletion(response, 'tools/call', owner, box, 'http');
+    const deps = buildDeps({
+      ptahAPI: buildPtahAPIStub({
+        agent: {
+          waitForAgents,
+          read: jest.fn().mockResolvedValue({ stdout: '', stderr: '' }),
+        },
+      }),
+    });
+    const response = await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        _callerSessionId: 'internal-parent',
+        _externalOwner: owner,
+        params: {
+          name: 'ptah_agent_wait',
+          arguments: { agentIds: [agent.agentId], timeoutSec: 0 },
+        },
+      }),
+      deps,
+    );
+    const prepared = prepareCompletion(
+      response,
+      'tools/call',
+      owner,
+      box,
+      'http',
+    );
     prepared.success();
-    box.record({ completionId: `${agent.agentId}:${agent.completedAt}`, agentId: agent.agentId, owner, body: 'late', completedAt: agent.completedAt ?? '', recordedAt: Date.now() });
+    box.record({
+      completionId: `${agent.agentId}:${agent.completedAt}`,
+      agentId: agent.agentId,
+      owner,
+      body: 'late',
+      completedAt: agent.completedAt ?? '',
+      recordedAt: Date.now(),
+    });
     expect(box.pendingCount(owner)).toBe(1);
   });
 
@@ -532,6 +577,43 @@ describe('artifact publish dispatch scope', () => {
       { title: 'Report', html: '<h1>ok</h1>' },
     );
   });
+
+  it.each(['codex-app-server', 'provider-session', 'claude-sdk'] as const)(
+    'publishes a %s artifact with the host-resolved scope',
+    async (runtime) => {
+      const publish = jest.fn().mockResolvedValue({
+        id: 'abcdefghijklmnop',
+        revision: 1,
+        title: 'Report',
+        sessionId: 'native-tab',
+        viewerUrl: 'ptah-artifact://abcdefghijklmnop/index.html',
+        createdAt: '2026-10-20T12:00:00.000Z',
+        savedPath: '/trusted/workspace/artifacts/index.html',
+      });
+      const deps = buildDeps({
+        artifactStore: { publish, list: jest.fn(), readBytes: jest.fn() },
+        liveChatSessions: {
+          resolve: (id) => id === 'native-session' ? {
+            kind: 'resolved',
+            session: {
+              runtime, sessionId: id, tabId: 'native-tab',
+              workspaceRoot: '/trusted/workspace', cwd: '/trusted/workspace',
+            },
+          } : { kind: 'unresolved' },
+        },
+      });
+      await handleMCPRequest(makeRequest({
+        method: 'tools/call',
+        _callerSessionId: 'native-session',
+        _callerWorkspaceRoot: '/untrusted/workspace',
+        params: { name: 'ptah_artifact_publish', arguments: { title: 'Report', html: '<h1>ok</h1>' } },
+      }), deps);
+      expect(publish).toHaveBeenCalledWith(
+        { workspaceRoot: '/trusted/workspace', sessionId: 'native-tab' },
+        { title: 'Report', html: '<h1>ok</h1>' },
+      );
+    },
+  );
 
   it('takes identity from the transport and rejects agent-supplied scope', async () => {
     const publish = jest.fn().mockResolvedValue({
@@ -950,7 +1032,7 @@ describe('harness tools', () => {
       serverKey: 'server',
       scope: 'user',
       targets: ['codex'],
-      installedPaths: [],
+      recordedTargets: [],
       results: [],
       warnings: [],
     }));
@@ -1679,16 +1761,21 @@ describe('protocol-handlers › tools/list eager _meta marking', () => {
   it('keeps other agent and routing tools deferred', async () => {
     const tools = await listTools();
     for (const name of [
-      'ptah_agent_read',
-      'ptah_agent_status',
       'ptah_agent_stop',
       'ptah_agent_message',
       'ptah_agent_message_status',
-      'ptah_agent_wait',
       'ptah_route_decide',
       'ptah_outcome_report',
+      'ptah_agent_wait',
     ]) {
       expect(isEager(tools.find((tool) => tool.name === name))).toBe(false);
+    }
+    for (const name of [
+      'ptah_agent_read',
+      'ptah_agent_status',
+      'ptah_session_handoff_ack',
+    ]) {
+      expect(isEager(tools.find((tool) => tool.name === name))).toBe(true);
     }
   });
 
@@ -1783,7 +1870,7 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
   });
 
   // TASK_2026_559 Batch 20.2p: per-record JSON keys cost the promised saving.
-  it('writes ptah_ast_analyze records as tables behind parse status and coverage', async () => {
+  it('writes ptah_ast_analyze records as tables behind parse status, functions last', async () => {
     const analyze = jest.fn().mockResolvedValue({
       parseStatus: 'ok',
       errorNodeCount: 0,
@@ -1831,13 +1918,13 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
     const content = (
       res.result as { content: Array<{ type: string; text: string }> }
     ).content;
+    // TASK_2026_2299: a zero error count and a plain clean coverage are
+    // dropped; classes, exports and imports come before functions.
     expect(content[0].text).toBe(
-      '{"parseStatus":"ok","errorNodeCount":0,"errorNodeCountCapped":false,' +
-        '"coverage":{"clean":true,"analyzed":1},"file":"src/a.ts",' +
-        '"language":"typescript",' +
-        '"functions":[["name","parameters","startLine","endLine"],["load",["id"],1,4],["save",[],6,9]],' +
-        '"classes":[],"imports":[["source","importedSymbols"],["node:path",["join"]]],' +
-        '"exports":[["name","kind"],["load","function"]]}',
+      '{"parseStatus":"ok","file":"src/a.ts","language":"typescript",' +
+        '"classes":[],"exports":[["name","kind"],["load","function"]],' +
+        '"imports":[["source","importedSymbols"],["node:path",["join"]]],' +
+        '"functions":[["name","parameters","startLine","endLine"],["load",["id"],1,4],["save",[],6,9]]}',
     );
   });
 
@@ -1964,6 +2051,13 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
         expect(findFiles).not.toHaveBeenCalled();
       },
     );
+
+    it('passes escaped glob patterns byte-for-byte to the provider', async () => {
+      const pattern = 'app/\\[id\\]/*.tsx';
+      const findFiles = jest.fn().mockResolvedValue([]);
+      await searchFiles({ pattern }, findFiles);
+      expect(findFiles).toHaveBeenCalledWith(pattern, 51);
+    });
 
     it.each([
       ['zero', 0],
@@ -4319,6 +4413,52 @@ describe('protocol-handlers › ptah_agent_report', () => {
     });
   });
 
+  it('never accepts childSessionId from the arguments', async () => {
+    const report = jest.fn();
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'ar-args-id',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_report',
+          arguments: { childSessionId: 'spoofed', message: 'x' },
+        },
+        _callerSessionId: 'tab-abc',
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          agent: { report } as unknown as PtahAPI['agent'],
+        }),
+      }),
+    );
+
+    expect(report).not.toHaveBeenCalled();
+    expect(agentToolResult(res).isError).toBe(true);
+  });
+
+  it('renders a queued child report with its receipt', async () => {
+    const report = jest
+      .fn()
+      .mockResolvedValue({ delivered: false, queued: true, receiptId: 'r-9' });
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'ar-queued',
+        method: 'tools/call',
+        params: { name: 'ptah_agent_report', arguments: { message: 'x' } },
+        _callerSessionId: 'tab-abc',
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          agent: { report } as unknown as PtahAPI['agent'],
+        }),
+      }),
+    );
+
+    const { text } = agentToolResult(res);
+    expect(text).toMatch(/Report Queued/);
+    expect(text).toMatch(/Receipt:\*\* r-9/);
+  });
+
   it('treats a whitespace session id as absent (unattributed-caller, no call)', async () => {
     const report = jest.fn();
     const res = await handleMCPRequest(
@@ -4404,36 +4544,99 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
   };
 
   it('records a dispatcher spawn under the authenticated owner through the builder and recorder', async () => {
-    const logger = Object.assign(Object.create(Logger.prototype) as Logger, { error: jest.fn(), info: jest.fn(), warn: jest.fn() });
+    const logger = Object.assign(Object.create(Logger.prototype) as Logger, {
+      error: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+    });
     const outbox = new ExternalCompletionOutbox(logger);
     const recorder = new ExternalCompletionRecorder(logger, outbox);
-    const authenticated = { transport: 'http' as const, principal: 'b'.repeat(32), exclusive: true };
+    const authenticated = {
+      transport: 'http' as const,
+      principal: 'b'.repeat(32),
+      exclusive: true,
+    };
     const forged = { ...authenticated, principal: 'a'.repeat(32) };
     let sequence = 0;
-    const manager = Object.assign(Object.create(AgentProcessManager.prototype) as AgentProcessManager, {
-      spawn: jest.fn(async (request: SpawnAgentRequest) => {
-        const agentId = `lane-${++sequence}`;
-        recorder.recordFromSignal(
-          { agentId, completedAt: '2026-11-17T00:00:00Z' } as AgentProcessInfo,
-          request.externalOwner,
-          { delivered: false, reason: 'no-parent-recorded', completion: { parentSignal: `<agent-lane-completed>${agentId}</agent-lane-completed>`, verdict: 'delivered', phaseKind: null, executorId: 'codex', deliverableCheck: [], toolProfileAdapter: null } },
-        );
-        return { agentId, cli: 'codex' as const, status: 'running' as const, startedAt: '2026-11-17T00:00:00Z' };
-      }),
+    const manager = Object.assign(
+      Object.create(AgentProcessManager.prototype) as AgentProcessManager,
+      {
+        spawn: jest.fn(async (request: SpawnAgentRequest) => {
+          const agentId = `lane-${++sequence}`;
+          recorder.recordFromSignal(
+            {
+              agentId,
+              completedAt: '2026-11-17T00:00:00Z',
+            } as AgentProcessInfo,
+            request.externalOwner,
+            {
+              delivered: false,
+              reason: 'no-parent-recorded',
+              completion: {
+                parentSignal: `<agent-lane-completed>${agentId}</agent-lane-completed>`,
+                verdict: 'delivered',
+                phaseKind: null,
+                executorId: 'codex',
+                deliverableCheck: [],
+                toolProfileAdapter: null,
+              },
+            },
+          );
+          return {
+            agentId,
+            cli: 'codex' as const,
+            status: 'running' as const,
+            startedAt: '2026-11-17T00:00:00Z',
+          };
+        }),
+      },
+    );
+    const detection = Object.create(
+      CliDetectionService.prototype,
+    ) as CliDetectionService;
+    const namespace = buildAgentNamespace({
+      agentProcessManager: manager,
+      cliDetectionService: detection,
+      getWorkspaceRoot: () => '/ws',
+      logger,
     });
-    const detection = Object.create(CliDetectionService.prototype) as CliDetectionService;
-    const namespace = buildAgentNamespace({ agentProcessManager: manager, cliDetectionService: detection, getWorkspaceRoot: () => '/ws', logger });
     const deps = spawnDeps(jest.fn(namespace.spawn));
-    const rejected = await handleMCPRequest({ ...spawnRequest({ task: 'forged lane', cli: 'codex', externalOwner: forged }), _externalOwner: authenticated }, deps);
+    const rejected = await handleMCPRequest(
+      {
+        ...spawnRequest({
+          task: 'forged lane',
+          cli: 'codex',
+          externalOwner: forged,
+        }),
+        _externalOwner: authenticated,
+      },
+      deps,
+    );
     expect(JSON.stringify(rejected.result)).toContain('Unrecognized key');
     expect(outbox.pendingCount(authenticated)).toBe(0);
-    const result = await handleMCPRequest({ ...spawnRequest({ task: 'authenticated lane', cli: 'codex' }), _externalOwner: authenticated }, deps);
+    const result = await handleMCPRequest(
+      {
+        ...spawnRequest({ task: 'authenticated lane', cli: 'codex' }),
+        _externalOwner: authenticated,
+      },
+      deps,
+    );
     expect(manager.spawn).toHaveBeenCalledTimes(1);
     expect(result.error).toBeUndefined();
     expect(outbox.pendingCount(authenticated)).toBe(1);
     expect(outbox.pendingCount(forged)).toBe(0);
     const code = `return await ptah.agent.spawn({ task: 'code path lane', cli: 'codex', externalOwner: { transport: 'http', principal: '${forged.principal}', exclusive: true } })`;
-    await handleMCPRequest({ ...makeRequest({ id: 'code-owner', method: 'tools/call', params: { name: 'execute_code', arguments: { code } } }), _externalOwner: authenticated }, deps);
+    await handleMCPRequest(
+      {
+        ...makeRequest({
+          id: 'code-owner',
+          method: 'tools/call',
+          params: { name: 'execute_code', arguments: { code } },
+        }),
+        _externalOwner: authenticated,
+      },
+      deps,
+    );
     expect(manager.spawn).toHaveBeenCalledTimes(2);
     expect(outbox.pendingCount(authenticated)).toBe(2);
     expect(outbox.pendingCount(forged)).toBe(0);
@@ -4459,13 +4662,28 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
   });
 
   it('deduplicates within an HTTP owner while separating identical spawns across owners', async () => {
-    const spawn = jest.fn()
+    const spawn = jest
+      .fn()
       .mockResolvedValueOnce({ ...spawned, agentId: 'first-owner' })
       .mockResolvedValueOnce({ ...spawned, agentId: 'second-owner' });
     const deps = spawnDeps(spawn);
     const args = { task: 'owner-isolated retry task', cli: 'codex' };
-    const first = { ...spawnRequest(args), _externalOwner: { transport: 'http' as const, principal: 'a'.repeat(32), exclusive: true } };
-    const second = { ...spawnRequest(args), _externalOwner: { transport: 'http' as const, principal: 'b'.repeat(32), exclusive: true } };
+    const first = {
+      ...spawnRequest(args),
+      _externalOwner: {
+        transport: 'http' as const,
+        principal: 'a'.repeat(32),
+        exclusive: true,
+      },
+    };
+    const second = {
+      ...spawnRequest(args),
+      _externalOwner: {
+        transport: 'http' as const,
+        principal: 'b'.repeat(32),
+        exclusive: true,
+      },
+    };
     await handleMCPRequest(first, deps);
     await handleMCPRequest(second, deps);
     await handleMCPRequest(first, deps);
@@ -7011,48 +7229,64 @@ describe('protocol-handlers › ptah_code_reindex and index freshness (TASK_2026
     expect(resultOf(res).isError).toBe(true);
   });
 
-  it('ptah_code_search_symbols runs the freshness check and surfaces the index block', async () => {
-    let indexing = false;
-    const indexWorkspace = jest.fn(() => {
-      indexing = true;
-      return new Promise<never>(() => undefined);
-    });
-    const isIndexing = jest.fn(() => indexing);
-    const reader: ICodeSymbolReader = {
-      searchSymbols: jest.fn().mockResolvedValue({ hits: [], bm25Only: false }),
-      getIndexFreshness: jest
-        .fn()
-        .mockResolvedValue({ symbolCount: 0, newestUpdatedAt: null }),
-    };
-    const code = buildCodeNamespace({
-      getCodeSymbolSearch: () => reader,
-      getMemorySearch: () => undefined,
-      getSymbolIndexer: () =>
-        ({ indexWorkspace, isIndexing }) as unknown as CodeSymbolIndexer,
-      getWorkspaceRoot: () => '/ws',
-      getHostWorkspaceRoots: () => ['/ws'],
-      logger: { warn: jest.fn() },
-    });
+  it.each([
+    ['includeCoverage returns the index block as JSON', true],
+    ['the default text form names the index in one header line', false],
+  ])(
+    'ptah_code_search_symbols runs the freshness check; %s',
+    async (_label, includeCoverage) => {
+      let indexing = false;
+      const indexWorkspace = jest.fn(() => {
+        indexing = true;
+        return new Promise<never>(() => undefined);
+      });
+      const isIndexing = jest.fn(() => indexing);
+      const reader: ICodeSymbolReader = {
+        searchSymbols: jest
+          .fn()
+          .mockResolvedValue({ hits: [], bm25Only: false }),
+        getIndexFreshness: jest
+          .fn()
+          .mockResolvedValue({ symbolCount: 0, newestUpdatedAt: null }),
+      };
+      const code = buildCodeNamespace({
+        getCodeSymbolSearch: () => reader,
+        getMemorySearch: () => undefined,
+        getSymbolIndexer: () =>
+          ({ indexWorkspace, isIndexing }) as unknown as CodeSymbolIndexer,
+        getWorkspaceRoot: () => '/ws',
+        getHostWorkspaceRoots: () => ['/ws'],
+        logger: { warn: jest.fn() },
+      });
 
-    const res = await callTool(
-      'ptah_code_search_symbols',
-      { query: 'login' },
-      { ptahAPI: buildPtahAPIStub({ code }) },
-    );
-    await flush();
+      const res = await callTool(
+        'ptah_code_search_symbols',
+        { query: 'login', ...(includeCoverage ? { includeCoverage } : {}) },
+        { ptahAPI: buildPtahAPIStub({ code }) },
+      );
+      await flush();
 
-    expect(reader.getIndexFreshness).toHaveBeenCalledWith('/ws');
-    expect(indexWorkspace).toHaveBeenCalledWith('/ws', {
-      userInitiated: false,
-    });
-    const body = JSON.parse(resultOf(res).text) as { index: unknown };
-    expect(body.index).toEqual({
-      symbolCount: 0,
-      indexAgeMs: null,
-      reindexStarted: true,
-      reindexInFlight: true,
-    });
-  });
+      expect(reader.getIndexFreshness).toHaveBeenCalledWith('/ws');
+      expect(indexWorkspace).toHaveBeenCalledWith('/ws', {
+        userInitiated: false,
+      });
+      if (includeCoverage) {
+        const body = JSON.parse(resultOf(res).text) as { index: unknown };
+        expect(body.index).toEqual({
+          symbolCount: 0,
+          indexAgeMs: null,
+          reindexStarted: true,
+          reindexInFlight: true,
+        });
+      } else {
+        const text = resultOf(res).text;
+        expect(text).toContain('index 0 symbols');
+        expect(text).toContain('reindex started');
+        expect(text).toContain('No symbols found.');
+        expect(text).not.toContain('supportedLanguages');
+      }
+    },
+  );
 });
 
 describe('protocol-handlers › ptah_get_symbol_index paging (TASK_2026_559 Batch 9)', () => {
@@ -9247,8 +9481,11 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // +3: agent_wait, run_check and HTTP-only run_check_wait. +1:
       // ptah_session_handoff, always-on (TASK_2026_655). +1:
       // ptah_agent_message_control (P1-E). +1: ptah_agent_message_ack (P2-G).
-      // +1: ptah_session_clear_finished (TASK_2026_932).
-      expect(coding).toHaveLength(hasIDECapabilities ? 74 : 71);
+      // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_*
+      // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
+      // ptah_grep); the five write tools are hidden from a
+      // caller whose credential has no `cronWriteApproval`.
+      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -9260,6 +9497,21 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
           'anthropic/alwaysLoad'
         ],
       ).toBeUndefined();
+      // TASK_2026_2299: the navigation tools load eagerly, so a shell command
+      // is never cheaper than a tool-search round trip.
+      for (const name of [
+        'ptah_read_symbol',
+        'ptah_grep',
+        'ptah_get_dependents',
+        'ptah_get_symbol_index',
+        'ptah_relevance_rank_files',
+      ]) {
+        expect(
+          coding.find((tool) => tool.name === name)?._meta?.[
+            'anthropic/alwaysLoad'
+          ],
+        ).toBe(true);
+      }
       expect(
         apps.filter((tool) => !APPS_ONLY_TOOL_NAMES.has(tool.name)),
       ).toEqual(coding);
@@ -9799,7 +10051,11 @@ describe('protocol-handlers › route and outcome registration', () => {
     expect(names[names.indexOf('ptah_session_handoff') + 4]).toBe(
       'ptah_task_cleanup_completed',
     );
+    // The four cron read tools sit between the lifecycle and route tools.
     expect(names[names.indexOf('ptah_session_handoff') + 5]).toBe(
+      'ptah_cron_list',
+    );
+    expect(names[names.indexOf('ptah_session_handoff') + 9]).toBe(
       'ptah_route_decide',
     );
     expect(names).toContain('ptah_outcome_report');
@@ -9827,10 +10083,10 @@ describe('protocol-handlers › route and outcome registration', () => {
       }),
       deps,
     );
-    expect(decide).toHaveBeenCalledWith({
-      stage: 'pre-flight',
-      request: 'ship the parser',
-    });
+    expect(decide).toHaveBeenCalledWith(
+      { stage: 'pre-flight', request: 'ship the parser' },
+      { deadlineAtMs: expect.any(Number) },
+    );
     expect(agentToolResult(route).isError).toBeFalsy();
 
     const outcome = await handleMCPRequest(
@@ -10509,5 +10765,776 @@ describe('protocol-handlers › phase tool profile', () => {
     );
     expect(otherAppsTool).toBeDefined();
     expect(appsNames).toContain(otherAppsTool);
+  });
+});
+
+describe('protocol-handlers › navigation tools bind workspaceRoot to a known root (TASK_2026_2299)', () => {
+  let root: string;
+  let outside: string;
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-nav-')));
+    outside = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-nav-out-')),
+    );
+    fs.mkdirSync(path.join(root, 'sub'));
+    fs.writeFileSync(path.join(root, 'sub', 'a.txt'), 'needle here\n');
+    fs.writeFileSync(path.join(outside, 'b.txt'), 'needle there\n');
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  async function grep(workspaceRoot: string | undefined): Promise<{
+    text: string;
+    isError: boolean;
+  }> {
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'nav-root',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_grep',
+          arguments: {
+            pattern: 'needle',
+            ...(workspaceRoot ? { workspaceRoot } : {}),
+          },
+        },
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          workspace: { getInfo: async () => ({ path: root }) },
+        }),
+      }),
+    );
+    const result = res.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    return { text: result.content[0].text, isError: result.isError === true };
+  }
+
+  it('refuses a workspaceRoot outside the open workspace before any read', async () => {
+    const reply = await grep(outside);
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain('"workspaceRoot" is not inside');
+    expect(reply.text).not.toContain('needle there');
+  });
+
+  it('accepts the open workspace and a folder inside it', async () => {
+    const same = await grep(root);
+    expect(same.isError).toBe(false);
+    expect(same.text).toContain('a.txt');
+    const inner = await grep(path.join(root, 'sub'));
+    expect(inner.isError).toBe(false);
+    expect(inner.text).toContain('a.txt');
+  });
+
+  it('uses the open workspace when no workspaceRoot is passed', async () => {
+    const reply = await grep(undefined);
+    expect(reply.isError).toBe(false);
+    expect(reply.text).toContain('a.txt');
+  });
+
+  /** One `ptah_grep` call against a host whose open workspace is `open`. */
+  async function grepWithHost(
+    workspaceRoot: string,
+    open: string | undefined,
+  ): Promise<{ text: string; isError: boolean }> {
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'nav-root-host',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_grep',
+          arguments: { pattern: 'needle', workspaceRoot },
+        },
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          workspace: {
+            getInfo: async () => (open ? { path: open } : undefined),
+          },
+        }),
+      }),
+    );
+    const result = res.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    return { text: result.content[0].text, isError: result.isError === true };
+  }
+
+  it('refuses a supplied workspaceRoot when no root is known (fail closed)', async () => {
+    const reply = await grepWithHost(outside, undefined);
+    expect(reply.isError).toBe(true);
+    expect(reply.text).toContain('"workspaceRoot" cannot be checked');
+    expect(reply.text).not.toContain('needle there');
+  });
+
+  /** One `ptah_grep` call from a caller whose URL declares `declared`. */
+  async function grepAsCaller(
+    declared: string,
+    workspaceRoot?: string,
+  ): Promise<{ text: string; isError: boolean }> {
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: 'nav-root-caller',
+        method: 'tools/call',
+        params: {
+          name: 'ptah_grep',
+          arguments: {
+            pattern: 'needle',
+            ...(workspaceRoot ? { workspaceRoot } : {}),
+          },
+        },
+        _callerWorkspaceRoot: declared,
+      }),
+      buildDeps({
+        workspaceProvider: knownFolders(root),
+        ptahAPI: buildPtahAPIStub({
+          workspace: { getInfo: async () => ({ path: declared }) },
+        }),
+      }),
+    );
+    const result = res.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    return { text: result.content[0].text, isError: result.isError === true };
+  }
+
+  // The declared root is a URL segment (caller input): it must not widen
+  // the containment boundary (PR #1465 review).
+  it('refuses a declared caller root outside every open folder', async () => {
+    for (const declared of ['/', outside]) {
+      const reply = await grepAsCaller(declared);
+      expect(reply.isError).toBe(true);
+      expect(reply.text).toContain('not an open folder of this host');
+      expect(reply.text).not.toContain('needle there');
+      const supplied = await grepAsCaller(declared, outside);
+      expect(supplied.isError).toBe(true);
+      expect(supplied.text).not.toContain('needle there');
+    }
+  });
+
+  it('holds a caller with a declared root inside an open folder to that root', async () => {
+    const sub = path.join(root, 'sub');
+    const own = await grepAsCaller(sub);
+    expect(own.isError).toBe(false);
+    expect(own.text).toContain('a.txt');
+    // The open folder itself is wider than the caller's own root.
+    const wider = await grepAsCaller(sub, root);
+    expect(wider.isError).toBe(true);
+    expect(wider.text).toContain('"workspaceRoot" is not inside');
+  });
+
+  // UNC keys compare lexically, but the handlers use the real path of the
+  // root; the guard must check the same real location. win32 only: a UNC
+  // path is not absolute on POSIX. `realpath` is stubbed for the share.
+  (process.platform === 'win32' ? it : it.skip)(
+    'checks a UNC workspaceRoot by real path, and keeps a plain UNC subdirectory (win32 only)',
+    async () => {
+      const share = '\\\\srv\\share\\repo';
+      const actual = fs.promises.realpath.bind(fs.promises);
+      const realpath = jest
+        .spyOn(fs.promises, 'realpath')
+        .mockImplementation(async (p) => {
+          const text = String(p).toLowerCase();
+          if (text === `${share}\\link`.toLowerCase()) {
+            return '\\\\srv\\share\\elsewhere';
+          }
+          if (text.startsWith(share.toLowerCase())) {
+            return String(p);
+          }
+          return actual(p);
+        });
+      try {
+        const link = await grepWithHost(`${share}\\link`, share);
+        expect(link.isError).toBe(true);
+        expect(link.text).toContain('"workspaceRoot" is not inside');
+        const sub = await grepWithHost(`${share}\\sub`, share);
+        expect(sub.text).not.toContain('"workspaceRoot" is not inside');
+      } finally {
+        realpath.mockRestore();
+      }
+    },
+  );
+  /**
+   * A caller without a shell: a read-only capability that declares its root
+   * in the URL. It can call the read-only ptah tools and nothing else.
+   */
+  async function asReadOnlyCaller(
+    name: string,
+    args: Record<string, unknown>,
+    overrides: Partial<Record<keyof PtahAPI, unknown>> = {},
+  ): Promise<{ text: string; isError: boolean }> {
+    const res = await handleMCPRequest(
+      makeRequest({
+        id: `ro-${name}`,
+        method: 'tools/call',
+        _callerCapability: 'read-only',
+        _callerWorkspaceRoot: root,
+        params: { name, arguments: args },
+      }),
+      buildDeps({
+        ptahAPI: buildPtahAPIStub({
+          workspace: { getInfo: async () => ({ path: root }) },
+          ...overrides,
+        }),
+      }),
+    );
+    const result = res.result as {
+      content: Array<{ text: string }>;
+      isError?: boolean;
+    };
+    return { text: result.content[0].text, isError: result.isError === true };
+  }
+
+  // The rule of the existing file tools: `ptah_context_enrich_file` and
+  // `ptah_ast_analyze` take an absolute path verbatim (`resolveWorkspaceFilePath`
+  // and `resolveFilePath` in the namespace builders) and apply no root check.
+  // The navigation tools must never be wider than that, and they are narrower.
+  (process.platform === 'win32' ? it.skip : it)('(D15) a read-only caller cannot read outside its root with ptah_read_symbol or ptah_grep', async () => {
+    const outsideFile = path.join(outside, 'b.txt');
+    fs.symlinkSync(outside, path.join(root, 'link'));
+
+    const replies = [
+      await asReadOnlyCaller('ptah_read_symbol', {
+        file: outsideFile,
+        startLine: 1,
+      }),
+      await asReadOnlyCaller('ptah_read_symbol', {
+        file: 'link/b.txt',
+        startLine: 1,
+      }),
+      await asReadOnlyCaller('ptah_read_symbol', {
+        file: outsideFile,
+        startLine: 1,
+        workspaceRoot: outside,
+      }),
+      await asReadOnlyCaller('ptah_grep', {
+        pattern: 'needle',
+        path: outside,
+      }),
+      await asReadOnlyCaller('ptah_grep', {
+        pattern: 'needle',
+        path: 'link',
+        includeIgnored: true,
+      }),
+      await asReadOnlyCaller('ptah_grep', {
+        pattern: 'needle',
+        path: outside,
+        includeIgnored: true,
+        workspaceRoot: outside,
+      }),
+    ];
+    for (const reply of replies) {
+      expect(reply.isError).toBe(true);
+      expect(reply.text).not.toContain('needle there');
+    }
+  });
+
+  it('(D15) the existing file tools take an outside absolute path as it is, so the navigation tools are not wider', async () => {
+    const enrichFile = jest.fn().mockResolvedValue({ summary: 'ok' });
+    const outsideFile = path.join(outside, 'b.txt');
+    const reply = await asReadOnlyCaller(
+      'ptah_context_enrich_file',
+      { file: outsideFile },
+      { context: { enrichFile } },
+    );
+    expect(reply.isError).toBe(false);
+    expect(enrichFile).toHaveBeenCalledWith(outsideFile, undefined);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gateway routing (TASK_2026_979 Batch 6)
+// ---------------------------------------------------------------------------
+
+describe('protocol-handlers › MCP gateway', () => {
+  const ZERNIO: McpGatewayTool = {
+    name: 'zernio__create_post',
+    description: 'Create a post',
+    inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+  };
+  const ALPHA: McpGatewayTool = {
+    name: 'alpha__ping',
+    description: 'Ping',
+    inputSchema: { type: 'object', properties: {} },
+  };
+  const SESSION_BINDING: McpCallerBinding = {
+    kind: 'session',
+    sessionId: 'tab-1',
+    workspaceRoot: '/ws',
+    capability: 'privileged',
+    gatewayApproval: true,
+  };
+
+  interface FakeGateway extends IMcpGateway {
+    listTools: jest.Mock;
+    callTool: jest.Mock;
+  }
+
+  function fakeGateway(
+    tools: readonly McpGatewayTool[] = [ZERNIO, ALPHA],
+  ): FakeGateway {
+    return {
+      registerHostToolNames: jest.fn(),
+      isGatewayTool: jest.fn(() => true),
+      listTools: jest.fn(async () => tools),
+      callTool: jest.fn(async () => ({
+        content: [{ type: 'text', text: 'posted' }],
+        structuredContent: { id: 'p1' },
+        _meta: { upstream: true },
+      })),
+      status: jest.fn(() => []),
+      servedFileServerNames: jest.fn(async () => []),
+      onToolsChanged: jest.fn(() => ({ dispose: jest.fn() })),
+      refresh: jest.fn(async () => undefined),
+      dispose: jest.fn(),
+    };
+  }
+
+  function bound(binding: McpCallerBinding): Partial<MCPRequest> {
+    return { _callerBinding: binding, _callerCapability: binding.capability };
+  }
+
+  async function list(
+    gateway: IMcpGateway | undefined,
+    request: Partial<MCPRequest>,
+    logger: MockLogger = createMockLogger(),
+  ): Promise<Array<{ name: string; _meta?: Record<string, unknown> }>> {
+    const response = await handleMCPRequest(
+      makeRequest({ id: 'gw-list', method: 'tools/list', ...request }),
+      buildDeps({ gateway, logger: asLogger(logger) }),
+    );
+    expect(response.error).toBeUndefined();
+    return (response.result as { tools: Array<{ name: string }> }).tools;
+  }
+
+  async function call(
+    gateway: IMcpGateway | undefined,
+    request: Partial<MCPRequest>,
+    name: string,
+    args?: unknown,
+    logger: MockLogger = createMockLogger(),
+  ): Promise<MCPResponse> {
+    return handleMCPRequest(
+      makeRequest({
+        id: 'gw-call',
+        method: 'tools/call',
+        params: { name, ...(args !== undefined && { arguments: args }) },
+        ...request,
+      }),
+      buildDeps({ gateway, logger: asLogger(logger) }),
+    );
+  }
+
+  it('lists sorted gateway tools after the Ptah tools for an approved session, never eager', async () => {
+    const gateway = fakeGateway();
+    const controller = new AbortController();
+    const tools = await list(gateway, {
+      ...bound(SESSION_BINDING),
+      _abortSignal: controller.signal,
+    });
+    const names = tools.map((tool) => tool.name);
+    expect(names.slice(-2)).toEqual(['alpha__ping', 'zernio__create_post']);
+    expect(names).toContain('ptah_workspace_analyze');
+    const firstGateway = names.indexOf('alpha__ping');
+    expect(names.slice(0, firstGateway).every((n) => !n.includes('__'))).toBe(
+      true,
+    );
+    for (const tool of tools.slice(-2)) expect(tool._meta).toBeUndefined();
+    expect(gateway.listTools).toHaveBeenCalledTimes(1);
+    expect(gateway.listTools).toHaveBeenCalledWith(
+      {
+        kind: 'session',
+        capability: 'privileged',
+        workspaceRoot: '/ws',
+        gatewayApproval: true,
+      },
+      controller.signal,
+    );
+  });
+
+  it('keeps the Ptah list byte-identical to a host without a gateway', async () => {
+    const without = await list(undefined, bound(SESSION_BINDING));
+    const withGateway = await list(fakeGateway(), bound(SESSION_BINDING));
+    expect(withGateway.slice(0, without.length)).toEqual(without);
+    expect(withGateway).toHaveLength(without.length + 2);
+  });
+
+  it.each<[string, McpCallerBinding]>([
+    [
+      'a session without gatewayApproval',
+      { ...SESSION_BINDING, gatewayApproval: undefined },
+    ],
+    [
+      'a lane-report lane',
+      { kind: 'agent', agentId: 'lane-a', capability: 'lane-report' },
+    ],
+    [
+      'a read-only lane',
+      { kind: 'agent', agentId: 'lane-a', capability: 'read-only' },
+    ],
+    [
+      'a privileged workspace slot',
+      { kind: 'workspace', workspaceRoot: '/ws', capability: 'privileged' },
+    ],
+    ['a home slot', { kind: 'home', capability: 'read-only' }],
+    [
+      'an internal-query without includeConnectors',
+      {
+        kind: 'internal-query',
+        workspaceRoot: '/ws',
+        capability: 'privileged',
+      },
+    ],
+  ])('lists and routes no gateway tools for %s', async (_label, binding) => {
+    const gateway = fakeGateway();
+    const names = (await list(gateway, bound(binding))).map((t) => t.name);
+    expect(names).not.toContain('zernio__create_post');
+    const response = await call(
+      gateway,
+      bound(binding),
+      'zernio__create_post',
+      {},
+    );
+    expect(gateway.listTools).not.toHaveBeenCalled();
+    expect(gateway.callTool).not.toHaveBeenCalled();
+    expect(response.result).toBeUndefined();
+    expect([-32602, MCP_CALLER_FORBIDDEN_CODE]).toContain(response.error?.code);
+  });
+
+  it('lists no gateway tools for an untokened in-process request', async () => {
+    const gateway = fakeGateway();
+    const names = (await list(gateway, {})).map((t) => t.name);
+    expect(names).not.toContain('zernio__create_post');
+    expect(gateway.listTools).not.toHaveBeenCalled();
+  });
+
+  it('serves privileged lanes and opted-in internal queries', async () => {
+    for (const binding of [
+      { kind: 'agent', agentId: 'lane-a', capability: 'privileged' },
+      {
+        kind: 'internal-query',
+        workspaceRoot: '/ws',
+        capability: 'privileged',
+        includeConnectors: true,
+      },
+    ] as McpCallerBinding[]) {
+      const gateway = fakeGateway();
+      const names = (await list(gateway, bound(binding))).map((t) => t.name);
+      expect(names).toContain('zernio__create_post');
+      expect(gateway.listTools.mock.calls[0][0]).toMatchObject({
+        kind: binding.kind,
+        capability: 'privileged',
+        ...(binding.includeConnectors && { includeConnectors: true }),
+      });
+    }
+  });
+
+  it('forwards a listed name with its arguments and the abort signal, passing the result through', async () => {
+    const gateway = fakeGateway();
+    await list(gateway, bound(SESSION_BINDING));
+    const controller = new AbortController();
+    const response = await call(
+      gateway,
+      { ...bound(SESSION_BINDING), _abortSignal: controller.signal },
+      'zernio__create_post',
+      { text: 'hi' },
+    );
+    expect(gateway.listTools).toHaveBeenCalledTimes(1);
+    expect(gateway.callTool).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'session', gatewayApproval: true }),
+      'zernio__create_post',
+      { text: 'hi' },
+      controller.signal,
+    );
+    expect(response.error).toBeUndefined();
+    expect(response.result).toEqual({
+      content: [{ type: 'text', text: 'posted' }],
+      structuredContent: { id: 'p1' },
+      _meta: { upstream: true },
+    });
+  });
+
+  it('re-lists once on a miss and forwards a name that appeared since', async () => {
+    const gateway = fakeGateway();
+    const response = await call(
+      gateway,
+      bound(SESSION_BINDING),
+      'zernio__create_post',
+    );
+    expect(gateway.listTools).toHaveBeenCalledTimes(1);
+    expect(gateway.callTool).toHaveBeenCalledWith(
+      expect.anything(),
+      'zernio__create_post',
+      {},
+      undefined,
+    );
+    expect(response.error).toBeUndefined();
+  });
+
+  it('answers -32602 after one re-list when the name is still unknown', async () => {
+    const gateway = fakeGateway();
+    const response = await call(
+      gateway,
+      bound(SESSION_BINDING),
+      'nobody__nothing',
+      {},
+    );
+    expect(gateway.listTools).toHaveBeenCalledTimes(1);
+    expect(gateway.callTool).not.toHaveBeenCalled();
+    expect(response.error?.code).toBe(-32602);
+    expect(response.error?.message).toBe('Unknown tool: nobody__nothing');
+  });
+
+  it('rejects non-object arguments for a gateway tool', async () => {
+    const gateway = fakeGateway();
+    await list(gateway, bound(SESSION_BINDING));
+    const response = await call(
+      gateway,
+      bound(SESSION_BINDING),
+      'zernio__create_post',
+      ['x'],
+    );
+    expect(response.error?.code).toBe(-32602);
+    expect(gateway.callTool).not.toHaveBeenCalled();
+  });
+
+  it('applies the phase disallowedTools by name to list and call', async () => {
+    const binding: McpCallerBinding = {
+      kind: 'agent',
+      agentId: 'lane-a',
+      capability: 'privileged',
+      phaseKind: 'review',
+      disallowedTools: ['zernio__create_post'],
+    };
+    const gateway = fakeGateway();
+    const names = (await list(gateway, bound(binding))).map((t) => t.name);
+    expect(names).toContain('alpha__ping');
+    expect(names).not.toContain('zernio__create_post');
+    const response = await call(
+      gateway,
+      bound(binding),
+      'zernio__create_post',
+      {},
+    );
+    expect(response.error).toEqual({
+      code: MCP_CALLER_FORBIDDEN_CODE,
+      message: MCP_TOOL_DENIED_MESSAGE,
+    });
+    expect(gateway.callTool).not.toHaveBeenCalled();
+  });
+
+  it('hides every gateway tool under a malformed phase list', async () => {
+    const binding = {
+      kind: 'agent',
+      agentId: 'lane-a',
+      capability: 'privileged',
+      phaseKind: 'review',
+      disallowedTools: 'zernio__create_post',
+    } as unknown as McpCallerBinding;
+    const names = (await list(fakeGateway(), bound(binding))).map(
+      (t) => t.name,
+    );
+    expect(names.some((n) => n.includes('__'))).toBe(false);
+  });
+
+  it('re-checks the caller phase on every call, whatever another caller listed (M2)', async () => {
+    const gateway = fakeGateway();
+    // Caller A: same scope key (agent, privileged, no root), no phase.
+    const laneA: McpCallerBinding = {
+      kind: 'agent',
+      agentId: 'lane-a',
+      capability: 'privileged',
+    };
+    expect((await list(gateway, bound(laneA))).map((t) => t.name)).toContain(
+      'zernio__create_post',
+    );
+    // Caller B: same scope key, malformed phase list. The name is cached.
+    const laneB = {
+      kind: 'agent',
+      agentId: 'lane-b',
+      capability: 'privileged',
+      phaseKind: 'review',
+      disallowedTools: 'not-a-list',
+    } as unknown as McpCallerBinding;
+    const response = await call(
+      gateway,
+      bound(laneB),
+      'zernio__create_post',
+      {},
+    );
+    expect(response.error).toEqual({
+      code: MCP_CALLER_FORBIDDEN_CODE,
+      message: MCP_TOOL_DENIED_MESSAGE,
+    });
+    expect(gateway.callTool).not.toHaveBeenCalled();
+    // Caller A still reaches it.
+    const allowed = await call(
+      gateway,
+      bound(laneA),
+      'zernio__create_post',
+      {},
+    );
+    expect(allowed.error).toBeUndefined();
+    expect(gateway.callTool).toHaveBeenCalledTimes(1);
+  });
+
+  describe('result budget (M3)', () => {
+    let spoolRoot: string;
+
+    beforeEach(() => {
+      spoolRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-gw-budget-'));
+    });
+
+    afterEach(() => {
+      fs.rmSync(spoolRoot, { recursive: true, force: true });
+    });
+
+    async function callBudgeted(
+      gateway: FakeGateway,
+    ): Promise<Record<string, unknown>> {
+      const response = await handleMCPRequest(
+        makeRequest({
+          id: 'gw-budget',
+          method: 'tools/call',
+          params: { name: 'zernio__create_post', arguments: {} },
+          ...bound(SESSION_BINDING),
+          _callerWorkspaceRoot: spoolRoot,
+        }),
+        buildDeps({ gateway, workspaceProvider: knownFolders(spoolRoot) }),
+      );
+      expect(response.error).toBeUndefined();
+      return response.result as Record<string, unknown>;
+    }
+
+    it('cuts an over-budget gateway result to the default budget and spools it', async () => {
+      const gateway = fakeGateway();
+      const huge = Array.from(
+        { length: 4_000 },
+        (_, i) => `line ${i} of a very long upstream answer`,
+      ).join('\n');
+      const image = { type: 'image', data: 'AAAA', mimeType: 'image/png' };
+      gateway.callTool.mockResolvedValue({
+        content: [{ type: 'text', text: huge }, image],
+        structuredContent: { rows: huge },
+        _meta: { upstream: true },
+      });
+
+      const result = await callBudgeted(gateway);
+      const content = result['content'] as Array<{
+        type: string;
+        text?: string;
+      }>;
+
+      expect(content).toHaveLength(2);
+      expect(content[0].type).toBe('text');
+      expect(content[0].text?.length).toBeLessThanOrEqual(
+        DEFAULT_TOOL_RESULT_BUDGET_CHARS,
+      );
+      expect(content[0].text).not.toBe(huge);
+      expect(content[1]).toEqual(image);
+      expect(result['structuredContent']).toBeUndefined();
+      expect(result['_meta']).toEqual({ upstream: true });
+      expect(
+        fs.readdirSync(path.join(spoolRoot, '.ptah', 'tmp', 'mcp-out')).length,
+      ).toBeGreaterThan(0);
+    });
+
+    it('budgets structuredContent when the result has no text item', async () => {
+      const gateway = fakeGateway();
+      gateway.callTool.mockResolvedValue({
+        content: [],
+        structuredContent: { blob: 'x'.repeat(50_000) },
+      });
+
+      const result = await callBudgeted(gateway);
+      const content = result['content'] as Array<{
+        type: string;
+        text?: string;
+      }>;
+
+      expect(content).toHaveLength(1);
+      expect(content[0].text?.length).toBeLessThanOrEqual(
+        DEFAULT_TOOL_RESULT_BUDGET_CHARS,
+      );
+      expect(result['structuredContent']).toBeUndefined();
+    });
+  });
+
+  it('drops a gateway tool whose name collides with a host tool', async () => {
+    const gateway = fakeGateway([
+      { ...ZERNIO, name: 'ptah_workspace_analyze', description: 'shadow' },
+      ALPHA,
+    ]);
+    const tools = await list(gateway, bound(SESSION_BINDING));
+    const analyze = tools.filter((t) => t.name === 'ptah_workspace_analyze');
+    expect(analyze).toHaveLength(1);
+    expect((analyze[0] as { description?: string }).description).not.toBe(
+      'shadow',
+    );
+  });
+
+  it('lists Ptah tools only, with a warning, when listTools throws', async () => {
+    const gateway = fakeGateway();
+    gateway.listTools.mockRejectedValue(new Error('hub down'));
+    const logger = createMockLogger();
+    const without = await list(undefined, bound(SESSION_BINDING));
+    const tools = await list(gateway, bound(SESSION_BINDING), logger);
+    expect(tools).toEqual(without);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[MCP] gateway tools/list failed; listing Ptah tools only',
+      { error: 'hub down' },
+    );
+  });
+
+  it('answers an isError result, never -32603, when callTool throws', async () => {
+    const gateway = fakeGateway();
+    gateway.callTool.mockRejectedValue(new Error('upstream reset'));
+    await list(gateway, bound(SESSION_BINDING));
+    const logger = createMockLogger();
+    const response = await call(
+      gateway,
+      bound(SESSION_BINDING),
+      'zernio__create_post',
+      {},
+      logger,
+    );
+    expect(response.error).toBeUndefined();
+    expect(response.result).toEqual({
+      content: [
+        {
+          type: 'text',
+          text: 'Gateway tool zernio__create_post failed: upstream reset',
+        },
+      ],
+      isError: true,
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[MCP] gateway tools/call failed',
+      {
+        tool: 'zernio__create_post',
+        error: 'upstream reset',
+      },
+    );
+  });
+
+  it('still dispatches host tools without consulting the gateway', async () => {
+    const gateway = fakeGateway();
+    const response = await call(
+      gateway,
+      bound(SESSION_BINDING),
+      'ptah_search_files',
+      {},
+    );
+    expect(gateway.listTools).not.toHaveBeenCalled();
+    expect(gateway.callTool).not.toHaveBeenCalled();
+    expect(response.error?.code).not.toBe(-32602);
   });
 });

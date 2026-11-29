@@ -12,7 +12,7 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import { Logger, TOKENS } from '@ptah-extension/vscode-core';
+import { Logger, RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { SessionChildRegistry } from '@ptah-extension/cli-agent-runtime';
 import type { ModelSettings } from '@ptah-extension/settings-core';
@@ -34,7 +34,6 @@ import {
 import type {
   IAgentAdapter,
   SessionId,
-  AISessionConfig,
   AgentSessionResumeConfig,
   SessionRuntimeControls,
   ChatContinueParams,
@@ -44,22 +43,39 @@ import type {
 import {
   MESSAGE_TYPES,
   PROVIDER_ACCOUNT_RESULT_CODES,
+  isChatBuiltinCommand,
   isSafeProviderAccountSummary,
 } from '@ptah-extension/shared';
 import { ProviderAccountSelectionSchema } from '@ptah-extension/shared/schemas';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
+import {
+  OUTPUT_STYLE_TOKENS,
+  type OutputStyleSessionActivationService,
+} from '@ptah-extension/output-styles';
 
 import {
   resolveClaudeExecution,
   storedChatRuntimeIdentity,
   type ChatRuntimeProfileService,
 } from './chat-runtime-profile.service';
+import { applyLiveTurnSettings } from './live-turn-settings';
+import { providerSessionFailure } from './provider-session-failure';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from './chat-sdk-context.service';
 import type {
   ChatStreamBroadcaster,
   WebviewManager,
 } from '../streaming/chat-stream-broadcaster.service';
+
+/** `/compact` on a provider session: the provider owns its own context. */
+export const PROVIDER_SESSION_COMPACT_UNSUPPORTED =
+  'This chat provider does not support /compact.';
+
+/** What `/clear` needs of a native chat adapter (Codex or provider session). */
+interface ClosableNativeChatAdapter {
+  owns(sessionId: SessionId): boolean;
+  closeSession(sessionId: SessionId): Promise<void>;
+}
 
 /** Local extension until the shared RPC schema carries account selections. */
 export interface MainSessionAccountSelection {
@@ -184,8 +200,12 @@ export class ChatSlashCommandRouterService {
     private readonly runtimeControls: SessionRuntimeControls | null = null,
     @inject(SDK_TOKENS.CODEX_CHAT_ADAPTER, { isOptional: true })
     private readonly nativeAdapter: CodexChatAdapter | null = null,
+    @inject(SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
+    private readonly providerSessionAdapter: ClosableNativeChatAdapter | null = null,
     @inject(SessionChildRegistry, { isOptional: true })
     private readonly sessionChildren: SessionChildRegistry | undefined = undefined,
+    @inject(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { isOptional: true })
+    private readonly outputStyleActivation?: OutputStyleSessionActivationService,
   ) {}
 
   /**
@@ -195,7 +215,7 @@ export class ChatSlashCommandRouterService {
    * (native or SDK new-query), or `null` to indicate the caller should
    * proceed with normal LLM streaming.
    *
-   * Extracted from `ChatSessionService.handleFollowUpSlashCommand` — every
+   * Extracted from `ChatSessionService.handleFollowUpSlashCommand` â€” every
    * log message and MESSAGE_TYPES.CHAT_COMPLETE payload is byte-identical.
    */
   async routeFollowUpSlashCommand(
@@ -236,8 +256,13 @@ export class ChatSlashCommandRouterService {
       });
 
       if (interceptResult.commandName === 'clear') {
-        const nativeAdapter = this.nativeAdapter;
-        if (nativeAdapter?.owns(sessionId)) {
+        // A native session is closed after the interrupt, so its process
+        // (Codex thread, provider-session pool slot) is released, not kept.
+        const nativeAdapter = [
+          this.nativeAdapter,
+          this.providerSessionAdapter,
+        ].find((adapter) => adapter?.owns(sessionId));
+        if (nativeAdapter) {
           try {
             await this.sdkAdapter.interruptSession(sessionId, 'user-stop');
           } finally {
@@ -307,10 +332,11 @@ export class ChatSlashCommandRouterService {
       const command = interceptResult.rawCommand ?? prompt;
       let reservationId: string | undefined;
       try {
+        const metadata = await this.metadata?.get(sessionId);
         const identity = this.runtimeProfile
           ? storedChatRuntimeIdentity(
               sessionId,
-              await this.metadata?.get(sessionId),
+              metadata,
               workspacePath ?? '',
             )
           : undefined;
@@ -342,6 +368,18 @@ export class ChatSlashCommandRouterService {
               modelIsStored,
             );
         if (
+          execution.runtime === 'provider-session' &&
+          interceptResult.commandName === 'compact'
+        ) {
+          // Refused before any compaction reservation or adapter call.
+          return {
+            success: false,
+            sessionId,
+            errorCode: 'PROVIDER_SESSION_UNSUPPORTED_OPTION',
+            error: PROVIDER_SESSION_COMPACT_UNSUPPORTED,
+          };
+        }
+        if (
           interceptResult.commandName === 'compact' &&
           this.manualCompactAdmission
         ) {
@@ -370,24 +408,67 @@ export class ChatSlashCommandRouterService {
           }
         }
         if (execution.runtime === 'codex-app-server') {
-          if (interceptResult.commandName === 'compact') {
-            if (!this.runtimeControls) {
-              throw new Error(
-                'Native session runtime controls are unavailable.',
+          if (interceptResult.commandName !== 'compact') {
+            if (
+              this.nativeAdapter &&
+              !isChatBuiltinCommand(interceptResult.commandName)
+            ) {
+              const active = this.sdkAdapter.isSessionActive(sessionId);
+              if (!active) {
+                await this.nativeAdapter.resumeSessionForSkillLookup(
+                  sessionId,
+                  config,
+                );
+              }
+              const invoked = await this.nativeAdapter.invokeSkillCommand(
+                sessionId,
+                command,
+                {
+                  clientMessageId: params.clientMessageId,
+                  files: params.files,
+                  images: params.images,
+                },
+                () => applyLiveTurnSettings(this.sdkAdapter, this.logger, sessionId, {
+                  model: active ? params.model : execution.seed.model,
+                  effort: params.effort,
+                }),
               );
+              if (invoked) {
+                return { success: true, sessionId };
+              }
             }
-            if (!this.sdkAdapter.isSessionActive(sessionId)) {
-              // A failed Stop closes the context. Reopen the stored thread
-              // without starting an assistant turn before native compaction.
-              await this.sdkAdapter.resumeSession(sessionId, {
-                ...config,
-                prompt: '',
-              });
-            }
-            await this.runtimeControls.compact(sessionId);
-            return { success: true, sessionId, settled: true };
+            return {
+              success: false,
+              sessionId,
+              errorCode: 'CODEX_UNSUPPORTED_OPTION',
+              error: `Codex app-server does not support /${interceptResult.commandName} in Ptah chat.`,
+            };
           }
+          if (!this.runtimeControls) {
+            throw new Error('Native session runtime controls are unavailable.');
+          }
+          if (!this.sdkAdapter.isSessionActive(sessionId)) {
+            // Reopen a closed thread without starting an assistant turn.
+            await this.sdkAdapter.resumeSession(sessionId, {
+              ...config,
+              prompt: '',
+            });
+          }
+          await this.runtimeControls.compact(sessionId);
+          return { success: true, sessionId, settled: true };
         }
+        const knownSessionChild =
+          !!this.sessionChildren?.get(sessionId) || metadata?.isChildSession === true;
+        const mainChat = !knownSessionChild && !params.surfaceMode &&
+          params.mcpToolProfile !== 'apps';
+        const useEnhancedPreset =
+          execution.runtime === 'claude-sdk' && mainChat && !!enhancedPromptsContent?.trim();
+        const outputStyle = useEnhancedPreset
+          ? await this.outputStyleActivation?.resolveSessionFields({
+              workspaceRoot: workspacePath,
+              selectionWorkspacePath: workspacePath,
+            })
+          : undefined;
         const stream = await this.sdkAdapter.executeSlashCommand(
           sessionId,
           command,
@@ -395,10 +476,13 @@ export class ChatSlashCommandRouterService {
             sessionConfig: {
               tabId,
               model:
-                execution.runtime === 'codex-app-server'
-                  ? execution.seed.model
-                  : execution.model,
+                execution.runtime === 'claude-sdk'
+                  ? execution.model
+                  : execution.seed.model,
               projectPath: workspacePath,
+              ...(useEnhancedPreset
+                ? { preset: 'enhanced' as const, ...outputStyle }
+                : {}),
               ...(params.pluginConfigAncestorRoots !== undefined
                 ? { pluginConfigAncestorRoots: params.pluginConfigAncestorRoots }
                 : {}),
@@ -411,13 +495,11 @@ export class ChatSlashCommandRouterService {
               ...(params.systemPrompt
                 ? { systemPrompt: params.systemPrompt }
                 : {}),
-            } as AISessionConfig,
+            },
             mcpServerRunning,
             enhancedPromptsContent,
             tabId,
-            ...(this.sessionChildren?.get(sessionId as string)
-              ? { knownSessionChild: true }
-              : {}),
+            ...(knownSessionChild ? { knownSessionChild: true } : {}),
             ...(execution.runtime === 'claude-sdk'
               ? {
                   providerProfile: execution.providerProfile,
@@ -427,16 +509,6 @@ export class ChatSlashCommandRouterService {
               : {}),
           },
         );
-        if (execution.runtime === 'codex-app-server') {
-          try {
-            await this.runtimeProfile?.publishRuntimeNotices(execution, {
-              tabId,
-              sessionId,
-            });
-          } catch {
-            this.logger.warn('[RPC] Model substitution notice failed; continuing session stream');
-          }
-        }
         this.streamBroadcaster.streamEventsToWebview(sessionId, stream, tabId);
 
         return { success: true, sessionId };
@@ -451,12 +523,18 @@ export class ChatSlashCommandRouterService {
           // Busy/unavailable admission failures have not broadcast an error.
           throw slashError;
         }
+        const providerFailure = providerSessionFailure(slashError);
+        if (providerFailure) return { ...providerFailure, sessionId };
         // A named relaunch's refusal keeps its typed code, not AUTH_REQUIRED.
         const refusal = mainSessionAccountFailure(slashError);
         if (refusal) {
           this.logger.warn('[RPC] slash account admission refused', { code: refusal.accountRefusal.code });
           return { ...refusal, sessionId };
         }
+        // Any other typed refusal keeps its code: continueSession maps an
+        // RpcUserError to `errorCode`, and the `finally` below still releases
+        // a compact reservation (PR #1450 review).
+        if (slashError instanceof RpcUserError) throw slashError;
         const message =
           slashError instanceof Error ? slashError.message : String(slashError);
         this.logger.warn(

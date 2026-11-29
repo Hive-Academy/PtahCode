@@ -35,7 +35,15 @@ import {
   PtahBadgeDirective,
   PtahTimerComponent,
 } from '@ptah-extension/ui';
-/** Readable host stop or interruption reason for a lane. */
+import {
+  AgentActionNoticeChipComponent,
+  laneActionNoticeView,
+} from './agent-action-notice-chip.component';
+
+/**
+ * Readable host stop or interruption reason for a lane. Ptah no longer ends a lane for a budget
+ * or a repeated call, but a lane that an older build stopped still carries `repeat-call`.
+ */
 export function laneGuardStopText(
   reason: LaneStopReason | undefined,
 ): string | null {
@@ -70,7 +78,7 @@ export function laneAccountText(
 @Component({
   selector: 'ptah-agent-card-header',
   standalone: true,
-  imports: [PtahBadgeDirective, LucideAngularModule, SlicePipe, PtahButtonDirective, PtahIconButtonDirective, PtahTimerComponent],
+  imports: [PtahBadgeDirective, LucideAngularModule, SlicePipe, PtahButtonDirective, PtahIconButtonDirective, PtahTimerComponent, AgentActionNoticeChipComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
@@ -119,6 +127,10 @@ export function laneAccountText(
         {{ agent().status }}
       </span>
 
+      @if (noticeView(); as notice) {
+        <ptah-agent-action-notice-chip [view]="notice" />
+      }
+
       @if (stopText(); as reason) {
         <span
           class="min-w-0 truncate text-[10px] text-warning flex-shrink"
@@ -128,13 +140,14 @@ export function laneAccountText(
         </span>
       }
 
-      <!-- Model badge -->
-      @if (agent().model) {
+      <!-- Model badge: the model the provider confirmed, else the requested one -->
+      @if (modelName(); as model) {
         <span
-          class="font-mono text-[9px] text-base-content-muted flex-shrink-0" ptahBadge
-          [title]="'Model: ' + agent().model"
+          class="font-mono text-[9px] text-base-content-muted max-w-[10rem] min-w-0 flex-shrink-0" ptahBadge
+          data-testid="lane-model"
+          [title]="'Model: ' + model"
         >
-          {{ agent().model }}
+          <span class="ptah-badge-text">{{ model }}</span>
         </span>
       }
 
@@ -263,6 +276,14 @@ export class AgentCardHeaderComponent {
   private readonly injector = inject(Injector);
 
   /**
+   * Model the provider confirmed for the last turn, else the requested one. A
+   * picker change stays off the chip until the provider confirms it.
+   */
+  protected readonly modelName = computed(
+    () => this.agent().observedModel || this.agent().model || null,
+  );
+
+  /**
    * End time for the elapsed timer: `null` while running (live), the finish
    * time once the run ended, `undefined` when no valid span exists (no timer).
    */
@@ -299,7 +320,10 @@ export class AgentCardHeaderComponent {
     return reader ? reader.state === 'available' ? 'tracked' : 'no reliable source' : 'pending';
   });
 
-  /** Shown once the lane has left `running` with a host budget stop reason. */
+  /** Ptah ask or pause notice of a lane that is still running. */
+  protected readonly noticeView = computed(() => laneActionNoticeView(this.agent()));
+
+  /** Shown once the lane has left `running` with a host stop reason. */
   protected readonly stopText = computed(() =>
     this.agent().status === 'running' || this.agent().status === 'starting'
       ? null

@@ -33,7 +33,7 @@ function parameter(input: unknown): SQLInputValue {
 function open() {
   const raw = new DatabaseSync(':memory:');
   raw.exec('PRAGMA foreign_keys = ON');
-  const migration = MIGRATIONS.find((entry) => entry.version === 76);
+  const migration = MIGRATIONS.find((entry) => entry.version === 80);
   if (!migration?.sql) throw new Error('Bots migration missing');
   raw.exec(migration.sql);
   const db: SqliteDatabase = {

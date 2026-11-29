@@ -25,6 +25,7 @@ import { NamedAdmissionSettlements } from './named-admission-settlements';
 import { randomUUID } from 'node:crypto';
 import type {
   ClaudeAccountNamedRoute,
+  ClaudeAccountNamedResolvedResourceContext,
   ClaudeAccountRunReservation,
   ClaudeCertifiedLaunchContext,
   ClaudeLaunchBoundary,
@@ -69,6 +70,8 @@ import {
   KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
+  formatActivityOverdue,
+  formatSessionOverdue,
   type ContextCapacityRoute,
 } from '@ptah-extension/shared';
 import type { UsageCostSource } from '../../session-stats/session-stats-owner.service';
@@ -79,11 +82,7 @@ import {
   type SDKMessage,
 } from '../../types/sdk-types/claude-sdk.types';
 import type { CompactionCoordinator } from '../compaction/compaction-coordinator';
-import {
-  COMPACTION_MAX_DWELL_MS,
-  CompactionState,
-  type CompactionSessionClass,
-} from '../compaction/compaction-state.types';
+import type { CompactionSessionClass } from '../compaction/compaction-state.types';
 import type {
   ContextUsageReading,
   IContextUsagePort,
@@ -91,6 +90,7 @@ import type {
 import type { SubagentBudgetMonitor } from '../compaction/subagent-budget-monitor';
 import { MainRequestTracker } from '../compaction/idle/idle-request-tracker';
 import type { IdleCompactionSignals } from '../compaction/idle/idle-compaction.types';
+import type { AgentNoticeCallbackRegistry } from '../agent-notice-callback-registry';
 import type { SdkModuleLoader } from '../sdk-module-loader';
 import {
   resolveSessionCapabilityPolicy,
@@ -102,15 +102,25 @@ import type {
   ExecuteQueryResult,
   Query,
 } from '../session-lifecycle-manager';
-import type { SessionRegistry } from './session-registry.service';
+import type { SessionRecord, SessionRegistry } from './session-registry.service';
+import {
+  classifyInterruptedResult,
+  type ResultUserMessageIdentity,
+} from './interrupted-result';
 import type { SessionStreamPump } from './session-stream-pump.service';
 import { PERMISSION_MODE_MAP } from './permission-mode-map';
 import type { SdkQueryRunner } from '../sdk-query-runner.service';
 import {
   NoActivityWatchdog,
-  NO_ACTIVITY_TIMEOUT_MS,
+  ProviderTurnEndError,
+  noActivityWindowMs,
 } from '../no-activity-watchdog';
+import {
+  SDK_DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  sdkFirstByteTimeoutMs,
+} from '../build-safe-env';
 import type { HarnessPolicySync } from '../../harness/harness-policy-sync';
+import { FALSE_CANCELLATION_CONTINUATION, recordAbortSafely } from './false-cancellation-guard';
 
 /**
  * Classify who is authoritative for a query's dollars from its effective
@@ -194,7 +204,7 @@ export type CompactionCoordinatorSink = Pick<
 /** The subagent budget monitor surface the executor drives (TASK_2026_597 28b). */
 export type SubagentBudgetSink = Pick<
   SubagentBudgetMonitor,
-  'observe' | 'recordTaskStarted' | 'release' | 'currentSessionId' | 'getAgentBudgetState'
+  'observe' | 'recordTaskStarted' | 'recordTaskTerminal' | 'release' | 'currentSessionId' | 'getAgentBudgetState'
 >;
 
 /** True when a message's content carries at least one block of `blockType`. */
@@ -225,11 +235,10 @@ class CompactionSessionTap {
   private readonly trackedIds = new Set<string>();
   private query: Query | null = null;
   private turn = 0;
+  private capacityRoute?: ContextCapacityRoute;
   private readonly subagentIds = new Set<string>();
-  private readonly signalledStops = new Set<string>();
   private released = false;
   private readonly requestTracker = new MainRequestTracker(Date.now());
-
   constructor(
     private readonly logger: Logger,
     private readonly coordinator: CompactionCoordinatorSink | null,
@@ -246,14 +255,13 @@ class CompactionSessionTap {
     private readonly subagentMonitor: SubagentBudgetSink | null = null,
     private readonly idle: IdleCompactionSignals | null = null,
     private readonly nativeAnthropic = false,
-    private readonly onBudgetStop?: (toolCallId: string) => void,
   ) {}
 
   attachQuery(query: Query): void {
     this.query = query;
   }
-
-  observe(message: SDKMessage): void | Promise<void> {
+  observe(message: SDKMessage, route?: ContextCapacityRoute): void | Promise<void> {
+    this.capacityRoute = route;
     if (this.released) return;
     try {
       return this.handle(message);
@@ -264,6 +272,8 @@ class CompactionSessionTap {
   }
 
   private handle(message: SDKMessage): void | Promise<void> {
+    // Child assistant reports can be text-only. Forward them before filtering
+    // the parent stream for tool-use and tool-result blocks.
     if ('parent_tool_use_id' in message && message.parent_tool_use_id) {
       return this.feedSubagentMonitor(message);
     }
@@ -274,26 +284,6 @@ class CompactionSessionTap {
     if (id && id !== this.sessionId) this.bind(id);
     const sessionId = this.sessionId;
     if (sessionId === null) return;
-    if (this.signalledStops.size > 0 && message.type === 'user') {
-      const content = message.message.content;
-      if (Array.isArray(content)) {
-        for (const block of content) {
-          if (block.type !== 'tool_result' || !block.is_error) continue;
-          const output = typeof block.content === 'string'
-            ? block.content
-            : Array.isArray(block.content)
-              ? block.content.filter((part) => part.type === 'text').map((part) => part.text).join(' ')
-              : '';
-          this.logger.info('[SessionQueryExecutor] Tool result error after subagent budget stop', {
-            sessionId,
-            toolUseId: block.tool_use_id.slice(0, 128),
-            cause: /interrupt|stopped by user/i.test(output)
-              ? 'interrupted'
-              : /denied|permission|the user doesn.t want to take this action/i.test(output) ? 'denied' : 'other',
-          });
-        }
-      }
-    }
     if (
       this.requestTracker.observe(message, Date.now()) === 'request-started'
     ) {
@@ -330,15 +320,35 @@ class CompactionSessionTap {
             Number.isFinite(pre_tokens) ? pre_tokens : null,
           ),
         );
-      } else if (message.subtype === 'task_started' && message.tool_use_id) {
+      } else if (message.subtype === 'task_started') {
+        // A resumed run can start without a tool_use_id; the monitor resolves it from the task id.
         this.recordTaskStarted(
           message,
           message.tool_use_id,
           message.task_id,
           message.subagent_type,
+          message.run_id,
+          message.is_backgrounded,
         );
+      } else if (message.subtype === 'task_notification') {
+        // The SDK runtime can send 'killed' even though its types list 'stopped'.
+        const status: string = message.status;
+        const outcome = status === 'killed' ? 'stopped' : status;
+        if (outcome === 'completed' || outcome === 'stopped' || outcome === 'failed') {
+          const monitor = this.subagentMonitor;
+          const id = monitor && this.monitorSessionId(message);
+          if (monitor && id) {
+            return monitor.recordTaskTerminal(
+              id, message.task_id, outcome, message.run_id, message.tool_use_id,
+              message.skip_transcript ? undefined : message.output_file,
+            ).catch((error: unknown) =>
+              this.warn('Subagent budget monitor failed to record a task outcome', 'subagent-task-terminal', error),
+            );
+          }
+        }
       }
     } else if (message.type === 'result') {
+      this.feedSubagentMonitor(message);
       this.onTurnEnd(sessionId);
     } else if (
       (message.type === 'assistant' && hasContentBlock(message, 'tool_use')) ||
@@ -359,16 +369,9 @@ class CompactionSessionTap {
     if (!monitor) return;
     const id = this.monitorSessionId(message);
     if (!id) return;
-    // The executor runs observe() now; a synchronous throw becomes a rejection.
     return new Promise<void>((resolve) =>
-      resolve(monitor.observe(id, message)),
-    ).then(() => {
-      const toolCallId = 'parent_tool_use_id' in message ? message.parent_tool_use_id : undefined;
-      if (typeof toolCallId === 'string' && monitor.getAgentBudgetState(toolCallId, id)?.stopState === 'stopped' && !this.signalledStops.has(toolCallId)) {
-        this.signalledStops.add(toolCallId);
-        this.onBudgetStop?.(toolCallId);
-      }
-    }).catch((error: unknown) =>
+      resolve(monitor.observe(id, message, this.capacityRoute)),
+    ).catch((error: unknown) =>
       this.warn('Subagent budget monitor failed', 'subagent-budget', error),
     );
   }
@@ -381,16 +384,18 @@ class CompactionSessionTap {
    */
   private recordTaskStarted(
     message: SDKMessage,
-    toolUseId: string,
+    toolUseId: string | undefined,
     taskId: string,
     subagentType: string | undefined,
+    runId: string | undefined,
+    background: boolean | undefined,
   ): void {
     const monitor = this.subagentMonitor;
     if (!monitor) return;
     const id = this.monitorSessionId(message);
     if (!id) return;
     try {
-      monitor.recordTaskStarted(id, toolUseId, taskId, subagentType);
+      monitor.recordTaskStarted(id, toolUseId, taskId, subagentType, runId, background);
     } catch (error: unknown) {
       this.warn(
         'Subagent budget monitor failed to record a task start',
@@ -415,18 +420,6 @@ class CompactionSessionTap {
   }
 
   /**
-   * Whether the coordinator acts on this run's session (any state but
-   * OBSERVE_ONLY). Gates the watchdog's compaction dwell bound; an unknown
-   * session counts as observe-only, which never cuts a compaction.
-   */
-  controlsSession(): boolean {
-    const sessionId = this.sessionId;
-    if (this.released || !this.coordinator || sessionId === null) return false;
-    const state = this.coordinator.getState(sessionId);
-    return state !== undefined && state !== CompactionState.OBSERVE_ONLY;
-  }
-
-  /**
    * Session end: drop every id this run tracked, plus the id a PostCompact
    * rekey moved each one to (FM-5: the stream can end before any message
    * carries the new id). An id a newer run has bound since is left to that
@@ -445,7 +438,6 @@ class CompactionSessionTap {
     }
     this.trackedIds.clear();
     this.subagentIds.clear();
-    this.signalledStops.clear();
     try {
       this.logger.debug('[SessionQueryExecutor] Releasing idle query ownership', {
         reason,
@@ -731,8 +723,8 @@ const CERTIFIED_INIT_KEY_SOURCES: ReadonlySet<string> = new Set([
 /**
  * Post-init tripwire and identity: the running child must use a personal
  * claude.ai login (`claudePersonalLoginCheck`: no API key source, first-party
- * provider, a personal subscription in the raw or the display vocabulary) and
- * be the account its launch was certified for. Any
+ * provider, a personal subscription in the raw or the display vocabulary, or
+ * none recorded yet) and be the account its launch was certified for. Any
  * mismatch, an unknown identity included, refuses `identity-unproved`.
  */
 function namedIdentity(
@@ -820,6 +812,7 @@ class NamedQueryGate {
 /** Named-only lifecycle. The ambient executor never constructs this object. */
 export class NamedAccountQueryAdmission {
   route!: ClaudeAccountNamedRoute;
+  resources?: ClaudeAccountNamedResolvedResourceContext;
   certifiedLaunch?: ClaudeCertifiedLaunchContext;
   /** True while a boundary check's own children are not proved closed. */
   private boundaryUnproved = false;
@@ -876,12 +869,13 @@ export class NamedAccountQueryAdmission {
       SessionRegistry,
       'bindAccountRoute' | 'invalidateAccountRoute'
     >,
-    private readonly logger: Pick<Logger, 'warn'>,
+    private readonly logger: Pick<Logger, 'warn' | 'debug'>,
     private readonly abortController: AbortController,
     private readonly deadlineMs = 15_000,
     admissionBudgetMs = NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
     /** Absolute end (epoch ms) of the whole RPC operation, set at handler entry. */
-    operationDeadline?: number,
+    operationDeadline: number | undefined,
+    private readonly recordAbort: (origin: string) => void,
   ) {
     // The renderer's admission RPC timeout is derived from this same budget,
     // so the host always answers before the renderer gives up (D72). The
@@ -904,6 +898,7 @@ export class NamedAccountQueryAdmission {
    */
   private refuseIfExpired(): void {
     if (this.admitted || Date.now() < this.admissionEndsAt) return;
+    recordAbortSafely(this.logger, () => this.recordAbort('query.named-admission-expired'));
     this.abortController.abort();
     throw namedAccountRefusal('identity-unproved', 'expired');
   }
@@ -960,6 +955,7 @@ export class NamedAccountQueryAdmission {
                 expired ? 'expired' : 'step-timeout',
               ),
             );
+            recordAbortSafely(this.logger, () => this.recordAbort('query.named-admission-timeout'));
             this.abortController.abort();
           }, limitMs);
         }),
@@ -1036,6 +1032,7 @@ export class NamedAccountQueryAdmission {
       if (admitted.resources.kind !== 'named')
         throw namedAccountRefusal('identity-unproved', 'not-named');
       this.route = admitted.resources.route;
+      this.resources = admitted.resources;
       // No certified launch: refuse before any bootstrap options or child exist.
       const launch = admitted.resources.launch;
       if (!launch)
@@ -1059,6 +1056,7 @@ export class NamedAccountQueryAdmission {
           changed.routeFingerprint === this.route.routeFingerprint &&
           changed.authEpoch > this.route.authEpoch
         ) {
+          recordAbortSafely(this.logger, () => this.recordAbort('query.named-auth-epoch-changed'));
           this.abortController.abort();
           void this.dispose().catch(() =>
             this.logger.warn(
@@ -1355,7 +1353,10 @@ export class NamedAccountQueryAdmission {
     this.closeChild();
     this.stopEpoch?.();
     this.abortController.signal.removeEventListener('abort', this.onAbort);
-    if (!this.childEnded) this.abortController.abort();
+    if (!this.childEnded) {
+      recordAbortSafely(this.logger, () => this.recordAbort('query.named-dispose'));
+      this.abortController.abort();
+    }
     if (!this.reservation) {
       // An admission call still in flight may return a reservation; its handler disposes again.
       if (!this.admitting) this.resolveTerminal();
@@ -1438,8 +1439,38 @@ export class SessionQueryExecutor {
     private readonly contextUsagePort: IContextUsagePort | null = null,
     private readonly subagentBudgetMonitor: SubagentBudgetSink | null = null,
     private readonly idle: IdleCompactionSignals | null = null,
+    /** Carries the overdue notice to the host UI (TASK_2026_2310). Informs only. */
+    private readonly agentNotices: Pick<AgentNoticeCallbackRegistry, 'notifyAll'> | null = null,
   ) {
     this.namedSettlements = new NamedAdmissionSettlements(logger);
+  }
+
+  /**
+   * Tell the host UI that a live session still waits on open work after its overdue window, or
+   * (empty `operations`) that it shows activity again. A failing subscriber never affects the run.
+   */
+  private announceOverdue(
+    rec: { readonly tabId: string; readonly realSessionId: string | null },
+    sessionId: string,
+    operations: readonly string[],
+  ): void {
+    if (!this.agentNotices) return;
+    const overdue = operations.length > 0;
+    try {
+      this.agentNotices.notifyAll({
+        kind: 'session-overdue',
+        sessionId: rec.realSessionId ?? sessionId,
+        tabId: rec.tabId,
+        overdue,
+        operations,
+        text: overdue ? formatSessionOverdue(operations) : '',
+      });
+    } catch (error) {
+      this.logger.warn('[SessionLifecycle] Overdue notice failed; the session continues', {
+        sessionId,
+        error: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   /** Named-account flows whose run lease may still be unsettled. */
@@ -1569,6 +1600,7 @@ export class SessionQueryExecutor {
           undefined,
           undefined,
           admissionDeadline,
+          (origin) => this.registry.recordAbort(rec, origin),
         );
         // Host shutdown has closed admission: refuse before any reservation is asked for.
         if (!this.namedSettlements.track(named))
@@ -1584,6 +1616,7 @@ export class SessionQueryExecutor {
       } catch (error) {
         await named?.dispose();
         this.registry.remove(rec);
+        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.named-bootstrap-failed'));
         abortController.abort();
         // Fixed fields only: the reason literal and the step, never ids, paths or messages.
         this.logger.warn('[SessionLifecycle] Named admission refused', {
@@ -1615,6 +1648,7 @@ export class SessionQueryExecutor {
         if (named) {
           await named.dispose();
           this.registry.remove(rec);
+          recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.named-initial-message-failed'));
           abortController.abort();
         }
         throw error;
@@ -1624,14 +1658,6 @@ export class SessionQueryExecutor {
         `[SessionLifecycle] Queued initial prompt for session ${sessionId}`,
       );
     }
-    // No-stream-activity watchdog. Replaces the old stderr-pattern
-    // `onProviderError` abort: rather than guessing "stuck" from stderr text
-    // (brittle in both directions), we surface a stuck session when the SDK
-    // query produces no stream activity for the window. The watchdog is
-    // started/kicked/stopped by the StreamTransformer as it consumes the
-    // stream (kick on every event → reset), so a long-but-alive turn (long
-    // tool call, extended thinking, slow stream) never trips it. Declared
-    // before the try so the init-failure rollback can stop() it.
     const providerBaseUrl =
       effectiveAuthEnv.ANTHROPIC_BASE_URL?.trim() || 'default';
     const providerModel = sessionConfig?.model ?? 'unknown';
@@ -1650,119 +1676,54 @@ export class SessionQueryExecutor {
       this.subagentBudgetMonitor,
       this.idle,
       rec.capacityRoute?.kind === 'native',
-      (toolCallId) => {
-        this.permissionHandler.recordBudgetStop?.(sessionId as string);
-        const pendingPermissionRequests =
-          this.permissionHandler.getPendingPermissionCount?.(sessionId as string) ?? null;
-        this.logger.info('[SessionQueryExecutor] Subagent budget stop parent turn', {
-          sessionId, tabId: rec.tabId, toolCallId,
-          abortSignalAborted: abortController.signal.aborted,
-          pendingPermissionRequests,
-        });
-      },
     );
     abortController.signal.addEventListener(
       'abort',
       () => compactionTap.release('abort'),
       { once: true },
     );
+    // The guard waits longer than the SDK's own first-byte wait, so the SDK
+    // announces its retry before the guard can end the turn. A named run's
+    // certified env drops the key, so the SDK default applies there.
+    const watchdogWindowMs = noActivityWindowMs(
+      named
+        ? SDK_DEFAULT_FIRST_BYTE_TIMEOUT_MS
+        : sdkFirstByteTimeoutMs({ ...process.env, ...effectiveAuthEnv }),
+    );
     const activityWatchdog = new NoActivityWatchdog(
-      NO_ACTIVITY_TIMEOUT_MS,
+      watchdogWindowMs,
       (cause) => {
-        if (abortController.signal.aborted) {
-          return;
-        }
-        const seconds = Math.round(NO_ACTIVITY_TIMEOUT_MS / 1000);
-        const dwellSeconds = Math.round(COMPACTION_MAX_DWELL_MS / 1000);
+        if (abortController.signal.aborted) return;
+        const error = new ProviderTurnEndError(cause, watchdogWindowMs);
+        if (!this.registry.recordProviderTurnEnd(rec, error)) return;
         this.logger.error(
-          cause === 'compaction-dwell'
-            ? `[SessionLifecycle] Session ${sessionId} compaction did not finish within ${dwellSeconds}s — ` +
-                `stopping for recovery (requestedModel=${providerModel}, resolvedModel=${rec.currentModel})`
-            : `[SessionLifecycle] Session ${sessionId} produced no stream activity for ${seconds}s — ` +
-                `recovering unaccounted silence; liveness unknown (requestedModel=${providerModel}, resolvedModel=${rec.currentModel})`,
-        );
-        // Invariant (session-lifecycle-abort / stream-closed-abort): resolve
-        // pending permissions BEFORE the abort tears down the CLI stream, so
-        // an in-flight can_use_tool cannot wedge the UI, and the CLI-internal
-        // "Stream closed" rejection stays benign teardown rather than a real
-        // error. Mirrors endSession()'s cleanup-first ordering.
-        try {
-          this.permissionHandler.cleanupPendingPermissions(rec.tabId);
-        } catch (cleanupErr) {
-          this.logger.warn(
-            '[SessionLifecycle] Failed to clean up pending permissions on no-activity timeout',
-            cleanupErr instanceof Error
-              ? cleanupErr
-              : new Error(String(cleanupErr)),
-          );
-        }
-        // Descriptive, non-"abort" wording on purpose: the StreamTransformer
-        // catch classifies messages containing "abort"/"cancel" as benign
-        // user aborts (debug-level, suppressed). A stuck-session timeout must
-        // surface to the UI as a real error instead.
-        try {
-          abortController.abort(
-            new Error(
-              cause === 'compaction-dwell'
-                ? `Compaction did not finish within ${dwellSeconds}s ` +
-                    `(baseUrl="${providerBaseUrl}", model="${providerModel}"). ` +
-                    `Stopping for recovery; retry the turn.`
-                : `No stream activity for ${seconds}s — no response from provider ` +
-                    `(baseUrl="${providerBaseUrl}", model="${providerModel}"). ` +
-                    `Unaccounted root inactivity; liveness is unknown. Stopping for recovery. The provider may be ` +
-                    `unreachable or overloaded — check configuration or retry.`,
-            ),
-          );
-        } catch (abortErr) {
-          this.logger.warn(
-            '[SessionLifecycle] Failed to abort on no-activity timeout',
-            abortErr instanceof Error ? abortErr : new Error(String(abortErr)),
-          );
-        }
-      },
-      (operations) =>
-        this.logger.warn(
-          '[SessionLifecycle] Operation overdue; liveness unknown, continuing',
+          `[SessionLifecycle] ${error.message}`,
           {
             sessionId,
-            operations,
-            requestedModel: providerModel,
+            providerBaseUrl,
+            providerModel,
             resolvedModel: rec.currentModel,
           },
-        ),
-      // The dwell bound applies only where the coordinator acts (TASK_2026_597
-      // S1); an OBSERVE_ONLY session keeps B8's "report overdue, keep waiting".
-      () => compactionTap.controlsSession(),
+        );
+        this.endBrokenProviderTurn(rec, error);
+      },
+      (operations) => {
+        for (const operation of operations) {
+          this.logger.warn(formatActivityOverdue(operation), { sessionId });
+        }
+        // Ambient and Monitor tasks count as open work, so a provider hang behind them only
+        // reaches the log. Show it to the person; the session is never stopped for this.
+        this.announceOverdue(rec, sessionId as string, operations);
+      },
+      () => this.announceOverdue(rec, sessionId as string, []),
     );
-    abortController.signal.addEventListener(
-      'abort',
-      () => activityWatchdog.stop(),
-      { once: true },
-    );
-    // The turn state owns one hold on this watchdog: taken while no turn is in
-    // flight, released by `markTurnStarted`, re-taken by `markTurnEnded`. A
-    // fresh record has `turnInFlight === false`, so the initial idle hold is
-    // taken here and the pump's first yield releases it. Without it the
-    // watchdog fired exactly 180 s after every `result` and marked every
-    // running subagent interrupted (2026-08-31 log, session 314c9c90: result
-    // 00:37:02Z → kill 00:40:02Z; TASK_2026_363).
+    abortController.signal.addEventListener('abort', () => activityWatchdog.stop(), {
+      once: true,
+    });
     rec.activityHold = activityWatchdog;
-    // A queued initial prompt is startup work, NOT between-turn idle. Bound
-    // even a CLI that never pulls its input iterator. Empty resumes may idle.
-    //
-    // A slash-command prompt is queued content like any other since
-    // TASK_2026_472, so it takes no idle hold here and the watchdog still arms
-    // on `start()`. What moved is the OTHER end of the accounting: the pump now
-    // yields the command, so `markTurnStarted` runs and `markTurnEnded` re-takes
-    // the idle hold on the `result`. Before the change the slash string never
-    // reached the pump, `turnInFlight` stayed false, and `markTurnEnded` skipped
-    // the re-hold — harmless only because the query was already closing. A
-    // persistent slash session without that re-hold would be aborted after 180 s
-    // of healthy idle time.
-    if (!initialContent) {
-      activityWatchdog.endTurn();
-      activityWatchdog.hold();
-    }
+    // Startup with a queued host prompt is a confirmed turn even before the
+    // SDK pulls the initial input. An empty resume waits for provider evidence.
+    if (initialContent) activityWatchdog.beginTurn();
     try {
       // ONE policy snapshot for both the harness sync and the options build,
       // so the skill copies the harness writes and the flags the builder emits
@@ -1812,7 +1773,11 @@ export class SessionQueryExecutor {
         phase,
         skills,
         ...(named
-          ? { accountRoute: named.route, accountLaunch: named.certifiedLaunch }
+          ? {
+              accountRoute: named.route,
+              accountLaunch: named.certifiedLaunch,
+              accountResources: named.resources,
+            }
           : {}),
         userMessageStream,
         abortController,
@@ -1855,6 +1820,27 @@ export class SessionQueryExecutor {
       const queryOptions = await (named
         ? named.wait(buildOptions)
         : buildOptions);
+      const sdkOptions: Options = {
+        ...(queryOptions.options as Options),
+        includeHookEvents: true,
+      };
+      const cancellationGuard = this.registry.falseCancellation;
+      // Claude Code emits the cancellation text locally for every API route.
+      const canUseTool = sdkOptions.canUseTool;
+      if (canUseTool) {
+        sdkOptions.canUseTool = async (toolName, input, options) => {
+          let allowed = false;
+          try {
+            const decision = await canUseTool(toolName, input, options);
+            allowed = decision?.behavior === 'allow';
+            return decision;
+          } finally {
+            if (!allowed || options.signal.aborted) {
+              cancellationGuard.recordDeny(rec, options.toolUseID);
+            }
+          }
+        };
+      }
       const isResume = !!resumeSessionId;
       // Never a raw string. A string prompt is what sets the SDK's
       // `isSingleUserTurn`, and that flag closes the transport input on the
@@ -1876,8 +1862,8 @@ export class SessionQueryExecutor {
         ? {
             sdkQuery: await named.launch(
               namedQueryFn ?? queryFn,
-              userMessageStream,
-              queryOptions.options as Options,
+              queryOptions.prompt,
+              sdkOptions,
               registerKey,
               {
                 name: sessionConfig?.sessionName ?? 'Session',
@@ -1892,20 +1878,22 @@ export class SessionQueryExecutor {
         : this.queryRunner.invokeWithLoadedQuery(
             queryFn,
             effectivePrompt,
-            queryOptions.options as Options,
+            sdkOptions,
           );
       const sdkQuery: Query = runResult.sdkQuery;
       compactionTap.attachQuery(sdkQuery);
       const initialModel = queryOptions.options.model ?? '';
       rec.currentModel = initialModel;
       if (isResume && !named) {
-        sdkQuery.streamInput(userMessageStream).catch((err: unknown) => {
-          this.onInputChannelFailed(
-            err,
-            sessionId as string,
-            rec.tabId,
-            abortController,
+        sdkQuery.streamInput(queryOptions.prompt).catch((err: unknown) => {
+          if (abortController.signal.aborted) return;
+          const error = new ProviderTurnEndError('provider-input-closed');
+          if (!this.registry.recordProviderTurnEnd(rec, error)) return;
+          this.logger.error(
+            `[SessionLifecycle] Session ${sessionId} lost its SDK input channel`,
+            err instanceof Error ? err : new Error(String(err)),
           );
+          this.endBrokenProviderTurn(rec, error);
         });
         this.logger.info(
           `[SessionLifecycle] Connected streamInput for session: ${sessionId} (${promptMode})`,
@@ -1926,7 +1914,31 @@ export class SessionQueryExecutor {
         // The stream feeds the tap explicitly (TASK_2026_614 D.11). The abort
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
-        onMessage: (message: SDKMessage) => compactionTap.observe(message),
+        onMessage: (message: SDKMessage) => {
+          const lateInterruptResult = message.type === 'result' &&
+            rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
+            classifyInterruptedResult(rec, message as typeof message & ResultUserMessageIdentity).isInterruptedResult;
+          const automaticContinuation = !lateInterruptResult
+            ? cancellationGuard.observe(rec, message)
+            : undefined;
+          const compaction = compactionTap.observe(message, rec.capacityRoute);
+          if (
+            !automaticContinuation || rec.ending || !rec.query ||
+            this.registry.find(registerKey) !== rec || abortController.signal.aborted
+          ) {
+            return compaction;
+          }
+          return Promise.all([
+            compaction,
+            this.streamPump.sendMessage(
+              sessionId,
+              FALSE_CANCELLATION_CONTINUATION,
+              undefined,
+              undefined,
+              { automaticContinuation },
+            ),
+          ]).then(() => undefined);
+        },
         beforeLiveStatsDispose: () => compactionTap.release('stream-end'),
         onStreamEnd: () => compactionTap.release('stream-end'),
         sessionToken: rec.token,
@@ -1944,6 +1956,7 @@ export class SessionQueryExecutor {
       // never started on this init-failure path, but stop() defensively
       // guarantees the timer can never fire after rollback.
       activityWatchdog.stop();
+      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.initialization-failed'));
       abortController.abort();
       this.logger.error(
         `[SessionLifecycle] Query init failed for session ${sessionId}; rolling back pre-registration`,
@@ -1959,73 +1972,18 @@ export class SessionQueryExecutor {
     }
   }
 
-  /**
-   * End a session whose SDK input channel died.
-   *
-   * On the resumed path `streamInput(userMessageStream)` is the session's ONLY
-   * delivery channel — the query itself was started with an idle iterable that
-   * never yields. If that promise rejects, nothing the user types, and no slash
-   * command, can ever reach the CLI again.
-   *
-   * This used to be a `logger.warn` and nothing else, so `executeQuery` still
-   * returned a query and the RPC layer still reported the session as started.
-   * The session then sat inert until the no-activity watchdog aborted it 180 s
-   * later — a real failure reported as a timeout, three minutes late
-   * (TASK_2026_472, codex logic review F1).
-   *
-   * A rejection here is always abnormal, never teardown. The SDK's own
-   * `streamInput` catch rethrows only NON-abort errors (`catch(Q){if(!(Q
-   * instanceof W6))throw Q}`, sdk.mjs 0.3.150, where `W6` is its abort error
-   * class), so an aborted session resolves instead of rejecting. The two
-   * reachable rejections are `ProcessTransport is not ready for writing` and
-   * `Cannot write to terminated process` — the second fires when the CLI child
-   * dies mid-session, which is exactly the case that must not be swallowed.
-   *
-   * Ordering and wording copy the watchdog's abort policy above, for the same
-   * two reasons: resolve pending permissions BEFORE the abort tears the stream
-   * down so an in-flight `can_use_tool` cannot wedge the UI, and keep the words
-   * "abort" and "cancel" out of the message, because `StreamTransformer`
-   * classifies those as benign user aborts and suppresses them. The underlying
-   * error goes to the log, never into the abort reason, so a provider message
-   * that happens to contain "abort" cannot silence a real failure.
-   */
-  private onInputChannelFailed(
-    err: unknown,
-    sessionId: string,
-    tabId: string,
-    abortController: AbortController,
-  ): void {
-    if (abortController.signal.aborted) {
-      return;
-    }
-    this.logger.error(
-      `[SessionLifecycle] Session ${sessionId} lost its SDK input channel; ` +
-        `no further message can be delivered`,
-      err instanceof Error ? err : new Error(String(err)),
-    );
+  /** Resolve pending permissions before closing the SDK transport. */
+  private endBrokenProviderTurn(rec: SessionRecord, error: ProviderTurnEndError): void {
     try {
-      this.permissionHandler.cleanupPendingPermissions(tabId);
+      this.permissionHandler.cleanupPendingPermissions(rec.tabId);
     } catch (cleanupErr: unknown) {
       this.logger.warn(
-        '[SessionLifecycle] Failed to clean up pending permissions on input-channel failure',
-        cleanupErr instanceof Error
-          ? cleanupErr
-          : new Error(String(cleanupErr)),
+        '[SessionLifecycle] Failed to clean up pending permissions after a provider failure',
+        cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr)),
       );
     }
-    try {
-      abortController.abort(
-        new Error(
-          'The session lost its connection to the provider and can no longer ' +
-            'receive messages. Stopping for recovery — start a new message to retry.',
-        ),
-      );
-    } catch (abortErr: unknown) {
-      this.logger.warn(
-        '[SessionLifecycle] Failed to stop session on input-channel failure',
-        abortErr instanceof Error ? abortErr : new Error(String(abortErr)),
-      );
-    }
+    recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.provider-turn-failed'));
+    rec.abortController.abort(error);
   }
 
   /**

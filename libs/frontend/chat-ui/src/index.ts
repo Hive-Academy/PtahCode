@@ -1,9 +1,3 @@
-export {
-  GenerationWorkflowLauncherService,
-  type GenerationWorkflowOpenRequest,
-  type GenerationWorkflowOpenResult,
-} from './lib/services/generation-workflow-launcher.service';
-
 /**
  * @ptah-extension/chat-ui — Reusable presentational chat components.
  *
@@ -59,11 +53,15 @@ export {
   type BackgroundAgentSteerRequest,
 } from './lib/molecules/background-agent-strip.component';
 export { AgentSteerInputComponent } from './lib/molecules/agent-steer-input.component';
-export { LaneComposerComponent } from './lib/molecules/lane-composer.component';
 export {
   COMPOSER_CARD_BORDER_CLASS,
   COMPOSER_CARD_CLASS,
+  COMPOSER_DISABLED_CONTROL_CLASS,
+  COMPOSER_ICON_BUTTON_CLASS,
+  COMPOSER_PILL_CLASS,
   COMPOSER_SEND_BUTTON_CLASS,
+  COMPOSER_STATUS_LINE_CLASS,
+  COMPOSER_STOP_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   COMPOSER_TOOLBAR_CLASS,
 } from './lib/molecules/composer-card';
@@ -227,6 +225,7 @@ export { AgentAvatarComponent } from './lib/atoms/agent-avatar/agent-avatar.comp
 export {
   AGENT_KIND_LABEL,
   agentAccessibleLabel,
+  agentStatusText,
   type AgentAvatarSize,
   type AgentKind,
   type AgentLabelParts,
@@ -266,7 +265,33 @@ export {
   agentCountOf,
   durationMsOf,
   knownSubtotalOf,
+  NOT_PRICED,
+  nullCostLabel,
 } from './lib/molecules/session/session-stats-view';
+export {
+  cliContribution,
+  sdkContribution,
+  sessionTotal,
+  type CliCoverage,
+  type CliUsageRun,
+  type UsageAmount,
+  type UsageContribution,
+  type UsageMetric,
+  type UsageState,
+  type UsageTotal,
+} from './lib/molecules/session/session-usage-totals';
+export {
+  formatUsageCost,
+  formatUsageTokens,
+  usageDetailsText,
+} from './lib/molecules/session/session-usage-format';
+export {
+  orchestratorModel,
+  orchestratorUsage,
+  type OrchestratorUsageRow,
+} from './lib/molecules/session/orchestrator-usage';
+export { InspectorCacheTileComponent } from './lib/molecules/session/inspector-stats/inspector-cache-tile.component';
+export type { SessionUsageTotals } from './lib/molecules/session/session-stats-view';
 export { InspectorSessionStatsComponent } from './lib/molecules/session/inspector-stats/inspector-session-stats.component';
 export {
   InspectorLinkedSessionsComponent,

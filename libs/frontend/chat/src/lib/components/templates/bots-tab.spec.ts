@@ -103,17 +103,16 @@ describe('Electron shell Bots tab', () => {
 
   afterEach(() => fixture.destroy());
 
-  it('inserts Bots after Tasks with the Bot icon and accessible label', () => {
+  it('inserts Bots between Apps and Machines with the Bot icon and accessible label', () => {
     expect(tabs().map((entry) => entry.title)).toEqual([
       'Chat',
       'Voice',
-      'Apps',
       'Tasks',
+      'Reviews',
+      'Apps',
       'Bots',
       'Machines',
-      'Reviews',
       'Analytics',
-      'Setup',
     ]);
     expect(tab('Bots').getAttribute('aria-label')).toBe('Bots');
     const icon = tab('Bots').querySelector<HTMLElement & { img?: unknown }>(

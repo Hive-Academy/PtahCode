@@ -1,3 +1,4 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { PtahInputDirective } from '../form-controls/input.directive';
@@ -298,7 +299,7 @@ describe('PtahFieldComponent projection and error metadata', () => {
 @Component({
   standalone: true,
   imports: [PtahFieldComponent, PtahInputDirective],
-  template: `<ptah-field label="Timeout" hint="In seconds" [info]="info()">
+  template: `<ptah-field label="Timeout" hint="In seconds" [info]="info()" [infoTextId]="infoTextId()" [infoTestId]="infoTestId()">
     <input ptahInput [attr.aria-describedby]="description()" />
     <span ptahFieldTrailing>seconds</span>
   </ptah-field>`,
@@ -306,9 +307,43 @@ describe('PtahFieldComponent projection and error metadata', () => {
 class InfoHost {
   readonly info = signal<string | null>('How long to wait before giving up.');
   readonly description = signal('consumer-help other-help');
+  readonly infoTextId = signal<string | null>(null);
+  readonly infoTestId = signal<string | null>(null);
 }
 
 describe('PtahFieldComponent info', () => {
+  const overlay = (): HTMLElement =>
+    TestBed.inject(OverlayContainer).getContainerElement();
+
+  it('preserves custom info hooks and removes stale ids when they change or clear', () => {
+    const fixture = TestBed.createComponent(InfoHost);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const control = root.querySelector('input') as HTMLInputElement;
+    const generatedId = (root.querySelector('.sr-only') as HTMLElement).id;
+    fixture.componentInstance.infoTextId.set('custom-info');
+    fixture.componentInstance.infoTestId.set('custom-info-test');
+    fixture.detectChanges();
+    const info = root.querySelector('.sr-only') as HTMLElement;
+    expect(info.id).toBe('custom-info');
+    expect(info.getAttribute('data-testid')).toBe('custom-info-test');
+    expect(info.textContent).toBe('How long to wait before giving up.');
+    expect(control.getAttribute('aria-describedby')?.split(' ')).toContain('custom-info');
+    expect(control.getAttribute('aria-describedby')?.split(' ')).not.toContain(generatedId);
+    fixture.componentInstance.infoTextId.set('updated-info');
+    fixture.detectChanges();
+    expect(control.getAttribute('aria-describedby')?.split(' ')).toContain('updated-info');
+    expect(control.getAttribute('aria-describedby')?.split(' ')).not.toContain('custom-info');
+    fixture.componentInstance.infoTextId.set(null);
+    fixture.detectChanges();
+    expect(info.id).toBe(generatedId);
+    expect(control.getAttribute('aria-describedby')?.split(' ')).toContain(generatedId);
+    expect(control.getAttribute('aria-describedby')?.split(' ')).not.toContain('updated-info');
+    fixture.componentInstance.info.set(null);
+    fixture.detectChanges();
+    expect(control.getAttribute('aria-describedby')?.split(' ')).not.toContain(generatedId);
+  });
+
   it('places an accessible native button after the suffix and before the rail', () => {
     const fixture = TestBed.createComponent(InfoHost);
     fixture.detectChanges();
@@ -323,7 +358,7 @@ describe('PtahFieldComponent info', () => {
     expect(box?.contains(button)).toBe(true);
     expect(popover?.previousElementSibling?.hasAttribute('ptahFieldTrailing')).toBe(true);
     expect(popover?.nextElementSibling?.className).toBe('ptah-field__rail');
-    expect(root.querySelector('.ptah-field__info-panel')).toBeNull();
+    expect(overlay().querySelector('.ptah-field__info-panel')).toBeNull();
   });
 
   it('keeps the info description available while closed and preserves consumer and hint ids', async () => {
@@ -359,22 +394,22 @@ describe('PtahFieldComponent info', () => {
     };
     button.click();
     await flush();
-    const panel = root.querySelector('.ptah-field__info-panel') as HTMLElement;
+    const panel = overlay().querySelector('.ptah-field__info-panel') as HTMLElement;
     expect(panel.textContent).toContain('How long to wait before giving up.');
     expect(panel.getAttribute('role')).toBe('dialog');
     expect(button.getAttribute('aria-controls')).toBe(panel.id);
     expect(button.getAttribute('aria-expanded')).toBe('true');
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flush();
-    expect(root.querySelector('.ptah-field__info-panel')).toBeNull();
+    expect(overlay().querySelector('.ptah-field__info-panel')).toBeNull();
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(button);
     button.click();
     await flush();
-    const backdrop = root.querySelector('[role="presentation"]') as HTMLElement;
+    const backdrop = overlay().querySelector('.cdk-overlay-backdrop') as HTMLElement;
     backdrop.click();
     await flush();
-    expect(root.querySelector('.ptah-field__info-panel')).toBeNull();
+    expect(overlay().querySelector('.ptah-field__info-panel')).toBeNull();
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 });

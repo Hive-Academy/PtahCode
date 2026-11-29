@@ -9,6 +9,7 @@ import { provideMarkdown } from 'ngx-markdown';
 import {
   AgentDeliveryStore,
   AgentMonitorStore,
+  PermissionHandlerService,
   type MonitoredAgent,
 } from '@ptah-extension/chat-streaming';
 import {
@@ -20,6 +21,8 @@ import {
 import {
   createMockRpcService,
   provideSurfaceActiveTesting,
+  rpcError,
+  rpcSuccess,
 } from '@ptah-extension/core/testing';
 import { AgentCardComponent } from './agent-card.component';
 import { CliAgentOutputComponent } from './cli-agent-output.component';
@@ -50,6 +53,7 @@ describe('agent card unified output regressions', () => {
     TestBed.configureTestingModule({
       imports: [AgentCardComponent, CliAgentOutputComponent],
       providers: [
+        { provide: PermissionHandlerService, useValue: { questionRequests: signal([]) } },
         { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
         {
           provide: ChatStore,
@@ -69,7 +73,7 @@ describe('agent card unified output regressions', () => {
             error: jest.fn(),
           } satisfies Pick<LoggingService, 'debug' | 'info' | 'warn' | 'error'>,
         },
-        { provide: AgentDeliveryStore, useValue: { receipts: signal(new Map()), recovered: signal(new Map()), takeRecovered: () => null,
+        { provide: AgentDeliveryStore, useValue: { receipts: signal(new Map()), recovered: signal(new Map()), takeRecoveredMessage: () => null,
           composerState: () => ({ queue: { mode: 'queue-next-turn' }, now: { mode: 'steer' } }), previewMessage: jest.fn().mockResolvedValue(undefined),
           receiptLabel: () => 'Queued', receiptStatus: () => ({ label: 'Queued' }), newIdempotencyKey: () => 'key' } },
         {
@@ -259,5 +263,41 @@ describe('agent card unified output regressions', () => {
     expect(text).toContain('↑ 200');
     expect(text).toContain('↓ 100');
     expect(text).toContain('Reported total: 1.0k tokens');
+  });
+
+  describe('Stop result (logic review S1)', () => {
+    function stopCard(result: unknown) {
+      const monitor = TestBed.inject(AgentMonitorStore) as unknown as Record<string, jest.Mock>;
+      monitor['markStopRequested'] = jest.fn();
+      monitor['confirmStopRequest'] = jest.fn();
+      monitor['cancelStopRequest'] = jest.fn();
+      const rpc = TestBed.inject(ClaudeRpcService) as unknown as { call: jest.Mock };
+      rpc.call.mockResolvedValue(result);
+      const fixture = TestBed.createComponent(AgentCardComponent);
+      fixture.componentRef.setInput('agent', makeAgent({ status: 'running' }));
+      return { fixture, monitor };
+    }
+
+    it('cancels the pending stop with the host error when the host refuses it inside a successful call', async () => {
+      const { fixture, monitor } = stopCard(rpcSuccess({ success: false, error: 'Agent not found: lane' }));
+      await fixture.componentInstance.stopAgent(new Event('click'));
+      expect(monitor['cancelStopRequest']).toHaveBeenCalledWith(expect.any(String), 'Agent not found: lane');
+      expect(monitor['confirmStopRequest']).not.toHaveBeenCalled();
+      expect(fixture.componentInstance.isStopping()).toBe(false);
+    });
+
+    it('cancels the pending stop when the call itself fails', async () => {
+      const { fixture, monitor } = stopCard(rpcError('RPC timeout'));
+      await fixture.componentInstance.stopAgent(new Event('click'));
+      expect(monitor['cancelStopRequest']).toHaveBeenCalledWith(expect.any(String), 'RPC timeout');
+    });
+
+    it('confirms the stop when the host accepted it', async () => {
+      const { fixture, monitor } = stopCard(rpcSuccess({ success: true }));
+      await fixture.componentInstance.stopAgent(new Event('click'));
+      expect(monitor['markStopRequested']).toHaveBeenCalledTimes(1);
+      expect(monitor['confirmStopRequest']).toHaveBeenCalledTimes(1);
+      expect(monitor['cancelStopRequest']).not.toHaveBeenCalled();
+    });
   });
 });

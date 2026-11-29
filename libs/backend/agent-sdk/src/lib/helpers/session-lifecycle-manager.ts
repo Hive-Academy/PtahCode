@@ -66,6 +66,10 @@ import {
   type SessionRealSessionIdBoundListener,
   type SessionRealSessionIdReboundListener,
 } from './session-lifecycle/session-registry.service';
+import {
+  classifyInterruptedResult,
+  type ResultUserMessageIdentity,
+} from './session-lifecycle/interrupted-result';
 import { SessionStreamPump } from './session-lifecycle/session-stream-pump.service';
 import {
   SessionQueryExecutor,
@@ -75,6 +79,7 @@ import {
 import type { ContextUsageReading, IContextUsagePort } from './compaction/context-usage.port';
 import { SessionControl } from './session-lifecycle/session-control.service';
 import { SessionBudgetService } from './session-budget/session-budget.service';
+import type { AgentNoticeCallbackRegistry } from './agent-notice-callback-registry';
 import type { SessionEndCallbackRegistry } from './session-end-callback-registry';
 import type { SessionEndCause } from './session-end-callback-registry';
 import type { SdkAdapterEvents } from './sdk-adapter-events.service';
@@ -262,7 +267,7 @@ export interface ExecuteQueryConfig {
   /**
    * The user's initial message text for this turn.
    * Used by SdkQueryOptionsBuilder to drive a memory recall search so the
-   * top-K hits are prepended to the system prompt. Only used when non-empty.
+   * top-K hits are attached to the first user turn. Only used when non-empty.
    */
   initialUserQuery?: string;
   /**
@@ -450,6 +455,8 @@ export class SessionLifecycleManager {
     private readonly idleCompaction: IdleCompactionFacadePort | null = null,
     @inject(SDK_TOKENS.SDK_ADAPTER_EVENTS, { isOptional: true })
     private readonly adapterEvents: SdkAdapterEvents | null = null,
+    @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
+    private readonly agentNotices: AgentNoticeCallbackRegistry | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -473,6 +480,7 @@ export class SessionLifecycleManager {
       this.contextUsagePort,
       this.subagentBudgetMonitor,
       this.idleCompaction,
+      this.agentNotices,
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(
@@ -494,33 +502,14 @@ export class SessionLifecycleManager {
   /** Capture synchronously before releasing the pump or awaiting result work. */
   takeResultClientMessageId(
     sessionId: SessionId,
-    result?: {
-      readonly user_message_uuid?: string;
-      readonly user_message_uuids?: readonly string[];
-    },
+    result?: ResultUserMessageIdentity,
   ): string | null {
     const rec = this._registry.find(sessionId as string);
     if (!rec) return null;
     rec.resultCount = (rec.resultCount ?? 0) + 1;
     rec.lastResultWasInterruptedLate = false;
     const interruptedYield = rec.interruptAwaitingResultYieldSequence;
-    const interruptedUuid = rec.interruptedTurnUserMessageUuid;
-    const resultUuids = [
-      ...(result?.user_message_uuids ?? []),
-      ...(result?.user_message_uuid ? [result.user_message_uuid] : []),
-    ];
-    const qYielded = interruptedYield !== (rec.yieldSequence ?? 0);
-    // A result that names the turn yielded after the interrupt is that turn's,
-    // even when its batch also lists the interrupted prompt.
-    const namesCurrent =
-      qYielded &&
-      rec.currentTurnUserMessageUuid != null &&
-      resultUuids.includes(rec.currentTurnUserMessageUuid);
-    const isInterruptedResult =
-      interruptedYield !== null &&
-      !namesCurrent &&
-      (!qYielded ||
-        (interruptedUuid != null && resultUuids.includes(interruptedUuid)));
+    const { isInterruptedResult, namesCurrent } = classifyInterruptedResult(rec, result);
     if (isInterruptedResult) {
       rec.interruptAwaitingResultYieldSequence = null;
       rec.interruptedTurnUserMessageUuid = null;
@@ -532,11 +521,7 @@ export class SessionLifecycleManager {
       rec.interruptedTurnUserMessageUuid = null;
       // A result without identity after Q was yielded could belong to either
       // turn. Release the pump, but leave Q's id for later echo or teardown.
-      if (
-        rec.currentTurnUserMessageUuid == null ||
-        !resultUuids.includes(rec.currentTurnUserMessageUuid)
-      )
-        return null;
+      if (!namesCurrent) return null;
     }
     // An expected echo may lag its result. Retire through the out-of-stream
     // channel if the pump will idle; otherwise the next yield displaces it.
@@ -690,8 +675,16 @@ export class SessionLifecycleManager {
    * Find a session record by either tabId or realSessionId.
    * Delegates to SessionRegistry.find().
    */
+  findMatches(idOrTabId: string): SessionRecord[] {
+    return this._registry.findMatches(idOrTabId);
+  }
+
   find(idOrTabId: string): SessionRecord | undefined {
     return this._registry.find(idOrTabId);
+  }
+
+  recordSubagentStop(record: SessionRecord): void {
+    this._registry.recordAbort(record, 'subagent.stop-task');
   }
 
   /**

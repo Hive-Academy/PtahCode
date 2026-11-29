@@ -29,6 +29,12 @@ export interface SkillRecommendation {
   skill: SkillShEntry;
   evidence: string;
   score: number;
+  /** Omitted by older clients and servers. */
+  rankedBy?: 'decision-model' | 'session-model' | 'heuristic';
+  /** Optional explanation supplied only by the session model. */
+  reason?: string;
+  /** One-based position in the ranked recommendations (1 is first). */
+  rank?: number;
 }
 
 export interface ProjectGuidance {
@@ -104,12 +110,24 @@ export interface WizardPreviewSkillsForConsentResponse {
 export interface WizardInstallSkillsWithConsentParams {
   skills: string[];
   consentRecords: SkillConsentRecord[];
+  workspacePath?: string;
+  installRunId?: string;
 }
 export interface WizardInstallSkillsWithConsentResponse {
   success: boolean;
+  /** Confirmed installed skill names in workspacePath, including partial progress. */
   installed: string[];
+  workspacePath?: string;
+  cancelled?: boolean;
   failedSkill?: string;
   reason?: string;
+}
+export interface WizardCancelSkillInstallParams {
+  installRunId: string;
+}
+export interface WizardCancelSkillInstallResponse {
+  /** Whether the cancellation request matched an in-flight install. */
+  cancelled: boolean;
 }
 import type { CliLaneDefaults } from './cli-lane-defaults.types';
 import type { CodexSandboxMode } from './advanced-settings.types';
@@ -119,6 +137,7 @@ export * from './rpc/rpc-providers.types';
 export * from './rpc/rpc-provider-accounts.types';
 export * from './rpc/rpc-setup.types';
 export * from './rpc/rpc-setup-decisions.types';
+export * from './rpc/rpc-skill-judge.types';
 export * from './rpc/rpc-agents.types';
 import type { AgentPermissionRequest } from './agent-permission.types';
 export * from './rpc/rpc-misc.types';
@@ -160,6 +179,7 @@ export * from './rpc/rpc-lane-plan-limits.types';
 export * from './rpc/rpc-lane-outcome.types';
 
 export * from './rpc/rpc-capability-matrix.types';
+export * from './rpc/rpc-routing-evidence.types';
 
 export * from './rpc/rpc-decision-model-catalog.types';
 
@@ -198,6 +218,11 @@ import type {
 } from './rpc/rpc-capability-matrix.types';
 
 import type {
+  AgentGetRoutingEvidenceParams,
+  AgentGetRoutingEvidenceResult,
+} from './rpc/rpc-routing-evidence.types';
+
+import type {
   AgentListDecisionModelsParams,
   AgentListDecisionModelsResult,
 } from './rpc/rpc-decision-model-catalog.types';
@@ -232,7 +257,6 @@ import type {
   SubagentQueryResult,
   SubagentSendMessageParams,
   SubagentStopParams,
-  SubagentInterruptParams,
   SubagentBackgroundParams,
   SubagentBackgroundResult,
   SubagentCommandResult,
@@ -452,6 +476,8 @@ import type {
   MultiPhaseAnalysisResponse,
   WizardRecommendAnalysisSkillsParams,
   WizardRecommendAnalysisSkillsResult,
+  WizardGetSkillReviewParams,
+  WizardGetSkillReviewResult,
   EnhancedPromptsGetStatusParams,
   EnhancedPromptsGetStatusResponse,
   EnhancedPromptsRunWizardParams,
@@ -467,6 +493,15 @@ import type {
 } from './rpc/rpc-setup.types';
 
 import type {
+  WizardGenerateSkillDraftParams,
+  WizardGenerateSkillDraftResult,
+  WizardGetSetupModelParams,
+  WizardGetSetupModelResult,
+  WizardSetSetupModelParams,
+  WizardSetSetupModelResult,
+} from './rpc/rpc-skill-judge.types';
+
+import type {
   AgentOrchestrationConfig,
   AgentSendMessageParams,
   AgentSendMessageResult,
@@ -474,6 +509,8 @@ import type {
   AgentListMessageReceiptsResult,
   AgentGetQueuedMessageBodyParams,
   AgentGetQueuedMessageBodyResult,
+  AgentGetLaneComposerOptionsParams,
+  AgentGetLaneComposerOptionsResult,
   AgentRetryMessageParams,
   AgentRetryMessageResult,
   AgentCancelMessageParams,
@@ -490,8 +527,7 @@ import type {
   AgentSetClaudeBuiltinParams,
   AgentSetClaudeBuiltinResult,
   AgentListCliModelsResult,
-  AgentContinueErrorCode,
-  AgentPermissionDecision,
+  LanePermissionResponse,
   SkillShEntry,
   InstalledSkill,
   SkillsShInstallParams,
@@ -634,6 +670,8 @@ import type {
 } from './rpc/rpc-change-set.types';
 
 import type {
+  MemoryGraphParams,
+  MemoryGraphResult,
   MemoryListParams,
   MemoryListResult,
   MemorySearchParams,
@@ -818,12 +856,6 @@ import type {
   FileViewContentResult,
   FileSaveContentParams,
   FileSaveContentResult,
-  LicenseGetStatusParams,
-  LicenseGetStatusResponse,
-  LicenseSetKeyParams,
-  LicenseSetKeyResponse,
-  LicenseClearKeyParams,
-  LicenseClearKeyResponse,
   CommandExecuteParams,
   CommandExecuteResponse,
   QualityGetAssessmentParams,
@@ -889,6 +921,8 @@ import type {
   TasksListResult,
   TasksGetParams,
   TasksGetResult,
+  TasksGetDigestParams,
+  TasksGetDigestResult,
   TasksGetArtifactParams,
   TasksGetArtifactResult,
   TasksReadFolderMarkdownParams,
@@ -1579,6 +1613,22 @@ export interface RpcMethodRegistry
     params: WizardRecommendAnalysisSkillsParams;
     result: WizardRecommendAnalysisSkillsResult;
   };
+  'wizard:get-skill-review': {
+    params: WizardGetSkillReviewParams;
+    result: WizardGetSkillReviewResult;
+  };
+  'wizard:get-setup-model': {
+    params: WizardGetSetupModelParams;
+    result: WizardGetSetupModelResult;
+  };
+  'wizard:set-setup-model': {
+    params: WizardSetSetupModelParams;
+    result: WizardSetSetupModelResult;
+  };
+  'wizard:generate-skill-draft': {
+    params: WizardGenerateSkillDraftParams;
+    result: WizardGenerateSkillDraftResult;
+  };
   'wizard:search-skills': {
     params: WizardSearchSkillsParams;
     result: WizardSearchSkillsResponse;
@@ -1594,6 +1644,10 @@ export interface RpcMethodRegistry
   'wizard:install-skills-with-consent': {
     params: WizardInstallSkillsWithConsentParams;
     result: WizardInstallSkillsWithConsentResponse;
+  };
+  'wizard:cancel-skill-install': {
+    params: WizardCancelSkillInstallParams;
+    result: WizardCancelSkillInstallResponse;
   };
   'wizard:cancel-analysis': {
     params: WizardCancelAnalysisParams;
@@ -1620,24 +1674,12 @@ export interface RpcMethodRegistry
     result: WizardPreviewGenerationResponse;
   };
   'wizard:list-analyses': {
-    params: Record<string, never>;
+    params: { workspacePath?: string };
     result: { analyses: SavedAnalysisMetadata[] };
   };
   'wizard:load-analysis': {
-    params: { filename: string };
+    params: { filename: string; workspacePath?: string };
     result: MultiPhaseAnalysisResponse;
-  };
-  'license:getStatus': {
-    params: LicenseGetStatusParams;
-    result: LicenseGetStatusResponse;
-  };
-  'license:setKey': {
-    params: LicenseSetKeyParams;
-    result: LicenseSetKeyResponse;
-  };
-  'license:clearKey': {
-    params: LicenseClearKeyParams;
-    result: LicenseClearKeyResponse;
   };
   'command:execute': {
     params: CommandExecuteParams;
@@ -1746,10 +1788,6 @@ export interface RpcMethodRegistry
   };
   'subagent:stop': {
     params: SubagentStopParams;
-    result: SubagentCommandResult;
-  };
-  'subagent:interrupt': {
-    params: SubagentInterruptParams;
     result: SubagentCommandResult;
   };
   'subagent:background': {
@@ -1933,6 +1971,11 @@ export interface RpcMethodRegistry
     params: AgentGetQueuedMessageBodyParams;
     result: AgentGetQueuedMessageBodyResult;
   };
+  /** Models, efforts and slash commands one lane offers its composer. */
+  'agent:getLaneComposerOptions': {
+    params: AgentGetLaneComposerOptionsParams;
+    result: AgentGetLaneComposerOptionsResult;
+  };
   'agent:retryMessage': {
     params: AgentRetryMessageParams;
     result: AgentRetryMessageResult;
@@ -1957,9 +2000,9 @@ export interface RpcMethodRegistry
     params: void;
     result: AgentListCliModelsResult;
   };
-  /** Route user's permission decision to Copilot SDK bridge */
+  /** Route a lane user's permission decision to the SDK handler or the Copilot bridge */
   'agent:permissionResponse': {
-    params: AgentPermissionDecision;
+    params: LanePermissionResponse;
     result: { success: boolean; error?: string };
   };
   'agent:pendingPermissions': {
@@ -1972,8 +2015,7 @@ export interface RpcMethodRegistry
    * itself calls for every tool permission check — so an out-of-process e2e
    * can populate the REAL `pendingRequests` map without a live model. No-ops
    * with `{success:false, error:'e2e-only'}` unless `PTAH_E2E=1`, the same
-   * flag the e2e launcher already sets and the same gating precedent used by
-   * `apps/ptah-extension-vscode/src/activation/bootstrap.ts`'s license seed.
+   * flag the e2e launcher already sets.
    * Awaits the full permission round trip, so a call with no routable
    * `sessionId`/`tabId` blocks for up to the 60s unroutable-deny timeout.
    */
@@ -1997,10 +2039,6 @@ export interface RpcMethodRegistry
   'agent:stop': {
     params: { agentId: string };
     result: { success: boolean; error?: string };
-  };
-  'agent:continue': {
-    params: { agentId: string; message: string };
-    result: { success: boolean; error?: string; code?: AgentContinueErrorCode };
   };
   /** Resume a CLI agent session by spawning a new process with resumeSessionId */
   'agent:resumeCliSession': {
@@ -2064,6 +2102,10 @@ export interface RpcMethodRegistry
   'agent:getCapabilityMatrix': {
     params: AgentGetCapabilityMatrixParams;
     result: AgentGetCapabilityMatrixResult;
+  };
+  'agent:getRoutingEvidence': {
+    params: AgentGetRoutingEvidenceParams;
+    result: AgentGetRoutingEvidenceResult;
   };
   /**
    * Decision-capable models of one host, for the decision-model picker
@@ -2566,6 +2608,7 @@ export interface RpcMethodRegistry
     result: HarnessSetSkillSelectionResult;
   };
   'memory:list': { params: MemoryListParams; result: MemoryListResult };
+  'memory:graph': { params: MemoryGraphParams; result: MemoryGraphResult };
   'memory:search': { params: MemorySearchParams; result: MemorySearchResult };
   'memory:get': { params: MemoryGetParams; result: MemoryGetResult };
   'memory:pin': { params: MemoryPinParams; result: MemoryPinResult };
@@ -2962,6 +3005,10 @@ export interface RpcMethodRegistry
   };
   'tasks:list': { params: TasksListParams; result: TasksListResult };
   'tasks:get': { params: TasksGetParams; result: TasksGetResult };
+  'tasks:getDigest': {
+    params: TasksGetDigestParams;
+    result: TasksGetDigestResult;
+  };
   'tasks:getArtifact': {
     params: TasksGetArtifactParams;
     result: TasksGetArtifactResult;
@@ -3537,7 +3584,18 @@ export interface ScheduledJobDto {
   updatedAt: number;
   lastRunAt: number | null;
   nextRunAt: number | null;
+  /** Who created the job: the user (UI) or an agent session (MCP tool). */
+  createdBy: CronJobCreatorDto;
+  /** Status of the most recent run, or null when the job never ran. */
+  lastRunStatus: JobRunStatusDto | null;
 }
+
+/** Origin of a scheduled job (issue #1400). */
+export type CronJobCreatorDto =
+  { kind: 'user' } | { kind: 'session'; sessionId: string };
+
+export type JobRunStatusDto =
+  'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
 export interface JobRunDto {
   id: string;
@@ -3545,9 +3603,11 @@ export interface JobRunDto {
   scheduledFor: number;
   startedAt: number | null;
   endedAt: number | null;
-  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
+  status: JobRunStatusDto;
   resultSummary: string | null;
   errorMessage: string | null;
+  /** SDK session id of the headless run, or null (handler jobs, old rows). */
+  sessionId: string | null;
 }
 
 export interface CronListParams {
@@ -3848,10 +3908,15 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'wizard:analysis-status': true,
   'wizard:recommend-skills': true,
   'wizard:recommend-analysis-skills': true,
+  'wizard:get-skill-review': true,
+  'wizard:get-setup-model': true,
+  'wizard:set-setup-model': true,
+  'wizard:generate-skill-draft': true,
   'wizard:search-skills': true,
   'wizard:get-project-guidance': true,
   'wizard:preview-skills-for-consent': true,
   'wizard:install-skills-with-consent': true,
+  'wizard:cancel-skill-install': true,
   'wizard:cancel-analysis': true,
   'wizard:submit-selection': true,
   'wizard:cancel': true,
@@ -3860,9 +3925,6 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'wizard:preview-generation': true,
   'wizard:list-analyses': true,
   'wizard:load-analysis': true,
-  'license:getStatus': true,
-  'license:setKey': true,
-  'license:clearKey': true,
   'command:execute': true,
   'llm:getProviderStatus': true,
   'llm:setApiKey': true,
@@ -3906,7 +3968,6 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'chat:dismiss-resumable-subagents': true,
   'subagent:send-message': true,
   'subagent:stop': true,
-  'subagent:interrupt': true,
   'subagent:background': true,
   'subagent:history-page': true,
   'enhancedPrompts:getStatus': true,
@@ -3942,6 +4003,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'agent:listMessageReceipts': true,
   'agent:getMessageReceipt': true,
   'agent:getQueuedMessageBody': true,
+  'agent:getLaneComposerOptions': true,
   'agent:retryMessage': true,
   'agent:cancelMessage': true,
   'agent:listParentDeliveries': true,
@@ -3952,7 +4014,6 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'agent:pendingPermissions': true,
   'agent:e2eSeedPermission': true, // TEST-ONLY seam, PTAH_E2E-gated (TASK_2026_264)
   'agent:stop': true,
-  'agent:continue': true,
   'agent:resumeCliSession': true, // CLI agent session resume
   'agent:backgroundList': true, // Background agent listing
   // TASK_2026_623 R10.1. `agent:` is ALREADY in `ALLOWED_METHOD_PREFIXES`, so
@@ -3962,6 +4023,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'agent:outcomeSignals': true,
   // Routing-learning item 7. `agent:` is already in ALLOWED_METHOD_PREFIXES.
   'agent:getCapabilityMatrix': true,
+  'agent:getRoutingEvidence': true,
   'agent:listDecisionModels': true,
   'ptahCli:list': true,
   'ptahCli:create': true,
@@ -4090,6 +4152,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'harness:dismiss-install-migration-notice': true,
 
   'memory:list': true,
+  'memory:graph': true,
   'memory:search': true,
   'memory:get': true,
   'memory:pin': true,
@@ -4156,6 +4219,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'review:listFindings': true,
   'review:listRepositories': true,
   'review:getSettings': true,
+  'review:listLanes': true,
   'review:updateSettings': true,
   'review:setPublicationPause': true,
   'review:retryHead': true,
@@ -4228,6 +4292,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
 
   'tasks:list': true,
   'tasks:get': true,
+  'tasks:getDigest': true,
   'tasks:getArtifact': true,
   'tasks:readFolderMarkdown': true,
   'tasks:listFolderEntries': true,

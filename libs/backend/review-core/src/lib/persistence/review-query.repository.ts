@@ -3,7 +3,11 @@ import { basename } from 'node:path';
 import { z } from 'zod';
 import { PERSISTENCE_TOKENS, SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { publishedFindingTitle, redactSecrets } from '../publication/publication-text';
-import { RepoIdentitySchema, ReviewFindingSchema, ReviewRunSchema, ReviewRpcSchemas, type ReviewFinding, type ReviewRun } from '@ptah-extension/review-contracts';
+import {
+  RepoIdentitySchema, ReviewFindingSchema, ReviewRunSchema, ReviewRpcSchemas, type ReviewFinding, type ReviewRun, type ReviewUsageTotal,
+} from '@ptah-extension/review-contracts';
+import { readStageLaneRecords } from './review-stage-lane-record';
+import { aggregateReviewUsage, type StoredLaneRun } from '../usage/review-usage-total';
 
 export interface IReviewQueryRepository {
   listRuns(input: z.input<typeof ReviewRpcSchemas['review:listRuns']['params']>): Promise<z.output<typeof ReviewRpcSchemas['review:listRuns']['result']>>;
@@ -23,12 +27,14 @@ const rowSchema = z.object({ attempt_id: z.string(), owner: z.string(), name: z.
   config_snapshot_hash: z.string().nullable(), result_status: z.enum(['succeeded', 'partial', 'failed', 'superseded']).nullable(),
   failure_stage: z.string().nullable().optional(), failure_code: z.string().nullable().optional(), failure_message: z.string().nullable().optional(),
   failure_count: z.number().nullable().optional(), next_eligible_at: z.number().nullable().optional() });
-const stageSchema = z.object({ stage: z.string(), state: z.string(), outcome: z.string().nullable(), family: z.string().nullable(), scope: z.string().nullable(),
+const stageSchema = z.object({ stage: z.string(), ordinal: z.number(), state: z.string(), outcome: z.string().nullable(), family: z.string().nullable(), scope: z.string().nullable(),
   started_at: z.number().nullable(), ended_at: z.number().nullable(), error_summary: z.string().nullable(), artifact_path: z.string().nullable() });
 const coverageSchema = z.object({ coverage: z.array(z.string().min(1).max(256)).max(100) });
 const checkpointSchema = z.object({ outcome: z.string().nullable() });
 const pollRowSchema = z.object({ poll_status: z.enum(['succeeded', 'failed']).nullable(), poll_error: z.string().nullable(),
   last_success_at: z.number().nullable(), last_error_at: z.number().nullable() });
+/** No stored run leaves `usage` absent, so a run from before usage capture reads unchanged (req 2.4). */
+const usageOf = (runs: readonly StoredLaneRun[]): ReviewUsageTotal | undefined => aggregateReviewUsage(runs) ?? undefined;
 const iso = (value: number): string => new Date(value).toISOString();
 const redact = (value: string): string => value
   .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, '[REDACTED]')
@@ -48,18 +54,24 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
       .get(row.attempt_id);
     const outcome = checkpoint ? checkpointSchema.parse(checkpoint).outcome : null;
     const coverage = outcome === null ? null : coverageSchema.parse(JSON.parse(outcome)).coverage;
-    const stages = this.sqlite.db.prepare(`SELECT stage, state, outcome, family, scope, started_at, ended_at, error_summary, artifact_path
+    const lanes = readStageLaneRecords(this.sqlite.db, row.attempt_id);
+    const stages = this.sqlite.db.prepare(`SELECT stage, ordinal, state, outcome, family, scope, started_at, ended_at, error_summary, artifact_path
       FROM review_stages WHERE attempt_id = ? AND stage NOT LIKE 'checkpoint:%' ORDER BY started_at, ordinal LIMIT 16`).all(row.attempt_id)
       .map((value) => {
         const stage = stageSchema.parse(value);
         const status = stage.outcome === 'partial' ? 'partial' : stage.state === 'completed' ? 'succeeded' : stage.state === 'cancelled' ? 'superseded' : stage.state;
         const lens = stage.stage.startsWith('lens:') ? stage.stage.slice(5) : null;
+        const lane = lanes.get(`${stage.stage}#${stage.ordinal}`);
+        const usage = usageOf(lane?.runs ?? []);
         return { name: lens === null ? stage.stage : 'lenses', status, family: stage.family,
+          lane: lane?.lane ?? null, model: lane?.model ?? null, fallback: lane?.fallback ?? null,
           scope: lens ?? stage.scope,
           durationMs: stage.started_at !== null && stage.ended_at !== null ? Math.max(0, stage.ended_at - stage.started_at) : null,
           error: stage.error_summary === null ? null : lens === null ? 'Review stage failed' : stage.error_summary,
-          artifactPath: stage.artifact_path ? basename(stage.artifact_path) : null };
+          artifactPath: stage.artifact_path ? basename(stage.artifact_path) : null, ...(usage ? { usage } : {}) };
       });
+    // Every lane document of the attempt counts, in key order, not only the displayed rows.
+    const usage = usageOf([...lanes.values()].flatMap((lane) => lane.runs));
     const status = row.result_status ?? (row.state === 'cancelled' ? 'superseded' : row.state);
     if (status === 'completed') throw new Error('Review result status unavailable');
     return ReviewRunSchema.parse({ repo: RepoIdentitySchema.parse({ owner: row.owner, name: row.name }),
@@ -72,7 +84,7 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
         nextEligibleAt: row.next_eligible_at == null ? null : iso(row.next_eligible_at), automaticRetriesStopped: row.failure_count >= 3 },
       completedAt: row.ended_at === null ? null : iso(row.ended_at),
       deadlineAt: row.deadline_at === null ? null : iso(row.deadline_at),
-      coverage: coverage ?? [], stages });
+      coverage: coverage ?? [], stages, ...(usage ? { usage } : {}) });
   }
 
   async listRuns(raw: z.input<typeof ReviewRpcSchemas['review:listRuns']['params']>): Promise<z.output<typeof ReviewRpcSchemas['review:listRuns']['result']>> {

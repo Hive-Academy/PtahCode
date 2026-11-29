@@ -30,6 +30,8 @@ export const SESSION_END_CAUSES = [
   'workspace-close',
   'compaction-abort',
   'no-activity-timeout',
+  'provider-no-response',
+  'provider-input-closed',
   'host-shutdown',
   'unknown',
 ] as const;
@@ -48,6 +50,13 @@ export interface SessionEndPayload {
   workspaceRoot: string;
   /** Why the session ended. `unknown` when the ending path gave none. */
   cause: SessionEndCause;
+  /**
+   * Epoch ms when the teardown started, before its asynchronous interrupt.
+   * A stop recorded at or after it happened during or after the end.
+   */
+  startedAt?: number;
+  /** Whether the query ended without raw SDK work or a yielded event. */
+  zeroOutwardEvents?: boolean;
 }
 
 /** Callback type accepted by `SessionEndCallbackRegistry.register()`. */
@@ -86,11 +95,17 @@ export class SessionEndCallbackRegistry {
     sessionId: string;
     workspaceRoot: string;
     cause?: unknown;
+    startedAt?: number;
+    zeroOutwardEvents?: boolean;
   }): void {
     const payload: SessionEndPayload = {
       sessionId: data.sessionId,
       workspaceRoot: data.workspaceRoot,
       cause: parseSessionEndCause(data.cause),
+      ...(data.startedAt !== undefined ? { startedAt: data.startedAt } : {}),
+      ...(data.zeroOutwardEvents !== undefined
+        ? { zeroOutwardEvents: data.zeroOutwardEvents }
+        : {}),
     };
     for (const cb of this.callbacks) {
       try {

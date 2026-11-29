@@ -6,6 +6,7 @@
  * 2. Register in CliDetectionService
  */
 import type {
+  AgentActionNotice,
   AgentMessagingCapability,
   AgentRoleChannel,
   AgentRoleDefinition,
@@ -13,8 +14,15 @@ import type {
   CliType,
   CliDetectionResult,
   CliOutputSegment,
+  EffortDisposition,
+  EffortSupport,
   FlatStreamEventUnion,
+  LaneComposerCommandOption,
   LaneNetworkMode,
+  LaneReportedSession,
+  LaneTurnContent,
+  LaneTurnInputCapabilities,
+  LaneTurnSettings,
   LanePermissionMode,
   ProviderAccountBinding,
 } from '@ptah-extension/shared';
@@ -64,8 +72,57 @@ export interface LaneAccountBindingPort {
 export interface CliModelInfo {
   readonly id: string;
   readonly name: string;
-  /** A curated row the CLI did not report. */
+  /** True when the lane marks this model as its default. */
+  readonly isDefault?: boolean;
+  /** Per-model efforts reported by the lane. Omitted when unknown. */
+  readonly efforts?: Extract<EffortSupport, { provenance: 'native' }>;
+  /**
+   * Set by classification when no account source confirmed the CLI's id.
+   * Adapters never set it; no adapter carries a hardcoded list.
+   */
   readonly isFallback?: boolean;
+}
+
+/** What a lane offers its composer for the next turn (`agent:getLaneComposerOptions`). */
+export interface LaneTurnOptionsCatalog {
+  readonly models: readonly CliModelInfo[];
+  readonly efforts: readonly string[];
+  readonly unsendableEfforts?: readonly string[];
+  readonly currentModel?: string;
+  readonly currentEffort?: string;
+  /** Dynamic command discovery failed, so an omitted command may still exist. */
+  readonly commandsUnavailable?: true;
+  readonly unavailableReason?: string;
+  readonly commands: readonly LaneComposerCommandOption[];
+}
+
+/** Settings a lane accepted, and when they take effect. */
+export interface LaneTurnSettingsResult {
+  readonly model?: string;
+  readonly reasoningEffort?: string;
+  readonly appliesAt: 'next-turn' | 'next-spawn';
+}
+
+/** A provider rejected the turn input before delivery. */
+export class LaneTurnInputRefusal extends Error {
+  constructor(readonly reason: string, options?: ErrorOptions) {
+    super(reason, options);
+    this.name = 'LaneTurnInputRefusal';
+  }
+}
+
+/**
+ * Rejection of {@link SdkHandle.applyTurnSettings}: the provider refused a
+ * setting, and nothing was sent. `reason` is fixed text the UI may show.
+ */
+export class LaneTurnSettingRefusal extends Error {
+  constructor(
+    readonly field: 'model' | 'reasoningEffort',
+    readonly reason: string,
+  ) {
+    super(reason);
+    this.name = 'LaneTurnSettingRefusal';
+  }
 }
 
 /** Constructible before Claude joins the public system detection roster. */
@@ -81,6 +138,8 @@ export interface ClaudeCliCommandOptions extends CliCommandOptions {
   readonly parentSessionId?: string;
   /** Selection only: never an environment bag or a caller-certified route. */
   readonly accountAdmission?: import('@ptah-extension/auth-providers-tokens').ClaudeAccountAdmissionRequest;
+  /** Images of a cold resume's first turn (`SpawnAgentRequest.turnImages`). */
+  readonly turnImages?: readonly import('@ptah-extension/shared').InlineImageAttachment[];
 }
 
 /**
@@ -108,7 +167,21 @@ export type LanePolicyDelivery =
   | 'system-prompt'
   | 'instruction-file';
 
+/**
+ * Cooperative-pause probe for a lane (TASK_2026_2297_920a, phase P4). The manager owns the
+ * state. An adapter that can gate its own tool calls consults it before each NEW tool call
+ * and denies the call, without interrupting the run, while it returns a notice. It never
+ * stops or aborts the lane.
+ */
+export type LaneToolGate = () => AgentActionNotice | undefined;
+
 export interface CliCommandOptions extends LaneAccountBindingFields {
+  /**
+   * Pause probe from the manager. Adapters that honor it MUST report
+   * `honorsLaneToolGate: true` on their {@link SdkHandle} and deny new tool calls on every
+   * owned tool path. Others ignore it, and the manager falls back to a host dispatch hold.
+   */
+  readonly laneToolGate?: LaneToolGate;
   /** Phase identity for effort policy; retained when a lane resumes. */
   readonly phaseKind?: import('@ptah-extension/shared').PhaseKind;
   /** Adapters MUST await this checkpoint before releasing a named prompt. */
@@ -134,6 +207,8 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
   readonly model?: string;
   /** Resolved absolute binary path from CLI detection. SDK adapters that spawn child processes should use this instead of bare binary names (avoids ENOENT on Windows). */
   readonly binaryPath?: string;
+  /** Version from the same CLI detection as binaryPath. */
+  readonly cliVersion?: string;
   /** Port of the running Ptah HTTP MCP server. When provided, adapters that support it will configure a direct MCP connection (bypassing VS Code's IDE bridge which blocks headless permissions). */
   readonly mcpPort?: number;
   /** Privileged in-memory credential for this agent and working directory. */
@@ -146,6 +221,8 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
   readonly projectGuidance?: string;
   /** Reasoning effort level for the CLI agent (adapter-specific values) */
   readonly reasoningEffort?: string;
+  /** The spawn policy selected reasoningEffort, including an intentional omission. */
+  readonly reasoningEffortResolved?: boolean;
   /** Auto-approve all tool calls without user prompt (default: true). Maps to adapter-specific approval policies. */
   readonly autoApprove?: boolean;
   /** Explicit per-spawn permission policy. Omitted preserves existing defaults. */
@@ -183,6 +260,13 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
  * AgentProcessManager uses this instead of ChildProcess when present.
  */
 export interface SdkHandle extends LaneAccountBindingFields {
+  /** Native session values, when the adapter has a native source. */
+  reportedSession?(): LaneReportedSession;
+  /** Set when the adapter's transport changes or drops the policy effort. */
+  readonly effortDelivery?: {
+    readonly sent: string | null;
+    readonly disposition: EffortDisposition;
+  };
   /** Actual policy after a supported adapter fallback. */
   readonly effectivePolicy?: import('@ptah-extension/shared').EffectiveLanePolicy;
   /** Provider configured for a Ptah CLI handle at spawn. */
@@ -235,13 +319,49 @@ export interface SdkHandle extends LaneAccountBindingFields {
    *  Only Ptah CLI adapter implements this (session ID arrives via system init). */
   readonly onSessionResolved?: (callback: (sessionId: string) => void) => void;
   readonly supportsContinuation?: () => boolean;
-  readonly continue?: (message: string) => Promise<ContinuationOutcome>;
+  /** Start the next turn. `content` carries images and file references the turn input allows. */
+  readonly continue?: (
+    message: string,
+    content?: LaneTurnContent,
+  ) => Promise<ContinuationOutcome>;
+  /** Validate provider input before the manager records a new turn. */
+  readonly prepareContinuation?: (
+    message: string,
+    content?: LaneTurnContent,
+  ) => Promise<() => ContinuationOutcome>;
   /** Send a mid-run steering message to a still-running agent that owns a live
    *  input channel (e.g. Pi RPC mode writes a {"type":"steer"} request to the
    *  child's stdin). AgentProcessManager.steer() routes SDK-based agents here
    *  in preference to the legacy `tracked.process.stdin` path.
    *  No-op if the run no longer has a writable channel. */
-  readonly steer?: (message: string) => void | Promise<void>;
+  readonly steer?: (
+    message: string,
+    content?: LaneTurnContent,
+  ) => void | Promise<void>;
+  /**
+   * Whether a steer is safe right now (for example only while a tool call is
+   * in flight). `false` hides steer even though {@link steer} exists.
+   */
+  readonly supportsSteer?: () => boolean;
+  /**
+   * Apply model / reasoning effort for the next turn. Rejects with a
+   * {@link LaneTurnSettingRefusal} when the provider refuses a value.
+   */
+  readonly applyTurnSettings?: (
+    settings: LaneTurnSettings,
+  ) => Promise<LaneTurnSettingsResult>;
+  /**
+   * Live gates on the manifest's turn input (for example whether an ACP agent
+   * advertised image input). A gate can only narrow support, never add it.
+   */
+  readonly turnInputSupport?: () => Partial<LaneTurnInputCapabilities>;
+  /** Models, efforts and commands this lane offers now. */
+  readonly listTurnOptions?: () => Promise<LaneTurnOptionsCatalog>;
+  /**
+   * True only when this handle denies every new tool call while the `laneToolGate` it was
+   * launched with returns a notice (certified for all owned tool paths).
+   */
+  readonly honorsLaneToolGate?: boolean;
   /** Hold an internal warning for the next turn without starting a turn. */
   readonly queueForNextTurn?: (message: string) => void;
   /** Abort the CURRENT run/turn without ending the session/agent, and resolve
@@ -319,6 +439,16 @@ export interface ContinuationOutcome {
   readonly done: Promise<number>;
 }
 
+/** What {@link CliAdapter.stoppedLaneCatalog} serves. */
+export interface StoppedLaneCatalog {
+  readonly models: CliModelInfo[];
+  readonly efforts: readonly string[];
+  readonly unsendableEfforts?: readonly string[];
+  readonly commands?: LaneTurnOptionsCatalog['commands'];
+  readonly commandsUnavailable?: LaneTurnOptionsCatalog['commandsUnavailable'];
+  readonly unavailableReason?: string;
+}
+
 export interface CliAdapter {
   /** Optional until the host's named account admission is certified. */
   readonly accountBindings?: LaneAccountBindingPort;
@@ -337,8 +467,10 @@ export interface CliAdapter {
    * Which messaging mechanisms this CLI supports for a message aimed at a live
    * agent. Required — an adapter that does not answer it is a compile error, so
    * a new adapter cannot silently inherit "no messaging at all".
+   * `permission` is the lane's effective spawn mode when known; an adapter
+   * whose prompt routes depend on it (Claude: no approvals in `yolo`) uses it.
    */
-  capabilities(): CliAdapterManifest;
+  capabilities(permission?: LanePermissionMode): CliAdapterManifest;
 
   /**
    * Where this CLI receives a resolved workspace role. Required — an adapter
@@ -373,6 +505,25 @@ export interface CliAdapter {
    * Returns curated/dynamic model list, or null if not supported.
    */
   listModels?(): Promise<CliModelInfo[]>;
+
+  /**
+   * Optional Ptah fallback effort levels for the composer of a stopped or
+   * restored lane without native effort data. `model` is the lane record's
+   * model, for a CLI whose fallback levels depend on it.
+   */
+  laneEfforts?(model?: string): readonly string[];
+
+  /**
+   * Optional: models and effort levels for a stopped lane's composer from one
+   * live catalog read, for a CLI whose levels come only from that catalog.
+   * When present the coordinator uses it instead of `listModels` and
+   * `laneEfforts`. Rejects when the read fails, so the coordinator reports an
+   * error instead of a false empty list.
+   */
+  stoppedLaneCatalog?(workingDirectory?: string): Promise<StoppedLaneCatalog>;
+
+  /** Native commands available independently of provider catalog discovery. */
+  readonly builtinLaneCommands?: LaneTurnOptionsCatalog['commands'];
 
   /**
    * Optional: Ensure OAuth tokens are fresh (for adapters that use OAuth).

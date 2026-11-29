@@ -126,7 +126,24 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
   ContextEnrichmentService: class ContextEnrichmentServiceStub {},
 }));
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { DependencyContainer } from 'tsyringe';
+import { RpcUserError } from '@ptah-extension/vscode-core';
+import { PtahFileSettingsManager } from '@ptah-extension/platform-core';
+import {
+  SETTINGS_TOKENS,
+  WorkspaceScopeResolver,
+} from '@ptah-extension/settings-core';
+import type { IGlobalBatchSettingsStore } from '@ptah-extension/settings-core';
+import type {
+  ModelPair,
+  WizardGetSetupModelResult,
+  WizardRecommendAnalysisSkillsResult,
+  WizardGetSkillReviewResult,
+  WizardSetSetupModelResult,
+} from '@ptah-extension/shared';
 import type {
   Logger,
   RpcHandler,
@@ -143,7 +160,12 @@ import {
   createMockWorkspaceProvider,
   type MockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
-import type { PluginLoaderService } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import type {
+  PluginLoaderService,
+  ResolvedSetupSnapshot,
+  SetupResolution,
+} from '@ptah-extension/agent-sdk';
 import {
   createMockLogger,
   type MockLogger,
@@ -151,6 +173,7 @@ import {
 
 import { SetupRpcHandlers } from './setup-rpc.handlers';
 import {
+  SKILL_DRAFT_GENERATION_SERVICE,
   SKILL_PROJECT_GUIDANCE_SERVICE,
   SKILL_RECOMMENDATION_SERVICE,
 } from '../di/tokens';
@@ -239,6 +262,27 @@ function createMockContainer(): MockContainer {
 // ---------------------------------------------------------------------------
 
 const WORKSPACE = '/fake/workspace';
+const SNAPSHOT: ResolvedSetupSnapshot = {
+  providerId: 'anthropic',
+  model: 'workspace-sonnet',
+  auth: { env: { ANTHROPIC_API_KEY: 'secret-snapshot' } },
+};
+const INVALID_SETUP = {
+  kind: 'invalid',
+  source: 'setup',
+  provider: 'anthropic',
+  model: 'stale',
+  cause: 'model-stale',
+} satisfies SetupResolution;
+
+function setupResolution(pair: ModelPair | null): SetupResolution {
+  return pair
+    ? {
+        kind: 'set',
+        snapshot: { ...SNAPSHOT, providerId: pair.provider, model: pair.model },
+      }
+    : { kind: 'unset', snapshot: SNAPSHOT };
+}
 
 interface Harness {
   handlers: SetupRpcHandlers;
@@ -248,6 +292,7 @@ interface Harness {
   workspace: MockWorkspaceProvider;
   container: MockContainer;
   sentry: MockSentryService;
+  resolveSetup: jest.Mock;
 }
 
 function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
@@ -259,6 +304,8 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
   });
   const container = createMockContainer();
   const sentry = createMockSentryService();
+  const resolveSetup = jest.fn().mockResolvedValue(setupResolution(null));
+  container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, { resolveSetup });
 
   const handlers = new SetupRpcHandlers(
     logger as unknown as Logger,
@@ -281,6 +328,7 @@ function makeHarness(opts: { workspaceFolders?: string[] } = {}): Harness {
     workspace,
     container,
     sentry,
+    resolveSetup,
   };
 }
 
@@ -369,7 +417,11 @@ describe('SetupRpcHandlers', () => {
         [
           'setup-status:get-status',
           'wizard:cancel-analysis',
+          'wizard:cancel-skill-install',
           'wizard:deep-analyze',
+          'wizard:get-setup-model',
+          'wizard:set-setup-model',
+          'wizard:generate-skill-draft',
           'wizard:get-project-guidance',
           'wizard:get-resumable-run',
           'wizard:analysis-status',
@@ -379,6 +431,7 @@ describe('SetupRpcHandlers', () => {
           'wizard:load-analysis',
           'wizard:recommend-skills',
           'wizard:recommend-analysis-skills',
+          'wizard:get-skill-review',
           'wizard:search-skills',
         ].sort(),
       );
@@ -387,6 +440,8 @@ describe('SetupRpcHandlers', () => {
     it('exposes wizard:get-resumable-run in the static METHODS manifest', () => {
       expect(SetupRpcHandlers.METHODS).toContain('wizard:get-resumable-run');
       expect(SetupRpcHandlers.METHODS).toContain('wizard:analysis-status');
+      expect(SetupRpcHandlers.METHODS).toContain('wizard:get-skill-review');
+      expect(SetupRpcHandlers.METHODS).toContain('wizard:cancel-skill-install');
     });
   });
 
@@ -413,6 +468,95 @@ describe('SetupRpcHandlers', () => {
       expect(await call(h, 'wizard:analysis-status')).toEqual(missing);
       expect(getStatus).toHaveBeenCalledWith(null);
     });
+
+    it('reads the explicitly selected open workspace', async () => {
+      const selected = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'setup-pinned-'),
+      );
+      try {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE, selected] });
+        const getStatus = jest.fn().mockResolvedValue(missing);
+        const findLatestResumableRun = jest.fn().mockResolvedValue(null);
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE,
+          {
+            getStatus,
+          },
+        );
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            findLatestResumableRun,
+          },
+        );
+        h.handlers.register();
+
+        await callRaw(h, 'wizard:analysis-status', { workspacePath: selected });
+        await callRaw(h, 'wizard:get-resumable-run', {
+          workspacePath: selected,
+        });
+        expect(getStatus).toHaveBeenCalledWith(selected);
+        expect(findLatestResumableRun).toHaveBeenCalledWith(selected);
+      } finally {
+        await fs.rm(selected, { recursive: true, force: true });
+      }
+    });
+
+    it.each([
+      'wizard:analysis-status',
+      'wizard:get-resumable-run',
+      'wizard:list-analyses',
+      'wizard:load-analysis',
+    ] as const)('requires an exact open directory on %s', async (method) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-pinned-'));
+      const root = path.join(dir, 'open');
+      const outside = path.join(dir, 'outside');
+      const link = path.join(root, 'link');
+      try {
+        await fs.mkdir(path.join(root, 'sub'), { recursive: true });
+        await fs.mkdir(path.join(outside, 'sub'), { recursive: true });
+        await fs.symlink(path.join(outside, 'sub'), link, 'junction');
+        const h = makeHarness({ workspaceFolders: [root] });
+        h.handlers.register();
+        for (const workspacePath of [
+          path.join(root, 'sub'),
+          `${root}${path.sep}..${path.sep}outside`,
+          link,
+          `${link}${path.sep}..`,
+        ]) {
+          const response = await callRaw(h, method, {
+            workspacePath,
+            filename: 'analysis',
+          });
+          expect(response).toMatchObject({
+            success: false,
+            errorCode: 'UNAUTHORIZED_WORKSPACE',
+          });
+        }
+        expect(
+          await callRaw(h, method, {
+            workspacePath: '   ',
+            filename: 'analysis',
+          }),
+        ).toMatchObject({ success: false, errorCode: 'INVALID_PARAMS' });
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['wizard:analysis-status', 'wizard:get-resumable-run'] as const)(
+      'rejects an out-of-workspace path on %s',
+      async (method) => {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+        h.handlers.register();
+
+        const response = await callRaw(h, method, {
+          workspacePath: '/not-open',
+        });
+        expect(response.success).toBe(false);
+        expect(response.errorCode).toBe('UNAUTHORIZED_WORKSPACE');
+      },
+    );
 
     it('returns the service result unchanged and does not mutate storage', async () => {
       const h = makeHarness();
@@ -444,6 +588,40 @@ describe('SetupRpcHandlers', () => {
       expect(h.container.resolve).not.toHaveBeenCalledWith(
         AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
       );
+    });
+
+    it('passes excludeRunId and excludeSlug to freshness when an analysis run is active', async () => {
+      const h = makeHarness();
+      const status = {
+        state: 'fresh',
+        reason: 'ok',
+        analysisDir: '/fake/workspace/.ptah/analysis/prev',
+        checkedAt: '2026-10-14T00:00:00.000Z',
+        analyzedAt: '2026-10-13T00:00:00.000Z',
+      };
+      const getStatus = jest.fn().mockResolvedValue(status);
+      const getActiveRun = jest.fn().mockReturnValue({
+        workspacePath: WORKSPACE,
+        runId: 'run-active-1',
+        slug: 'active-slug',
+        startedAt: '2026-10-14T00:05:00.000Z',
+      });
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE,
+        { getStatus },
+      );
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        { getActiveRun },
+      );
+      h.handlers.register();
+
+      expect(await call(h, 'wizard:analysis-status')).toBe(status);
+      expect(getActiveRun).toHaveBeenCalledWith(WORKSPACE);
+      expect(getStatus).toHaveBeenCalledWith(WORKSPACE, {
+        excludeRunId: 'run-active-1',
+        excludeSlug: 'active-slug',
+      });
     });
 
     it('rejects non-object params before resolving the service', async () => {
@@ -583,11 +761,16 @@ describe('SetupRpcHandlers', () => {
       const h = makeHarness({ workspaceFolders: [] });
       h.handlers.register();
 
-      const result = await call<{ analysis: unknown; generation: unknown }>(
-        h,
-        'wizard:get-resumable-run',
-      );
-      expect(result).toEqual({ analysis: null, generation: null });
+      const result = await call<{
+        analysis: unknown;
+        generation: unknown;
+        analysisActive?: boolean;
+      }>(h, 'wizard:get-resumable-run');
+      expect(result).toEqual({
+        analysis: null,
+        generation: null,
+        analysisActive: false,
+      });
       expect(h.container.resolve).not.toHaveBeenCalled();
     });
 
@@ -599,11 +782,16 @@ describe('SetupRpcHandlers', () => {
       );
       h.handlers.register();
 
-      const result = await call<{ analysis: unknown; generation: unknown }>(
-        h,
-        'wizard:get-resumable-run',
-      );
-      expect(result).toEqual({ analysis: null, generation: null });
+      const result = await call<{
+        analysis: unknown;
+        generation: unknown;
+        analysisActive?: boolean;
+      }>(h, 'wizard:get-resumable-run');
+      expect(result).toEqual({
+        analysis: null,
+        generation: null,
+        analysisActive: false,
+      });
     });
 
     it('does not offer a legacy v3 run for resume', async () => {
@@ -618,6 +806,7 @@ describe('SetupRpcHandlers', () => {
       expect(await call(h, 'wizard:get-resumable-run')).toEqual({
         analysis: null,
         generation: null,
+        analysisActive: false,
       });
       expect(storage.findLatestResumableRun).toHaveBeenCalledWith(WORKSPACE);
       expect(storage.readPhaseFile).not.toHaveBeenCalled();
@@ -628,7 +817,14 @@ describe('SetupRpcHandlers', () => {
       const storage = storageWith({
         slugDir: '/fake/workspace/.ptah/analysis/acme',
         manifest: V4_MANIFEST,
-        generation: GENERATION,
+        generation: {
+          ...GENERATION,
+          tabBinding: {
+            tabId: 'setup-owner',
+            workspacePath: WORKSPACE,
+            workflow: 'setup-agent-generation',
+          },
+        },
       });
       h.container.__register(
         AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
@@ -663,6 +859,7 @@ describe('SetupRpcHandlers', () => {
 
       expect(result.generation).toEqual({
         runId: 'run-gen-1',
+        ownerTabId: 'setup-owner',
         analysisDirectory: '/fake/workspace/.ptah/analysis/acme',
         outputDirectory: '/fake/workspace/.claude/agents',
         lifecycle: 'timed-out',
@@ -710,6 +907,196 @@ describe('SetupRpcHandlers', () => {
 
       expect(result.analysis).toBeNull();
       expect(result.generation?.analysisDirectory).toBeNull();
+    });
+
+    it('reports analysisActive even when no manifest exists on disk yet', async () => {
+      const h = makeHarness();
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        storageWith(null),
+      );
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        {
+          getActiveRun: jest.fn().mockReturnValue({
+            workspacePath: WORKSPACE,
+            runId: 'run-live',
+            slug: null,
+            startedAt: '2026-10-14T01:00:00.000Z',
+          }),
+        },
+      );
+      h.handlers.register();
+
+      const result = await call(h, 'wizard:get-resumable-run');
+      expect(result).toEqual({
+        analysis: null,
+        generation: null,
+        analysisActive: true,
+        activeAnalysisStartedAt: '2026-10-14T01:00:00.000Z',
+      });
+    });
+
+    it('reports analysisActive accurately alongside a discovered resumable run', async () => {
+      const h = makeHarness();
+      const getActiveRun = jest.fn().mockReturnValue({
+        workspacePath: WORKSPACE,
+        runId: 'run-analysis-1',
+        slug: 'acme',
+        startedAt: '2026-10-14T02:00:00.000Z',
+      });
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        storageWith({
+          slugDir: '/fake/workspace/.ptah/analysis/acme',
+          manifest: V4_MANIFEST,
+          generation: null,
+        }),
+      );
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        { getActiveRun },
+      );
+      h.handlers.register();
+
+      const activeResult = await call<{
+        analysisActive?: boolean;
+        activeAnalysisStartedAt?: string;
+      }>(h, 'wizard:get-resumable-run');
+      expect(activeResult.analysisActive).toBe(true);
+      expect(activeResult.activeAnalysisStartedAt).toBe(
+        '2026-10-14T02:00:00.000Z',
+      );
+
+      getActiveRun.mockReturnValue(null);
+      const inactiveResult = await call<{
+        analysisActive?: boolean;
+        activeAnalysisStartedAt?: string;
+      }>(h, 'wizard:get-resumable-run');
+      expect(inactiveResult.analysisActive).toBe(false);
+      expect(inactiveResult.activeAnalysisStartedAt).toBeUndefined();
+    });
+
+    it('reports analysisActive: true when a run starts during the disk read (Race 1)', async () => {
+      const h = makeHarness();
+      let activeRun: {
+        workspacePath: string;
+        runId: string;
+        slug: string;
+        startedAt: string;
+      } | null = null;
+      const getActiveRun = jest.fn(() => activeRun);
+      const runningManifest = { ...V4_MANIFEST, lifecycle: 'running' as const };
+      const storage = storageWith(null);
+      storage.findLatestResumableRun.mockImplementation(async () => {
+        activeRun = {
+          workspacePath: WORKSPACE,
+          runId: runningManifest.runId,
+          slug: runningManifest.slug,
+          startedAt: '2026-10-14T03:00:00.000Z',
+        };
+        return {
+          slugDir: '/fake/workspace/.ptah/analysis/acme',
+          manifest: runningManifest,
+          generation: null,
+        };
+      });
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        storage,
+      );
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        { getActiveRun },
+      );
+      h.handlers.register();
+
+      const result = await call<{
+        analysis: { manifest: { lifecycle: string } } | null;
+        analysisActive?: boolean;
+        activeAnalysisStartedAt?: string;
+      }>(h, 'wizard:get-resumable-run');
+      expect(result.analysis?.manifest.lifecycle).toBe('running');
+      expect(result.analysisActive).toBe(true);
+      expect(result.activeAnalysisStartedAt).toBe('2026-10-14T03:00:00.000Z');
+    });
+
+    it('reports analysisActive: false and re-queries when a run finishes during the disk read (Race 2)', async () => {
+      // Subcase A: run completes and disk already returns null.
+      const hNull = makeHarness();
+      let activeA: {
+        workspacePath: string;
+        runId: string;
+        slug: string;
+        startedAt: string;
+      } | null = {
+        workspacePath: WORKSPACE,
+        runId: 'run-analysis-1',
+        slug: 'acme',
+        startedAt: '2026-10-14T04:00:00.000Z',
+      };
+      const storageA = storageWith(null);
+      storageA.findLatestResumableRun.mockImplementation(async () => {
+        activeA = null;
+        return null;
+      });
+      hNull.container.__register(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        storageA,
+      );
+      hNull.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        { getActiveRun: jest.fn(() => activeA) },
+      );
+      hNull.handlers.register();
+
+      expect(await call(hNull, 'wizard:get-resumable-run')).toEqual({
+        analysis: null,
+        generation: null,
+        analysisActive: false,
+      });
+
+      // Subcase B: disk read saw stale `running` manifest just as run completed -> re-queries and returns inactive null.
+      const hStale = makeHarness();
+      let activeB: {
+        workspacePath: string;
+        runId: string;
+        slug: string;
+        startedAt: string;
+      } | null = {
+        workspacePath: WORKSPACE,
+        runId: 'run-analysis-1',
+        slug: 'acme',
+        startedAt: '2026-10-14T04:00:00.000Z',
+      };
+      const runningManifest = { ...V4_MANIFEST, lifecycle: 'running' as const };
+      const storageB = storageWith(null);
+      storageB.findLatestResumableRun
+        .mockImplementationOnce(async () => {
+          activeB = null;
+          return {
+            slugDir: '/fake/workspace/.ptah/analysis/acme',
+            manifest: runningManifest,
+            generation: null,
+          };
+        })
+        .mockResolvedValueOnce(null);
+      hStale.container.__register(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        storageB,
+      );
+      hStale.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        { getActiveRun: jest.fn(() => activeB) },
+      );
+      hStale.handlers.register();
+
+      expect(await call(hStale, 'wizard:get-resumable-run')).toEqual({
+        analysis: null,
+        generation: null,
+        analysisActive: false,
+      });
+      expect(storageB.findLatestResumableRun).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -943,6 +1330,453 @@ describe('SetupRpcHandlers', () => {
       );
       expect(result.analyses).toEqual(analyses);
     });
+
+    it('marks the active in-process analysis entry with isActive: true', async () => {
+      const h = makeHarness();
+      const analyses = [
+        { filename: 'prev-slug', analyzedAt: 1, lifecycle: 'completed' },
+        { filename: 'live-slug', analyzedAt: 2, lifecycle: 'running' },
+      ];
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        list: jest.fn().mockResolvedValue(analyses),
+      });
+      h.container.__register(
+        AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        {
+          getActiveRun: jest.fn().mockReturnValue({
+            workspacePath: WORKSPACE,
+            runId: 'run-live',
+            slug: 'live-slug',
+            startedAt: '2026-10-14T03:00:00.000Z',
+          }),
+        },
+      );
+      h.handlers.register();
+
+      const result = await call<{
+        analyses: Array<{ filename: string; isActive?: boolean }>;
+      }>(h, 'wizard:list-analyses');
+      expect(result.analyses).toEqual([
+        { filename: 'prev-slug', analyzedAt: 1, lifecycle: 'completed' },
+        {
+          filename: 'live-slug',
+          analyzedAt: 2,
+          lifecycle: 'running',
+          isActive: true,
+        },
+      ]);
+    });
+  });
+
+  describe('wizard Setup model', () => {
+    it('returns the effective workspace pair without credentials when Setup is unset', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<WizardGetSetupModelResult>(h, 'wizard:get-setup-model'),
+      ).toEqual({
+        state: {
+          kind: 'unset',
+          effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+        },
+      });
+      expect(h.resolveSetup).toHaveBeenCalledWith(WORKSPACE);
+    });
+
+    it.each(['apiKey', 'claudeCli'])(
+      'returns the stored %s selector alongside the effective Setup pair',
+      async (provider) => {
+        const h = makeHarness();
+        const committed = { provider, model: SNAPSHOT.model };
+        h.resolveSetup.mockResolvedValue({
+          kind: 'set',
+          snapshot: SNAPSHOT,
+          storedPair: committed,
+        } satisfies SetupResolution);
+        h.handlers.register();
+
+        expect(await call(h, 'wizard:get-setup-model')).toEqual({
+          state: {
+            kind: 'set',
+            pair: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+          },
+          committed,
+        });
+      },
+    );
+
+    it('rejects a Setup write when the resolver cannot validate the candidate', async () => {
+      const h = makeHarness();
+      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+        resolveSetup: h.resolveSetup,
+      });
+      const commitSetupPair = jest.fn();
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+      });
+      h.handlers.register();
+
+      expect(
+        await callRaw(h, 'wizard:set-setup-model', {
+          provider: 'anthropic',
+          model: 'sonnet',
+        }),
+      ).toMatchObject({ success: false, errorCode: 'SETUP_MODEL_INVALID' });
+      expect(commitSetupPair).not.toHaveBeenCalled();
+    });
+
+    it('returns the strict blocked state and rejects invalid saves before writing', async () => {
+      const h = makeHarness();
+      h.resolveSetup.mockResolvedValue(INVALID_SETUP);
+      const validateSetupPair = jest.fn().mockResolvedValue(INVALID_SETUP);
+      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+        resolveSetup: h.resolveSetup,
+        validateSetupPair,
+      });
+      const commitSetupPair = jest.fn();
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+      });
+      h.handlers.register();
+      expect(await call(h, 'wizard:get-setup-model')).toEqual({
+        state: INVALID_SETUP,
+      });
+      expect(
+        await callRaw(h, 'wizard:set-setup-model', {
+          provider: ' anthropic ',
+          model: ' stale ',
+        }),
+      ).toMatchObject({ success: false, errorCode: 'SETUP_MODEL_INVALID' });
+      expect(validateSetupPair).toHaveBeenCalledWith(WORKSPACE, {
+        provider: 'anthropic',
+        model: 'stale',
+      });
+      expect(commitSetupPair).not.toHaveBeenCalled();
+    });
+
+    it('clears Setup even if the effective workspace pair is blocked', async () => {
+      const h = makeHarness();
+      const blocked = { ...INVALID_SETUP, source: 'workspace' };
+      h.resolveSetup.mockResolvedValue(blocked);
+      const commitSetupPair = jest.fn().mockResolvedValue(null);
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+      });
+      h.handlers.register();
+      expect(
+        await call(h, 'wizard:set-setup-model', { provider: ' ', model: '' }),
+      ).toMatchObject({
+        committed: null,
+        state: blocked,
+        commitSeq: expect.any(Number),
+      });
+      expect(commitSetupPair).toHaveBeenCalledWith({ provider: '', model: '' });
+    });
+
+    it('names the stored Setup provider ID in SETUP_MODEL_INVALID errors when known', async () => {
+      const h = makeHarness();
+      const validateSetupPair = jest
+        .fn()
+        .mockResolvedValueOnce({
+          kind: 'invalid',
+          source: 'setup',
+          provider: 'anthropic',
+          model: 'stale',
+          cause: 'model-stale',
+        } satisfies SetupResolution)
+        .mockResolvedValueOnce({
+          kind: 'invalid',
+          source: 'setup',
+          provider: null,
+          model: 'stale',
+          cause: 'provider-missing',
+        } satisfies SetupResolution)
+        .mockRejectedValueOnce(new Error('secret-token-value'));
+      h.resolveSetup.mockResolvedValueOnce({
+        kind: 'unavailable',
+        source: 'workspace',
+        provider: 'openrouter',
+        model: 'gpt-4o',
+        cause: 'provider-unavailable',
+      } satisfies SetupResolution);
+      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+        resolveSetup: h.resolveSetup,
+        validateSetupPair,
+      });
+      h.handlers.register();
+
+      const setupNamed = await callRaw(h, 'wizard:set-setup-model', {
+        provider: 'anthropic',
+        model: 'stale',
+      });
+      expect(setupNamed).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(setupNamed.error).toContain(
+        'Setup provider anthropic: model-stale',
+      );
+
+      const providerMissing = await callRaw(h, 'wizard:set-setup-model', {
+        provider: 'anthropic',
+        model: 'stale',
+      });
+      expect(providerMissing).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(providerMissing.error).toContain('(Setup: provider-missing)');
+      expect(providerMissing.error).not.toContain('null');
+
+      const thrownValidation = await callRaw(h, 'wizard:set-setup-model', {
+        provider: 'ollama-cloud',
+        model: 'qwen',
+      });
+      expect(thrownValidation).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(thrownValidation.error).toContain('Setup provider ollama-cloud');
+      expect(thrownValidation.error).not.toContain('secret-token-value');
+
+      const workspaceUnavailable = await callRaw(
+        h,
+        'wizard:recommend-analysis-skills',
+        { runId: 'run-1' },
+      );
+      expect(workspaceUnavailable).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(workspaceUnavailable.error).toContain(
+        'workspace provider openrouter: provider-unavailable',
+      );
+    });
+
+    it('post-commit resolution failure still returns the committed receipt', async () => {
+      const h = makeHarness();
+      const pair = { provider: 'anthropic', model: 'model-a' };
+      const validateSetupPair = jest
+        .fn()
+        .mockResolvedValue(setupResolution(pair));
+      h.resolveSetup
+        .mockRejectedValueOnce(new Error('raw resolver failure with secret'))
+        .mockRejectedValueOnce(new Error('second resolver failure'));
+      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+        resolveSetup: h.resolveSetup,
+        validateSetupPair,
+      });
+      const commitSetupPair = jest
+        .fn()
+        .mockResolvedValueOnce(pair)
+        .mockResolvedValueOnce(null);
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+      });
+      h.handlers.register();
+
+      const setResult = await call<WizardSetSetupModelResult>(
+        h,
+        'wizard:set-setup-model',
+        pair,
+      );
+      expect(setResult).toEqual({
+        committed: pair,
+        commitSeq: expect.any(Number),
+        state: {
+          kind: 'unavailable',
+          source: 'setup',
+          provider: pair.provider,
+          model: pair.model,
+          cause: 'provider-unavailable',
+        },
+      });
+      expect(JSON.stringify(setResult)).not.toContain('secret');
+
+      const clearResult = await call<WizardSetSetupModelResult>(
+        h,
+        'wizard:set-setup-model',
+        { provider: '', model: '' },
+      );
+      expect(clearResult).toEqual({
+        committed: null,
+        commitSeq: setResult.commitSeq + 1,
+        state: {
+          kind: 'unavailable',
+          source: 'workspace',
+          provider: '',
+          model: '',
+          cause: 'provider-unavailable',
+        },
+      });
+    });
+
+    it('concurrent wizard:set-setup-model RPCs return distinct committed receipts and monotonic commitSeq matching disk read-back', async () => {
+      const h = makeHarness();
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'setup-rpc-'));
+      try {
+        const manager = new PtahFileSettingsManager({}, dir);
+        const store: IGlobalBatchSettingsStore = {
+          readGlobal: (key) => manager.get(key),
+          hasGlobal: (key) => manager.has(key),
+          writeGlobal: async (key, value) => {
+            await manager.set(key, value);
+          },
+          readGlobalMany: (keys) => manager.getMany(keys),
+          writeGlobalBatch: (entries) => manager.setMany(entries),
+          readSecret: async () => undefined,
+          writeSecret: async () => undefined,
+          deleteSecret: async () => undefined,
+          watchGlobal: () => ({ dispose: jest.fn() }),
+          watchSecret: () => ({ dispose: jest.fn() }),
+          flushSync: () => manager.flushSync(),
+        };
+        const scope = new WorkspaceScopeResolver(store, {
+          getActivePath: () => WORKSPACE,
+          onDidChange: () => ({ dispose: jest.fn() }),
+        });
+        const first = { provider: 'anthropic', model: 'model-a' };
+        const second = { provider: 'openrouter', model: 'model-b' };
+        h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, scope);
+        const validateSetupPair = jest.fn(
+          async (_root: string, pair: ModelPair) => setupResolution(pair),
+        );
+        let finishFirstState: (state: SetupResolution) => void = () =>
+          undefined;
+        h.resolveSetup
+          .mockImplementationOnce(
+            () =>
+              new Promise<SetupResolution>((resolve) => {
+                finishFirstState = resolve;
+              }),
+          )
+          .mockImplementation(async () => setupResolution(second));
+        h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+          resolveSetup: h.resolveSetup,
+          validateSetupPair,
+        });
+        h.handlers.register();
+        const firstCall = call<WizardSetSetupModelResult>(
+          h,
+          'wizard:set-setup-model',
+          first,
+        );
+        const secondCall = call<WizardSetSetupModelResult>(
+          h,
+          'wizard:set-setup-model',
+          second,
+        );
+        const secondResult = await secondCall;
+        finishFirstState(setupResolution(second));
+        const firstResult = await firstCall;
+        expect(firstResult.committed).toEqual(first);
+        expect(secondResult.committed).toEqual(second);
+        expect(secondResult.commitSeq).toBe(firstResult.commitSeq + 1);
+        expect(firstResult.state).toEqual({ kind: 'set', pair: second });
+        const reloaded = new PtahFileSettingsManager({}, dir);
+        expect(reloaded.getMany(['setup.provider', 'setup.model'])).toEqual({
+          'setup.provider': second.provider,
+          'setup.model': second.model,
+        });
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('wizard:generate-skill-draft', () => {
+    const draft = {
+      runId: 'run-1',
+      proposalId: 'proposal-1',
+      proposalName: 'Angular skill',
+      items: [
+        {
+          itemId: 'framework-1',
+          name: 'Angular',
+          kind: 'framework',
+          evidence: 'package.json',
+          buildReasons: ['Project conventions'],
+        },
+      ],
+    };
+
+    it('sanitizes the input and delegates with the workspace root', async () => {
+      const h = makeHarness();
+      const result = {
+        ok: false,
+        category: 'empty-output',
+        message: 'Empty draft.',
+      };
+      const generateDraft = jest.fn().mockResolvedValue(result);
+      h.container.__register(SKILL_DRAFT_GENERATION_SERVICE, { generateDraft });
+      h.handlers.register();
+      expect(
+        await call(h, 'wizard:generate-skill-draft', {
+          ...draft,
+          proposalName: ' Angular skill ',
+          items: [
+            {
+              ...draft.items[0],
+              evidence: 'package.json\u0000\r\n',
+              buildReasons: ['Project\u202e conventions'],
+            },
+          ],
+        }),
+      ).toEqual(result);
+      expect(generateDraft).toHaveBeenCalledWith(
+        {
+          ...draft,
+          items: [
+            { ...draft.items[0], buildReasons: ['Project  conventions'] },
+          ],
+        },
+        WORKSPACE,
+      );
+    });
+
+    it('returns a safe draft failure when the service rejects', async () => {
+      const h = makeHarness();
+      const generateDraft = jest
+        .fn()
+        .mockRejectedValue(new Error('private provider details'));
+      h.container.__register(SKILL_DRAFT_GENERATION_SERVICE, { generateDraft });
+      h.handlers.register();
+      expect(await call(h, 'wizard:generate-skill-draft', draft)).toEqual({
+        ok: false,
+        category: 'provider-error',
+        message: 'Could not generate the skill draft.',
+      });
+    });
+
+    it.each([
+      { ...draft, proposalName: 'a'.repeat(65) },
+      { ...draft, items: [] },
+      { ...draft, items: Array.from({ length: 31 }, () => draft.items[0]) },
+      { ...draft, items: [{ ...draft.items[0], evidence: 'a'.repeat(2001) }] },
+      {
+        ...draft,
+        items: [{ ...draft.items[0], buildReasons: ['a'.repeat(2001)] }],
+      },
+      {
+        ...draft,
+        items: [
+          {
+            ...draft.items[0],
+            buildReasons: Array.from({ length: 11 }, (_, i) => `Reason ${i}`),
+          },
+        ],
+      },
+    ])('rejects a draft outside the input limits', async (params) => {
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await callRaw(h, 'wizard:generate-skill-draft', params),
+      ).toMatchObject({
+        success: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      expect(h.container.resolve).not.toHaveBeenCalled();
+    });
   });
 
   describe('wizard:recommend-analysis-skills', () => {
@@ -954,49 +1788,118 @@ describe('SetupRpcHandlers', () => {
         evidence: 'package.json',
         sourcePhase: 'profile',
       };
+      const analysisPair = {
+        provider: 'analysis-provider',
+        model: 'analysis-model',
+      };
+      const judge = {
+        method: 'none',
+        counts: { decision: 0, normal: 0, notJudged: 1 },
+        items: [{ registry: 'search-failed' }],
+      };
       const recommendAnalysis = jest.fn().mockResolvedValue({
+        analysisPair,
+        judge,
         skills: [],
         detectedItems: [item],
         unmatchedItems: [],
         searchFailures: [],
         summarySource: 'structured',
       });
+      const writeSkillReview = jest
+        .fn()
+        .mockResolvedValue(
+          '/fake/workspace/.ptah/analysis/demo/skill-review.json',
+        );
       h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
-        loadByRunId: jest
-          .fn()
-          .mockResolvedValue({
-            manifest: { runId: 'run-1' },
-            stackSummary: { source: 'structured', items: [item] },
-          }),
+        loadByRunId: jest.fn().mockResolvedValue({
+          manifest: { runId: 'run-1' },
+          analysisPair,
+          stackSummary: { source: 'structured', items: [item] },
+        }),
+        writeSkillReview,
       });
       h.container.__register(SKILL_RECOMMENDATION_SERVICE, {
         recommendAnalysis,
       });
       h.handlers.register();
-      const result = await call<{ detectedItems: unknown[] }>(
+      const entry = Date.now();
+      const result = await call<WizardRecommendAnalysisSkillsResult>(
         h,
         'wizard:recommend-analysis-skills',
         { runId: 'run-1' },
       );
-      expect(result.detectedItems).toEqual([item]);
+      expect(result).toMatchObject({
+        detectedItems: [item],
+        analysisPair,
+        judge,
+      });
       expect(recommendAnalysis).toHaveBeenCalledWith(
-        expect.objectContaining({ items: [item], summarySource: 'structured' }),
+        expect.objectContaining({
+          items: [item],
+          summarySource: 'structured',
+          analysisPair,
+          resolved: SNAPSHOT,
+        }),
+      );
+      const { rpcEntry } = recommendAnalysis.mock.calls[0][0];
+      expect(rpcEntry).toBeGreaterThanOrEqual(entry);
+      expect(h.resolveSetup.mock.invocationCallOrder[0]).toBeLessThan(
+        recommendAnalysis.mock.invocationCallOrder[0],
+      );
+      expect(writeSkillReview).toHaveBeenCalledWith(WORKSPACE, 'run-1', result);
+    });
+
+    it('still returns the review when storing it fails', async () => {
+      const h = makeHarness();
+      const review = {
+        analysisPair: null,
+        judge: { method: 'none', counts: {}, items: [] },
+        skills: [],
+        detectedItems: [],
+        unmatchedItems: [],
+        searchFailures: [],
+        summarySource: 'structured',
+      };
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        loadByRunId: jest.fn().mockResolvedValue({
+          stackSummary: { source: 'structured', items: [{ name: 'Angular' }] },
+        }),
+        writeSkillReview: jest.fn().mockRejectedValue(new Error('EACCES')),
+      });
+      h.container.__register(SKILL_RECOMMENDATION_SERVICE, {
+        recommendAnalysis: jest.fn().mockResolvedValue(review),
+      });
+      h.handlers.register();
+      const result = await call<WizardRecommendAnalysisSkillsResult>(
+        h,
+        'wizard:recommend-analysis-skills',
+        { runId: 'run-1' },
+      );
+      expect(result).toEqual(review);
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        'Could not store the skill review.',
+        expect.any(Error),
       );
     });
 
-    it('returns an empty explanation when the run is missing', async () => {
+    it('returns a typed failure when the run is missing in the pinned workspace', async () => {
       const h = makeHarness();
+      const writeSkillReview = jest.fn();
       h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
         loadByRunId: jest.fn().mockResolvedValue(null),
+        writeSkillReview,
       });
       h.handlers.register();
-      const result = await call<{ skills: unknown[]; warning: string }>(
-        h,
-        'wizard:recommend-analysis-skills',
-        { runId: 'missing' },
-      );
-      expect(result.skills).toEqual([]);
-      expect(result.warning).toMatch(/not found/);
+      const result = await callRaw(h, 'wizard:recommend-analysis-skills', {
+        runId: 'missing',
+        workspacePath: WORKSPACE,
+      });
+      expect(result).toMatchObject({
+        success: false,
+        errorCode: 'ANALYSIS_LOAD_FAILED',
+      });
+      expect(writeSkillReview).not.toHaveBeenCalled();
     });
 
     it('returns an empty result when the saved run has no stack summary', async () => {
@@ -1017,21 +1920,17 @@ describe('SetupRpcHandlers', () => {
       expect(result.warning).not.toMatch(/raw error/i);
     });
 
-    it('returns an empty result when no workspace is open', async () => {
+    it('returns a typed failure when no workspace is open', async () => {
       const h = makeHarness({ workspaceFolders: [] });
       h.handlers.register();
-      const result = await call<{
-        skills: unknown[];
-        detectedItems: unknown[];
-        warning: string;
-      }>(h, 'wizard:recommend-analysis-skills', { runId: 'run-1' });
-      expect(result.skills).toEqual([]);
-      expect(result.detectedItems).toEqual([]);
-      expect(result.warning).toMatch(/Open a workspace/);
-      expect(result.warning).not.toMatch(/raw error/i);
+      expect(
+        await callRaw(h, 'wizard:recommend-analysis-skills', {
+          runId: 'run-1',
+        }),
+      ).toMatchObject({ success: false, errorCode: 'WORKSPACE_NOT_OPEN' });
     });
 
-    it('returns an empty result without exposing a storage error', async () => {
+    it('maps a saved-analysis rejection to a safe typed error', async () => {
       const h = makeHarness();
       h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
         loadByRunId: jest
@@ -1039,15 +1938,119 @@ describe('SetupRpcHandlers', () => {
           .mockRejectedValue(new Error('raw error: secret path')),
       });
       h.handlers.register();
-      const result = await call<{
-        skills: unknown[];
-        detectedItems: unknown[];
-        warning: string;
-      }>(h, 'wizard:recommend-analysis-skills', { runId: 'run-1' });
-      expect(result.skills).toEqual([]);
-      expect(result.detectedItems).toEqual([]);
-      expect(result.warning).not.toMatch(/raw error|secret path/i);
+      expect(
+        await callRaw(h, 'wizard:recommend-analysis-skills', {
+          runId: 'run-1',
+        }),
+      ).toMatchObject({
+        success: false,
+        errorCode: 'ANALYSIS_LOAD_FAILED',
+        error: 'Could not read the saved analysis.',
+      });
     });
+
+    it.each([
+      INVALID_SETUP,
+      { ...INVALID_SETUP, kind: 'unavailable', cause: 'provider-unavailable' },
+    ])('blocks storage and search when Setup is $kind', async (resolution) => {
+      const h = makeHarness();
+      h.resolveSetup.mockResolvedValue(resolution);
+      h.handlers.register();
+      expect(
+        await callRaw(h, 'wizard:recommend-analysis-skills', {
+          runId: 'run-1',
+        }),
+      ).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(h.container.resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { stall: 'Setup resolution', errorCode: 'SETUP_MODEL_INVALID' },
+      { stall: 'saved-analysis load', errorCode: 'ANALYSIS_LOAD_FAILED' },
+    ])(
+      'times out $stall at the entry-anchored pre-search deadline',
+      async ({ stall, errorCode }) => {
+        jest.useFakeTimers();
+        try {
+          const h = makeHarness();
+          const loadByRunId = jest
+            .fn()
+            .mockReturnValue(new Promise(() => undefined));
+          h.container.__register(
+            AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+            { loadByRunId },
+          );
+          h.resolveSetup.mockImplementation(
+            () =>
+              new Promise((resolve) => {
+                if (stall === 'saved-analysis load') {
+                  setTimeout(() => resolve(setupResolution(null)), 2_000);
+                }
+              }),
+          );
+          h.handlers.register();
+          const pending = callRaw(h, 'wizard:recommend-analysis-skills', {
+            runId: 'run-1',
+          });
+          await jest.advanceTimersByTimeAsync(6_000);
+          expect(await pending).toMatchObject({ success: false, errorCode });
+          expect(loadByRunId).toHaveBeenCalledTimes(
+            stall === 'saved-analysis load' ? 1 : 0,
+          );
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
+    it.each([
+      [
+        new Error('raw provider error'),
+        'SKILLS_RECOMMEND_FAILED',
+        'Could not load skill recommendations.',
+      ],
+      [
+        new RpcUserError('Typed failure', 'INVALID_PARAMS'),
+        'INVALID_PARAMS',
+        'Typed failure',
+      ],
+    ])(
+      'preserves typed recommendation errors and sanitizes unexpected failures',
+      async (error, errorCode, message) => {
+        const h = makeHarness();
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            loadByRunId: jest.fn().mockResolvedValue({
+              stackSummary: {
+                source: 'structured',
+                items: [{ name: 'Angular' }],
+              },
+            }),
+          },
+        );
+        const recommendAnalysis = jest.fn().mockRejectedValue(error);
+        h.container.__register(SKILL_RECOMMENDATION_SERVICE, {
+          recommendAnalysis,
+        });
+        h.handlers.register();
+        expect(
+          await callRaw(h, 'wizard:recommend-analysis-skills', {
+            runId: 'run-1',
+          }),
+        ).toMatchObject({
+          success: false,
+          errorCode,
+          error: message,
+        });
+        expect(recommendAnalysis).toHaveBeenCalledWith(
+          expect.objectContaining({ analysisPair: null }),
+        );
+      },
+    );
 
     it('rejects invalid params before loading storage', async () => {
       const h = makeHarness();
@@ -1059,6 +2062,148 @@ describe('SetupRpcHandlers', () => {
       expect(h.container.resolve).not.toHaveBeenCalled();
     });
   });
+
+  describe('wizard:get-skill-review', () => {
+    it('returns the stored review of the run in the active workspace', async () => {
+      const h = makeHarness();
+      const review = { skills: [], judge: { method: 'none' } };
+      const readSkillReview = jest.fn().mockResolvedValue({
+        review,
+        reviewedAt: '2026-11-27T10:00:00.000Z',
+      });
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        readSkillReview,
+      });
+      h.handlers.register();
+      const result = await call<WizardGetSkillReviewResult>(
+        h,
+        'wizard:get-skill-review',
+        { runId: 'run-1', workspacePath: WORKSPACE },
+      );
+      expect(result).toEqual({
+        review,
+        reviewedAt: '2026-11-27T10:00:00.000Z',
+      });
+      expect(readSkillReview).toHaveBeenCalledWith(WORKSPACE, 'run-1');
+    });
+
+    it('accepts trailing separators and symlink spellings of the active root', async () => {
+      const dir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'setup-skill-review-'),
+      );
+      try {
+        const root = path.join(dir, 'workspace');
+        const alias = path.join(dir, 'alias');
+        await fs.mkdir(root);
+        await fs.symlink(root, alias, 'junction');
+        const h = makeHarness({ workspaceFolders: [root] });
+        const readSkillReview = jest.fn().mockResolvedValue(null);
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            readSkillReview,
+          },
+        );
+        h.handlers.register();
+
+        for (const workspacePath of [root + path.sep, alias]) {
+          await expect(
+            call(h, 'wizard:get-skill-review', {
+              runId: 'run-1',
+              workspacePath,
+            }),
+          ).resolves.toEqual({ review: null, reviewedAt: null });
+        }
+        expect(readSkillReview.mock.calls).toEqual([
+          [root, 'run-1'],
+          [root, 'run-1'],
+        ]);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects a workspace spelling that escapes through a symlink and parent segment', async () => {
+      const dir = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'setup-skill-review-'),
+      );
+      try {
+        const root = path.join(dir, 'workspace');
+        const outsideChild = path.join(dir, 'outside', 'child');
+        const link = path.join(root, 'link');
+        await fs.mkdir(root);
+        await fs.mkdir(outsideChild, { recursive: true });
+        await fs.symlink(outsideChild, link, 'junction');
+        const h = makeHarness({ workspaceFolders: [root] });
+        h.handlers.register();
+
+        expect(
+          await callRaw(h, 'wizard:get-skill-review', {
+            runId: 'run-1',
+            workspacePath: link + path.sep + '..',
+          }),
+        ).toMatchObject({
+          success: false,
+          errorCode: 'UNAUTHORIZED_WORKSPACE',
+        });
+        expect(h.container.resolve).not.toHaveBeenCalled();
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns null fields for an unknown run', async () => {
+      const h = makeHarness();
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        readSkillReview: jest.fn().mockResolvedValue(null),
+      });
+      h.handlers.register();
+      expect(
+        await call<WizardGetSkillReviewResult>(h, 'wizard:get-skill-review', {
+          runId: 'unknown',
+        }),
+      ).toEqual({ review: null, reviewedAt: null });
+    });
+
+    it('fails without reading when no workspace is open', async () => {
+      const h = makeHarness({ workspaceFolders: [] });
+      h.handlers.register();
+      expect(
+        await callRaw(h, 'wizard:get-skill-review', {
+          runId: 'run-1',
+        }),
+      ).toMatchObject({ success: false, errorCode: 'WORKSPACE_NOT_OPEN' });
+      expect(h.container.resolve).not.toHaveBeenCalled();
+    });
+
+    it.each([{ runId: '' }, { runId: 'run-1', workspacePath: '' }, {}])(
+      'rejects invalid params %j before reading storage',
+      async (params) => {
+        const h = makeHarness();
+        h.handlers.register();
+        expect(
+          await callRaw(h, 'wizard:get-skill-review', params),
+        ).toMatchObject({ success: false, errorCode: 'INVALID_PARAMS' });
+        expect(h.container.resolve).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it.each([
+    'wizard:get-skill-review',
+    'wizard:recommend-analysis-skills',
+  ] as const)(
+    '%s rejects a pinned workspace that is open but no longer active',
+    async (method) => {
+      const h = makeHarness({ workspaceFolders: [WORKSPACE, '/other'] });
+      h.handlers.register();
+
+      expect(
+        await callRaw(h, method, { runId: 'run-1', workspacePath: '/other' }),
+      ).toMatchObject({ success: false, errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(h.container.resolve).not.toHaveBeenCalled();
+    },
+  );
 
   describe('wizard:load-analysis', () => {
     it('links a completed loaded analysis without changing the load result', async () => {
@@ -1073,9 +2218,11 @@ describe('SetupRpcHandlers', () => {
         analysisDir: '/fake/workspace/.ptah/analysis/demo',
       };
       const loadMultiPhase = jest.fn().mockResolvedValue(loaded);
+      const loadByRunId = jest.fn();
       const link = jest.fn().mockResolvedValue({ written: true });
       h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
         loadMultiPhase,
+        loadByRunId,
       });
       h.container.__register(
         AGENT_GENERATION_TOKENS.ANALYSIS_CLAUDE_MD_LINKER,
@@ -1085,8 +2232,124 @@ describe('SetupRpcHandlers', () => {
       expect(
         await call(h, 'wizard:load-analysis', { filename: 'demo' }),
       ).toEqual(loaded);
+      expect(loadMultiPhase).toHaveBeenCalledWith(WORKSPACE, 'demo');
+      expect(loadByRunId).not.toHaveBeenCalled();
       expect(link).toHaveBeenCalledWith(WORKSPACE);
     });
+
+    it('falls back to the exact manifest ID in the requested open workspace', async () => {
+      const workspacePath = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'setup-load-'),
+      );
+      try {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE, workspacePath] });
+        const loaded = {
+          isMultiPhase: true,
+          manifest: { runId: 'run-1', slug: 'demo', lifecycle: 'paused' },
+          phaseContents: {},
+          analysisDir: workspacePath + '/.ptah/analysis/demo',
+        };
+        const loadMultiPhase = jest
+          .fn()
+          .mockRejectedValue(new Error('Missing slug'));
+        const loadByRunId = jest.fn().mockResolvedValue(loaded);
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            loadMultiPhase,
+            loadByRunId,
+          },
+        );
+        h.handlers.register();
+
+        expect(
+          await call(h, 'wizard:load-analysis', {
+            filename: 'run-1',
+            workspacePath,
+          }),
+        ).toEqual(loaded);
+        expect(loadMultiPhase).toHaveBeenCalledWith(workspacePath, 'run-1');
+        expect(loadByRunId).toHaveBeenCalledTimes(1);
+        expect(loadByRunId).toHaveBeenCalledWith(workspacePath, 'run-1');
+      } finally {
+        await fs.rm(workspacePath, { recursive: true, force: true });
+      }
+    });
+
+    it.each(['dir/run-1', 'run.1', '../run-1'])(
+      'keeps %s out of the manifest-ID lookup',
+      async (filename) => {
+        const h = makeHarness();
+        const loadByRunId = jest.fn();
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            loadMultiPhase: jest
+              .fn()
+              .mockRejectedValue(new Error('Missing slug')),
+            loadByRunId,
+          },
+        );
+        h.handlers.register();
+
+        expect(
+          await callRaw(h, 'wizard:load-analysis', { filename }),
+        ).toMatchObject({
+          success: false,
+          errorCode: 'ANALYSIS_LOAD_FAILED',
+        });
+        expect(loadByRunId).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects a workspace that is outside the open folders before reading storage', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      expect(
+        await callRaw(h, 'wizard:load-analysis', {
+          filename: 'run-1',
+          workspacePath: '/fake/closed-workspace',
+        }),
+      ).toMatchObject({ success: false, errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(h.container.resolve).not.toHaveBeenCalled();
+    });
+
+    it('rejects a fallback result with a different manifest ID', async () => {
+      const h = makeHarness();
+      const loadByRunId = jest.fn().mockResolvedValue({
+        manifest: { runId: 'run-10', lifecycle: 'paused' },
+      });
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        loadMultiPhase: jest.fn().mockRejectedValue(new Error('Missing slug')),
+        loadByRunId,
+      });
+      h.handlers.register();
+
+      expect(
+        await callRaw(h, 'wizard:load-analysis', { filename: 'run-1' }),
+      ).toMatchObject({ success: false, errorCode: 'ANALYSIS_LOAD_FAILED' });
+      expect(loadByRunId).toHaveBeenCalledWith(WORKSPACE, 'run-1');
+    });
+
+    it('maps a missing slug and manifest ID to ANALYSIS_LOAD_FAILED', async () => {
+      const h = makeHarness();
+      const loadByRunId = jest.fn().mockResolvedValue(null);
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        loadMultiPhase: jest.fn().mockRejectedValue(new Error('private path')),
+        loadByRunId,
+      });
+      h.handlers.register();
+      expect(
+        await callRaw(h, 'wizard:load-analysis', { filename: 'demo' }),
+      ).toMatchObject({
+        success: false,
+        errorCode: 'ANALYSIS_LOAD_FAILED',
+        error: 'Could not read the saved analysis.',
+      });
+      expect(loadByRunId).toHaveBeenCalledWith(WORKSPACE, 'demo');
+    });
+
     it('throws when no workspace is open', async () => {
       const h = makeHarness({ workspaceFolders: [] });
       h.handlers.register();
@@ -1132,7 +2395,7 @@ describe('SetupRpcHandlers', () => {
   //
   // The seeding hook lives inside `wizard:deep-analyze` between
   // `phaseContents` assembly and `return response`. Driving it through the
-  // RPC requires mocking license/MCP gating + the multi-phase service +
+  // RPC requires mocking MCP gating + the multi-phase service +
   // storage service. Builders are also exercised via this RPC path so all
   // fixtures are real LLM-shape markdown blobs (mirroring this workspace's
   // own `.ptah/analysis/<slug>/` outputs).
@@ -1736,6 +2999,39 @@ Score: 90 / 100
     });
 
     // -- Test 20 ----------------------------------------------------------
+    it.each([false, true])(
+      'passes one Setup snapshot for deep analysis with resume=%s',
+      async (resume) => {
+        const { h, analyzeMock } = seedHarness();
+        h.handlers.register();
+        const response = await callRaw(h, 'wizard:deep-analyze', {
+          model: 'chat-picker-model',
+          resume,
+        });
+        expect(response.success).toBe(true);
+        expect(h.resolveSetup).toHaveBeenCalledTimes(1);
+        expect(analyzeMock).toHaveBeenCalledWith(
+          WORKSPACE,
+          expect.objectContaining({
+            setupSnapshot: SNAPSHOT,
+            resume,
+          }),
+        );
+        expect(analyzeMock.mock.calls[0][1]).not.toHaveProperty('model');
+      },
+    );
+
+    it('rejects deep analysis before launching when Setup is invalid', async () => {
+      const { h, analyzeMock } = seedHarness();
+      h.resolveSetup.mockResolvedValue(INVALID_SETUP);
+      h.handlers.register();
+      expect(await callRaw(h, 'wizard:deep-analyze')).toMatchObject({
+        success: false,
+        errorCode: 'SETUP_MODEL_INVALID',
+      });
+      expect(analyzeMock).not.toHaveBeenCalled();
+    });
+
     it('[seeding-not-fired-on-analysis-failure] writer is never called when analyzeWorkspace returns Err', async () => {
       const upsert = jest.fn();
       const { h } = seedHarness({

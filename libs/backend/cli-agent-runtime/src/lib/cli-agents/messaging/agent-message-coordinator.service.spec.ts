@@ -21,6 +21,7 @@ import {
 } from './lane-delivery-limit.gate';
 import {
   createDetection,
+  createHandle,
   createLogger,
   harness,
   idOf,
@@ -54,6 +55,57 @@ function outageOnDispatch(h: ReturnType<typeof harness>): void {
 }
 
 describe('AgentMessageCoordinator', () => {
+  describe('turn options', () => {
+    it.each([
+      { efforts: ['low', 'future-effort', 'high'], unsendableEfforts: ['future-effort'] },
+      { efforts: ['low', 'high'] },
+    ])('preserves the stopped Codex effort catalog (%j)', async (efforts) => {
+      const h = harness();
+      stopLane(h);
+      h.setInfo({ cli: 'codex' });
+      const catalog = {
+        models: [{ id: 'gpt-x', name: 'GPT X' }],
+        ...efforts,
+      };
+      (h.detection.getAdapter as jest.Mock).mockReturnValue({
+        stoppedLaneCatalog: async () => catalog,
+      });
+
+      await expect(h.coordinator.turnOptions(h.agentId)).resolves.toStrictEqual({
+        ...catalog,
+        commands: [],
+        unavailableReason: 'Commands and skills appear when the lane is running.',
+      });
+    });
+
+    it('keeps cached unsendable efforts after the lane stops, including on a model lookup failure', async () => {
+      const h = harness();
+      h.setInfo({ cli: 'codex' });
+      const catalog = {
+        models: [{ id: 'gpt-x', name: 'GPT X' }],
+        efforts: ['high', 'future-effort'],
+        unsendableEfforts: ['future-effort'],
+        commands: [],
+      };
+      const listModels = jest.fn(async () => catalog.models);
+      (h.detection.getAdapter as jest.Mock).mockReturnValue({ listModels });
+      h.tracked.sdkHandle = {
+        ...createHandle(),
+        listTurnOptions: async () => catalog,
+      };
+
+      await expect(h.coordinator.turnOptions(h.agentId)).resolves.toEqual(catalog);
+      stopLane(h);
+      await expect(h.coordinator.turnOptions(h.agentId)).resolves.toEqual(catalog);
+
+      listModels.mockRejectedValueOnce(new Error('Model lookup failed'));
+      await expect(h.coordinator.turnOptions(h.agentId)).resolves.toEqual({
+        ...catalog,
+        error: 'Lane options could not be read.',
+      });
+    });
+  });
+
   describe('durable delivery', () => {
     it('writes dispatching durably before a live send and records the started turn', async () => {
       const h = harness();
@@ -66,7 +118,7 @@ describe('AgentMessageCoordinator', () => {
       expect(outcome.receipt).toMatchObject({ state: 'started', turnSeq: 1, everDispatched: true, hasRecoverableBody: true });
       expect(h.sendToAgent).toHaveBeenCalledWith(h.agentId,
         `[Ptah message ${idOf(outcome)} from the parent session]\n\nchange\n\n${agentMessageAckLine(idOf(outcome))}`,
-        'now', idOf(outcome), false);
+        'now', idOf(outcome), false, { rawBody: 'change' });
     });
 
     it('keeps a parked queued message not-started with the parking attempt undone', async () => {
@@ -88,7 +140,8 @@ describe('AgentMessageCoordinator', () => {
       expect(outcome).toMatchObject({ mode: 'start-turn', requestedAgentId: h.agentId, agentId: spawned });
       expect(outcome.receipt).toMatchObject({ state: 'started', agentId: h.agentId, actualAgentId: spawned, cliSessionId: 'session-2' });
       expect(h.resume.resume).toHaveBeenCalledWith(expect.objectContaining({ agentId: h.agentId }),
-        `[Ptah message ${idOf(outcome)} from the parent session]\n\nresume\n\n${agentMessageAckLine(idOf(outcome))}`);
+        `[Ptah message ${idOf(outcome)} from the parent session]\n\nresume\n\n${agentMessageAckLine(idOf(outcome))}`,
+        { rawBody: 'resume', blocked: [] }, undefined);
       expect(await h.aliases.resolve(h.agentId)).toEqual({ requestedAgentId: h.agentId, agentId: spawned });
     });
 
@@ -98,7 +151,8 @@ describe('AgentMessageCoordinator', () => {
       await h.coordinator.send({ agentId: h.agentId, message: 'resume' }, anonymousParent);
       const second = await h.coordinator.send({ agentId: h.agentId, message: 'again' }, anonymousParent);
       expect(h.resume.resume).toHaveBeenCalledTimes(1);
-      expect(h.sendToAgent).toHaveBeenCalledWith(spawned, expect.any(String), 'queue', idOf(second), false);
+      expect(h.sendToAgent).toHaveBeenCalledWith(spawned, expect.any(String), 'queue', idOf(second), false,
+        { rawBody: 'again' });
       expect(second).toMatchObject({ requestedAgentId: h.agentId, agentId: spawned });
     });
 
@@ -578,7 +632,7 @@ describe('AgentMessageCoordinator', () => {
       return { agentId: spawnedId, cli: 'pi' as const, status: 'running' as const, startedAt: new Date().toISOString() };
     });
     const resume = new AgentLaneResumeService(
-      { spawn, prepareSdkHandleSpawn: jest.fn(), releaseIdleForResume: jest.fn(async () => undefined) },
+      { spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn(async () => undefined) },
       { resume: jest.fn(), resumePtahCli: jest.fn() },
     );
     const coordinator = new AgentMessageCoordinator({

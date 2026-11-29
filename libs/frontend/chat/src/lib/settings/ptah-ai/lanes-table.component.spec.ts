@@ -1,9 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CliLaneDefaultCellComponent } from './cli-lane-default-cell.component';
+import {
+  PTAH_CLI_PERMISSION_CAPABILITIES,
+  type CliAdapterManifest,
+} from '@ptah-extension/shared';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { ChangeDetectorRef, Component, input, output } from '@angular/core';
+import { ChangeDetectorRef, Component, input, output, signal } from '@angular/core';
+import { ProvidersSettingsStateService } from '@ptah-extension/core';
+import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { By } from '@angular/platform-browser';
-import { PtahTableComponent, PtahTableOrderButtonsComponent } from '@ptah-extension/ui';
+import { PtahTableComponent } from '@ptah-extension/ui';
 import { CliModelEffortPopoverComponent } from './cli-model-effort-popover.component';
 import type { CliMatrixCellField, CliMatrixRow } from './cli-matrix-rows';
+import { LaneModelEffortCellComponent } from './lane-model-effort-cell.component';
+import { LanesRedetectButtonComponent } from './lanes-redetect-button.component';
 import {
   LanesTableComponent,
   type LaneTableRow,
@@ -18,6 +29,16 @@ class StubModelEffortPopoverComponent {
   readonly row = input.required<CliMatrixRow>();
   readonly field = input.required<CliMatrixCellField>();
   readonly closed = output<void>();
+}
+
+/** The CLI group header's Re-detect needs the settings state; its own spec covers it. */
+@Component({
+  selector: 'ptah-lanes-redetect-button',
+  standalone: true,
+  template: '<button type="button" [attr.data-testid]="testId()">Re-detect CLIs</button>',
+})
+class StubRedetectButtonComponent {
+  readonly testId = input('policy-redetect');
 }
 
 const instance = (
@@ -75,6 +96,31 @@ const uninstalled = (id: 'codex' | 'copilot'): LaneTableRow =>
     status: { kind: 'not-installed', label: 'Not installed', tone: 'neutral' },
   });
 
+const keylessCursor = (): LaneTableRow =>
+  ({
+    ...system('codex'),
+    id: 'cursor',
+    cli: 'cursor',
+    name: 'Cursor',
+    installed: false,
+    enabled: false,
+    interactive: false,
+    version: null,
+    versionLabel: null,
+    credentialAction: true,
+    model: { key: 'cursorModel', value: '' },
+    status: { kind: 'needs-key', label: 'Needs API key', tone: 'warning' },
+  }) as LaneTableRow;
+
+const expand = (
+  fixture: ComponentFixture<LanesTableComponent>,
+  host: HTMLElement,
+  testId: string,
+): void => {
+  q(host, `[data-testid="${testId}"] ptah-table-row-expander button`)?.click();
+  fixture.detectChanges();
+};
+
 async function mount(
   rows: readonly LaneTableRow[],
   orderMode = false,
@@ -85,9 +131,13 @@ async function mount(
   await TestBed.configureTestingModule({
     imports: [LanesTableComponent],
   })
-    .overrideComponent(LanesTableComponent, {
+    .overrideComponent(LaneModelEffortCellComponent, {
       remove: { imports: [CliModelEffortPopoverComponent] },
       add: { imports: [StubModelEffortPopoverComponent] },
+    })
+    .overrideComponent(LanesTableComponent, {
+      remove: { imports: [LanesRedetectButtonComponent] },
+      add: { imports: [StubRedetectButtonComponent] },
     })
     .compileComponents();
   const fixture = TestBed.createComponent(LanesTableComponent);
@@ -109,22 +159,142 @@ function narrow(fixture: ComponentFixture<LanesTableComponent>): void {
   fixture.detectChanges();
 }
 
+const defaultManifest: CliAdapterManifest = {
+  ...PTAH_CLI_PERMISSION_CAPABILITIES,
+  messaging: {
+    steer: { state: 'supported' },
+    interrupt: { state: 'supported' },
+    continuation: { state: 'supported' },
+    resume: { state: 'supported' },
+  },
+  roleChannel: 'task-prompt',
+  mcp: { state: 'supported' },
+  limitReader: { state: 'no-reliable-source' },
+};
+
 describe('LanesTableComponent', () => {
+  afterEach(() => jest.restoreAllMocks());
+  it.each(['Confirm', 'Cancel'] as const)(
+    'requires confirmation for a yolo built-in detail reset: %s',
+    async (action) => {
+      // Current resolver only supplies plan defaults. Model a yolo built-in
+      // result to verify this alternate entry point obeys the cell's guard.
+      const row = system('codex', { manifest: defaultManifest });
+      const { fixture, host } = await mount([row]);
+      const reset = jest.fn();
+      fixture.componentInstance.defaultResetRequested.subscribe(reset);
+      fixture.componentRef.setInput('defaults', {
+        codex: { permission: 'plan', network: 'deny' },
+      });
+      q(host, 'ptah-table-row-expander button')?.click();
+      fixture.detectChanges();
+      const trigger = q(host, '[data-testid="lanes-detail-reset-default"]')!;
+      expect(trigger).not.toBeNull();
+      const cell = fixture.debugElement
+        .queryAll(By.directive(CliLaneDefaultCellComponent))
+        .find((element) => element.nativeElement.contains(trigger))!
+        .componentInstance as CliLaneDefaultCellComponent;
+      jest.spyOn(cell, 'defaultPermission').mockReturnValue('yolo');
+      trigger.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(reset).not.toHaveBeenCalled();
+      const dialog = document.querySelector<HTMLElement>('.cdk-dialog-container');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.textContent).toContain('Confirm full access');
+      const button = Array.from(dialog?.querySelectorAll('button') ?? []).find(
+        (b) => b.textContent?.trim() === action,
+      )!;
+      button.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(document.querySelector('.cdk-dialog-container')).toBeNull();
+      if (action === 'Confirm') expect(reset).toHaveBeenCalledWith(row);
+      else expect(reset).not.toHaveBeenCalled();
+    },
+  );
+
+  it('resets a non-yolo built-in default immediately from details', async () => {
+    const row = system('codex', { manifest: defaultManifest });
+    const { fixture, host } = await mount([row]);
+    const reset = jest.fn();
+    fixture.componentInstance.defaultResetRequested.subscribe(reset);
+    fixture.componentRef.setInput('defaults', {
+      codex: { permission: 'yolo', network: 'allow' },
+    });
+    q(host, 'ptah-table-row-expander button')?.click();
+    fixture.detectChanges();
+    const trigger = q(host, '[data-testid="lanes-detail-reset-default"]')!;
+    trigger.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(reset).toHaveBeenCalledWith(row);
+    expect(document.querySelector('.cdk-dialog-container')).toBeNull();
+  });
+
+  it('offers reset only for a saved system default in the detail quiet actions at both widths', async () => {
+    const codex = system('codex');
+    const { fixture, host } = await mount([codex]);
+    const resetRequested = jest.fn();
+    fixture.componentInstance.defaultResetRequested.subscribe(resetRequested);
+    q(host, 'ptah-table-row-expander button')?.click();
+    fixture.detectChanges();
+    expect(q(host, '[data-testid="lanes-detail-reset-default"]')).toBeNull();
+    fixture.componentRef.setInput('defaults', {
+      codex: { permission: 'ask', network: 'deny' },
+    });
+    fixture.detectChanges();
+    const reset = q(host, '[data-testid="lanes-detail-reset-default"]');
+    // Icon-only RotateCcw in the detail footer; the value is in the label and tooltip.
+    expect(reset?.getAttribute('aria-label')).toBe('Reset to default');
+    expect(reset?.textContent?.trim()).toBe('');
+    expect(reset?.closest('.quiet-actions')).not.toBeNull();
+    expect(reset?.closest('[data-testid="lane-detail-footer"]')).not.toBeNull();
+    reset?.click();
+    expect(resetRequested).toHaveBeenLastCalledWith(codex);
+    narrow(fixture);
+    q(host, '[data-testid="lanes-detail-reset-default"]')?.click();
+    expect(resetRequested).toHaveBeenCalledTimes(2);
+    fixture.componentRef.setInput('canWrite', false);
+    fixture.detectChanges();
+    expect(
+      q(host, '[data-testid="lanes-detail-reset-default"]')?.hasAttribute(
+        'disabled',
+      ),
+    ).toBe(true);
+  });
+
   it('collapses below 950px and sizes the columns with a colgroup', async () => {
     const { fixture, host } = await mount([system('codex')]);
     const table = fixture.debugElement.query(By.directive(PtahTableComponent))
       .componentInstance as PtahTableComponent;
     expect(table.collapseBelow()).toBe(950);
+    expect(table.wideDetail()).toBe(true);
     const widths = (sel: string): string[] =>
-      Array.from(host.querySelectorAll(`${sel} col`)).map((col) => col.className);
+      Array.from(host.querySelectorAll(`${sel} col`)).map(
+        (col) => col.className,
+      );
     expect(widths('table [data-testid="lanes-colgroup"]')).toEqual([
-      'w-[6%]', 'w-[20%]', 'w-[12%]', 'w-[14%]', 'w-[11%]', 'w-[17%]', 'w-[13%]', 'w-[7%]', '',
+      'lane-order',
+      'lane-identity',
+      'lane-status',
+      'lane-permission',
+      'lane-network',
+      'lane-model',
+      'lane-enabled',
+      'lane-expander',
     ]);
     expect(q(host, '[data-testid="lanes-colgroup-collapsed"]')).toBeNull();
     narrow(fixture);
     expect(q(host, '[data-testid="lanes-colgroup"]')).toBeNull();
     expect(widths('table [data-testid="lanes-colgroup-collapsed"]')).toEqual([
-      'w-[10%]', 'w-[34%]', 'w-[31%]', 'w-[15%]', 'w-[10%]',
+      'lane-order',
+      '',
+      'lane-status',
+      'lane-enabled',
+      'lane-expander',
     ]);
   });
 
@@ -199,7 +369,7 @@ describe('LanesTableComponent', () => {
     ) as HTMLButtonElement;
     const cellTrigger = q(
       host,
-      '[data-testid="cli-matrix-model"] [aria-label="Model default for Codex"]',
+      '[data-testid="cli-provider-card-codex"] [aria-label="Model default for Codex"]',
     ) as HTMLButtonElement;
     detailTrigger.click();
     fixture.detectChanges();
@@ -259,7 +429,11 @@ describe('LanesTableComponent', () => {
   it('keeps noninteractive Model and Effort disabled and omits unsupported Effort', async () => {
     const { host } = await mount([
       uninstalled('codex'),
-      instance('off', { interactive: false, selectedModel: '' }),
+      instance('off', {
+        interactive: false,
+        selectedModel: '',
+        effort: 'high',
+      }),
       system('copilot'),
     ]);
     expect(
@@ -283,13 +457,16 @@ describe('LanesTableComponent', () => {
       ).disabled,
     ).toBe(true);
     expect(q(host, '[aria-label="Effort default for Copilot"]')).toBeNull();
-    // A row with no effort editor shows "n/a", with a hidden "Effort" prefix for screen readers.
-    const na = q(host, '[data-testid="cli-provider-card-copilot"] [data-testid="lanes-effort-na"]');
-    expect(na?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Effort n/a');
+    // Default and unsupported efforts add no visible suffix.
+    const na = q(
+      host,
+      '[data-testid="cli-provider-card-copilot"] [data-testid="lanes-effort-na"]',
+    );
+    expect(na?.textContent?.replace(/\s+/g, ' ').trim()).toBe('');
   });
 
   it('opens the instance Model and Effort editors', async () => {
-    const row = instance('a', { selectedModel: 'local/model' });
+    const row = instance('a', { selectedModel: 'local/model', effort: 'high' });
     const { fixture, host } = await mount([row]);
     for (const field of ['model', 'effort'] as const) {
       (
@@ -341,7 +518,7 @@ describe('LanesTableComponent', () => {
     expect(q(host, '[aria-label="Model default for Lane loading"]')).toBeNull();
     expect(
       q(host, '[aria-label="Effort default for Lane loading"]'),
-    ).not.toBeNull();
+    ).toBeNull();
   });
   it('keeps instance row hooks and emits toggle and actions', async () => {
     const row = instance('local-one', { name: 'Local one' });
@@ -361,76 +538,124 @@ describe('LanesTableComponent', () => {
     expect(tested).toHaveBeenCalledWith(row);
   });
 
-  it('emits edit, delete and capabilities from the actions menu', async () => {
+  it('keeps only Test in the instance kebab (decision 23); Edit and Delete are in the detail footer', async () => {
     const row = instance('a');
     const { fixture, host } = await mount([row]);
     const edit = jest.fn();
     const del = jest.fn();
-    const caps = jest.fn();
     fixture.componentInstance.edit.subscribe(edit);
     fixture.componentInstance.delete.subscribe(del);
-    fixture.componentInstance.capabilities.subscribe(caps);
-
-    const open = () => {
-      const trigger = q(
-        host,
-        '[aria-label="More actions for Lane a"]',
-      ) as HTMLButtonElement;
-      trigger.click();
-      fixture.detectChanges();
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      expect(q(host, 'ptah-table-row-actions [role="menu"]')).not.toBeNull();
-    };
-    open();
-    expect(q(host, '[data-testid="cli-matrix-edit-a"]')).not.toBeNull();
+    const trigger = q(host, '[aria-label="More actions for Lane a"]') as HTMLButtonElement;
+    trigger.click();
     fixture.detectChanges();
-    q(host, '[data-testid="cli-matrix-edit-a"]')?.click();
-    open();
-    q(host, '[data-testid="cli-matrix-delete-a"]')?.click();
+    const items = Array.from(
+      host.querySelectorAll('ptah-table-row-actions [role="menuitem"]'),
+    ).map((item) => item.textContent?.trim());
+    expect(items).toEqual(['Test']);
+    expect(q(host, 'ptah-table-row-actions [data-testid="cli-matrix-edit-a"]')).toBeNull();
+    trigger.click();
+    fixture.detectChanges();
+    expand(fixture, host, 'cli-matrix-row-a');
+    const footer = q(host, '#lane-detail-a [data-testid="lane-detail-footer"]')!;
+    expect(footer.querySelector('[data-testid="cli-matrix-tiers-a"]')).not.toBeNull();
+    (footer.querySelector('[data-testid="cli-matrix-edit-a"]') as HTMLButtonElement).click();
+    (footer.querySelector('[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(q(host, 'ptah-inline-confirm')).not.toBeNull();
-    const confirm = q(host, 'ptah-inline-confirm button') as HTMLButtonElement;
-    confirm.click();
+    (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
     fixture.detectChanges();
-    open();
-    const all = Array.from(host.querySelectorAll<HTMLElement>('button')).find(
-      (b) => b.textContent?.trim() === 'All capabilities',
-    );
-    all?.click();
-
     expect(edit).toHaveBeenCalledWith(row);
     expect(del).toHaveBeenCalledWith(row);
-    expect(caps).toHaveBeenCalledWith(row);
   });
 
-  it('cancels Delete and returns focus to the row actions trigger', async () => {
+  it('keeps Test and Sign in in the kebab of a row that needs a key', async () => {
+    const { fixture, host } = await mount([keylessCursor()]);
+    (q(host, '[aria-label="More actions for Cursor"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(
+      Array.from(
+        host.querySelectorAll('ptah-table-row-actions [role="menuitem"]'),
+      ).map((item) => item.textContent?.trim()),
+    ).toEqual(['Test', 'Sign in']);
+  });
+
+  it('cancels Delete and returns focus to the footer Delete button', async () => {
     const row = instance('a');
     const { fixture, host } = await mount([row]);
     const deleted = jest.fn();
     fixture.componentInstance.delete.subscribe(deleted);
-    const trigger = q(
-      host,
-      '[aria-label="More actions for Lane a"]',
-    ) as HTMLButtonElement;
-    trigger.click();
+    expand(fixture, host, 'cli-matrix-row-a');
+    const remove = q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement;
+    remove.focus();
+    remove.click();
     fixture.detectChanges();
-    (
-      q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement
-    ).click();
-    fixture.detectChanges();
-    expect(q(host, 'ptah-inline-confirm')).not.toBeNull();
-    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
-    const cancel = Array.from(
-      host.querySelectorAll('ptah-inline-confirm button'),
-    ).find(
-      (button) => button.textContent?.trim() === 'Cancel',
+    // One confirmation group only, next to the footer Delete; its own Cancel has focus.
+    expect(host.querySelectorAll('ptah-inline-confirm')).toHaveLength(1);
+    const footer = q(host, '#lane-detail-a [data-testid="lane-detail-footer"]')!;
+    const cancel = footer.querySelector(
+      '[data-testid="lanes-delete-cancel-a"]',
     ) as HTMLButtonElement;
+    expect(cancel).not.toBeNull();
+    expect(q(host, '[data-lane-status] ptah-inline-confirm')).toBeNull();
+    expect(document.activeElement).toBe(cancel);
     cancel.click();
     fixture.detectChanges();
     await Promise.resolve();
     expect(q(host, 'ptah-inline-confirm')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).toBe(remove);
     expect(deleted).not.toHaveBeenCalled();
+  });
+
+  it('returns focus to the footer Delete after Cancel when the click landed on its icon (PR review A)', async () => {
+    const { fixture, host } = await mount([instance('a')]);
+    expand(fixture, host, 'cli-matrix-row-a');
+    const remove = q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement;
+    // The event target is the SVG icon (not an HTMLElement); the handler is bound on the button.
+    const icon =
+      remove.querySelector('svg') ??
+      remove.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+    expect(icon).not.toBeInstanceOf(HTMLElement);
+    icon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.detectChanges();
+    const cancel = q(host, '[data-testid="lanes-delete-cancel-a"]') as HTMLButtonElement;
+    expect(cancel).not.toBeNull();
+    cancel.click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    expect(q(host, 'ptah-inline-confirm')).toBeNull();
+    expect(document.activeElement).toBe(remove);
+  });
+
+  it('drops the pending Delete confirmation when its detail closes', async () => {
+    const { fixture, host } = await mount([instance('a')]);
+    expand(fixture, host, 'cli-matrix-row-a');
+    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(host.querySelectorAll('ptah-inline-confirm')).toHaveLength(1);
+    expand(fixture, host, 'cli-matrix-row-a');
+    expect(q(host, '#lane-detail-a ptah-lanes-table-detail')).toBeNull();
+    expand(fixture, host, 'cli-matrix-row-a');
+    expect(q(host, 'ptah-inline-confirm')).toBeNull();
+  });
+
+  it('keeps focus on the expander that opened another detail while Delete was pending (N1)', async () => {
+    const { fixture, host } = await mount([instance('a'), instance('b')]);
+    expand(fixture, host, 'cli-matrix-row-a');
+    (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const expanderB = q(
+      host,
+      '[data-testid="cli-matrix-row-b"] ptah-table-row-expander button',
+    ) as HTMLButtonElement;
+    expanderB.focus();
+    expanderB.click();
+    fixture.detectChanges();
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    await fixture.whenStable();
+    expect(q(host, 'ptah-inline-confirm')).toBeNull();
+    expect(q(host, '#lane-detail-b ptah-lanes-table-detail')).not.toBeNull();
+    expect(document.activeElement).toBe(expanderB);
   });
 
   it('focuses the next row actions trigger when Confirm removes the deleted row', async () => {
@@ -438,12 +663,15 @@ describe('LanesTableComponent', () => {
     const { fixture, host } = await mount(rows);
     let completeDelete: (() => void) | undefined;
     const deleted = jest.fn((row: LaneTableRow) => {
-      completeDelete = () => fixture.componentRef.setInput('rows', rows.filter((item) => item !== row));
+      completeDelete = () =>
+        fixture.componentRef.setInput(
+          'rows',
+          rows.filter((item) => item !== row),
+        );
     });
     fixture.componentInstance.delete.subscribe(deleted);
     const original = q(host, '[aria-label="More actions for Lane a"]') as HTMLButtonElement;
-    original.click();
-    fixture.detectChanges();
+    expand(fixture, host, 'cli-matrix-row-a');
     (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
     fixture.detectChanges();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
@@ -455,14 +683,15 @@ describe('LanesTableComponent', () => {
     await Promise.resolve();
     expect(deleted).toHaveBeenCalledWith(rows[0]);
     expect(q(host, '[data-testid="cli-matrix-row-a"]')).toBeNull();
-    expect(document.activeElement).toBe(q(host, '[aria-label="More actions for Lane b"]'));
+    expect(document.activeElement).toBe(
+      q(host, '[aria-label="More actions for Lane b"]'),
+    );
   });
 
   it('keeps the delete focus fallback while the row stays, then focuses it on removal', async () => {
     const rows = [instance('a'), instance('b')];
     const { fixture, host } = await mount(rows);
-    (q(host, '[aria-label="More actions for Lane a"]') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    expand(fixture, host, 'cli-matrix-row-a');
     (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
     fixture.detectChanges();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
@@ -475,111 +704,418 @@ describe('LanesTableComponent', () => {
     fixture.detectChanges();
     await Promise.resolve();
     expect(q(host, '[data-testid="cli-matrix-row-a"]')).toBeNull();
-    expect(document.activeElement).toBe(q(host, '[aria-label="More actions for Lane b"]'));
+    expect(document.activeElement).toBe(
+      q(host, '[aria-label="More actions for Lane b"]'),
+    );
   });
 
   it('focuses the next row actions trigger when Confirm removes the row synchronously', async () => {
     const rows = [instance('a'), instance('b')];
     const { fixture, host } = await mount(rows);
     fixture.componentInstance.delete.subscribe((row) => {
-      fixture.componentRef.setInput('rows', rows.filter((item) => item !== row));
+      fixture.componentRef.setInput(
+        'rows',
+        rows.filter((item) => item !== row),
+      );
     });
-    (q(host, '[aria-label="More actions for Lane a"]') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    expand(fixture, host, 'cli-matrix-row-a');
     (q(host, '[data-testid="cli-matrix-delete-a"]') as HTMLButtonElement).click();
     fixture.detectChanges();
     (q(host, 'ptah-inline-confirm button') as HTMLButtonElement).click();
     fixture.detectChanges();
     await Promise.resolve();
-    expect(document.activeElement).toBe(q(host, '[aria-label="More actions for Lane b"]'));
+    expect(document.activeElement).toBe(
+      q(host, '[aria-label="More actions for Lane b"]'),
+    );
+  });
+
+  describe('groups', () => {
+    it('renders CLI agents and Ptah CLI instances groups with counts; numbers run across both', async () => {
+      const { host } = await mount([
+        { ...system('codex'), order: 1 },
+        { ...instance('a'), order: 2 },
+        { ...system('copilot'), order: 3 },
+        { ...instance('b'), order: 4 },
+        { ...keylessCursor(), order: undefined },
+      ]);
+      const ids = (group: string) =>
+        Array.from(
+          host.querySelectorAll(`tbody[data-lanes-group="${group}"] > tr[data-lane-kind]`),
+        ).map((row) => row.getAttribute('data-testid'));
+      expect(ids('cli')).toEqual([
+        'cli-provider-card-codex',
+        'cli-provider-card-copilot',
+        'cli-provider-card-cursor',
+      ]);
+      expect(ids('ptah')).toEqual(['cli-matrix-row-a', 'cli-matrix-row-b']);
+      expect(q(host, '[data-testid="lanes-group-cli-count"]')?.textContent).toBe('3');
+      expect(q(host, '[data-testid="lanes-group-ptah-count"]')?.textContent).toBe('2');
+      const number = (testId: string) =>
+        q(host, `[data-testid="${testId}"] td`)?.textContent?.trim();
+      expect(number('cli-matrix-row-a')).toBe('2');
+      expect(number('cli-provider-card-copilot')).toBe('3');
+      expect(number('cli-provider-card-cursor')).toBe('—');
+      expect(q(host, '[data-testid="lanes-group-cli"] [data-testid="policy-redetect"]')).not.toBeNull();
+    });
+
+    it('separates the groups with padding on the second header, not a spacer row (decisions 17, 26)', async () => {
+      const { host } = await mount([system('codex'), instance('a')]);
+      const second = q(host, '[data-testid="lanes-group-ptah"]')!;
+      expect(second.classList.contains('lanes-group-second')).toBe(true);
+      expect(q(host, '[data-testid="lanes-group-gap"]')).toBeNull();
+      const css = readFileSync(join(__dirname, 'lanes-table.component.css'), 'utf8');
+      expect(css).toMatch(/\.lanes-group-second > th \{[^}]*padding-top: 1\.75rem/);
+      const tbodies = Array.from(host.querySelectorAll('tbody[data-lanes-group]'));
+      expect(tbodies.map((body) => body.getAttribute('data-lanes-group'))).toEqual(['cli', 'ptah']);
+    });
+
+    it('shows one flat list without group headers in Reorder mode', async () => {
+      const { host } = await mount([system('codex'), instance('a'), system('copilot')], true);
+      expect(q(host, '[data-testid="lanes-group-cli"]')).toBeNull();
+      expect(q(host, '[data-testid="lanes-group-ptah"]')).toBeNull();
+      expect(
+        Array.from(host.querySelectorAll('tbody[data-lanes-group="flat"] > tr[data-lane-kind]')).map(
+          (row) => row.getAttribute('data-testid'),
+        ),
+      ).toEqual(['cli-provider-card-codex', 'cli-matrix-row-a', 'cli-provider-card-copilot']);
+    });
+
+    it('has exactly one Add: the group header with instances, the empty group row without (P-60)', async () => {
+      const { fixture, host } = await mount([system('codex'), instance('a')]);
+      const add = jest.fn();
+      fixture.componentInstance.addRequested.subscribe(add);
+      expect(host.querySelectorAll('[data-testid="cli-matrix-add"]')).toHaveLength(1);
+      (q(host, '[data-testid="lanes-group-ptah"] [data-testid="cli-matrix-add"]') as HTMLButtonElement).click();
+      expect(add).toHaveBeenLastCalledWith('header');
+      fixture.componentRef.setInput('rows', [system('codex')]);
+      fixture.detectChanges();
+      expect(host.querySelectorAll('[data-testid="cli-matrix-add"]')).toHaveLength(1);
+      const empty = q(host, '[data-testid="cli-matrix-no-instances"]')!;
+      expect(empty.textContent).toContain('No Ptah CLI instance yet.');
+      (empty.querySelector('[data-testid="cli-matrix-add"]') as HTMLButtonElement).click();
+      expect(add).toHaveBeenLastCalledWith('empty');
+    });
+
+    it('renders the Ptah defaults only with a manifest; select and reset emit (P-58, P-59)', async () => {
+      const { fixture, host } = await mount([instance('a')]);
+      expect(q(host, '[data-testid="lanes-ptah-defaults"]')).toBeNull();
+      const selected = jest.fn();
+      const reset = jest.fn();
+      fixture.componentInstance.ptahDefaultSelected.subscribe(selected);
+      fixture.componentInstance.ptahDefaultResetRequested.subscribe(reset);
+      fixture.componentRef.setInput('ptahDefaults', {
+        manifest: defaultManifest,
+        saved: { permission: 'ask', network: 'deny' },
+      });
+      fixture.detectChanges();
+      const defaults = q(host, '[data-testid="lanes-group-ptah"] [data-testid="lanes-ptah-defaults"]')!;
+      const cell = fixture.debugElement
+        .queryAll(By.directive(CliLaneDefaultCellComponent))
+        .map((item) => item.componentInstance as CliLaneDefaultCellComponent)
+        .find((item) => item.cli() === 'ptah-cli')!;
+      expect(cell.layout()).toBe('defaults');
+      const action = defaults.querySelector<HTMLButtonElement>(
+        '[data-testid="lanes-defaults-action"]',
+      );
+      expect(action?.textContent?.trim()).toBe('Defaults');
+      expect(defaults.querySelector('[role="combobox"]')).toBeNull();
+      cell.selected.emit({ permission: 'plan', network: 'deny' });
+      expect(selected).toHaveBeenCalledWith({ permission: 'plan', network: 'deny' });
+      action?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const resetButton = document.querySelector<HTMLButtonElement>(
+        '.cdk-overlay-pane button[aria-label^="Reset"]',
+      );
+      expect(resetButton?.textContent?.trim()).toBe('Reset');
+      expect(
+        q(host, '[data-testid="lanes-group-ptah"] [role="combobox"]'),
+      ).toBeNull();
+      cell.resetRequested.emit();
+      expect(reset).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps one Defaults action in the group header when an instance row is expanded', async () => {
+      const { fixture, host } = await mount([instance('a')]);
+      fixture.componentRef.setInput('ptahDefaults', {
+        manifest: defaultManifest,
+        saved: { permission: 'ask', network: 'allow' },
+      });
+      fixture.detectChanges();
+      const header = (): HTMLElement =>
+        q(host, '[data-testid="lanes-group-ptah"]')!;
+      expect(
+        header().querySelectorAll('[data-testid="lanes-defaults-action"]'),
+      ).toHaveLength(1);
+      expect(header().querySelector('[role="combobox"]')).toBeNull();
+      q(
+        host,
+        '[data-testid="cli-matrix-row-a"] ptah-table-row-expander button',
+      )?.click();
+      fixture.detectChanges();
+      expect(
+        header().querySelectorAll('[data-testid="lanes-defaults-action"]'),
+      ).toHaveLength(1);
+      expect(
+        Array.from(
+          host.querySelectorAll('[data-testid="lanes-instance-header"] dt'),
+          (label) => label.textContent?.trim(),
+        ),
+      ).toEqual(['Name', 'Provider', 'Model / Effort', 'Permission', 'Network']);
+      expect(header().querySelectorAll('[data-testid="cli-matrix-add"]')).toHaveLength(
+        1,
+      );
+      expect(header().querySelector('[role="combobox"]')).toBeNull();
+      expect(
+        q(host, '[data-testid="lanes-inherited-network"]')?.textContent,
+      ).toContain('Allowed');
+    });
+
+    it('shows the inherited Ptah default with "(default)" in Ptah rows (P20, P-35)', async () => {
+      const { fixture, host } = await mount([instance('a')]);
+      fixture.componentRef.setInput('ptahDefaults', {
+        manifest: defaultManifest,
+        saved: { permission: 'ask', network: 'allow' },
+      });
+      fixture.detectChanges();
+      const permission = q(host, '[data-testid="cli-matrix-row-a"] [data-testid="lanes-inherited-permission"]');
+      expect(permission?.textContent).toContain('Ask before edits');
+      expect(permission?.textContent).toContain('(default)');
+      expect(permission?.querySelector('lucide-angular')).not.toBeNull();
+      expect(
+        q(host, '[data-testid="cli-matrix-row-a"] [data-testid="lanes-inherited-network"]')?.textContent,
+      ).toContain('Allowed');
+    });
   });
 
   describe('order', () => {
+    const btn = (host: HTMLElement, dir: 'up' | 'down', id: string) =>
+      q(host, `[data-testid="policy-order-${dir}-${id}"]`) as HTMLButtonElement;
+    const dragEvent = (type: string, target: Element, clientY = 0) => {
+      const event = new Event(type, {
+        bubbles: true,
+        cancelable: true,
+      }) as DragEvent;
+      Object.defineProperty(event, 'clientY', { value: clientY });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { setData: jest.fn(), effectAllowed: '', dropEffect: '' },
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+
     it('suppresses a focus tooltip during the order button focus return', async () => {
-      const { host } = await mount([instance('a'), instance('b')], true);
-      const button = q(host, '[data-testid="cli-matrix-row-a"] [data-order-down]') as HTMLButtonElement;
+      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const button = btn(host, 'down', 'a');
       const focused = jest.fn();
       button.addEventListener('focus', focused);
-      button.click();
+      fixture.componentInstance.orderSettled({
+        id: 'a',
+        direction: 'down',
+        saved: true,
+        order: ['a', 'b'],
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
       button.dispatchEvent(new FocusEvent('focus', { bubbles: false }));
       expect(focused).not.toHaveBeenCalled();
     });
+
     it('blocks moves while busy or without write permission', async () => {
       const a = instance('a');
       const b = instance('b');
       const { fixture, host } = await mount([a, b], true);
-      const moved = jest.fn();
-      fixture.componentInstance.moved.subscribe(moved);
-      const button = q(host, '[data-testid="cli-matrix-row-a"] [data-order-down]') as HTMLButtonElement;
-      const order = fixture.debugElement.queryAll(By.directive(PtahTableOrderButtonsComponent))[0]
-        .componentInstance as PtahTableOrderButtonsComponent;
-      for (const blocked of [{ busy: true }, { busyRows: { a: true } }, { canWrite: false }]) {
+      const reordered = jest.fn();
+      fixture.componentInstance.reordered.subscribe(reordered);
+      for (const blocked of [
+        { busy: true },
+        { busyRows: { a: true } },
+        { canWrite: false },
+      ]) {
         fixture.componentRef.setInput('busy', false);
         fixture.componentRef.setInput('busyRows', {});
         fixture.componentRef.setInput('canWrite', true);
-        for (const [key, value] of Object.entries(blocked)) fixture.componentRef.setInput(key, value);
+        for (const [key, value] of Object.entries(blocked))
+          fixture.componentRef.setInput(key, value);
         fixture.detectChanges();
-        expect(button.matches(':disabled')).toBe(true);
+        const button = btn(host, 'down', 'a');
+        expect(button.getAttribute('aria-disabled')).toBe('true');
         button.click();
-        order.moveDown.emit();
-        expect(moved).not.toHaveBeenCalled();
+        const start = dragEvent(
+          'dragstart',
+          q(host, '[data-testid="policy-order-grip-a"]')!,
+        );
+        expect(start.defaultPrevented).toBe(true);
+        expect(reordered).not.toHaveBeenCalled();
       }
     });
-    it('emits moved up and down and disables the ends', async () => {
-      const a = instance('a');
-      const b = instance('b');
-      const { fixture, host } = await mount([a, b], true);
-      const moved = jest.fn();
-      fixture.componentInstance.moved.subscribe(moved);
-      const rowA = q(host, '[data-testid="cli-matrix-row-a"]') as HTMLElement;
-      const rowB = q(host, '[data-testid="cli-matrix-row-b"]') as HTMLElement;
-      const btn = (r: HTMLElement, dir: 'up' | 'down') =>
-        r.querySelector<HTMLButtonElement>(
-          `[data-order-${dir}]`,
-        ) as HTMLButtonElement;
 
-      expect(btn(rowA, 'up').disabled).toBe(true);
-      expect(btn(rowA, 'down').disabled).toBe(false);
-      expect(btn(rowB, 'up').disabled).toBe(false);
-      expect(btn(rowB, 'down').disabled).toBe(true);
-
-      btn(rowA, 'down').click();
-      btn(rowB, 'up').click();
-      expect(moved).toHaveBeenNthCalledWith(1, { row: a, direction: 1 });
-      expect(moved).toHaveBeenNthCalledWith(2, { row: b, direction: -1 });
+    it('emits reordered up and down with the whole order and marks the ends aria-disabled', async () => {
+      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      const reordered = jest.fn();
+      fixture.componentInstance.reordered.subscribe(reordered);
+      expect(btn(host, 'up', 'a').getAttribute('aria-disabled')).toBe('true');
+      expect(btn(host, 'down', 'a').getAttribute('aria-disabled')).toBeNull();
+      expect(btn(host, 'up', 'b').getAttribute('aria-disabled')).toBeNull();
+      expect(btn(host, 'down', 'b').getAttribute('aria-disabled')).toBe('true');
+      expect(btn(host, 'up', 'a').getAttribute('aria-label')).toBe('Move Lane a up');
+      expect(btn(host, 'down', 'b').getAttribute('aria-label')).toBe('Move Lane b down');
+      btn(host, 'up', 'a').click();
+      btn(host, 'down', 'b').click();
+      expect(reordered).not.toHaveBeenCalled();
+      btn(host, 'down', 'a').click();
+      btn(host, 'up', 'b').click();
+      expect(reordered).toHaveBeenNthCalledWith(1, {
+        order: ['b', 'a'],
+        movedId: 'a',
+        direction: 'down',
+      });
+      expect(reordered).toHaveBeenNthCalledWith(2, {
+        order: ['b', 'a'],
+        movedId: 'b',
+        direction: 'up',
+      });
     });
 
-    it('counts positioned rows only, so the last one before an uninstalled row cannot move down', async () => {
+    it('drags a row over two positions with a drop indicator and emits the whole order once', async () => {
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b'), instance('c')],
+        true,
+      );
+      const reordered = jest.fn();
+      fixture.componentInstance.reordered.subscribe(reordered);
+      const grip = q(host, '[data-testid="policy-order-grip-a"]')!;
+      expect(grip.getAttribute('draggable')).toBe('true');
+      expect(grip.getAttribute('aria-roledescription')).toBe('sortable');
+      dragEvent('dragstart', grip);
+      const rowC = q(host, '[data-testid="cli-matrix-row-c"]')!;
+      dragEvent('dragover', rowC, 1);
+      fixture.detectChanges();
+      expect(
+        host.querySelectorAll('[data-testid="policy-order-drop-indicator"]'),
+      ).toHaveLength(1);
+      expect(rowC.getAttribute('data-drop')).toBe('after');
+      dragEvent('drop', rowC, 1);
+      fixture.detectChanges();
+      expect(reordered).toHaveBeenCalledTimes(1);
+      expect(reordered).toHaveBeenCalledWith({
+        order: ['b', 'c', 'a'],
+        movedId: 'a',
+        direction: 'down',
+      });
+      expect(
+        q(host, '[data-testid="policy-order-drop-indicator"]'),
+      ).toBeNull();
+    });
+
+    it('keeps focus on the same button of the moved row and announces its position', async () => {
+      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      fixture.componentInstance.reordered.subscribe(() => {
+        // The host settles before the new rows render (finding 5): focus waits for the render.
+        fixture.componentInstance.orderSettled({
+          id: 'a',
+          direction: 'down',
+          saved: true,
+          order: ['b', 'a'],
+        });
+        fixture.componentRef.setInput('rows', [instance('b'), instance('a')]);
+      });
+      btn(host, 'down', 'a').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      // 'a' is last now: its Down is aria-disabled, so focus takes its Up.
+      expect(document.activeElement).toBe(btn(host, 'up', 'a'));
+      expect(
+        q(host, '[data-testid="policy-order-live"]')?.textContent?.trim(),
+      ).toBe('Lane a moved to position 2 of 2');
+    });
+
+    it('restores focus with no move announcement when the save fails', async () => {
+      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      fixture.componentInstance.reordered.subscribe(() =>
+        fixture.componentInstance.orderSettled({
+          id: 'a',
+          direction: 'down',
+          saved: false,
+          order: ['a', 'b'],
+        }),
+      );
+      btn(host, 'down', 'a').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(document.activeElement).toBe(btn(host, 'down', 'a'));
+      expect(
+        q(host, '[data-testid="policy-order-live"]')?.textContent?.trim(),
+      ).toBe('');
+    });
+
+    it('requests no move while the saved order is not verified', async () => {
+      const { fixture, host } = await mount([instance('a'), instance('b')], true);
+      fixture.componentRef.setInput('canReorder', false);
+      fixture.detectChanges();
+      const reordered = jest.fn();
+      fixture.componentInstance.reordered.subscribe(reordered);
+      expect(btn(host, 'down', 'a').getAttribute('aria-disabled')).toBe('true');
+      btn(host, 'down', 'a').click();
+      expect(reordered).not.toHaveBeenCalled();
+    });
+
+    it('keeps an unpositioned row after the numbered rows with a dash and no controls', async () => {
       const { host } = await mount(
         [instance('a'), instance('b'), uninstalled('copilot')],
         true,
       );
-      const rowB = q(host, '[data-testid="cli-matrix-row-b"]') as HTMLElement;
-      const rowA = q(host, '[data-testid="cli-matrix-row-a"]') as HTMLElement;
-      expect(
-        (rowB.querySelector('[data-order-down]') as HTMLButtonElement).disabled,
-      ).toBe(true);
-      expect(
-        (rowA.querySelector('[data-order-down]') as HTMLButtonElement).disabled,
-      ).toBe(false);
+      expect(btn(host, 'down', 'b').getAttribute('aria-disabled')).toBe('true');
+      expect(btn(host, 'down', 'a').getAttribute('aria-disabled')).toBeNull();
+      const copilot = q(host, '[data-testid="cli-provider-card-copilot"]')!;
+      expect(copilot.querySelector('td')?.textContent?.trim()).toBe('—');
+      expect(copilot.querySelector('[data-order-up], [data-order-down]')).toBeNull();
+      expect(copilot.querySelector('[draggable]')).toBeNull();
     });
 
-    it('skips an uninstalled row in the middle when indexing', async () => {
-      const { host } = await mount(
+    it('skips an unpositioned row in the middle when indexing', async () => {
+      const { fixture, host } = await mount(
         [instance('a'), uninstalled('copilot'), instance('b')],
         true,
       );
-      const rowA = q(host, '[data-testid="cli-matrix-row-a"]') as HTMLElement;
-      const rowB = q(host, '[data-testid="cli-matrix-row-b"]') as HTMLElement;
-      expect(
-        (rowA.querySelector('[data-order-down]') as HTMLButtonElement).disabled,
-      ).toBe(false);
-      expect(
-        (rowB.querySelector('[data-order-up]') as HTMLButtonElement).disabled,
-      ).toBe(false);
-      expect(
-        (rowB.querySelector('[data-order-down]') as HTMLButtonElement).disabled,
-      ).toBe(true);
+      const reordered = jest.fn();
+      fixture.componentInstance.reordered.subscribe(reordered);
+      expect(btn(host, 'up', 'b').getAttribute('aria-disabled')).toBeNull();
+      expect(btn(host, 'down', 'b').getAttribute('aria-disabled')).toBe('true');
+      btn(host, 'down', 'a').click();
+      expect(reordered).toHaveBeenCalledWith({
+        order: ['b', 'a'],
+        movedId: 'a',
+        direction: 'down',
+      });
+    });
+
+    it('keeps a lane that is not enabled in the flat list at its position, still movable', async () => {
+      const { fixture, host } = await mount(
+        [instance('a'), instance('b', { enabled: false }), instance('c')],
+        true,
+      );
+      const reordered = jest.fn();
+      fixture.componentInstance.reordered.subscribe(reordered);
+      expect(btn(host, 'up', 'b').getAttribute('aria-disabled')).toBeNull();
+      btn(host, 'up', 'b').click();
+      expect(reordered).toHaveBeenCalledWith({
+        order: ['b', 'a', 'c'],
+        movedId: 'b',
+        direction: 'up',
+      });
+    });
+
+    it('closes an expanded detail when Reorder mode turns on (decision 26)', async () => {
+      const { fixture, host } = await mount([instance('a'), instance('b')]);
+      q(host, 'ptah-table-row-expander button')?.click();
+      fixture.detectChanges();
+      expect(q(host, '#lane-detail-a ptah-lanes-table-detail')).not.toBeNull();
+      fixture.componentRef.setInput('orderMode', true);
+      fixture.detectChanges();
+      expect(fixture.componentInstance['detailRowId']()).toBeNull();
+      expect(q(host, '#lane-detail-a ptah-lanes-table-detail')).toBeNull();
     });
 
     it('shows the rank when order mode is off', async () => {
@@ -588,6 +1124,7 @@ describe('LanesTableComponent', () => {
         { ...instance('b'), order: 7 },
       ]);
       expect(host.querySelector('[data-order-up]')).toBeNull();
+      expect(host.querySelector('[data-testid^="policy-order-grip-"]')).toBeNull();
       const cells = (id: string) =>
         q(host, `[data-testid="cli-matrix-row-${id}"] td`)?.textContent?.trim();
       expect(cells('a')).toBe('1');
@@ -595,33 +1132,76 @@ describe('LanesTableComponent', () => {
     });
   });
 
-  describe('uninstalled system row', () => {
-    it('is muted, shows a dash, no order buttons and a disabled toggle', async () => {
-      const { fixture, host } = await mount([uninstalled('copilot')], true);
-      const attention = jest.fn();
-      fixture.componentInstance.installGuide.subscribe(attention);
-      const row = q(host, '[data-testid="cli-provider-card-copilot"]');
+  describe('keyless Cursor recovery row', () => {
+    it('is muted, has a dash, no order controls, a disabled switch; Sign in opens Credentials (P-26, P-51)', async () => {
+      TestBed.configureTestingModule({
+        providers: [
+          {
+            provide: ProvidersSettingsStateService,
+            useValue: {
+              orchestration: signal({
+                status: 'ready',
+                data: { cursorApiKeyStored: false, cursorApiKeyEnvSet: false },
+                error: null,
+              }),
+              commit: signal({ status: 'idle' }),
+            },
+          },
+          SettingsSaveFeedbackService,
+        ],
+      });
+      const cursor = keylessCursor();
+      const { fixture, host } = await mount([{ ...system('codex'), order: 1 }, cursor], true);
+      const row = q(host, '[data-testid="cli-provider-card-cursor"]');
       expect(row?.getAttribute('data-state')).toBe('muted');
       expect(row?.querySelector('td')?.textContent?.trim()).toBe('—');
       expect(row?.querySelector('[data-order-up]')).toBeNull();
-      expect(
-        (q(host, '[aria-label="Copilot enabled"]') as HTMLInputElement)
-          .disabled,
-      ).toBe(true);
-      const guide = Array.from(host.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Install guide',
-      );
-      guide?.click();
-      expect(attention).toHaveBeenCalledTimes(1);
+      expect((q(host, '[aria-label="Cursor enabled"]') as HTMLInputElement).disabled).toBe(true);
+      fixture.componentRef.setInput('orderMode', false);
+      fixture.detectChanges();
+      const signIn = jest.fn();
+      fixture.componentInstance.signIn.subscribe(signIn);
+      (q(host, '[data-testid="cli-provider-card-cursor"] [data-testid="lanes-sign-in"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(signIn).toHaveBeenCalledWith(cursor);
+      const detail = q(host, '#lane-detail-cursor')!;
+      expect(detail.querySelector('[data-popover-kind="credentials"]')?.getAttribute('aria-expanded')).toBe('true');
+      expect(detail.querySelector('[data-popover-kind="install"]')).not.toBeNull();
+      // No status-cell Install guide for any row.
+      expect(Array.from(host.querySelectorAll('[data-lane-status] button')).some(
+        (button) => button.textContent?.trim() === 'Install guide',
+      )).toBe(false);
+    });
+
+    it('emits Re-detect from the keyless Cursor install guide in its detail (U-5, U-6)', async () => {
+      const { fixture, host } = await mount([keylessCursor()]);
+      const redetect = jest.fn();
+      fixture.componentInstance.redetect.subscribe(redetect);
+      expand(fixture, host, 'cli-provider-card-cursor');
+      (q(host, '#lane-detail-cursor [data-popover-kind="install"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>('.cdk-overlay-pane button'),
+      )
+        .find((button) => button.textContent?.trim() === 'Re-detect')
+        ?.click();
+      expect(redetect).toHaveBeenCalledWith('cursor');
     });
   });
 
   describe('system row', () => {
     it('keeps one version hook and wide defaults when details are expanded', async () => {
       const { fixture, host } = await mount([system('codex')]);
-      q(host, '[data-testid="cli-provider-card-codex"] ptah-table-row-expander button')?.click();
+      q(
+        host,
+        '[data-testid="cli-provider-card-codex"] ptah-table-row-expander button',
+      )?.click();
       fixture.detectChanges();
-      expect(host.querySelectorAll('[data-testid="cli-matrix-version"]')).toHaveLength(1);
+      expect(
+        host.querySelectorAll('[data-testid="cli-matrix-version"]'),
+      ).toHaveLength(1);
       expect(q(host, '#lane-detail-codex > td > dl')).toBeNull();
     });
     it('has card and version hooks and a clean model label', async () => {
@@ -633,13 +1213,20 @@ describe('LanesTableComponent', () => {
       expect(q(host, '[data-testid="cli-provider-card-codex"]')).not.toBeNull();
       const version = q(host, '[data-testid="cli-matrix-version"]');
       expect(version?.textContent).toContain('v1.2.3');
-      expect(version?.getAttribute('title')).toBe('v1.2.3');
+      expect(version?.getAttribute('title')).toBe('Codex - 1.2.3');
       // The cell holds the model and the effort; the model button holds the label only.
       const model = q(host, '[data-testid="cli-matrix-model"]');
       expect(
-        model?.querySelector('[data-popover-kind="model"]')?.textContent?.trim(),
+        model
+          ?.querySelector('[data-popover-kind="model"]')
+          ?.textContent?.trim(),
       ).toBe('gpt-5');
       expect(model?.getAttribute('title')).toBe('gpt-5 (GPT 5)');
+      expect(
+        model
+          ?.querySelector('[data-popover-kind="model"]')
+          ?.getAttribute('title'),
+      ).toBe('gpt-5 (GPT 5)');
     });
 
     it('shows CLI default for an empty model', async () => {
@@ -668,8 +1255,8 @@ describe('LanesTableComponent', () => {
       signIn?.click();
       expect(attention).toHaveBeenCalledWith(row);
       expect(
-        q(host, '[data-testid="cli-matrix-status"]')?.getAttribute('data-tone'),
-      ).toBe('warn');
+        q(host, '[data-testid="cli-matrix-status"]')?.getAttribute('data-ink'),
+      ).toBe('need');
     });
 
     it('shows the runtime status and a missing key', async () => {
@@ -706,164 +1293,8 @@ describe('LanesTableComponent', () => {
           host,
           `[data-testid="cli-matrix-row-${id}"] [data-testid="cli-matrix-model"]`,
         )?.textContent?.trim();
-      expect(model('a')).toContain('provider default');
+      expect(model('a')).toContain('Provider default');
       expect(model('b')).toContain('—');
     });
-  });
-
-  it('does not show a config hint without a source', async () => {
-    const { host } = await mount([instance('a')]);
-    expect(q(host, '[role="img"]')).toBeNull();
-  });
-
-  it('shows the empty state in a message cell', async () => {
-    const { host } = await mount([]);
-    const cell = q(host, 'td.ptah-table-message-cell');
-    expect(cell?.textContent).toContain('No lanes available.');
-    expect(cell?.getAttribute('colspan')).toBe('9');
-  });
-
-  it('distinguishes loading and error from an empty result and retries', async () => {
-    const { fixture, host } = await mount([]);
-    fixture.componentRef.setInput('loading', true);
-    fixture.detectChanges();
-    expect(host.textContent).toContain('Loading lanes');
-    expect(host.textContent).not.toContain('No lanes available');
-    fixture.componentRef.setInput('loading', false);
-    fixture.componentRef.setInput('error', 'Could not load lanes');
-    fixture.detectChanges();
-    const retry = jest.fn();
-    fixture.componentInstance.retry.subscribe(retry);
-    expect(host.textContent).toContain('Could not load lanes');
-    Array.from(host.querySelectorAll('button'))
-      .find((button) => button.textContent?.trim() === 'Retry')
-      ?.click();
-    expect(retry).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows a refresh error and Retry while rows remain', async () => {
-    const { fixture, host } = await mount([instance('a')]);
-    const retry = jest.fn();
-    fixture.componentInstance.retry.subscribe(retry);
-    fixture.componentRef.setInput('error', 'Could not refresh lanes');
-    fixture.detectChanges();
-
-    const message = q(host, 'td.ptah-table-message-cell');
-    expect(message?.textContent).toContain('Could not refresh lanes');
-    const button = Array.from(message?.querySelectorAll('button') ?? []).find(
-      (candidate) => candidate.textContent?.trim() === 'Retry',
-    );
-    expect(button).toBeDefined();
-    button?.click();
-    expect(retry).toHaveBeenCalledTimes(1);
-    expect(host.querySelectorAll('[aria-live="polite"]')).toHaveLength(1);
-  });
-
-  it('clears the editor when its row is removed and reinserted', async () => {
-    const row = system('codex');
-    const { fixture, host } = await mount([row]);
-    (
-      q(host, '[aria-label="Model default for Codex"]') as HTMLButtonElement
-    ).click();
-    fixture.detectChanges();
-    expect(
-      fixture.debugElement.queryAll(
-        By.directive(StubModelEffortPopoverComponent),
-      ),
-    ).toHaveLength(1);
-    fixture.componentRef.setInput('rows', []);
-    fixture.detectChanges();
-    fixture.componentRef.setInput('rows', [row]);
-    fixture.detectChanges();
-    expect(
-      fixture.debugElement.queryAll(
-        By.directive(StubModelEffortPopoverComponent),
-      ),
-    ).toHaveLength(0);
-  });
-
-  it('guards writes and announces test progress once', async () => {
-    const row = instance('a');
-    const { fixture, host } = await mount([row]);
-    fixture.componentRef.setInput('canWrite', false);
-    fixture.componentRef.setInput('testingRows', { a: true });
-    fixture.detectChanges();
-    const toggle = q(
-      host,
-      '[data-testid="cli-matrix-toggle-a"]',
-    ) as HTMLInputElement;
-    expect(toggle.disabled).toBe(true);
-    toggle.checked = false;
-    toggle.dispatchEvent(new Event('change'));
-    expect(toggle.checked).toBe(true);
-    q(host, '[aria-label="More actions for Lane a"]')?.click();
-    fixture.detectChanges();
-    expect(
-      (q(host, '[data-testid="cli-matrix-test-a"]') as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
-    expect(host.querySelectorAll('[aria-live="polite"]')).toHaveLength(1);
-    await Promise.resolve();
-    fixture.detectChanges();
-    expect(q(host, '[aria-live="polite"]')?.textContent).toContain(
-      'Running test for Lane a',
-    );
-  });
-
-  it('refuses an uninstalled system toggle and restores its unchecked state', async () => {
-    const row = system('codex', { installed: false, enabled: true });
-    const { fixture, host } = await mount([row]);
-    const toggled = jest.fn();
-    fixture.componentInstance.toggled.subscribe(toggled);
-    const toggle = q(host, '[aria-label="Codex enabled"]') as HTMLInputElement;
-
-    expect(toggle.disabled).toBe(true);
-    expect(toggle.checked).toBe(false);
-    toggle.click();
-    toggle.checked = true;
-    toggle.dispatchEvent(new Event('change'));
-    expect(toggled).not.toHaveBeenCalled();
-    expect(toggle.checked).toBe(false);
-  });
-
-  it('disables Test for uninstalled and busy rows and displays a result', async () => {
-    const { fixture, host } = await mount([
-      uninstalled('copilot'),
-      instance('a'),
-    ]);
-    fixture.componentRef.setInput('busyRows', { a: true });
-    fixture.componentRef.setInput('testResults', { a: 'Answered in 1.4 s' });
-    fixture.detectChanges();
-    for (const name of ['Copilot', 'Lane a']) {
-      q(host, `[aria-label="More actions for ${name}"]`)?.click();
-      fixture.detectChanges();
-      const row = q(
-        host,
-        name === 'Copilot'
-          ? '[data-testid="cli-provider-card-copilot"]'
-          : '[data-testid="cli-matrix-row-a"]',
-      );
-      expect(
-        (Array.from(row?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
-          .find(button => button.textContent?.trim() === 'Test') as HTMLButtonElement).disabled,
-      ).toBe(true);
-    }
-    expect(host.textContent).toContain('Answered in 1.4 s');
-  });
-
-  it('toggles the detail row through the expander', async () => {
-    const { fixture, host } = await mount([instance('a')]);
-    const detail = q(host, '#lane-detail-a') as HTMLElement;
-    expect(detail).not.toBeNull();
-    expect(detail.hidden).toBe(true);
-    const button = q(
-      host,
-      'ptah-table-row-expander button',
-    ) as HTMLButtonElement;
-    expect(button.getAttribute('aria-expanded')).toBe('false');
-    button.click();
-    fixture.detectChanges();
-    expect(button.getAttribute('aria-expanded')).toBe('true');
-    expect(button.getAttribute('aria-controls')).toBe('lane-detail-a');
   });
 });

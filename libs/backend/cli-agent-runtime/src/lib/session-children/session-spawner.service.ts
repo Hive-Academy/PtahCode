@@ -19,13 +19,17 @@
  * tool-driven predecessor retirement fallback; all cleared on release/dispose.
  */
 import { inject, injectable, type DependencyContainer } from 'tsyringe';
-import { SessionMemoryAdmission, SessionMemoryTicket } from './session-memory-admission';
+import {
+  SessionMemoryAdmission,
+  SessionMemoryTicket,
+} from './session-memory-admission';
 import { waitForChildStart } from './session-start-stop-wait';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
-import { isAbsolute, resolve } from 'node:path';
-import { access, readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
 import {
   SDK_TOKENS,
+  ProviderTurnEndError,
   SessionAdmissionRefusedError,
   parseSessionEndCause,
   type PermissionPromptLifecycleEvent,
@@ -36,6 +40,7 @@ import {
   type SessionBudgetService,
   type SessionEndCallbackRegistry,
   type SessionEndPayload,
+  type SessionToolDispositionRegistry,
   type SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
   type SessionLifecycleManager,
@@ -58,11 +63,18 @@ import {
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
+  CARRIER_FILE,
+  formatChildPauseNotice,
+  formatProviderHang,
+  formatProviderInputClosed,
+  formatWatchdogFinalFailure,
+  formatWatchdogNoSafeRetry,
+  type AgentActionNotice,
   SessionId,
   isLiveAgentStatus,
+  isPermissionLevel,
   normalizeWorkspaceRoot,
   type AgentSessionOpenedPayload,
-  type ChildSettingSource,
   type AIMessageOrigin,
   type IAgentAdapter,
   type PermissionLevel,
@@ -78,9 +90,12 @@ import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { LaneCompletionNotifier } from '../cli-agents/lane-completion-notifier.service';
+import { resolveChildSettings } from './child-setting-resolution';
 import { childSettingSources } from './session-spawner.port';
 import type {
+  ChildChatSessionStartInput,
   ChildChatSessionStartOutcome,
+  WatchdogRecoveryOutcome,
   IChildChatSessionHost,
 } from './child-chat-session-host.port';
 import type { IChildSettingRouter } from './child-setting-router.port';
@@ -90,6 +105,7 @@ import {
 } from './child-worktree.provisioner';
 import {
   SessionChildRegistry,
+  type SessionChildAttachRefusal,
   type SessionChildRecord,
   type SessionChildReservation,
 } from './session-child.registry';
@@ -109,6 +125,14 @@ import {
   sessionChildHandoffPath,
   successionEndReason,
 } from './session-child-succession';
+import {
+  HandoffWatchdogRecovery,
+  isProviderNoResponse,
+  watchdogReplayPrompt,
+  WATCHDOG_RECOVERY_SENDER,
+} from './handoff-watchdog-recovery';
+import { deliveryTarget } from './session-handoff-lineage';
+import type { SessionHandoffAckStore } from './session-handoff-ack.store';
 import { childOutcomeOf } from './session-child-outcome';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
 import type { HandoffPredecessorCloser } from './session-handoff.port';
@@ -116,7 +140,6 @@ import {
   SESSION_CHILD_FIRST_TURN_TIMEOUT_MS,
   firstTurnFailureText,
   firstTurnNotStarted,
-  firstTurnVerdict,
   type FirstTurnProbe,
 } from './session-child-first-turn.watchdog';
 import type {
@@ -150,6 +173,7 @@ const LOG_PREFIX = '[SessionSpawner]';
 
 /** How long an ended child session may take to re-register before it is ended. */
 export const SESSION_CHILD_GRACE_MS = 30_000;
+const HANDOFF_GRACE_RECHECK_MS = 60_000;
 export const SESSION_READ_DEFAULT_TAIL_KIB = 32;
 export const SESSION_READ_MAX_TAIL_KIB = 256;
 /** JSONL bytes read per KiB of transcript returned: the JSONL is far more verbose. */
@@ -167,12 +191,21 @@ interface ChildRuntime {
   /** The exact string given to `retainRoot`; `releaseRoot` must get the same one. */
   mcpRoot?: string;
   runtimeTimer?: ReturnType<typeof setTimeout>;
+  /** When the current runtime cap was armed; a pause measures from it. */
+  capArmedAt?: number;
   warnTimer?: ReturnType<typeof setTimeout>;
   handoffGraceTimer?: ReturnType<typeof setTimeout>;
   retireTimer?: ReturnType<typeof setTimeout>;
-  /** First-turn watchdog (TASK_2026_932 E); re-armed at most once. */
+  /** Advisory first-turn probe. */
   firstTurnTimer?: ReturnType<typeof setTimeout>;
-  firstTurnRearmed?: boolean;
+  readonly lineageId: string;
+  firstInput?: ChildChatSessionStartInput;
+  watchdogFailure?: string;
+  observedTurnResult?: boolean;
+  pausePublished?: boolean;
+  escalationPublished?: boolean;
+  /** Pause state to restore when every send that resumed the child fails. */
+  resumeProbe?: ResumeProbe;
   endCause?: SessionEndCause;
   /** `turnsSettled` when the session ended; a later settle owns the turn. */
   turnsSettledAtEnd?: number;
@@ -184,6 +217,15 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+}
+
+interface ResumeProbe {
+  readonly notice?: AgentActionNotice;
+  readonly capReached: boolean;
+  readonly pausePublished?: boolean;
+  readonly escalationPublished?: boolean;
+  inflight: number;
+  accepted: boolean;
 }
 
 type StartRefusal = Extract<SessionChildStartResult, { ok: false }>;
@@ -232,14 +274,37 @@ export class SessionSpawnerService implements ISessionSpawner {
     Promise<SessionChildStartResult>
   >();
   private readonly disposers: Array<() => void> = [];
-  private readonly queuedAdmissions = new Map<string, { ticket: SessionMemoryTicket; reservation: SessionChildReservation; cancelled?: string }>();
-  private readonly queuedStartListeners = new Map<string, (child: SessionChildSnapshot) => void>();
+  /** Worktrees an unrecorded-task attach has claimed until its child is live. */
+  private readonly attachClaims = new Set<string>();
+  private readonly attachClaimByReservation = new Map<
+    SessionChildReservation,
+    string
+  >();
+  private readonly queuedAdmissions = new Map<
+    string,
+    {
+      ticket: SessionMemoryTicket;
+      reservation: SessionChildReservation;
+      cancelled?: string;
+    }
+  >();
+  private readonly queuedStartListeners = new Map<
+    string,
+    (child: SessionChildSnapshot) => void
+  >();
 
-  onQueuedStart(childSessionId: string, listener: (child: SessionChildSnapshot) => void): void {
-    if (this.queuedAdmissions.has(childSessionId)) this.queuedStartListeners.set(childSessionId, listener);
+  onQueuedStart(
+    childSessionId: string,
+    listener: (child: SessionChildSnapshot) => void,
+  ): void {
+    if (this.queuedAdmissions.has(childSessionId))
+      this.queuedStartListeners.set(childSessionId, listener);
   }
   private readonly memoryAdmission: SessionMemoryAdmission;
   private disposed = false;
+  private readonly watchdogRecovery = new HandoffWatchdogRecovery({
+    log: (message) => this.log(message),
+  });
 
   constructor(
     @inject(SessionChildRegistry)
@@ -330,8 +395,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       adapterEvents.onTurnFailed((event) => this.onTurnFailed(event)),
       idResolved.register((payload) => this.onSessionIdResolved(payload)),
       sessionEnd.register((payload) => this.onSessionEnd(payload)),
+      this.registry.onReparent((child) => {
+        const runtime = this.runtimes.get(child.childSessionId);
+        if (runtime)
+          this.watchdogRecovery.cancelScheduled(
+            this.firstInputKey(child, runtime),
+          );
+      }),
       permissions.onPromptLifecycle((event) => this.onPromptLifecycle(event)),
-      turnState.onGeneratingChange(() => this.onGeneratingChange()),
     );
   }
 
@@ -351,44 +422,89 @@ export class SessionSpawnerService implements ISessionSpawner {
       const result = await this.provisionAndStart(request, guard);
       return result;
     } finally {
+      this.releaseAttachClaim(guard.reservation);
       // Queued admissions retain their slot until the continuation settles.
-      if (![...this.queuedAdmissions.values()].some((entry) => entry.reservation === guard.reservation))
+      if (
+        ![...this.queuedAdmissions.values()].some(
+          (entry) => entry.reservation === guard.reservation,
+        )
+      )
         this.registry.release(guard.reservation);
     }
+  }
+
+  /** Release the worktree claim of one start; safe to call more than once. */
+  private releaseAttachClaim(reservation: SessionChildReservation): void {
+    const claimed = this.attachClaimByReservation.get(reservation);
+    if (claimed === undefined) return;
+    this.attachClaimByReservation.delete(reservation);
+    this.attachClaims.delete(claimed);
   }
 
   canStart(callerSessionId: string | undefined): SessionChildEligibility {
     const eligibility = this.checkStartEligibility(callerSessionId);
     if (!eligibility.ok) return eligibility;
     const settings = readSessionChildSettings(this.workspace);
-    if (settings.maxConcurrent > 0 && this.registry.liveCount() >= settings.maxConcurrent) {
-      return { ok: false, code: 'cap-reached', reason: `${settings.maxConcurrent} child sessions are already live in this host (agentSessions.maxConcurrent)` };
+    if (
+      settings.maxConcurrent > 0 &&
+      this.registry.liveCount() >= settings.maxConcurrent
+    ) {
+      return {
+        ok: false,
+        code: 'cap-reached',
+        reason: `${settings.maxConcurrent} child sessions are already live in this host (agentSessions.maxConcurrent)`,
+      };
     }
     return { ok: true };
   }
 
   /** Shared, read-only checks. Request-specific branch and slot checks follow in start. */
-  private checkStartEligibility(callerSessionId: string | undefined): StartEligibilityPass | Extract<SessionChildEligibility, { ok: false }> {
+  private checkStartEligibility(
+    callerSessionId: string | undefined,
+  ): StartEligibilityPass | Extract<SessionChildEligibility, { ok: false }> {
     if (this.disposed) {
-      return { ok: false, code: 'chat-runtime-unavailable', reason: 'the host is shutting down' };
+      return {
+        ok: false,
+        code: 'chat-runtime-unavailable',
+        reason: 'the host is shutting down',
+      };
     }
     const host = this.lookupHost();
     const adapter = this.adapter;
     if (!host || !adapter) {
-      return { ok: false, code: 'chat-runtime-unavailable', reason: 'this host has no chat runtime to start a child session in' };
+      return {
+        ok: false,
+        code: 'chat-runtime-unavailable',
+        reason: 'this host has no chat runtime to start a child session in',
+      };
     }
     const caller = SessionId.safeParse(callerSessionId?.trim());
     if (!caller || !adapter.isSessionActive(caller)) {
-      return { ok: false, code: 'unattributed-caller', reason: 'ptah_session_start must be called from a live chat session; this ' +
-        'caller has no live session id' };
+      return {
+        ok: false,
+        code: 'unattributed-caller',
+        reason:
+          'ptah_session_start must be called from a live chat session; this ' +
+          'caller has no live session id',
+      };
     }
     const callerSdkId = this.sdkIdOf(caller);
     if (this.registry.isChild(caller) || this.registry.isChild(callerSdkId)) {
-      return { ok: false, code: 'depth-exceeded', reason: 'a child session cannot start child sessions (depth is limited to 1)' };
+      return {
+        ok: false,
+        code: 'depth-exceeded',
+        reason:
+          'a child session cannot start child sessions (depth is limited to 1)',
+      };
     }
     if ((this.mcpStatus?.getPort() ?? null) === null) {
-      return { ok: false, code: 'mcp-unavailable', reason: 'the Ptah MCP server is not running in this host, so a child could ' +
-        'not report back or be steered' };
+      return {
+        ok: false,
+        code: 'mcp-unavailable',
+        reason:
+          'the Ptah MCP server is not running in this host, so a child could ' +
+          'not report back or be steered',
+      };
     }
     return { ok: true, caller, callerSdkId, adapter, host };
   }
@@ -398,12 +514,12 @@ export class SessionSpawnerService implements ISessionSpawner {
     request: SessionChildStartRequest,
   ): StartGuardPass | SessionChildStartResult {
     const eligibility = this.checkStartEligibility(request.callerSessionId);
-    if (!eligibility.ok) return this.refuseStart(eligibility.code, eligibility.reason);
+    if (!eligibility.ok)
+      return this.refuseStart(eligibility.code, eligibility.reason);
     const { caller, callerSdkId, adapter, host } = eligibility;
-    const existing = !request.attachToSessionId && this.existingStart(
-      [caller, callerSdkId],
-      request.branch?.trim() ?? '',
-    );
+    const existing =
+      !request.attachToSessionId &&
+      this.existingStart([caller, callerSdkId], request.branch?.trim() ?? '');
     if (existing) {
       this.log(
         `start for ${caller} on ${existing.branch} returns existing child ${existing.childSessionId}`,
@@ -433,7 +549,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return {
       ok: true,
       caller,
-      permissionLevel: this.lifecycle.find(caller)?.permissionLevel,
+      permissionLevel: this.callerPermissionLevel(caller),
       adapter,
       host,
       settings,
@@ -510,7 +626,10 @@ export class SessionSpawnerService implements ISessionSpawner {
         return this.refuseStart('invalid-arguments', errorMessage(error));
       }
       if (!skillPath) {
-        return this.refuseStart('invalid-arguments', `Skill ${skill.name} delivery unavailable: file not found`);
+        return this.refuseStart(
+          'invalid-arguments',
+          `Skill ${skill.name} delivery unavailable: file not found`,
+        );
       }
       try {
         const text = await readFile(skillPath, 'utf8');
@@ -544,37 +663,87 @@ export class SessionSpawnerService implements ISessionSpawner {
     const ticket = new SessionMemoryTicket(childTabId);
     const admitted = this.memoryAdmission.wait(ticket);
     if (ticket.waiting) {
-      this.queuedAdmissions.set(childTabId, { ticket, reservation: guard.reservation });
-      const run = admitted.then(async () => {
-        if (!ticket.isPending() || this.disposed) return this.refuseStart('session-start-failed', 'cancelled before start');
-        ticket.admitted();
-        const cancelled = () => this.queuedAdmissions.get(childTabId)?.cancelled;
-        const result = await this.routeAndStart(childTabId, request, guard, prepared, cancelled);
-        if (result.ok) {
-          const listener = this.queuedStartListeners.get(childTabId);
-          if (listener) {
-            try { listener(result.child); }
-            catch (error: unknown) { this.logger?.error('[SessionSpawner] Queued worktree notification failed', error instanceof Error ? error : new Error(String(error))); }
-          }
-        }
-        if (!result.ok) await this.finishQueuedAdmission(childTabId, cancelled() ? 'stopped' : 'failed', cancelled() ?? result.detail, pendingRecord, result.rollback);
-        return result;
-      }).catch(async (error: unknown) => {
-        if (this.registry.pendingOf([guard.caller]).some((child) => child.childSessionId === childTabId))
-          await this.finishQueuedAdmission(childTabId, /timed out/i.test(errorMessage(error)) ? 'timed-out' : 'failed', errorMessage(error), pendingRecord);
-        return this.refuseStart('session-start-failed', errorMessage(error));
-      }).finally(() => {
-        this.queuedStartListeners.delete(childTabId);
-        this.queuedAdmissions.delete(childTabId);
-        this.pendingStarts.delete(childTabId);
-        this.registry.removePending(childTabId);
-        this.registry.release(guard.reservation);
-        this.memoryAdmission.wake();
+      this.queuedAdmissions.set(childTabId, {
+        ticket,
+        reservation: guard.reservation,
       });
+      const run = admitted
+        .then(async () => {
+          if (!ticket.isPending() || this.disposed)
+            return this.refuseStart(
+              'session-start-failed',
+              'cancelled before start',
+            );
+          ticket.admitted();
+          const cancelled = () =>
+            this.queuedAdmissions.get(childTabId)?.cancelled;
+          const result = await this.routeAndStart(
+            childTabId,
+            request,
+            guard,
+            prepared,
+            cancelled,
+          );
+          if (result.ok) {
+            const listener = this.queuedStartListeners.get(childTabId);
+            if (listener) {
+              try {
+                listener(result.child);
+              } catch (error: unknown) {
+                this.logger?.error(
+                  '[SessionSpawner] Queued worktree notification failed',
+                  error instanceof Error ? error : new Error(String(error)),
+                );
+              }
+            }
+          }
+          if (!result.ok)
+            await this.finishQueuedAdmission(
+              childTabId,
+              cancelled() ? 'stopped' : 'failed',
+              cancelled() ?? result.detail,
+              pendingRecord,
+              result.rollback,
+            );
+          return result;
+        })
+        .catch(async (error: unknown) => {
+          if (
+            this.registry
+              .pendingOf([guard.caller])
+              .some((child) => child.childSessionId === childTabId)
+          )
+            await this.finishQueuedAdmission(
+              childTabId,
+              /timed out/i.test(errorMessage(error)) ? 'timed-out' : 'failed',
+              errorMessage(error),
+              pendingRecord,
+            );
+          return this.refuseStart('session-start-failed', errorMessage(error));
+        })
+        .finally(() => {
+          this.queuedStartListeners.delete(childTabId);
+          this.queuedAdmissions.delete(childTabId);
+          this.pendingStarts.delete(childTabId);
+          this.registry.removePending(childTabId);
+          // A queued attach claims its worktree after `start` has returned.
+          this.releaseAttachClaim(guard.reservation);
+          this.registry.release(guard.reservation);
+          this.memoryAdmission.wake();
+        });
       this.pendingStarts.set(childTabId, run);
-      return { ok: true, child: { ...this.snapshotOf(pendingRecord), status: 'queued', waitingForMemory: true } };
+      return {
+        ok: true,
+        child: {
+          ...this.snapshotOf(pendingRecord),
+          status: 'queued',
+          waitingForMemory: true,
+        },
+      };
     }
-    const run = admitted.then(() => this.routeAndStart(childTabId, request, guard, prepared));
+    const run = admitted.then(() =>
+      this.routeAndStart(childTabId, request, guard, prepared),
+    );
     this.pendingStarts.set(childTabId, run);
     try {
       return await run;
@@ -584,14 +753,34 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
   }
 
-  private async finishQueuedAdmission(id: string, status: 'failed' | 'timed-out' | 'stopped', reason: string,
-    fallback?: SessionChildRecord, rollback?: readonly SessionChildRollbackStep[]): Promise<void> {
+  private async finishQueuedAdmission(
+    id: string,
+    status: 'failed' | 'timed-out' | 'stopped',
+    reason: string,
+    fallback?: SessionChildRecord,
+    rollback?: readonly SessionChildRollbackStep[],
+  ): Promise<void> {
     if (this.registry.get(id)?.terminalStatus) return;
-    const detail = status === 'failed' ? `provisioning failed before start: ${reason}`
-      : status === 'timed-out' ? `memory wait timed out before start: ${reason}` : reason;
-    const ended = this.registry.finishPending(id, status, detail, fallback, rollback);
+    const detail =
+      status === 'failed'
+        ? `provisioning failed before start: ${reason}`
+        : status === 'timed-out'
+          ? `memory wait timed out before start: ${reason}`
+          : reason;
+    const ended = this.registry.finishPending(
+      id,
+      status,
+      detail,
+      fallback,
+      rollback,
+    );
     if (!ended) return;
-    await this.settle(id, status === 'timed-out' ? 'timeout' : 'failed', detail, Date.now());
+    await this.settle(
+      id,
+      status === 'timed-out' ? 'timeout' : 'failed',
+      detail,
+      Date.now(),
+    );
   }
 
   /**
@@ -603,8 +792,15 @@ export class SessionSpawnerService implements ISessionSpawner {
     existing: Extract<SessionChildStartResult, { ok: true }>,
   ): Promise<SessionChildStartResult> {
     const run = this.pendingStarts.get(existing.child.childSessionId);
-    if (this.queuedAdmissions.get(existing.child.childSessionId)?.ticket.isPending())
-      return { ...existing, child: { ...existing.child, status: 'queued', waitingForMemory: true } };
+    if (
+      this.queuedAdmissions
+        .get(existing.child.childSessionId)
+        ?.ticket.isPending()
+    )
+      return {
+        ...existing,
+        child: { ...existing.child, status: 'queued', waitingForMemory: true },
+      };
     if (!run) return existing;
     const settled = await run;
     return settled.ok ? { ...settled, alreadyExists: true } : settled;
@@ -643,7 +839,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     childTabId: string,
     request: SessionChildStartRequest,
     guard: StartGuardPass,
-    { root, branch, task, paths, skillPrompts, resolvedSkills }: PreparedStart & {
+    {
+      root,
+      branch,
+      task,
+      paths,
+      skillPrompts,
+      resolvedSkills,
+    }: PreparedStart & {
       readonly skillPrompts: readonly string[];
       readonly resolvedSkills: readonly { name: string; text: string }[];
     },
@@ -651,81 +854,34 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildStartResult> {
     // After the cheap argument checks, still before any git work: a refused
     // model leaves no worktree, branch or registry record behind.
-    let resolvedModel: string | undefined;
-    let resolvedEffort = request.effort;
-    let modelSource: ChildSettingSource = request.model ? 'pin' : 'default';
-    let effortSource: ChildSettingSource = request.effort ? 'pin' : 'default';
-    if (request.model) {
-      try {
-        const validation = await guard.host.resolveChildModel({
-          model: request.model,
-          workspaceRoot: root,
-          parentSessionId: guard.caller,
-        });
-        if (!validation.accepted) {
-          return this.refuseStart(
-            validation.code,
-            validation.acceptedModels?.length
-              ? `${validation.message} Accepted models: ${validation.acceptedModels.slice(0, 30).join(', ')}${validation.acceptedModels.length > 30 ? ` (+${validation.acceptedModels.length - 30} more)` : ''}`
-              : validation.message,
-          );
-        }
-        resolvedModel = validation.resolvedModel;
-      } catch (error: unknown) {
-        this.logger?.error(
-          '[SessionSpawner] Model catalog validation failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        return this.refuseStart(
-          'model-catalog-unavailable',
-          errorMessage(error),
-        );
-      }
-    }
-
-    const router = this.lookupChildSettingRouter();
-    if (router && (!request.model || !request.effort)) {
-      try {
-        const models = request.model
-          ? []
-          : await guard.host.listChildModels({
-              workspaceRoot: root,
-              parentSessionId: guard.caller,
-            });
-        const routed = await router.route({
-          brief: `${request.label ?? branch}\n${task}`,
-          models,
-          ...(resolvedModel ? { model: resolvedModel } : {}),
-          ...(request.effort ? { effort: request.effort } : {}),
-        });
-        resolvedEffort = routed.effort;
-        effortSource = routed.effortSource;
-        if (!request.model && routed.model) {
-          const admission = await guard.host.resolveChildModel({
-            model: routed.model,
-            workspaceRoot: root,
-            parentSessionId: guard.caller,
-          });
-          if (admission.accepted) {
-            resolvedModel = admission.resolvedModel;
-            modelSource = routed.modelSource;
-          } else {
-            this.logger?.warn(
-              '[SessionSpawner] Routed model was not admitted',
-              { code: admission.code },
-            );
-          }
-        }
-      } catch (error: unknown) {
-        this.logger?.warn('[SessionSpawner] Child setting route unavailable', {
-          message: errorMessage(error),
-        });
-      }
-    }
+    const resolution = await resolveChildSettings(
+      guard.host,
+      this.lookupChildSettingRouter(),
+      request,
+      root,
+      guard.caller,
+      task,
+      branch,
+      this.logger,
+    );
+    if (!resolution.ok)
+      return this.refuseStart(resolution.code, resolution.detail);
+    const {
+      model: resolvedModel,
+      effort: resolvedEffort,
+      modelSource,
+      effortSource,
+      settingReason,
+    } = resolution;
 
     const beforeProvision = cancelled?.();
-    if (beforeProvision) return this.refuseStart('session-start-failed', beforeProvision);
-    if (this.disposed) return this.refuseStart('session-start-failed', 'host disposed before start');
+    if (beforeProvision)
+      return this.refuseStart('session-start-failed', beforeProvision);
+    if (this.disposed)
+      return this.refuseStart(
+        'session-start-failed',
+        'host disposed before start',
+      );
     let provisioned;
     if (request.attachToSessionId) {
       // Real paths close the symlink gap between a registered path and the
@@ -736,26 +892,108 @@ export class SessionSpawnerService implements ISessionSpawner {
       } catch {
         return this.refuseStart(
           'branch-exists',
-          'registered attach worktree no longer exists',
+          `attach found no worktree for branch "${branch}" in this workspace (it was removed, or the branch differs from the target child's branch)`,
         );
       }
-      const target = this.registry.findAttachTarget(
+      const check = this.registry.checkAttachTarget(
         request.attachToSessionId,
         request.taskId ?? '',
         branch,
         canonical,
         [guard.caller, this.sdkIdOf(guard.caller)],
       );
+      if (!check.ok) {
+        return this.refuseStart(
+          'branch-exists',
+          `attach requires a registered child with the same taskId, canonical worktree and branch (${ATTACH_REFUSAL_TEXT[check.reason]})`,
+        );
+      }
       // degradation-audit: reported - an unresolvable registered path never
       // equals the canonical path, so the start is refused with the reason below.
       if (
-        !target ||
-        (await realpath(target.worktreePath).catch(() => '')) !== canonical
+        (await realpath(check.record.worktreePath).catch(() => '')) !==
+        canonical
       ) {
         return this.refuseStart(
           'branch-exists',
-          'attach requires a registered child with the same taskId, canonical worktree and branch',
+          `attach requires a registered child with the same taskId, canonical worktree and branch (${ATTACH_REFUSAL_TEXT['worktree-differs']})`,
         );
+      }
+      // A child often starts before its task exists and creates the task
+      // folder itself, so its record has no task id. The task folder in the
+      // worktree then proves the task. The new child records the task id.
+      //
+      // Only this fallback takes the per-worktree claim and refuses a live
+      // occupant. An attach to a record with the same recorded task id is the
+      // parent's explicit request for one more session of that task in the
+      // worktree, also while the target child is live, so it does not
+      // serialize on the claim.
+      if (check.taskUnrecorded) {
+        const taskId = request.taskId ?? '';
+        // The caller's schema validates the id; this guard keeps the path
+        // join below inside `.ptah/specs` for any other caller.
+        if (!/^[A-Za-z0-9_-]+$/.test(taskId)) {
+          return this.refuseStart(
+            'invalid-arguments',
+            'taskId has an invalid form',
+          );
+        }
+        const taskFolder = join(canonical, '.ptah', 'specs', taskId);
+        // The task carrier `task.md` proves a real task folder (a plain file
+        // or an empty directory at the task path does not). It must resolve
+        // inside the worktree: a symlink in `.ptah` or `.ptah/specs` must not
+        // let an outside entry prove the task. It must be a regular file: a
+        // directory named `task.md` is not a task carrier.
+        const carrier = join(taskFolder, CARRIER_FILE);
+        // degradation-audit: reported - an unresolvable carrier is not
+        // present, so the start is refused with the reason below.
+        const provenCarrier = await realpath(carrier).catch(() => undefined);
+        const present =
+          provenCarrier !== undefined &&
+          isPathWithinRoots(provenCarrier, [canonical]) &&
+          (await stat(provenCarrier).then(
+            (entry) => entry.isFile(),
+            () => false,
+          ));
+        if (!present) {
+          return this.refuseStart(
+            'branch-exists',
+            `attach requires a registered child with the same taskId, canonical worktree and branch (the registered child has no task id and the task carrier ${carrier} is missing or outside the worktree)`,
+          );
+        }
+        // The wait above let the registry change. Decide on the current
+        // state, then claim the worktree in the same synchronous step, so
+        // one worktree never gets two coordinators from this fallback.
+        const current = this.registry.checkAttachTarget(
+          request.attachToSessionId,
+          taskId,
+          branch,
+          canonical,
+          [guard.caller, this.sdkIdOf(guard.caller)],
+        );
+        if (!current.ok) {
+          return this.refuseStart(
+            'branch-exists',
+            `attach requires a registered child with the same taskId, canonical worktree and branch (${ATTACH_REFUSAL_TEXT[current.reason]})`,
+          );
+        }
+        // A record that is not ended is a child that starts or works. An
+        // ended record can still have an active session: the user can resume
+        // an ended child from its tab, and the record stays ended.
+        const occupied = this.registry
+          .listByCwd(canonical)
+          .some(
+            (record) =>
+              !record.terminalStatus || this.activeIdOf(record) !== null,
+          );
+        if (this.attachClaims.has(canonical) || occupied) {
+          return this.refuseStart(
+            'branch-exists',
+            `a live session already works in worktree ${canonical}; stop it before you attach a new child to a worktree whose child has no recorded task`,
+          );
+        }
+        this.attachClaims.add(canonical);
+        this.attachClaimByReservation.set(guard.reservation, canonical);
       }
       provisioned = await this.provisioner.attach(root, branch, canonical);
     } else {
@@ -779,10 +1017,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     const startedAt = new Date().toISOString();
     const { worktree } = provisioned;
     const afterProvision = cancelled?.();
-    if (afterProvision) return {
-      ok: false, refusal: 'session-start-failed', detail: afterProvision,
-      rollback: worktree.owned === false ? [] : await this.provisioner.rollback(worktree),
-    };
+    if (afterProvision)
+      return {
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: afterProvision,
+        rollback:
+          worktree.owned === false
+            ? []
+            : await this.provisioner.rollback(worktree),
+      };
     let canonicalWorktreePath: string;
     try {
       canonicalWorktreePath = await realpath(worktree.worktreePath);
@@ -792,7 +1036,10 @@ export class SessionSpawnerService implements ISessionSpawner {
         ok: false,
         refusal: 'session-start-failed',
         detail: `Could not resolve the child worktree: ${errorMessage(error)}`,
-        rollback: worktree.owned === false ? [] : await this.provisioner.rollback(worktree),
+        rollback:
+          worktree.owned === false
+            ? []
+            : await this.provisioner.rollback(worktree),
       };
     }
 
@@ -807,6 +1054,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       modelSource,
       effortSource,
+      ...(settingReason ? { settingReason } : {}),
       ...(request.taskId ? { taskId: request.taskId } : {}),
       branch,
       baseRef: worktree.baseSha,
@@ -823,12 +1071,15 @@ export class SessionSpawnerService implements ISessionSpawner {
       ...(request.phase
         ? {
             phaseKind: request.phase.kind,
-            phaseDisallowedTools: [...request.phase.toolProfile.disallowedTools],
+            phaseDisallowedTools: [
+              ...request.phase.toolProfile.disallowedTools,
+            ],
           }
         : {}),
     };
 
     const runtime: ChildRuntime = {
+      lineageId: childTabId,
       worktree,
       policy: this.policyFor(guard.settings, label, worktree.worktreePath),
       settings: guard.settings,
@@ -848,8 +1099,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       await this.retainMcpRoot(childTabId, runtime, worktree.worktreePath);
       const beforeHostStart = cancelled?.();
-      if (beforeHostStart) return await this.failStart(childTabId, runtime, beforeHostStart);
-      if (this.disposed) return await this.failStart(childTabId, runtime, 'host disposed before start');
+      if (beforeHostStart)
+        return await this.failStart(childTabId, runtime, beforeHostStart);
+      if (this.disposed)
+        return await this.failStart(
+          childTabId,
+          runtime,
+          'host disposed before start',
+        );
 
       const contract = renderSessionChildContract({
         parentLabel: `session ${guard.caller}`,
@@ -868,10 +1125,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktreePath: worktree.worktreePath,
         prompt: composeSessionChildPrompt(
           contract,
-          [
-            ...(!request.phase ? skillPrompts : []),
-            task,
-          ]
+          [...(!request.phase ? skillPrompts : []), task]
             .filter(Boolean)
             .join('\n\n'),
         ),
@@ -882,7 +1136,9 @@ export class SessionSpawnerService implements ISessionSpawner {
           : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
         ...(resolvedEffort ? { effort: resolvedEffort } : {}),
-        ...(request.phase ? { phase: { ...request.phase, skills: resolvedSkills } } : {}),
+        ...(request.phase
+          ? { phase: { ...request.phase, skills: resolvedSkills } }
+          : {}),
       });
       const afterHostStart = cancelled?.();
       if (afterHostStart) {
@@ -948,6 +1204,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
   > {
     try {
+      const runtime = this.runtimes.get(input.tabId);
+      if (runtime) runtime.firstInput ??= input;
       return await host.startChildSession(input);
     } catch (error: unknown) {
       // degradation-audit: reported - a throwing host is the same outcome as
@@ -1048,20 +1306,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     const { child, caller } = owned;
     const runtime = this.runtimes.get(child.childSessionId);
-    if (runtime?.capReached && this.isIdleWithoutPendingWork(child)) {
-      const result = await this.hostSucceed(
-        child,
-        'runtime-cap',
-        request.message,
-      );
-      if (!result.ok)
-        return {
-          delivered: false,
-          reason: 'session-ended',
-          detail: result.detail,
-        };
-      return this.sent(child, request.mode, 'started-turn');
-    }
     const target = this.activeIdOf(child);
     if (child.terminalStatus || !target || !this.adapter) {
       return {
@@ -1074,6 +1318,81 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const adapter = this.adapter;
+    let probe = runtime?.resumeProbe;
+    if (runtime && !runtime.stopping && (child.paused || runtime.capReached)) {
+      probe = {
+        notice: child.notice,
+        capReached: runtime.capReached,
+        pausePublished: runtime.pausePublished,
+        escalationPublished: runtime.escalationPublished,
+        inflight: 0,
+        accepted: false,
+      };
+      runtime.resumeProbe = probe;
+      this.resumeChild(child, runtime);
+    }
+    if (probe) probe.inflight += 1;
+    const result = await this.deliverMessage(
+      request,
+      child,
+      caller,
+      target,
+      adapter,
+    );
+    if (probe && runtime)
+      this.settleResumeProbe(
+        child.childSessionId,
+        runtime,
+        probe,
+        result.delivered,
+      );
+    return result;
+  }
+
+  /** Keep the pause when no send that resumed the child was accepted. */
+  private settleResumeProbe(
+    childSessionId: string,
+    runtime: ChildRuntime,
+    probe: ResumeProbe,
+    delivered: boolean,
+  ): void {
+    probe.inflight -= 1;
+    if (delivered) probe.accepted = true;
+    if (probe.inflight > 0) return;
+    if (runtime.resumeProbe === probe) runtime.resumeProbe = undefined;
+    const child = this.registry.get(childSessionId);
+    if (probe.accepted || !child || child.terminalStatus || runtime.stopping)
+      return;
+    if (runtime.runtimeTimer) clearTimeout(runtime.runtimeTimer);
+    if (runtime.warnTimer) clearTimeout(runtime.warnTimer);
+    runtime.runtimeTimer = undefined;
+    runtime.warnTimer = undefined;
+    runtime.capReached = probe.capReached;
+    runtime.pausePublished = probe.pausePublished;
+    runtime.escalationPublished = probe.escalationPublished;
+    if (probe.notice) {
+      if (this.registry.markPaused(childSessionId, probe.notice)) {
+        this.toolDisposition()?.set(
+          { tabId: childSessionId, sdkSessionId: child.sdkSessionId },
+          { phase: 'paused', notice: probe.notice },
+        );
+      }
+    } else if (probe.capReached && !runtime.handoffGraceTimer) {
+      runtime.handoffGraceTimer = this.armTimer(
+        runtime.settings.handoffGraceMinutes * 60_000,
+        () => this.onHandoffGraceExpired(childSessionId),
+      );
+    }
+    this.log(`${childSessionId} stays paused: the send was not accepted`);
+  }
+
+  private async deliverMessage(
+    request: SessionChildSendRequest,
+    child: SessionChildRecord,
+    caller: SessionId,
+    target: SessionId,
+    adapter: IAgentAdapter,
+  ): Promise<SessionChildSendResult> {
     const origin: AIMessageOrigin = {
       kind: 'peer',
       from: `ptah-session:${caller}`,
@@ -1096,8 +1415,12 @@ export class SessionSpawnerService implements ISessionSpawner {
             });
             return this.sent(child, request.mode, 'started-turn');
           }
-           // A busy explicit parent steer is the only send mode that interrupts.
-           const interrupted = await this.interruptTurn(adapter, target, 'parent-steer');
+          // A busy explicit parent steer is the only send mode that interrupts.
+          const interrupted = await this.interruptTurn(
+            adapter,
+            target,
+            'parent-steer',
+          );
           if (!interrupted.ok) {
             return {
               delivered: false,
@@ -1105,7 +1428,7 @@ export class SessionSpawnerService implements ISessionSpawner {
               detail: `the current turn could not be interrupted${interrupted.detail}; nothing was sent`,
             };
           }
-           this.log(`${child.childSessionId} turn interrupted (parent-steer)`);
+          this.log(`${child.childSessionId} turn interrupted (parent-steer)`);
           await adapter.sendMessageToSession(target, request.message, {
             origin,
           });
@@ -1229,11 +1552,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     };
   }
 
-  private startingStopRefusal(pending: SessionChildRecord, stopRecorded = false): SessionChildStopResult {
+  private startingStopRefusal(
+    pending: SessionChildRecord,
+    stopRecorded = false,
+  ): SessionChildStopResult {
     const next = stopRecorded
       ? 'The stop is recorded and is applied when the start settles. Call ptah_session_status to confirm.'
       : 'nothing was stopped. Call ptah_session_status until it is live, then stop it.';
-    return { ok: false, reason: 'starting',
+    return {
+      ok: false,
+      reason: 'starting',
       detail: `session ${pending.childSessionId} is still starting (branch ${pending.branch}); ${next}`,
     };
   }
@@ -1250,24 +1578,48 @@ export class SessionSpawnerService implements ISessionSpawner {
       if (queued) {
         if (!queued.ticket.isPending()) {
           queued.cancelled = 'cancelled before start';
-          if (!await waitForChildStart(this.pendingStarts.get(pending.childSessionId)))
+          if (
+            !(await waitForChildStart(
+              this.pendingStarts.get(pending.childSessionId),
+            ))
+          )
             return this.startingStopRefusal(pending, true);
           const ended = this.registry.get(pending.childSessionId);
-          if (!ended) throw new Error(`Queued child ${pending.childSessionId} was not recorded after cancellation`);
+          if (!ended)
+            throw new Error(
+              `Queued child ${pending.childSessionId} was not recorded after cancellation`,
+            );
           if (ended.terminalStatus)
-            return { ok: true, child: this.snapshotOf(ended),
-              requestedSessionId: pending.childSessionId, followed: false, alreadyEnded: false };
+            return {
+              ok: true,
+              child: this.snapshotOf(ended),
+              requestedSessionId: pending.childSessionId,
+              followed: false,
+              alreadyEnded: false,
+            };
           // Defensive: a start that settled live after the wait takes the normal stop path.
           continueToLiveStop = true;
         } else {
           this.queuedAdmissions.delete(pending.childSessionId);
           this.memoryAdmission.cancel(queued.ticket);
           this.registry.release(queued.reservation);
-          await this.finishQueuedAdmission(pending.childSessionId, 'stopped', 'cancelled before start');
+          await this.finishQueuedAdmission(
+            pending.childSessionId,
+            'stopped',
+            'cancelled before start',
+          );
           const ended = this.registry.get(pending.childSessionId);
-          if (!ended) throw new Error(`Queued child ${pending.childSessionId} was not recorded after cancellation`);
-          return { ok: true, child: this.snapshotOf(ended),
-            requestedSessionId: pending.childSessionId, followed: false, alreadyEnded: false };
+          if (!ended)
+            throw new Error(
+              `Queued child ${pending.childSessionId} was not recorded after cancellation`,
+            );
+          return {
+            ok: true,
+            child: this.snapshotOf(ended),
+            requestedSessionId: pending.childSessionId,
+            followed: false,
+            alreadyEnded: false,
+          };
         }
       }
       if (!continueToLiveStop) return this.startingStopRefusal(pending);
@@ -1318,12 +1670,15 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const runtime = this.runtimes.get(id);
-    if (runtime) runtime.stopping = true;
+    if (runtime) {
+      runtime.stopping = true;
+      this.watchdogRecovery.cancel(this.firstInputKey(target, runtime));
+    }
 
     let reason = 'stopped-by-parent';
     let stop: Awaited<ReturnType<typeof this.verifyAndHardStop>>;
     try {
-       stop = await this.verifyAndHardStop(id, target.sdkSessionId, 'host-stop');
+      stop = await this.verifyAndHardStop(id, target.sdkSessionId);
     } catch (error) {
       if (runtime) runtime.stopping = false;
       throw error;
@@ -1335,7 +1690,9 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     if (!stop.stopped) {
       if (runtime) runtime.stopping = false;
-      this.log(`stop of ${id} refused: adapter session still active after hard end`);
+      this.log(
+        `stop of ${id} refused: adapter session still active after hard end`,
+      );
       return {
         ok: false,
         reason: 'still-active',
@@ -1368,9 +1725,8 @@ export class SessionSpawnerService implements ISessionSpawner {
   private async verifyAndHardStop(
     childSessionId: string,
     sdkSessionId?: string,
-    stopCause: 'host-stop' | 'runtime-cap' = 'host-stop',
   ): Promise<{ stopped: boolean; interruptError?: string }> {
-    this.log(`${childSessionId} hard stop requested (${stopCause})`);
+    this.log(`${childSessionId} hard stop requested (host-stop)`);
     const adapter = this.adapter;
     const tabId = SessionId.safeParse(childSessionId);
     if (!adapter || !tabId) return { stopped: true };
@@ -1382,10 +1738,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     let interruptError: string | undefined;
     for (const candidate of ids) {
       try {
-        // The adapter's SessionEndCause contract uses parent-stop for both
-        // host stop paths; stopCause preserves the origin at this boundary.
         const turnInterrupt = adapter.isSessionActive(candidate)
-          ? adapter.interruptCurrentTurn(candidate, stopCause)
+          ? adapter.interruptCurrentTurn(candidate, 'host-stop')
           : Promise.resolve(false);
         await Promise.all([
           turnInterrupt,
@@ -1537,7 +1891,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
       this.memoryAdmission.cancel(queued.ticket);
       this.registry.release(queued.reservation);
-      void this.finishQueuedAdmission(id, 'stopped', 'cancelled before start: host disposed');
+      void this.finishQueuedAdmission(
+        id,
+        'stopped',
+        'cancelled before start: host disposed',
+      );
     }
     for (const release of this.disposers.splice(0)) release();
     for (const child of this.registry.live()) {
@@ -1553,8 +1911,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.releaseResources(child.childSessionId);
       this.interruptInBackground(child.childSessionId);
     }
-    for (const runtime of this.runtimes.values()) this.clearTimers(runtime);
-    this.runtimes.clear();
+    for (const childSessionId of this.runtimes.keys())
+      this.releaseResources(childSessionId);
     this.retiring.clear();
     this.log('disposed');
   }
@@ -1569,14 +1927,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime || runtime.lastSettleTimestamp === event.timestamp) return;
+    runtime.observedTurnResult = true;
     if (event.backgroundTasks.length > 0) {
       this.log(
         `${child.childSessionId} turn ended with ${event.backgroundTasks.length} background task(s); waiting, no push`,
       );
-      return;
-    }
-    if (runtime.capReached) {
-      void this.hostSucceed(child, 'runtime-cap');
       return;
     }
     if (this.hasRunningLane(child)) {
@@ -1600,10 +1955,17 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime || runtime.lastSettleTimestamp === event.timestamp) return;
-    if (runtime.capReached) {
-      void this.hostSucceed(child, 'runtime-cap');
+    const providerEnd: unknown = this.lifecycle.find(event.sessionId)
+      ?.abortController?.signal.reason;
+    if (
+      (providerEnd instanceof ProviderTurnEndError &&
+        isProviderNoResponse(providerEnd.endCause)) ||
+      this.watchdogRecovery.owns(this.firstInputKey(child, runtime))
+    ) {
+      if (event.lastAssistantMessage) runtime.observedTurnResult = true;
       return;
     }
+    runtime.observedTurnResult = true;
     runtime.lastSettleTimestamp = event.timestamp;
     void this.settle(
       child.childSessionId,
@@ -1619,10 +1981,36 @@ export class SessionSpawnerService implements ISessionSpawner {
     const child = this.registry.get(tabId);
     if (child?.childSessionId !== tabId) return;
     this.registry.bindSdkSessionId(tabId, payload.realSessionId);
+    const runtime = this.runtimes.get(tabId);
+    if (
+      runtime &&
+      child.sdkSessionId &&
+      !child.terminalStatus &&
+      !runtime.stopping &&
+      (child.paused || runtime.capReached) &&
+      !payload.isNewSession
+    ) {
+      if (child.sdkSessionId !== payload.realSessionId) {
+        this.toolDisposition()?.clear({ sdkSessionId: child.sdkSessionId });
+      }
+      this.resumeChild(
+        { ...child, sdkSessionId: payload.realSessionId },
+        runtime,
+      );
+    } else if (child.paused && child.notice) {
+      const disposition = this.toolDisposition();
+      disposition?.clear({ sdkSessionId: child.sdkSessionId });
+      disposition?.set(
+        { tabId, sdkSessionId: payload.realSessionId },
+        { phase: 'paused', notice: child.notice },
+      );
+    }
     this.log(`${tabId} bound to SDK session ${payload.realSessionId}`);
     this.recordOrganization(child, payload.realSessionId);
-    const runtime = this.runtimes.get(tabId);
-    if (runtime?.graceTimer) {
+    if (
+      runtime?.graceTimer &&
+      !this.watchdogRecovery.owns(this.firstInputKey(child, runtime))
+    ) {
       clearTimeout(runtime.graceTimer);
       runtime.graceTimer = undefined;
       this.log(`${tabId} re-registered; grace cancelled`);
@@ -1664,9 +2052,15 @@ export class SessionSpawnerService implements ISessionSpawner {
   private onSessionEnd(payload: SessionEndPayload): void {
     for (const [id, queued] of this.queuedAdmissions) {
       const record = this.registry.get(id);
-      const pending = this.registry.pendingOf([payload.sessionId]).find(child => child.childSessionId === id)
-        ?? (record && (record.parentSessionId === payload.sessionId || record.parentSdkSessionId === payload.sessionId)
-          ? record : undefined);
+      const pending =
+        this.registry
+          .pendingOf([payload.sessionId])
+          .find((child) => child.childSessionId === id) ??
+        (record &&
+        (record.parentSessionId === payload.sessionId ||
+          record.parentSdkSessionId === payload.sessionId)
+          ? record
+          : undefined);
       if (!pending) continue;
       if (!queued.ticket.isPending()) {
         queued.cancelled = 'cancelled before start: parent session ended';
@@ -1675,26 +2069,158 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.queuedAdmissions.delete(id);
       this.memoryAdmission.cancel(queued.ticket);
       this.registry.release(queued.reservation);
-      void this.finishQueuedAdmission(id, 'stopped', 'cancelled before start: parent session ended');
+      void this.finishQueuedAdmission(
+        id,
+        'stopped',
+        'cancelled before start: parent session ended',
+      );
     }
     const child = this.registry.get(payload.sessionId);
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime || runtime.stopping) return;
+    this.clearChildPause(child);
     if (child.terminalStatus) {
       // A succession in flight marks the record handed-off before its start
       // settles. Keep the cause: a failed start routes this end afterwards.
-      if (runtime.succeeding)
+      if (runtime.succeeding) {
         runtime.endCause = parseSessionEndCause(payload.cause);
+      } else if (this.retiring.delete(child.childSessionId)) {
+        this.releaseResources(child.childSessionId);
+        void this.closeRetiredPredecessor(child.childSessionId, child);
+      }
       return;
     }
     runtime.endCause = parseSessionEndCause(payload.cause);
     runtime.turnsSettledAtEnd = child.turnsSettled;
-    const wasWorking = this.phaseOf(child) === 'generating';
+    const key = this.firstInputKey(child, runtime);
+    if (isProviderNoResponse(runtime.endCause) && child.turnsSettled === 0) {
+      this.reserveChildRetry(child, runtime, key, payload);
+    } else {
+      this.watchdogRecovery.cancel(key);
+      runtime.watchdogFailure = undefined;
+    }
+    // The watchdog ends only an open turn, and the turn-state phase can move to
+    // `failed` before this end arrives: a later turn still owes the parent a
+    // result. A first turn is owned by the watchdog recovery above.
+    const wasWorking =
+      this.phaseOf(child) === 'generating' ||
+      (child.turnsSettled > 0 && isProviderNoResponse(runtime.endCause));
     this.armGrace(runtime, child.childSessionId, wasWorking);
     this.log(
       `${child.childSessionId} session ended (${runtime.endCause}); ${SESSION_CHILD_GRACE_MS / 1000}s grace armed`,
     );
+  }
+
+  private firstInputKey(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+  ): string {
+    // A new startup generation always gets a new tab/input ID. The retry reuses it.
+    return JSON.stringify([
+      runtime.lineageId,
+      child.successionCount ?? 0,
+      child.childSessionId,
+    ]);
+  }
+
+  private reserveChildRetry(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+    key: string,
+    payload: SessionEndPayload,
+  ): void {
+    const id = child.childSessionId;
+    const firstInput = runtime.firstInput;
+    const host = this.lookupHost();
+    const ownsChild = (): boolean => {
+      const current = this.registry.get(id);
+      return (
+        this.runtimes.get(id) === runtime &&
+        !!current &&
+        !current.terminalStatus &&
+        !runtime.stopping &&
+        !runtime.succeeding &&
+        !runtime.observedTurnResult &&
+        current.turnsSettled === 0 &&
+        !current.pendingPermission &&
+        current.parentSessionId === child.parentSessionId &&
+        current.parentSdkSessionId === child.parentSdkSessionId &&
+        current.sdkSessionId === child.sdkSessionId
+      );
+    };
+    this.watchdogRecovery.reserve({
+      key,
+      ended: payload,
+      eligible:
+        !!firstInput &&
+        !!host &&
+        !runtime.observedTurnResult &&
+        !child.pendingPermission &&
+        (!child.sdkSessionId || !!host.recoverAfterWatchdogStop),
+      isCurrent: () =>
+        ownsChild() &&
+        !this.activeIdOf(child) &&
+        !this.lifecycle.find(id) &&
+        !this.lifecycle.find(payload.sessionId),
+      recover: async (endedAt) => {
+        if (!host || !firstInput)
+          return { recovered: false, reason: 'resume-failed' };
+        const outcome = await this.replayChildInput(
+          host,
+          child,
+          firstInput,
+          endedAt,
+        );
+        if (
+          outcome.recovered &&
+          this.watchdogRecovery.owns(key) &&
+          !runtime.watchdogFailure &&
+          runtime.endCause &&
+          isProviderNoResponse(runtime.endCause)
+        ) {
+          if (runtime.graceTimer) clearTimeout(runtime.graceTimer);
+          runtime.graceTimer = undefined;
+          runtime.endCause = undefined;
+          this.armFirstTurnWatchdog(runtime, id);
+        }
+        return outcome;
+      },
+      fail: (retried) => {
+        if (this.runtimes.get(id) !== runtime || runtime.stopping) return;
+        runtime.watchdogFailure = retried
+          ? formatWatchdogFinalFailure(id)
+          : formatWatchdogNoSafeRetry(id);
+        if (!runtime.graceTimer) this.armGrace(runtime, id, false);
+      },
+    });
+  }
+
+  private async replayChildInput(
+    host: IChildChatSessionHost,
+    child: SessionChildRecord,
+    input: ChildChatSessionStartInput,
+    endedAt: number,
+  ): Promise<WatchdogRecoveryOutcome> {
+    const prompt = watchdogReplayPrompt(input.prompt);
+    if (child.sdkSessionId) {
+      return (
+        host.recoverAfterWatchdogStop?.({
+          sessionId: child.sdkSessionId,
+          tabId: child.childSessionId,
+          prompt,
+          senderName: WATCHDOG_RECOVERY_SENDER,
+          endedAt,
+        }) ?? { recovered: false, reason: 'resume-failed' }
+      );
+    }
+    // The host can record a stop after SDK teardown has removed the record.
+    if (host.wasStoppedSince?.(child.childSessionId, endedAt)) {
+      return { recovered: false, reason: 'stopped' };
+    }
+    const outcome = await this.startOnHost(host, { ...input, prompt });
+    if (outcome.started) return { recovered: true };
+    return { recovered: false, reason: 'resume-failed' };
   }
 
   private async onGraceExpired(
@@ -1704,8 +2230,19 @@ export class SessionSpawnerService implements ISessionSpawner {
     const runtime = this.runtimes.get(childSessionId);
     if (runtime) runtime.graceTimer = undefined;
     const child = this.registry.get(childSessionId);
-    if (!child || child.terminalStatus) return;
+    if (!child || child.terminalStatus || runtime?.stopping) return;
+    if (
+      runtime &&
+      this.watchdogRecovery.owns(this.firstInputKey(child, runtime))
+    ) {
+      this.armGrace(runtime, childSessionId, wasWorking);
+      return;
+    }
     if (this.activeIdOf(child)) {
+      if (runtime?.watchdogFailure) {
+        void this.sendParentNotice(child, runtime.watchdogFailure);
+        runtime.watchdogFailure = undefined;
+      }
       // The end was harmless: its cause must not route a later, different end.
       if (runtime) runtime.endCause = undefined;
       this.log(
@@ -1716,6 +2253,10 @@ export class SessionSpawnerService implements ISessionSpawner {
     const cause = runtime?.endCause ?? 'unknown';
     if (cause === 'unknown')
       this.log(`${childSessionId} session ended with unknown cause`);
+    if (runtime?.watchdogFailure && child.turnsSettled === 0) {
+      this.failFirstTurn(child, runtime.watchdogFailure, cause);
+      return;
+    }
     const probe = this.firstTurnProbe(child);
     if (
       routeSessionEndCause(cause) === 'succeed' &&
@@ -1776,12 +2317,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       void this.settle(
         childSessionId,
         'failed',
-        (cause === 'no-activity-timeout'
-          ? 'session ended while it worked: no stream activity for 180 s ' +
-            '(no-activity watchdog, cause no-activity-timeout); not stopped by a user. ' +
-            'The session can be resumed: the user sends a message in its tab ' +
-            '(ptah_session_send refuses an ended child), or start a successor'
-          : `session ended while it worked (${cause})`) +
+        (isProviderNoResponse(cause)
+          ? formatProviderHang(undefined)
+          : cause === 'provider-input-closed'
+            ? formatProviderInputClosed()
+            : `session ended while it worked (${cause})`) +
           (failure ? `; ${failure}` : ''),
         Date.now(),
       );
@@ -1844,33 +2384,35 @@ export class SessionSpawnerService implements ISessionSpawner {
     runtime.firstTurnTimer = undefined;
     const child = this.registry.get(childSessionId);
     if (!child || child.terminalStatus) return;
+    if (
+      runtime.graceTimer ||
+      this.watchdogRecovery.owns(this.firstInputKey(child, runtime))
+    )
+      return;
     const probe = this.firstTurnProbe(child);
-    const verdict = firstTurnVerdict(probe, runtime.firstTurnRearmed === true);
-    if (verdict === 'rearm') {
-      runtime.firstTurnRearmed = true;
-      this.log(
-        `${childSessionId} first turn still generating without an SDK id; watchdog re-armed once`,
-      );
-      this.armFirstTurnWatchdog(runtime, childSessionId);
-      return;
-    }
-    if (verdict === 'give-up') {
-      this.log(
-        `${childSessionId} still generating after the watchdog re-arm; left running`,
-      );
-      return;
-    }
-    if (verdict === 'fail') {
+    if (firstTurnNotStarted(probe) && !probe.awaitingPermission) {
       const seconds = SESSION_CHILD_FIRST_TURN_TIMEOUT_MS / 1000;
-      this.failFirstTurn(
-        child,
-        firstTurnFailureText(probe, `no first turn after ${seconds}s`),
+      const evidence = firstTurnFailureText(
+        probe,
+        `no first turn after ${seconds}s`,
       );
+      if (probe.phase !== 'generating' && !probe.lifecycleRecordPresent) {
+        this.failFirstTurn(child, evidence);
+      } else {
+        this.log(
+          `${childSessionId} ${evidence}; awaiting a confirmed provider end`,
+        );
+      }
     }
   }
 
-  /** End a child whose first turn never ran: `failed`, parent told, never a succession. */
-  private failFirstTurn(child: SessionChildRecord, evidence: string): void {
+  /** Settle a failed first turn without interrupting the provider. */
+  private failFirstTurn(
+    child: SessionChildRecord,
+    evidence: string,
+    cause:
+      SessionEndCause | 'first-turn-not-started' = 'first-turn-not-started',
+  ): void {
     const childSessionId = child.childSessionId;
     const runtime = this.runtimes.get(childSessionId);
     if (!runtime || child.terminalStatus) return;
@@ -1880,69 +2422,21 @@ export class SessionSpawnerService implements ISessionSpawner {
       evidence,
     });
     void this.settle(childSessionId, 'failed', reason, Date.now());
-    this.registry.markEnded(
-      childSessionId,
-      'failed',
-      reason,
-      undefined,
-      'first-turn-not-started',
-    );
+    this.registry.markEnded(childSessionId, 'failed', reason, undefined, cause);
     this.releaseResources(childSessionId);
-    this.interruptInBackground(childSessionId);
+    this.releaseBudget(childSessionId);
   }
 
-  private onRuntimeExceeded(childSessionId: string, minutes: number): void {
+  private onRuntimeExceeded(childSessionId: string): void {
     const child = this.registry.get(childSessionId);
     const runtime = this.runtimes.get(childSessionId);
     if (!child || child.terminalStatus || !runtime || runtime.stopping) return;
     runtime.runtimeTimer = undefined;
-    if (runtime.succeeding) {
-      runtime.capReached = true;
-      this.armHandoffGrace(runtime, childSessionId);
-      return;
-    }
-    // An idle child is not ended or replaced for idle wall time. New work
-    // (a parent message or a turn start) applies the cap and the succession limit.
-    if (this.isIdleWithoutPendingWork(child)) {
-      runtime.capReached = true;
-      this.log(
-        `${childSessionId} runtime cap reached while idle; deferring handoff until next message`,
-      );
-      return;
-    }
-    if ((child.successionCount ?? 0) >= runtime.settings.maxSuccessions) {
-      this.runtimeSafetyNet(child, 'max successions reached');
-      return;
-    }
     runtime.capReached = true;
-    this.armHandoffGrace(runtime, childSessionId);
-  }
-
-  private armHandoffGrace(runtime: ChildRuntime, childSessionId: string): void {
     runtime.handoffGraceTimer = this.armTimer(
       runtime.settings.handoffGraceMinutes * 60_000,
-      () => {
-        void this.onHandoffGraceExpired(childSessionId);
-      },
+      () => this.onHandoffGraceExpired(childSessionId),
     );
-  }
-
-  /**
-   * A turn that starts in the child tab after a deferred cap gets the normal
-   * handoff grace, so that it cannot run without a bound.
-   */
-  private onGeneratingChange(): void {
-    for (const [childSessionId, runtime] of this.runtimes) {
-      if (!runtime.capReached || runtime.handoffGraceTimer) continue;
-      if (runtime.succeeding || runtime.stopping) continue;
-      const child = this.registry.get(childSessionId);
-      if (!child || child.terminalStatus) continue;
-      if (this.phaseOf(child) !== 'generating') continue;
-      this.log(
-        `${childSessionId} turn started after the deferred runtime cap; handoff grace armed`,
-      );
-      this.armHandoffGrace(runtime, childSessionId);
-    }
   }
 
   private onPromptLifecycle(event: PermissionPromptLifecycleEvent): void {
@@ -2001,9 +2495,11 @@ export class SessionSpawnerService implements ISessionSpawner {
           childSessionId,
           label: child.label,
           ...(child.rollback ? { rollback: child.rollback } : {}),
-          ...(!child.sdkSessionId && child.endReason &&
+          ...(!child.sdkSessionId &&
+          child.endReason &&
           /before start/i.test(child.endReason)
-            ? { neverStartedReason: child.endReason } : {}),
+            ? { neverStartedReason: child.endReason }
+            : {}),
           ...(child.succeededBy ? { succeededBy: child.succeededBy } : {}),
           ...(child.succeededBy &&
           this.registry.get(child.succeededBy)?.undeliveredHeldMessages?.length
@@ -2039,6 +2535,19 @@ export class SessionSpawnerService implements ISessionSpawner {
         `completion of ${childSessionId} turn ${turn} failed: ${errorMessage(error)}`,
       );
       return;
+    }
+    if (child.paused && child.notice && 'envelope' in delivery) {
+      const { envelope } = delivery;
+      delivery = {
+        ...delivery,
+        envelope: {
+          ...envelope,
+          notice: child.notice,
+          ...(envelope.completion
+            ? { completion: { ...envelope.completion, notice: child.notice } }
+            : {}),
+        },
+      };
     }
     this.recordDelivery(childSessionId, turn, delivery);
   }
@@ -2155,8 +2664,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       child = byCwd;
       if (!byCwd.sdkSessionId && sessionId) {
         child =
-          this.registry.bindSdkSessionId(byCwd.childSessionId, sessionId) ??
-          byCwd;
+          this.registry.bindSdkSessionId(byCwd.childSessionId, sessionId, {
+            inferred: true,
+          }) ?? byCwd;
         this.log(
           `${byCwd.childSessionId} bound to SDK session ${sessionId} by cwd`,
         );
@@ -2170,7 +2680,9 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private statusOf(child: SessionChildRecord): SessionChildStatus {
     if (child.terminalStatus) return child.terminalStatus;
-    if (this.queuedAdmissions.get(child.childSessionId)?.ticket.isPending()) return 'queued';
+    if (this.queuedAdmissions.get(child.childSessionId)?.ticket.isPending())
+      return 'queued';
+    if (child.paused) return 'paused';
     if (child.pendingPermission) return 'awaiting-permission';
     const phase = this.phaseOf(child);
     switch (phase) {
@@ -2202,6 +2714,21 @@ export class SessionSpawnerService implements ISessionSpawner {
       !this.hasRunningLane(child) &&
       (!target ||
         (this.adapter?.listQueuedFollowUps?.(target)?.length ?? 0) === 0)
+    );
+  }
+
+  /**
+   * The child's session is live and its turn runs, its phase is unknown, or a
+   * queued follow-up will start its next turn. A retirement waits for that turn.
+   */
+  private turnRuns(child: SessionChildRecord): boolean {
+    const target = this.activeIdOf(child);
+    if (!target) return false;
+    const phase = this.phaseOf(child);
+    return (
+      phase === undefined ||
+      phase === 'generating' ||
+      (this.adapter?.listQueuedFollowUps?.(target)?.length ?? 0) > 0
     );
   }
 
@@ -2249,10 +2776,39 @@ export class SessionSpawnerService implements ISessionSpawner {
     return undefined;
   }
 
+  /**
+   * The caller's live permission level. A Codex or provider-session chat is
+   * not in the SDK lifecycle, so its level comes from the routing adapter;
+   * without this, a Full Auto parent started its child at `ask`.
+   */
+  private callerPermissionLevel(
+    caller: SessionId,
+  ): PermissionLevel | undefined {
+    const recorded = this.lifecycle.find(caller)?.permissionLevel;
+    if (recorded) return recorded;
+    const adapter = this.adapter;
+    if (
+      !adapter ||
+      !('getPermissionLevel' in adapter) ||
+      typeof adapter.getPermissionLevel !== 'function'
+    )
+      return undefined;
+    const level: unknown = adapter.getPermissionLevel(caller);
+    return isPermissionLevel(level) ? level : undefined;
+  }
+
   private ownerIds(caller: SessionId): string[] {
     const record = this.lifecycle.find(caller);
-    return [...new Set([caller, record?.tabId, record?.realSessionId, this.sdkIdOf(caller)]
-      .filter((id): id is string => !!id))];
+    return [
+      ...new Set(
+        [
+          caller,
+          record?.tabId,
+          record?.realSessionId,
+          this.sdkIdOf(caller),
+        ].filter((id): id is string => !!id),
+      ),
+    ];
   }
 
   private async interruptTurn(
@@ -2282,8 +2838,10 @@ export class SessionSpawnerService implements ISessionSpawner {
     const snapshot: Record<string, unknown> = { ...record };
     delete snapshot['task'];
     delete snapshot['terminalStatus'];
+    delete snapshot['paused'];
     delete snapshot['endCause'];
     delete snapshot['heldCompletion'];
+    delete snapshot['sdkSessionIdInferred'];
     delete snapshot['phaseKind'];
     delete snapshot['phaseDisallowedTools'];
     delete snapshot['toolProfileApplied'];
@@ -2304,7 +2862,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         'status' | 'heldCompletion' | 'outcome'
       >),
       status: this.statusOf(record),
-      ...(this.queuedAdmissions.get(record.childSessionId)?.ticket.isPending() ? { waitingForMemory: true } : {}),
+      ...(this.queuedAdmissions.get(record.childSessionId)?.ticket.isPending()
+        ? { waitingForMemory: true }
+        : {}),
       ...(held
         ? {
             heldCompletion: {
@@ -2342,6 +2902,11 @@ export class SessionSpawnerService implements ISessionSpawner {
   private releaseResources(childSessionId: string): void {
     const runtime = this.runtimes.get(childSessionId);
     if (!runtime) return;
+    const child = this.registry.get(childSessionId);
+    if (child) {
+      this.clearChildPause(child);
+      this.watchdogRecovery.forget(this.firstInputKey(child, runtime));
+    }
     this.runtimes.delete(childSessionId);
     this.clearTimers(runtime);
     runtime.releasePolicy?.();
@@ -2373,13 +2938,16 @@ export class SessionSpawnerService implements ISessionSpawner {
    * once the interrupt settles, so a result the run emits meanwhile cannot
    * bring the entry back.
    */
-  private interruptInBackground(childSessionId: string, stopCause: 'host-stop' | 'runtime-cap' = 'host-stop'): Promise<boolean> {
+  private interruptInBackground(childSessionId: string): Promise<boolean> {
     const id = SessionId.safeParse(childSessionId);
     if (!this.adapter || !id) {
       this.releaseBudget(childSessionId);
       return Promise.resolve(false);
     }
-    return this.verifyAndHardStop(childSessionId, this.registry.get(childSessionId)?.sdkSessionId, stopCause)
+    return this.verifyAndHardStop(
+      childSessionId,
+      this.registry.get(childSessionId)?.sdkSessionId,
+    )
       .then((result) => {
         if (!result.stopped) {
           this.log(
@@ -2461,8 +3029,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         void this.onRuntimeWarning(childSessionId);
       },
     );
+    runtime.capArmedAt = Date.now();
     runtime.runtimeTimer = this.armTimer(minutes * 60_000, () =>
-      this.onRuntimeExceeded(childSessionId, minutes),
+      this.onRuntimeExceeded(childSessionId),
     );
   }
 
@@ -2486,9 +3055,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       await this.adapter.sendMessageToSession(
         target,
         renderRuntimeCapWarning({
-          minutesLeft: runtime.settings.runtimeWarnLeadMinutes,
-          graceMinutes: runtime.settings.handoffGraceMinutes,
-          handoffPath: sessionChildHandoffPath(child),
+          capMinutes: runtime.settings.maxRuntimeMinutes,
+          handoffPath: relative(
+            child.worktreePath,
+            sessionChildHandoffPath(child),
+          ),
         }),
         { origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' } },
       );
@@ -2500,32 +3071,150 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
   }
 
-  private async onHandoffGraceExpired(childSessionId: string): Promise<void> {
+  private onHandoffGraceExpired(childSessionId: string): void {
     const child = this.registry.get(childSessionId);
     const runtime = this.runtimes.get(childSessionId);
-    if (!child || child.terminalStatus || !runtime || runtime.stopping) return;
+    if (!child || !runtime || runtime.stopping) return;
+    runtime.handoffGraceTimer = undefined;
     if (runtime.succeeding) {
-      runtime.handoffGraceTimer = this.armTimer(60_000, () => {
-        void this.onHandoffGraceExpired(childSessionId);
-      });
+      runtime.handoffGraceTimer = this.armTimer(HANDOFF_GRACE_RECHECK_MS, () =>
+        this.onHandoffGraceExpired(childSessionId),
+      );
       return;
     }
+    if (child.terminalStatus) return;
+    const exhausted =
+      (child.successionCount ?? 0) >= runtime.settings.maxSuccessions;
+    this.pauseChild(
+      child,
+      runtime,
+      exhausted ? 'succession-limit' : 'runtime-cap',
+    );
+  }
+
+  private toolDisposition(): SessionToolDispositionRegistry | undefined {
+    const token = SDK_TOKENS.SDK_SESSION_TOOL_DISPOSITION;
+    return this.container?.isRegistered(token, true)
+      ? this.container.resolve<SessionToolDispositionRegistry>(token)
+      : undefined;
+  }
+
+  private clearChildPause(child: SessionChildRecord): void {
+    this.toolDisposition()?.clear({
+      tabId: child.childSessionId,
+      sdkSessionId: child.sdkSessionId,
+    });
+    this.registry.clearPause(child.childSessionId);
+  }
+
+  private resumeChild(child: SessionChildRecord, runtime: ChildRuntime): void {
+    this.clearChildPause(child);
+    runtime.capReached = false;
+    runtime.pausePublished = false;
+    runtime.escalationPublished = false;
+    if (runtime.handoffGraceTimer) clearTimeout(runtime.handoffGraceTimer);
     runtime.handoffGraceTimer = undefined;
-    const target = this.activeIdOf(child);
-    if (target) {
-      const stop = await this.verifyAndHardStop(
-        childSessionId,
-        child.sdkSessionId,
-        'runtime-cap',
-      );
-      if (!stop.stopped || stop.interruptError) {
-        // Incomplete stop is logged; succession proceeds anyway (degradation path).
-        this.log(
-          `${childSessionId} grace stop incomplete (stopped=${stop.stopped}): ${stop.interruptError ?? 'still active'}`,
-        );
-      }
+    this.armRuntimeCap(
+      runtime,
+      child.childSessionId,
+      runtime.settings.maxRuntimeMinutes,
+    );
+  }
+
+  private pauseChild(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+    reason: 'runtime-cap' | 'succession-limit' | 'successor-start-failed',
+  ): void {
+    const disposition = this.toolDisposition();
+    const notice: AgentActionNotice = {
+      actor: 'ptah-budget',
+      action: 'paused',
+      reason,
+      nextStep: 'review-live-agent',
+      ...(reason === 'runtime-cap'
+        ? {
+            measured:
+              runtime.capArmedAt === undefined
+                ? runtime.settings.maxRuntimeMinutes * 60_000
+                : Date.now() - runtime.capArmedAt,
+            limit: runtime.settings.maxRuntimeMinutes * 60_000,
+            unit: 'milliseconds',
+          }
+        : reason === 'succession-limit'
+          ? {
+              measured: child.successionCount ?? 0,
+              limit: runtime.settings.maxSuccessions,
+            }
+          : {}),
+    };
+    if (!this.registry.markPaused(child.childSessionId, notice)) return;
+    disposition?.set(
+      { tabId: child.childSessionId, sdkSessionId: child.sdkSessionId },
+      { phase: 'paused', notice },
+    );
+    if (reason === 'runtime-cap') {
+      if (runtime.pausePublished || runtime.escalationPublished) return;
+      runtime.pausePublished = true;
+    } else {
+      if (runtime.escalationPublished) return;
+      runtime.escalationPublished = true;
     }
-    await this.hostSucceed(child, 'runtime-cap-interrupted');
+    const text = `${formatChildPauseNotice(notice, child.childSessionId)} Send a message with ptah_session_send to resume work in the live child.`;
+    void this.sendParentNotice(
+      child,
+      disposition
+        ? text
+        : `${text} This host has no verified tool gate and the child may still be running tools.`,
+    );
+  }
+
+  private async sendParentNotice(
+    child: SessionChildRecord,
+    message: string,
+  ): Promise<void> {
+    try {
+      const token = CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE;
+      const handoffs = this.container?.isRegistered(token, true)
+        ? this.container.resolve<SessionHandoffAckStore>(token)
+        : null;
+      const owner = this.registry.get(child.childSessionId);
+      if (!owner) {
+        this.log(
+          `${child.childSessionId} parent notice dropped: child is no longer registered`,
+        );
+        return;
+      }
+      const forwarded = await deliveryTarget(
+        handoffs,
+        owner.parentSessionId,
+        (error) =>
+          this.log(
+            `parent notice lineage lookup failed: ${errorMessage(error)}`,
+          ),
+      );
+      const target = SessionId.safeParse(forwarded);
+      const current = this.registry.get(child.childSessionId);
+      if (!current || current.parentSessionId !== owner.parentSessionId) {
+        this.log(
+          `${child.childSessionId} parent notice dropped: child ownership changed during lookup`,
+        );
+        return;
+      }
+      if (!target || !this.adapter?.isSessionActive(target)) {
+        this.log(
+          `${child.childSessionId} parent notice dropped: verified parent is inactive`,
+        );
+        return;
+      }
+      await this.adapter.sendMessageToSession(target, message, {
+        origin: { kind: 'peer', from: 'ptah-host', name: 'Ptah host' },
+      });
+    } catch (error: unknown) {
+      this.log(
+        `${child.childSessionId} parent notice delivery failed: ${errorMessage(error)}`,
+      );
+    }
   }
 
   private adoptToParent(child: SessionChildRecord): string[] {
@@ -2537,41 +3226,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
     this.agents.settleLaneAdoption(adopted, 'kept');
     return adopted;
-  }
-
-  private runtimeSafetyNet(child: SessionChildRecord, detail: string): void {
-    const runtime = this.runtimes.get(child.childSessionId);
-    if (!runtime || child.terminalStatus) return;
-    if (this.phaseOf(child) === 'generating') {
-      void this.settle(child.childSessionId, 'timeout', undefined, Date.now());
-    }
-    runtime.stopping = true;
-    const lanes = this.adoptToParent(child);
-    this.registry.markEnded(
-      child.childSessionId,
-      'timed-out',
-      `exceeded the ${runtime.settings.maxRuntimeMinutes}-minute runtime cap (agentSessions.maxRuntimeMinutes); automatic handoff failed: ${detail}; uncommitted work is kept in ${child.worktreePath}; ${lanes.length} running lane(s) moved to the parent session`,
-      undefined,
-      'runtime-cap',
-    );
-    this.releaseResources(child.childSessionId);
-    this.interruptInBackground(child.childSessionId, 'runtime-cap');
-  }
-
-  private async hostSucceed(
-    child: SessionChildRecord,
-    cause: SessionChildSuccessionCause,
-    prompt?: string,
-  ): Promise<SessionChildSuccessionResult> {
-    const result = await this.succeedChild(child, cause, prompt);
-    if (
-      !result.ok &&
-      result.refusal !== 'succession-in-progress' &&
-      !child.terminalStatus
-    ) {
-      this.runtimeSafetyNet(child, result.detail);
-    }
-    return result;
   }
 
   /** Called by the child itself from its handoff tool. */
@@ -2594,8 +3248,25 @@ export class SessionSpawnerService implements ISessionSpawner {
       undefined,
       request.handoffPath,
     );
-    if (!result.ok && result.refusal === 'session-start-failed')
-      this.recoverDeadCaller(child.childSessionId);
+    if (
+      !result.ok &&
+      (result.refusal === 'session-start-failed' ||
+        result.refusal === 'max-successions-reached')
+    ) {
+      const current = this.registry.get(child.childSessionId);
+      const runtime = this.runtimes.get(child.childSessionId);
+      if (current && runtime && !runtime.endCause) {
+        this.pauseChild(
+          current,
+          runtime,
+          result.refusal === 'max-successions-reached'
+            ? 'succession-limit'
+            : 'successor-start-failed',
+        );
+      } else if (result.refusal === 'session-start-failed') {
+        this.recoverDeadCaller(child.childSessionId);
+      }
+    }
     return result;
   }
 
@@ -2661,6 +3332,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       label: label?.trim() || child.label,
       ...(child.model ? { model: child.model } : {}),
       ...(child.effort ? { effort: child.effort } : {}),
+      ...childSettingSources(child),
+      ...(child.settingReason ? { settingReason: child.settingReason } : {}),
       ...(child.taskId ? { taskId: child.taskId } : {}),
       branch: child.branch,
       baseRef: child.baseRef,
@@ -2681,6 +3354,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       ...(child.toolProfileApplied ? { toolProfileApplied: true } : {}),
     };
     const nextRuntime: ChildRuntime = {
+      lineageId: runtime.lineageId,
       worktree: runtime.worktree,
       settings,
       permissionLevel: runtime.permissionLevel,
@@ -2784,6 +3458,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
       this.agents.settleLaneAdoption(adopted, 'kept');
       this.armRuntimeCap(nextRuntime, successorId, settings.maxRuntimeMinutes);
+      this.armFirstTurnWatchdog(nextRuntime, successorId);
+      const cooperativePause = runtime.capReached || child.paused;
       this.releaseBudget(child.childSessionId);
       void this.settle(
         child.childSessionId,
@@ -2793,9 +3469,20 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       if (cause === 'child-handoff') {
         this.retiring.add(child.childSessionId);
-        runtime.retireTimer = this.armTimer(60_000, () =>
-          this.retirePredecessor(child.childSessionId),
-        );
+        if (!cooperativePause) {
+          runtime.retireTimer = this.armTimer(60_000, () =>
+            this.retirePredecessor(child.childSessionId),
+          );
+        } else if (this.turnRuns(child)) {
+          // A predecessor paused at the cap is never interrupted mid-turn: it
+          // retires at its turn end, its session end or its successor's ack.
+          this.log(
+            `${child.childSessionId} paused at the cap; retires at its turn end`,
+          );
+        } else {
+          // Its turn already ended (the handoff tool returned late): it is idle.
+          this.retirePredecessor(child.childSessionId);
+        }
       } else if (cause === 'session-ended') {
         runtime.stopping = true;
         this.releaseResources(child.childSessionId);
@@ -2838,6 +3525,33 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
   }
 
+  retireAcknowledgedPredecessor(
+    successorSessionId: string,
+  ): 'retired' | 'awaiting-turn-end' | 'none' {
+    const successor = this.registry.get(successorSessionId);
+    const predecessorId = successor?.succeeds;
+    const predecessor = this.registry.get(predecessorId);
+    if (
+      !successor ||
+      !predecessorId ||
+      !predecessor ||
+      !this.retiring.has(predecessorId)
+    ) {
+      return 'none';
+    }
+    if (this.turnRuns(predecessor)) {
+      this.log(
+        `${predecessorId} acknowledged by successor ${successor.childSessionId}; retires at its turn end`,
+      );
+      return 'awaiting-turn-end';
+    }
+    this.log(
+      `${predecessorId} retired on the acknowledgement of successor ${successor.childSessionId}`,
+    );
+    this.retirePredecessor(predecessorId);
+    return 'retired';
+  }
+
   private retireForEvent(sessionId: string): boolean {
     const child = this.registry.get(sessionId);
     if (!child || !this.retiring.has(child.childSessionId)) return false;
@@ -2846,8 +3560,8 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private retirePredecessor(childSessionId: string): void {
-    if (!this.runtimes.has(childSessionId)) return;
     this.retiring.delete(childSessionId);
+    if (!this.runtimes.has(childSessionId)) return;
     const runtime = this.runtimes.get(childSessionId);
     if (runtime) runtime.stopping = true;
     this.releaseResources(childSessionId);
@@ -3035,6 +3749,16 @@ function unattributed(): {
     detail: 'this call carries no live chat session id',
   };
 }
+
+const ATTACH_REFUSAL_TEXT: Readonly<Record<SessionChildAttachRefusal, string>> =
+  {
+    'not-registered':
+      'the target session is not a registered child of this host; it may be pruned or the host restarted',
+    'other-parent': 'the target child belongs to another parent session',
+    'branch-differs': 'the target child works on another branch',
+    'worktree-differs': 'the target child works in another worktree',
+    'task-differs': 'the target child is linked to another task',
+  };
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

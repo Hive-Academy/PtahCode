@@ -23,6 +23,7 @@ import {
   type ISecretStorage,
 } from '@ptah-extension/platform-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { LANE_ROUTING_TOKENS, SkillRankingCallerService } from '@ptah-extension/lane-routing';
 import {
   TOKENS,
   GitInfoService,
@@ -39,7 +40,6 @@ import {
   ConfigScopeRpcHandlers,
   AuthRpcHandlers,
   ContextRpcHandlers,
-  LicenseRpcHandlers,
   AutocompleteRpcHandlers,
   SubagentRpcHandlers,
   PluginRpcHandlers,
@@ -105,6 +105,10 @@ export function registerPhase4Handlers(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  // The lane-routing library registers the caller token during phase 2.
+  container.register(SkillRankingCallerService, {
+    useToken: LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER,
+  });
   registerHarnessServices(container);
   registerBotsComposition(container, logger);
   registerChatServices(container);
@@ -122,7 +126,6 @@ export function registerPhase4Handlers(
   container.registerSingleton(AuthRpcHandlers);
   container.registerSingleton(ConfigScopeRpcHandlers);
   container.registerSingleton(ContextRpcHandlers);
-  container.registerSingleton(LicenseRpcHandlers);
   container.registerSingleton(AutocompleteRpcHandlers);
   container.registerSingleton(SubagentRpcHandlers);
   container.registerSingleton(PluginRpcHandlers);
@@ -176,7 +179,6 @@ export function registerPhase4Handlers(
       'ConfigRpcHandlers',
       'AuthRpcHandlers',
       'ContextRpcHandlers',
-      'LicenseRpcHandlers',
       'AutocompleteRpcHandlers',
       'SubagentRpcHandlers',
       'PluginRpcHandlers',

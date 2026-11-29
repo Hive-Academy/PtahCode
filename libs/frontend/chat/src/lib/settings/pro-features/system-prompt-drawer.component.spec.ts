@@ -1,8 +1,9 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { Component, Input, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
-import { Download, RotateCw } from 'lucide-angular';
+import { Download, FileText, RotateCw, Sparkles } from 'lucide-angular';
 import { MarkdownBlockComponent } from '@ptah-extension/markdown';
 import type { EnhancedPromptsGetStatusResponse } from '@ptah-extension/shared';
 import { SystemPromptDrawerComponent } from './system-prompt-drawer.component';
@@ -26,6 +27,7 @@ class MarkdownBlockStubComponent {
       [isOpen]="isOpen()"
       (closed)="onClosed()"
       (changed)="onChanged()"
+      (statusObserved)="observedWorkspaces.push($event)"
     />
   `,
 })
@@ -33,6 +35,7 @@ class TestHostComponent {
   readonly isOpen = signal(true);
   closedCalled = false;
   changedCalled = false;
+  readonly observedWorkspaces: string[] = [];
 
   onClosed(): void {
     this.closedCalled = true;
@@ -101,7 +104,7 @@ describe('SystemPromptDrawerComponent', () => {
 
     fixture = TestBed.createComponent(TestHostComponent);
     host = fixture.componentInstance;
-    element = fixture.nativeElement as HTMLElement;
+    element = TestBed.inject(OverlayContainer).getContainerElement();
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -138,6 +141,36 @@ describe('SystemPromptDrawerComponent', () => {
       expect(error).not.toBeNull();
       expect(error?.textContent).toContain('Could not load the system prompt status.');
       expect(error?.textContent).not.toContain('Failed to read config');
+    });
+  });
+
+  describe('copy and icons (F24, F41)', () => {
+    const drawer = (): SystemPromptDrawerComponent =>
+      fixture.debugElement.children[0]?.componentInstance as SystemPromptDrawerComponent;
+
+    it('shows "Loading system prompt…" as the subtitle while the status loads', async () => {
+      await render();
+      drawer().isLoading.set(true);
+      fixture.detectChanges();
+
+      expect(drawer().subtitle()).toBe('Loading system prompt…');
+      expect(element.querySelector('[data-testid="system-prompt-drawer-loading"]')?.textContent?.trim()).toBe(
+        'Loading system prompt status…',
+      );
+    });
+
+    it('has no wrongly decoded character in the rendered drawer', async () => {
+      await render({ ...defaultStatus, regenerationStartedAt: new Date().toISOString() });
+
+      expect(element.querySelector('[data-testid="regenerate-may-be-running"]')).not.toBeNull();
+      expect(element.textContent).not.toMatch(/\u00e2\u20ac/);
+    });
+
+    it('uses FileText for the empty state and keeps Sparkles for the header and the preview', async () => {
+      await render();
+
+      expect(drawer().FileTextIcon).toBe(FileText);
+      expect(drawer().SparklesIcon).toBe(Sparkles);
     });
   });
 
@@ -196,6 +229,59 @@ describe('SystemPromptDrawerComponent', () => {
       fixture.detectChanges();
       expect(element.querySelector('[data-testid="system-prompt-markdown-preview"]')).toBeNull();
       expect(toggleBtn?.textContent).toContain('View Generated Prompt');
+    });
+
+    it('clears cached previews and discards pending reads across workspace switches', async () => {
+      await render();
+      const scope = TestBed.inject(WorkspaceScopeService);
+      const preview = () =>
+        element.querySelector('[data-testid="system-prompt-markdown-preview"]');
+      const toggle = () =>
+        element.querySelector<HTMLButtonElement>('[data-testid="system-prompt-preview-toggle"]');
+      const refresh = async () => {
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+      };
+      const switchTo = async (path: string) => {
+        scope.switchTo(path);
+        await refresh();
+      };
+      const staleContent = rpcSuccess({ content: 'Workspace B prompt' });
+      let finishRead: (result: typeof staleContent) => void = () => undefined;
+      const pendingRead = new Promise<typeof staleContent>((resolve) => {
+        finishRead = resolve;
+      });
+      call.mockImplementation(async (method: string, params: { workspacePath: string }) => {
+        if (method === 'enhancedPrompts:getStatus') return rpcSuccess(defaultStatus);
+        if (params.workspacePath === '/ws/b') return pendingRead;
+        return rpcSuccess({ content: `Prompt for ${params.workspacePath}` });
+      });
+
+      await switchTo('/ws/a');
+      toggle()?.click();
+      await refresh();
+      expect(preview()?.textContent).toContain('Prompt for /ws/a');
+
+      await switchTo('/ws/b');
+      expect(preview()).toBeNull();
+      expect(toggle()?.textContent).toContain('View Generated Prompt');
+      toggle()?.click();
+      expect(call).toHaveBeenCalledWith('enhancedPrompts:getPromptContent', { workspacePath: '/ws/b' });
+
+      await switchTo('/ws/c');
+      finishRead(staleContent);
+      await refresh();
+      expect(preview()).toBeNull();
+      expect(toggle()?.textContent).toContain('View Generated Prompt');
+      toggle()?.click();
+      await refresh();
+      expect(preview()?.textContent).toContain('Prompt for /ws/c');
+
+      scope.switchTo('/ws/d');
+      await switchTo('/ws/c');
+      expect(preview()).toBeNull();
+      expect(toggle()?.textContent).toContain('View Generated Prompt');
     });
 
     it('shows fixed error alert when preview loading fails (F1)', async () => {
@@ -471,12 +557,18 @@ describe('SystemPromptDrawerComponent', () => {
       expect(by('system-prompt-drawer-error')?.textContent).not.toContain('EPERM');
       expect(by('system-prompt-empty-state')).toBeNull();
 
+      const workspacePath = '/ws/retry';
+      TestBed.inject(WorkspaceScopeService).switchTo(workspacePath);
+      await settle();
+      expect(host.observedWorkspaces).toEqual([]);
+
       call.mockImplementation(async () => rpcSuccess(defaultStatus));
       by('system-prompt-status-retry')?.click();
       await settle();
 
       expect(by('system-prompt-drawer-error')).toBeNull();
       expect(by('system-prompt-generated-at')).not.toBeNull();
+      expect(host.observedWorkspaces).toEqual([workspacePath]);
     });
 
     it('a failed transport read also hides the empty state', async () => {

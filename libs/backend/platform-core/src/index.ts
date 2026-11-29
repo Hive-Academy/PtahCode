@@ -177,6 +177,27 @@ export type {
   McpCallerToolProfile,
 } from './interfaces/mcp-caller-credentials.interface';
 export type {
+  IMcpGateway,
+  McpGatewayCallResult,
+  McpGatewayScope,
+  McpGatewayServerState,
+  McpGatewayServerStatus,
+  McpGatewayTool,
+} from './interfaces/mcp-gateway.interface';
+export type { McpGatewayCaller } from './interfaces/mcp-gateway-caller-policy';
+export {
+  gatewayScopeFromBinding,
+  internalQueryGatewayScope,
+  isGatewayCallerPermitted,
+  sessionGatewayScope,
+} from './interfaces/mcp-gateway-caller-policy';
+export {
+  PTAH_MCP_TOOL_PREFIX,
+  hasPtahMcpToolPrefix,
+  stripPtahMcpToolPrefix,
+  withPtahMcpToolPrefix,
+} from './interfaces/ptah-mcp-tool-name';
+export type {
   IMcpSubagentRootRegistrar,
   McpSubagentRootRetention,
 } from './interfaces/mcp-subagent-root-registrar.interface';
@@ -226,6 +247,7 @@ export type {
   IModelDiscovery,
   IFileDialog,
 } from './interfaces/platform-abstractions.interface';
+export type { LiveChatSession, LiveChatSessionResolution, LiveChatSessionResolver } from './live-chat-session';
 export { PLATFORM_TOKENS } from './di';
 export { createEvent } from './utils/event-emitter';
 export { isUnsafeWorkspacePath } from './utils/workspace-path-guards';
@@ -376,7 +398,14 @@ export { formatSourceHash } from './utils/source-hash';
 export {
   PROCESS_TREE_KILL_GRACE_MS,
   killProcessTree,
+  preloadProcessTreeKill,
 } from './utils/process-tree-reaper';
+export {
+  runProcessToCompletion,
+  stopProcessTree,
+  type ProcessRunOptions,
+  type ProcessRunResult,
+} from './utils/run-process-to-completion';
 export { WindowsOrphanDescendants, queryWindowsProcesses, type ProcessQuery } from './utils/windows-orphan-descendants';
 export { defaultOrphanCleanupDependencies, scheduleWindowsOrphanCleanup, type OrphanCleanupDependencies } from './utils/windows-orphan-cleanup';
 export {
@@ -458,6 +487,8 @@ export type {
   SessionUsageSink,
   SessionUsageContribution,
   SessionUsageModelDelta,
+  SessionUsageModelTotals,
+  SessionUsageTotals,
   UsageScope,
   UsageMissingReason,
   UsageReconciliationTrigger,
@@ -492,3 +523,5 @@ export type {
 export { resolveWorkspaceSkillPath, SkillPathRefusalError } from './lib/resolve-workspace-skill-path';
 
 export { shouldUseWindowsJob, WINDOWS_JOB_SETTING_KEY, WINDOWS_JOB_ENV_KEY } from './utils/windows-job-gate';
+
+export type { LaneSpendReader } from './interfaces/lane-spend-reader.interface';

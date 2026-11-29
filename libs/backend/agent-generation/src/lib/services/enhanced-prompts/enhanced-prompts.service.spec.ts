@@ -48,6 +48,7 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
 }));
 
 import { EnhancedPromptsService } from './enhanced-prompts.service';
+import type { ResolvedSetupSnapshot } from '@ptah-extension/agent-sdk';
 import type {
   PromptDesignerInput,
   PromptDesignerOutput,
@@ -79,7 +80,7 @@ interface Mocks {
     getCurrentWorkspaceInfo: jest.Mock;
   };
   internalQueryService: { execute: jest.Mock };
-  workspaceLlm: { resolveForPath: jest.Mock };
+  workspaceLlm: { resolveForPath: jest.Mock; resolveSetup: jest.Mock };
   analysisStorage: {
     writeEnhancedPromptTrace: jest.Mock;
     resolveAuthorizedAnalysisDir: jest.Mock;
@@ -131,6 +132,14 @@ function createMocks(): Mocks {
       execute: jest.fn(),
     },
     workspaceLlm: {
+      resolveSetup: jest.fn().mockResolvedValue({
+        kind: 'set',
+        snapshot: {
+          providerId: 'anthropic',
+          model: 'setup-model',
+          auth: { env: { ANTHROPIC_API_KEY: 'setup-key' } },
+        },
+      }),
       resolveForPath: jest.fn(
         async (_root: string, opts?: { requestedModel?: string }) => ({
           providerId: 'anthropic',
@@ -321,6 +330,15 @@ describe('EnhancedPromptsService', () => {
   });
 
   describe('isEnabled / setEnabled', () => {
+    it('keeps committed state after a failed write and recovers the queue', async () => {
+      mocks.context.globalState.update.mockRejectedValueOnce(new Error('write failed'));
+      const failedWrite = expect(service.setEnabled(testWorkspacePath, true)).rejects.toThrow('write failed');
+      await failedWrite;
+      expect(await service.isEnabled(testWorkspacePath)).toBe(false);
+      await service.setEnabled(testWorkspacePath, true);
+      expect(await service.isEnabled(testWorkspacePath)).toBe(true);
+    });
+
     it('returns false initially', async () => {
       expect(await service.isEnabled(testWorkspacePath)).toBe(false);
     });
@@ -607,10 +625,7 @@ describe('EnhancedPromptsService', () => {
         error: 'Generation already in progress',
       });
       const controller = new AbortController();
-      const route = await service.resolveGuidanceRoute(
-        testWorkspacePath,
-        'requested',
-      );
+      const route = await service.resolveGuidanceRoute(testWorkspacePath);
       const result = await service.runWizard(
         testWorkspacePath,
         undefined,
@@ -632,11 +647,40 @@ describe('EnhancedPromptsService', () => {
       service.releaseBoundGeneration(reservation!);
       expect(service.generationInProgress).toBe(false);
       expect(mocks.freshness.getStatus).not.toHaveBeenCalled();
-      expect(mocks.workspaceLlm.resolveForPath).toHaveBeenCalledWith(
+      expect(mocks.workspaceLlm.resolveSetup).toHaveBeenCalledWith(
         testWorkspacePath,
-        { requestedModel: 'requested' },
+      );
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'setup-model',
+          auth: { env: { ANTHROPIC_API_KEY: 'setup-key' } },
+        }),
       );
     });
+
+    it.each([
+      ['invalid', 'model-stale'],
+      ['unavailable', 'provider-unavailable'],
+    ])(
+      'rejects %s Setup routes without a workspace fallback',
+      async (kind, cause) => {
+        mocks.workspaceLlm.resolveSetup.mockResolvedValue({
+          kind,
+          cause,
+          source: 'setup',
+          provider: 'anthropic',
+          model: 'setup-model',
+        });
+        await expect(
+          service.resolveGuidanceRoute(testWorkspacePath),
+        ).rejects.toThrow(
+          `Setup model for guidance could not be resolved (${cause})`,
+        );
+        expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+        expect(mocks.internalQueryService.execute).not.toHaveBeenCalled();
+      },
+    );
 
     it('stops before trace and state commit when cancelled during preparation', async () => {
       primeSuccessfulSdk();
@@ -1230,6 +1274,156 @@ describe('EnhancedPromptsService', () => {
       );
     });
 
+    it('Set row: dispatches the supplied Setup route without resolveForPath', async () => {
+      primeSuccessfulSdk();
+      const setupRoute: ResolvedSetupSnapshot = {
+        providerId: 'openrouter',
+        model: 'anthropic/setup-model',
+        auth: {
+          env: { ANTHROPIC_AUTH_TOKEN: 'setup-auth' },
+          baseUrl: 'https://openrouter.ai/api',
+        },
+      };
+      const input: PromptDesignerInput = {
+        workspacePath: testWorkspacePath,
+        projectType: 'app',
+        isMonorepo: false,
+        dependencies: [],
+        devDependencies: [],
+      };
+
+      await service.runWizard(testWorkspacePath, undefined, undefined, input, {
+        mcpServerRunning: false,
+        model: 'conflicting-chat-picker-model',
+        route: setupRoute,
+      });
+
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: setupRoute.model,
+          auth: setupRoute.auth,
+        }),
+      );
+    });
+
+    it('Unset row: runWizard and regenerate use workspace auth and ignore picker and tab overrides', async () => {
+      primeSuccessfulSdk();
+      const workspaceRoute: ResolvedSetupSnapshot = {
+        providerId: 'anthropic',
+        model: 'workspace-selected-model',
+        auth: { env: { ANTHROPIC_API_KEY: 'workspace-auth' } },
+      };
+      const pickerModel = 'conflicting-picker-model';
+      const tabOverrideModel = 'conflicting-tab-override-model';
+      expect(pickerModel).not.toBe(workspaceRoute.model);
+      expect(tabOverrideModel).not.toBe(workspaceRoute.model);
+      expect(tabOverrideModel).not.toBe(pickerModel);
+      const input: PromptDesignerInput = {
+        workspacePath: testWorkspacePath,
+        projectType: 'app',
+        isMonorepo: false,
+        dependencies: [],
+        devDependencies: [],
+      };
+
+      const wizardResult = await service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        input,
+        {
+          mcpServerRunning: false,
+          model: pickerModel,
+          route: workspaceRoute,
+        },
+      );
+      mocks.workspaceIntelligence.getProjectInfo.mockResolvedValue({
+        name: 'p',
+        type: 'app',
+        path: testWorkspacePath,
+        dependencies: ['react'],
+        devDependencies: ['jest'],
+        fileStatistics: { '.ts': 5 },
+        totalFiles: 5,
+      });
+      mocks.workspaceIntelligence.getCurrentWorkspaceInfo.mockReturnValue({
+        name: 'p',
+        path: testWorkspacePath,
+        projectType: 'app',
+        frameworks: ['react'],
+      });
+      const regenerateResult = await service.regenerate(
+        testWorkspacePath,
+        { force: false },
+        undefined,
+        {
+          mcpServerRunning: false,
+          model: tabOverrideModel,
+          route: workspaceRoute,
+        },
+      );
+
+      expect(wizardResult.success).toBe(true);
+      expect(
+        regenerateResult.success ? undefined : regenerateResult.error,
+      ).toBeUndefined();
+      expect(regenerateResult).toMatchObject({ success: true });
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledTimes(2);
+      for (const [query] of mocks.internalQueryService.execute.mock.calls) {
+        expect(query).toMatchObject({
+          model: workspaceRoute.model,
+          auth: workspaceRoute.auth,
+        });
+        expect(query.model).not.toBe(pickerModel);
+        expect(query.model).not.toBe(tabOverrideModel);
+      }
+    });
+
+    it('uses a bound Setup route without a second workspace resolution', async () => {
+      primeSuccessfulSdk();
+      const reservation = service.acquireBoundGeneration();
+      if (!reservation) throw new Error('Expected a bound reservation');
+      const controller = new AbortController();
+      const setupRoute: ResolvedSetupSnapshot = {
+        providerId: 'vertex',
+        model: 'setup-bound-model',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'bound-setup-auth' } },
+      };
+      const input: PromptDesignerInput = {
+        workspacePath: testWorkspacePath,
+        projectType: 'app',
+        isMonorepo: false,
+        dependencies: [],
+        devDependencies: [],
+      };
+
+      const result = await service.runWizard(
+        testWorkspacePath,
+        undefined,
+        undefined,
+        input,
+        { mcpServerRunning: false, model: 'legacy-client-model' },
+        undefined,
+        {
+          reservation,
+          signal: controller.signal,
+          route: setupRoute,
+        },
+      );
+
+      expect(result.success).toBe(true);
+      expect(mocks.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+      expect(mocks.internalQueryService.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: setupRoute.model,
+          auth: setupRoute.auth,
+        }),
+      );
+      service.releaseBoundGeneration(reservation);
+    });
+
     it('forwards onStreamEvent through to the stream processor', async () => {
       mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
         systemPrompt: 's',
@@ -1541,7 +1735,26 @@ describe('EnhancedPromptsService', () => {
       expect(r.error).toContain('Unable to analyze workspace');
     });
 
-    it('invalidates cache when force=true and forwards analysisDir', async () => {
+    it.each([
+      { preference: undefined, legacyPrompt: undefined, enabled: true },
+      { preference: false, legacyPrompt: undefined, enabled: false },
+      { preference: undefined, legacyPrompt: 'previous guidance', enabled: false },
+      { preference: undefined, legacyPrompt: '  ', enabled: true },
+      { preference: false, legacyPrompt: undefined, enabled: false, concurrent: true },
+    ])('generates with the expected enabled state for %j', async ({ preference, legacyPrompt, enabled, concurrent }) => {
+      if (legacyPrompt !== undefined) {
+        mocks.context.globalState.get.mockReturnValue({
+          enabled: false,
+          generatedPrompt: legacyPrompt,
+          generatedAt: null,
+          detectedStack: null,
+          configHash: null,
+          workspacePath: testWorkspacePath,
+        });
+      }
+      if (preference !== undefined && !concurrent) {
+        await service.setEnabled(testWorkspacePath, preference);
+      }
       mocks.freshness.getStatus.mockResolvedValue({
         state: 'fresh',
         analysisDir: '/slug',
@@ -1581,9 +1794,29 @@ describe('EnhancedPromptsService', () => {
         fullOutput(),
       );
 
-      const r = await service.regenerate(testWorkspacePath, { force: true });
+      let toggle: Promise<void> | undefined;
+      let releaseToggle: (() => void) | undefined;
+      if (concurrent) {
+        const pendingWrite = new Promise<void>((resolve) => { releaseToggle = resolve; });
+        mocks.context.globalState.update.mockReturnValueOnce(pendingWrite);
+        toggle = service.setEnabled(testWorkspacePath, false);
+      }
+      const generation = service.regenerate(testWorkspacePath, { force: true });
+      if (concurrent) {
+        try {
+          // Drain wizard preparation while the earlier preference write is pending.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(mocks.analysisStorage.writeEnhancedPromptTrace).toHaveBeenCalled();
+          expect(mocks.context.globalState.update).toHaveBeenCalledTimes(1);
+        } finally {
+          releaseToggle?.();
+          await toggle;
+          await generation;
+        }
+      }
+      const r = await generation;
       expect(r.success).toBe(true);
-      expect(r.status).toBeDefined();
+      expect(r.status).toMatchObject({ enabled, hasGeneratedPrompt: true });
       expect(mocks.cacheService.invalidate).toHaveBeenCalledWith(
         testWorkspacePath,
         'manual',
@@ -1675,6 +1908,59 @@ describe('EnhancedPromptsService', () => {
   });
 
   describe('generation lock timeout', () => {
+    it('does not save an unbound wizard prompt after timing out in the state queue', async () => {
+      jest.useFakeTimers();
+      try {
+        mocks.promptDesignerAgent.buildPrompts.mockResolvedValue({
+          systemPrompt: 's',
+          userPrompt: 'u',
+          outputSchema: {},
+        });
+        mocks.internalQueryService.execute.mockResolvedValue({
+          stream: (async function* () {
+            /* No stream events are needed for the mocked parser. */
+          })(),
+          close: jest.fn(),
+        });
+        mockProcess.mockResolvedValue({ structuredOutput: { ok: true } });
+        mocks.promptDesignerAgent.parseAndValidateOutput.mockResolvedValue(fullOutput());
+
+        let releaseToggle: () => void = () => undefined;
+        mocks.context.globalState.update.mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            releaseToggle = resolve;
+          }),
+        );
+        const toggle = service.setEnabled(testWorkspacePath, false);
+        const generation = service.runWizard(testWorkspacePath, undefined, undefined, {
+          workspacePath: testWorkspacePath,
+          projectType: 'app',
+          isMonorepo: false,
+          dependencies: [],
+          devDependencies: [],
+        });
+
+        try {
+          await jest.advanceTimersByTimeAsync(0);
+          expect(mocks.analysisStorage.writeEnhancedPromptTrace).toHaveBeenCalledTimes(1);
+          expect(mocks.context.globalState.update).toHaveBeenCalledTimes(1);
+          await jest.advanceTimersByTimeAsync(12 * 60 * 1000);
+        } finally {
+          releaseToggle();
+          await toggle;
+        }
+
+        expect(await generation).toMatchObject({
+          success: false,
+          error: 'Guidance generation timed out',
+        });
+        expect(mocks.context.globalState.update).toHaveBeenCalledTimes(1);
+        expect(mocks.cacheService.set).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('checks a force-released stale run abort while a new run is committing', async () => {
       jest.useFakeTimers();
       try {

@@ -239,7 +239,7 @@ function buildMinimalContainer(): DependencyContainer {
     REVIEW_CORE_TOKENS.QUERY_REPOSITORY, REVIEW_CORE_TOKENS.SETTINGS_STORE,
     REVIEW_CORE_TOKENS.ARTIFACT_READER, REVIEW_CORE_TOKENS.SECRET_PRESENCE,
     REVIEW_CORE_TOKENS.QUEUE_SERVICE, REVIEW_CORE_TOKENS.ORCHESTRATOR,
-    REVIEW_CORE_TOKENS.GITHUB,
+    REVIEW_CORE_TOKENS.GITHUB, REVIEW_CORE_TOKENS.LANE_SETTINGS_STORE, REVIEW_CORE_TOKENS.LANE_LISTING,
     REVIEW_CORE_TOKENS.ENVIRONMENT, REVIEW_GITHUB_TOKENS.FETCH,
     REVIEW_GITHUB_TOKENS.PUBLICATION_PORT, REVIEW_GITHUB_TOKENS.REVIEW_PORT,
   ]) c.register(token, { useValue: {} });
@@ -273,9 +273,6 @@ function buildMinimalContainer(): DependencyContainer {
   });
   c.register(TOKENS.SENTRY_SERVICE, {
     useValue: { captureException: jest.fn(), captureMessage: jest.fn() },
-  });
-  c.register(TOKENS.LICENSE_SERVICE, {
-    useValue: { getStatus: jest.fn() },
   });
   c.register(TOKENS.SAVE_DIALOG_PROVIDER, {
     useValue: { showSaveDialog: jest.fn() },
@@ -413,6 +410,10 @@ function buildMinimalContainer(): DependencyContainer {
   // graph is covered by auth-providers' registration regression test.
   c.registerInstance(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {});
   c.registerInstance(SDK_TOKENS.SDK_AGENT_ADAPTER, {});
+  // Production binds the workspace LLM resolver in registerAuthProvidersServices
+  // (auth-providers di/register.ts). Setup-pair handlers such as
+  // EnhancedPromptsRpcHandlers inject it.
+  c.registerInstance(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {});
   c.register<Pick<AuthRpcHandlers, 'invalidateAuthStatusCache'>>(
     AuthRpcHandlers,
     {
@@ -1284,7 +1285,7 @@ describe('Electron DI — main-loop watchdog (TASK_2026_437)', () => {
     } as unknown as Logger;
     c.register(TOKENS.LOGGER, { useValue: logger });
     registerVsCodeCorePlatformAgnostic(c, logger, {
-      includeLicensingAndAuth: false,
+      includeAuthAndTelemetry: false,
     });
 
     const watchdog = c.resolve<{
@@ -1315,7 +1316,7 @@ describe('Electron DI — background-work governor (TASK_2026_437)', () => {
     } as unknown as Logger;
     c.register(TOKENS.LOGGER, { useValue: logger });
     registerVsCodeCorePlatformAgnostic(c, logger, {
-      includeLicensingAndAuth: false,
+      includeAuthAndTelemetry: false,
     });
 
     const governor = c.resolve<{

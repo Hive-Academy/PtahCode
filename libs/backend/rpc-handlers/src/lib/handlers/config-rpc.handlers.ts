@@ -55,9 +55,11 @@ import {
   DEFAULT_PROVIDER_ID,
   getModelPricingDescription,
   getPricingMap,
+  getProviderSessionProfile,
   normalizeAuthMethod,
   isDirectAnthropic,
   type AuthEnv,
+  type PermissionLevel,
   type SessionId,
   type SessionRuntimeControls,
 } from '@ptah-extension/shared';
@@ -71,6 +73,7 @@ import {
 import { configRuntimeControls } from './config-runtime-controls';
 import { isTierAlias, savedModelOption } from './config-saved-model-option';
 import { modelPickerGroups } from './model-picker-groups';
+import { providerSessionModelOptions } from './config-provider-session-models';
 
 /**
  * Copy of an auth env taken for one `config:models-list` request.
@@ -130,6 +133,10 @@ export class ConfigRpcHandlers {
     private readonly scopeResolver: WorkspaceScopeResolver | null = null,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { isOptional: true })
     private readonly authEnv: AuthEnv | null = null,
+    @inject(SDK_TOKENS.ROUTING_AGENT_ADAPTER, { isOptional: true })
+    private readonly nativePermissions: {
+      getPermissionLevel(id: string): PermissionLevel | undefined;
+    } | null = null,
   ) {}
 
   /**
@@ -179,7 +186,7 @@ export class ConfigRpcHandlers {
    *
    * `pricing.utils` stores its map in a module-level `let`, and the webview
    * bundle holds its OWN instance of that module. Every hydration path —
-   * OpenRouter's catalog, `seedStaticModelPricing`, Ollama Cloud's metadata —
+   * OpenRouter's catalog, live model lists, Ollama Cloud's metadata —
    * runs in the extension host, so the renderer's copy never held anything but
    * the handful of bundled entries. There is no way to share the map short of
    * sending it, which is what this does.
@@ -236,11 +243,21 @@ export class ConfigRpcHandlers {
         if (sessionId && this.runtimeControls) {
           await this.runtimeControls.setModel(sessionId, model, { applyTo });
         } else {
-          const previous = sessionId ? this.lifecycle?.find(sessionId)?.currentModel : undefined;
+          const previous = sessionId
+            ? this.lifecycle?.find(sessionId)?.currentModel
+            : undefined;
           await this.saveFallback(
-            () => sessionId ? configRuntimeControls(null, this.sdkAdapter).setModel(sessionId, model) : Promise.resolve(false),
+            () =>
+              sessionId
+                ? configRuntimeControls(null, this.sdkAdapter).setModel(
+                    sessionId,
+                    model,
+                  )
+                : Promise.resolve(false),
             () => this.modelSettings.selectedModel.set(model, applyTo),
-            sessionId && previous !== undefined ? () => this.sdkAdapter.setSessionModel(sessionId, previous) : undefined,
+            sessionId && previous !== undefined
+              ? () => this.sdkAdapter.setSessionModel(sessionId, previous)
+              : undefined,
           );
         }
 
@@ -379,33 +396,68 @@ export class ConfigRpcHandlers {
         const effectiveLevel = enabled ? permissionLevel : 'ask';
         const targetSessionId = this.autopilotTargetSession(sessionId);
         if (targetSessionId && this.runtimeControls) {
-          await this.runtimeControls.setPermission(targetSessionId, effectiveLevel, {
-            applyTo: 'global',
-            autopilot: { enabled, permissionLevel },
-          });
+          await this.runtimeControls.setPermission(
+            targetSessionId,
+            effectiveLevel,
+            {
+              applyTo: 'global',
+              autopilot: { enabled, permissionLevel },
+            },
+          );
         } else {
-          const previousLive = targetSessionId ? this.lifecycle?.find(targetSessionId)?.permissionLevel : undefined;
-          const previousEnabled = this.configManager.getWithDefault<boolean>('autopilot.enabled', false);
-          const previousLevel = this.configManager.getWithDefault<string>('autopilot.permissionLevel', 'ask');
+          const previousLive = targetSessionId
+            ? this.lifecycle?.find(targetSessionId)?.permissionLevel
+            : undefined;
+          const previousEnabled = this.configManager.getWithDefault<boolean>(
+            'autopilot.enabled',
+            false,
+          );
+          const previousLevel = this.configManager.getWithDefault<string>(
+            'autopilot.permissionLevel',
+            'ask',
+          );
           await this.saveFallback(
-            () => targetSessionId ? configRuntimeControls(null, this.sdkAdapter).setPermission(targetSessionId, effectiveLevel) : Promise.resolve(false),
+            () =>
+              targetSessionId
+                ? configRuntimeControls(null, this.sdkAdapter).setPermission(
+                    targetSessionId,
+                    effectiveLevel,
+                  )
+                : Promise.resolve(false),
             async () => {
               try {
                 await this.configManager.set('autopilot.enabled', enabled);
-                await this.configManager.set('autopilot.permissionLevel', permissionLevel);
+                await this.configManager.set(
+                  'autopilot.permissionLevel',
+                  permissionLevel,
+                );
               } catch (error) {
                 const restores = await Promise.allSettled([
                   this.configManager.set('autopilot.enabled', previousEnabled),
-                  this.configManager.set('autopilot.permissionLevel', previousLevel),
+                  this.configManager.set(
+                    'autopilot.permissionLevel',
+                    previousLevel,
+                  ),
                 ]);
                 for (const restore of restores) {
                   if (restore.status === 'rejected')
-                    this.logger.error('Permission settings restore failed', restore.reason instanceof Error ? restore.reason : new Error(String(restore.reason)));
+                    this.logger.error(
+                      'Permission settings restore failed',
+                      restore.reason instanceof Error
+                        ? restore.reason
+                        : new Error(String(restore.reason)),
+                    );
                 }
                 throw error;
               }
             },
-            targetSessionId && previousLive !== undefined ? () => this.sdkAdapter.setSessionPermissionLevel(targetSessionId, previousLive) : undefined,
+            targetSessionId && previousLive !== undefined
+              ? () =>
+                  this.sdkAdapter.setSessionPermissionLevel(
+                    targetSessionId,
+                    previousLive,
+                  )
+              : undefined,
           );
         }
         this.permissionHandler.setPermissionLevel(effectiveLevel);
@@ -478,10 +530,11 @@ export class ConfigRpcHandlers {
 
         const sessionId = params?.sessionId;
         if (!sessionId) return { enabled, permissionLevel };
-        // No record → the session is not live; it starts at the saved
-        // default when it resumes.
+        // Native sessions are tracked by their adapters outside the SDK lifecycle.
         const sessionPermissionLevel =
-          this.lifecycle?.find(sessionId)?.permissionLevel ?? null;
+          this.lifecycle?.find(sessionId)?.permissionLevel ??
+          this.nativePermissions?.getPermissionLevel(sessionId) ??
+          null;
         return { enabled, permissionLevel, sessionPermissionLevel };
       } catch (error) {
         this.logger.error(
@@ -526,6 +579,22 @@ export class ConfigRpcHandlers {
           this.logger.debug('RPC: config:models-list called', {
             workspacePath: scope.workspacePath,
           });
+          // A provider-session provider never serves the Claude SDK: list its
+          // own CLI catalog, not the SDK tier slots (live test: the composer
+          // showed Opus / Sonnet / Haiku for an Antigravity session).
+          if (getProviderSessionProfile(scope.providerId)) {
+            const models = await providerSessionModelOptions(
+              scope.providerId,
+              scope.savedModel,
+              (providerId) => this.providerModels.fetchModels(providerId, null),
+              (error) =>
+                this.logger.warn(
+                  'RPC: config:models-list - provider catalog unavailable',
+                  { providerId: scope.providerId, error: error.message },
+                ),
+            );
+            return { models, workspacePath: scope.workspacePath };
+          }
           const sdkModels = await this.sdkAdapter.getSupportedModels();
           const apiModels = await this.sdkAdapter.getApiModels();
 
@@ -623,7 +692,6 @@ export class ConfigRpcHandlers {
               models,
               savedModel,
               pricingOptions,
-              scope.providerId,
               scope.cachedModelIds,
             );
           }
@@ -704,10 +772,7 @@ export class ConfigRpcHandlers {
       workspacePath,
       providerId: pinned.providerId,
       savedModel,
-      resolvedSavedModel: this.modelResolver.resolve(
-        savedModel,
-        resolutionEnv,
-      ),
+      resolvedSavedModel: this.modelResolver.resolve(savedModel, resolutionEnv),
       cachedModelIds: cached ? cached.slice() : null,
       tierOverrides,
       subscriptionCovered:
@@ -755,28 +820,27 @@ export class ConfigRpcHandlers {
       workspacePath,
       true,
     );
-    const savedModel =
-      savedRaw && savedRaw.length > 0 ? savedRaw : 'default';
+    const savedModel = savedRaw && savedRaw.length > 0 ? savedRaw : 'default';
     return { providerId, savedModel };
   }
 
   /**
    * Offer a saved model the list did not carry (D1): a concrete id the active
-   * provider declares but that is not one of its tier mappings. Without this
-   * the picker selected nothing and "Default" ran the turn on the opus tier.
+   * provider's cached catalog lists but that is not one of its tier mappings.
+   * Without this the picker selected nothing and "Default" ran the turn on the
+   * opus tier.
    *
-   * `providerId` and `cachedModelIds` are the snapshot from the start of the
-   * request. Re-reading them here would follow a workspace switch that happened
-   * while the catalog fetch was in flight.
+   * `cachedModelIds` is the snapshot from the start of the request.
+   * Re-reading it here would follow a workspace switch that happened while
+   * the catalog fetch was in flight.
    */
   private appendSavedModel(
     models: SdkModelInfo[],
     savedModel: string,
     pricingOptions: { subscriptionCovered: boolean },
-    providerId: string,
     cachedModelIds: readonly string[] | null,
   ): void {
-    const option = savedModelOption(providerId, savedModel, cachedModelIds);
+    const option = savedModelOption(savedModel, cachedModelIds);
     if (!option) return;
     models.push({
       id: option.id,
@@ -863,10 +927,17 @@ export class ConfigRpcHandlers {
           try {
             await rollback();
           } catch (restoreError) {
-            this.logger.error('Live setting restore failed', restoreError instanceof Error ? restoreError : new Error(String(restoreError)));
+            this.logger.error(
+              'Live setting restore failed',
+              restoreError instanceof Error
+                ? restoreError
+                : new Error(String(restoreError)),
+            );
           }
         } else {
-          this.logger.warn('Cannot restore live setting: previous session value unavailable');
+          this.logger.warn(
+            'Cannot restore live setting: previous session value unavailable',
+          );
         }
       }
       throw error;
@@ -892,7 +963,13 @@ export class ConfigRpcHandlers {
         } else {
           // SessionControl does not track live effort; config.effort is only the launch value.
           await this.saveFallback(
-            () => sessionId ? configRuntimeControls(null, this.sdkAdapter).setEffort(sessionId, effort) : Promise.resolve(false),
+            () =>
+              sessionId
+                ? configRuntimeControls(null, this.sdkAdapter).setEffort(
+                    sessionId,
+                    effort,
+                  )
+                : Promise.resolve(false),
             () => this.reasoningSettings.effort.set(effort || '', applyTo),
           );
         }

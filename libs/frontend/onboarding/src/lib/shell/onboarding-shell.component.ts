@@ -14,7 +14,8 @@ import { OnboardingRunPillService } from './onboarding-run-pill.service';
 import { WorkspaceHeaderComponent } from './workspace-header.component';
 
 /**
- * The frame every onboarding page renders in: a 1120px column, the top bar
+ * The frame every onboarding page renders in: a 1120px column by default,
+ * 1440px for `data.layout: 'wide'`, and uncapped for `data.layout: 'full'`, the top bar
  * (breadcrumb and the read-only provider/model pill of a running flow), the
  * page outlet and the one polite status region.
  *
@@ -33,7 +34,10 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
   },
   template: `
     <div
-      class="mx-auto w-full max-w-[1120px] px-5 pb-16 pt-5 text-base-content max-[720px]:px-3.5 max-[720px]:pt-4"
+      class="mx-auto w-full px-5 pb-16 pt-5 text-base-content max-[720px]:px-3.5 max-[720px]:pt-4"
+      [class.max-w-[1120px]]="layout() === null"
+      [class.max-w-[1440px]]="layout() === 'wide'"
+      data-testid="onboarding-column"
     >
       <div class="mb-6 flex flex-wrap items-center gap-3">
         <nav aria-label="Breadcrumb" class="flex items-center gap-2 text-sm">
@@ -69,6 +73,25 @@ import { WorkspaceHeaderComponent } from './workspace-header.component';
             data-testid="onboarding-run-pill"
             >{{ label }}</span
           >
+        } @else if (runPill.badges().length) {
+          <div
+            class="ml-auto flex flex-wrap items-center gap-2"
+            data-testid="onboarding-run-pill"
+          >
+            @for (badge of runPill.badges(); track badge.key) {
+              <span
+                class="inline-flex items-center rounded-full border border-base-300 bg-base-200 px-3 py-0.5 text-xs"
+                [title]="
+                  badge.status === 'failed'
+                    ? 'Provider and model attempted for this run'
+                    : 'Provider and model for this run'
+                "
+                data-glass-surface="tile"
+                data-testid="onboarding-run-pill-badge"
+                >{{ badge.label }}: {{ badge.pair }}</span
+              >
+            }
+          </div>
         }
       </div>
       @if (!onHome() && !onEntryPage()) {
@@ -103,6 +126,7 @@ export class OnboardingShellComponent {
   protected readonly onEntryPage = signal(false);
   /** The second crumb, from the active child route's `data.crumb`. */
   protected readonly crumb = signal<string | null>(null);
+  protected readonly layout = signal<'wide' | 'full' | null>(null);
 
   /** A new page is in the outlet: update the crumb and focus its h1. */
   protected onPageActivated(): void {
@@ -112,6 +136,10 @@ export class OnboardingShellComponent {
     this.onEntryPage.set(path === 'new-project' || path === 'team-builder');
     const crumb: unknown = child?.snapshot.data['crumb'];
     this.crumb.set(typeof crumb === 'string' ? crumb : null);
+    let page = child;
+    while (page?.firstChild) page = page.firstChild;
+    const layout: unknown = page?.snapshot.data['layout'];
+    this.layout.set(layout === 'wide' || layout === 'full' ? layout : null);
     this.focus.focusHeading(this.host.nativeElement);
   }
 

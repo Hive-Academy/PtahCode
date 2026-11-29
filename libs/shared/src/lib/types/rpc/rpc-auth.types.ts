@@ -1,5 +1,6 @@
 import type { AuthStrategyType } from '../auth-strategy.types';
 import type { ProviderModelTier } from './rpc-providers.types';
+import type { ProviderSessionProfileId } from '../provider-session-profile.types';
 
 /**
  * Authentication RPC Type Definitions
@@ -400,6 +401,24 @@ export interface AuthGetAuthStatusResponse {
   kimiCodeCredentialSource?: KimiCodeCredentialSource;
   /** Whether Claude CLI is installed and detected on the system */
   claudeCliInstalled?: boolean;
+  /**
+   * One row per provider-session profile this host admits; a profile with no
+   * row is not offered. Never carries a credential.
+   */
+  providerSessionStatus?: Partial<
+    Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
+  >;
+}
+
+/** Install and sign-in state of one provider-session profile. */
+export interface ProviderSessionAuthStatus {
+  readonly installed: boolean;
+  readonly authenticated: boolean;
+  /** The CLI is ready; ACP checks authentication when it opens a session. */
+  readonly authenticationCheckedOnOpen?: true;
+  readonly version?: string;
+  /** User-facing instruction for signing in (for example a CLI command). */
+  readonly signInHint: string;
 }
 
 /** Response from auth:getScope RPC method */
@@ -455,11 +474,12 @@ export interface EffectiveRouteProvider {
 }
 
 /**
- * Why a connection check failed: the draft-probe reasons, plus the two
+ * Why a connection check failed: the draft-probe reasons, plus the
  * verdicts of connections that sign in or run a local CLI.
  */
 export type ConnectionCheckFailureReason =
   | ProbeFailureReason
+  | 'authentication-deferred' // ACP checks sign-in when the session opens
   | 'signed-out' // Copilot / Codex: no valid sign-in
   | 'not-installed'; // Claude CLI: not detected
 
@@ -673,6 +693,8 @@ export const SCOPED_SETTING_KEYS: Record<
     supportedTargets: ['global'],
   },
   'memory.curatorModel': { appScopable: false, supportedTargets: ['global'] },
+  'setup.provider': { appScopable: false, supportedTargets: ['global'] },
+  'setup.model': { appScopable: false, supportedTargets: ['global'] },
   'skills.enhancement.provider': {
     appScopable: false,
     supportedTargets: ['global'],

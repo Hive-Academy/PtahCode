@@ -24,6 +24,8 @@ import {
   OnDestroy,
 } from '@angular/core';
 import type {
+  AgentActionNotice,
+  AgentMonitorActionNoticePayload,
   AgentProcessInfo,
   AgentOutputDelta,
   AgentStatus,
@@ -104,6 +106,26 @@ interface WorkflowRunFields {
 function readWorkflowFields(src: unknown): WorkflowRunFields {
   const s = (src ?? {}) as WorkflowRunFields;
   return { workflowRunId: s.workflowRunId, workflowName: s.workflowName };
+}
+
+/**
+ * Notice fields for a card that a spawn or exit payload updates. The payload is authoritative:
+ * a payload without a notice clears the card's notice. The host text of the push stays only
+ * while the notice itself is unchanged.
+ */
+function carriedActionNotice(
+  existing: Pick<MonitoredAgent, 'actionNotice' | 'actionNoticeText'>,
+  info: Pick<AgentProcessInfo, 'actionNotice'>,
+): Pick<MonitoredAgent, 'actionNotice' | 'actionNoticeText'> {
+  const notice = info.actionNotice;
+  if (!notice) return { actionNotice: undefined, actionNoticeText: undefined };
+  const same =
+    existing.actionNotice?.action === notice.action &&
+    existing.actionNotice.reason === notice.reason;
+  return {
+    actionNotice: notice,
+    actionNoticeText: same ? existing.actionNoticeText : undefined,
+  };
 }
 
 /**
@@ -485,6 +507,47 @@ function liveUsageOf(
   };
 }
 
+/** A stop's process exit normally follows within seconds; past this the UI stops waiting. */
+export const STOP_EXIT_FALLBACK_MS = 20_000;
+const MAX_AGENT_SUCCESSORS = 200;
+const MAX_SUCCESSOR_HOPS = 20;
+
+/**
+ * Stop fields after an exit event. The host emits a `stopped` exit as soon as
+ * it has stamped the stop (no `exitCode`), and a second one with the process
+ * `exitCode` once the lane's process is gone. "Stopping…" lasts until that
+ * process exit. It ends at once on any other terminal status, and on the one
+ * exit of a lane stopped while `starting` (no process yet, no second exit).
+ */
+export function settleStopRequest(
+  agent: Pick<MonitoredAgent, 'stopRequestedAt' | 'stopAcknowledged' | 'status'>,
+  info: Pick<AgentProcessInfo, 'status' | 'exitCode'>,
+): Pick<MonitoredAgent, 'stopRequestedAt' | 'stopAcknowledged'> {
+  const cleared = { stopRequestedAt: undefined, stopAcknowledged: undefined };
+  if (agent.stopRequestedAt === undefined) return cleared;
+  if (info.status !== 'stopped' || info.exitCode !== undefined || agent.stopAcknowledged) return cleared;
+  if (agent.status === 'starting') return cleared;
+  return { stopRequestedAt: agent.stopRequestedAt, stopAcknowledged: true };
+}
+
+/**
+ * Turn start for a re-opened card: a new turn (another `turnSeq`, or a card
+ * that was not live) starts at the host's `lastActivityAt` stamp, else now;
+ * a duplicate spawn of the live turn keeps the known start.
+ */
+export function reopenedTurnStart(
+  existing: Pick<MonitoredAgent, 'status' | 'turnSeq' | 'turnStartedAt' | 'startedAt'>,
+  info: Pick<AgentProcessInfo, 'turnSeq' | 'lastActivityAt'>,
+  now = Date.now(),
+): number {
+  const newTurn =
+    !isLiveAgentStatus(existing.status) ||
+    (info.turnSeq !== undefined && info.turnSeq !== (existing.turnSeq ?? 1));
+  if (!newTurn) return existing.turnStartedAt ?? existing.startedAt;
+  const stamped = info.lastActivityAt ? Date.parse(info.lastActivityAt) : Number.NaN;
+  return Number.isFinite(stamped) ? stamped : now;
+}
+
 export interface MonitoredAgent {
   readonly agentId: string;
   /** Latest lifecycle turn for a same-id CLI continuation. */
@@ -496,8 +559,29 @@ export interface MonitoredAgent {
   readonly effectivePolicy?: EffectiveLanePolicy;
   status: AgentStatus;
   readonly startedAt: number;
+  /**
+   * Start of the lane's current (or last) turn, epoch ms. `startedAt` is the
+   * record's first start; a warm lane runs many turns on one record, so the
+   * header timer reads this one. Absent on a restored card: use `startedAt`.
+   */
+  turnStartedAt?: number;
   /** Timestamp when agent finished. Used to freeze elapsed time display. */
   completedAt?: number;
+  /**
+   * The user pressed Stop at this time and the lane's process has not been
+   * seen to exit yet: the UI reads "Stopping…". Cleared by the exit that
+   * follows the stop (see `settleStopRequest`), a re-open, or a fallback timer.
+   */
+  stopRequestedAt?: number;
+  /** A `stopped` exit already arrived for the pending stop; the next exit is the process's own. */
+  stopAcknowledged?: boolean;
+  /** Why the last Stop failed (the host refused or errored); cleared by the next Stop or a re-open. */
+  stopError?: string;
+  /**
+   * The user stopped this run. It renders as stopped, never as failed, even
+   * when an older host reports the user stop as `failed`. Reset by a re-open.
+   */
+  stoppedByUser?: boolean;
   stdout: string;
   stderr: string;
   exitCode?: number;
@@ -547,10 +631,14 @@ export interface MonitoredAgent {
   readonly displayName?: string;
   /** Model identifier used by the CLI agent (e.g., 'gpt-5-codex', 'gpt-4o'). */
   readonly model?: string;
+  /** Reasoning effort the lane runs its turns with, when the record reports one. */
+  reasoningEffort?: string;
+  /** Model the provider reported it used on the latest turn; can differ from `model`. */
+  observedModel?: string;
   readonly supportsContinuation?: boolean;
   /**
    * The backend dropped this agent's process record after its completed-agent
-   * TTL, so `agent:continue` can only answer `not_found` from here on. The
+   * TTL, so an in-process follow-up finds no agent from here on. The
    * conversation itself is NOT gone — `cliSessionId` still resumes it — so this
    * marks WHICH path a follow-up has to take, never that follow-ups are over.
    * Cleared when a spawn event re-opens the same id.
@@ -586,6 +674,14 @@ export interface MonitoredAgent {
    * Copied from `AgentProcessInfo.stopReason` or derived during history restore.
    */
   stopReason?: LaneStopReason;
+  /**
+   * Latest Ptah ask or pause notice for the live lane (TASK_2026_2297_920a, P5). The lane stays
+   * alive: a pause only holds new work. Copied from `AgentProcessInfo.actionNotice` and from the
+   * `agent-monitor:action-notice` push. Absent means no Ptah threshold is active.
+   */
+  actionNotice?: AgentActionNotice;
+  /** Host-rendered Ptah sentence for {@link actionNotice}, when the push carried it. */
+  actionNoticeText?: string;
   /**
    * ISO time a host restart cut this restored lane's output at, from
    * `CliSessionReference.outputLostAfter`. Absent when nothing was lost.
@@ -629,8 +725,8 @@ export interface MonitoredAgent {
   readonly cacheReported?: boolean;
 }
 
-/** Record statuses a SubagentStop may still finish. */
-const LIVE_SUBAGENT_STATUSES: ReadonlySet<SubagentRecord['status']> = new Set([
+/** Record statuses a SubagentStop may still finish; also the statuses that show a Ptah notice. */
+export const LIVE_SUBAGENT_STATUSES: ReadonlySet<SubagentRecord['status']> = new Set([
   'pending',
   'running',
   'background',
@@ -756,7 +852,26 @@ export interface SubagentRecord {
    * answer's `cacheInfo`. Absent until that query ran for this subagent.
    */
   cacheTtl?: SubagentPromptCacheTtl;
+  /**
+   * Latest Ptah ask or pause notice for this live SDK subagent (TASK_2026_2310), from the
+   * `agent-monitor:action-notice` push keyed by {@link agentId}. Cleared by a `null` notice and
+   * when the record reaches a terminal status. The subagent stays alive either way.
+   */
+  actionNotice?: AgentActionNotice;
+  /** Host-rendered Ptah sentence for {@link actionNotice}. */
+  actionNoticeText?: string;
 }
+
+/** A Ptah notice for an SDK agent id that has no record yet. */
+interface PendingSubagentNotice {
+  readonly notice: AgentActionNotice;
+  readonly text: string;
+}
+
+/** Cap on buffered notices whose `agent_start` has not arrived yet, oldest dropped first. */
+const MAX_PENDING_SUBAGENT_NOTICES = 50;
+/** Separates the parent session from the agent id in a buffered notice key. */
+const PENDING_NOTICE_SEPARATOR = '\u0000';
 
 const ACTIVE_SESSION_SUBAGENT_STATUSES: ReadonlySet<SubagentRecord['status']> =
   new Set(['running', 'pending', 'paused', 'background']);
@@ -787,7 +902,6 @@ export interface SubagentRpcError {
   readonly method:
     | 'subagent:send-message'
     | 'subagent:stop'
-    | 'subagent:interrupt'
     | 'subagent:background';
   readonly message: string;
   readonly code?: string;
@@ -916,6 +1030,10 @@ export class AgentMonitorStore implements OnDestroy {
    * Key: `${parentSessionId}::${task}` for scoped matching (CLI agent case).
    */
   private readonly _resumedAgentKeys = signal<Set<string>>(new Set());
+  /** Replaced CLI card id -> the id of the card that replaced it (a resume). */
+  private readonly _agentSuccessors = signal<ReadonlyMap<string, string>>(new Map());
+  /** One fallback timer per lane whose stop waits for its process exit. */
+  private readonly stopFallbacks = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
    * Tracks specific agent node IDs that have been resumed.
@@ -959,8 +1077,84 @@ export class AgentMonitorStore implements OnDestroy {
     BackgroundIdentity
   >();
 
+  /**
+   * Ptah notices keyed by SDK agent id that arrived before any record carried that id. A record
+   * that gains the id takes and removes its entry; a terminal record drops it. Bounded by
+   * MAX_PENDING_SUBAGENT_NOTICES. Cleared on destroy.
+   */
+  private readonly _pendingSubagentNotices = new Map<
+    string,
+    PendingSubagentNotice
+  >();
+
   /** Public readonly view of the subagent record map. */
   readonly subagents = this._subagents.asReadonly();
+
+  /**
+   * The one writer of the subagent map. After `fn`, each changed record takes a buffered notice
+   * for its agent id, or drops its notice once terminal.
+   */
+  private updateSubagents(
+    fn: (
+      map: ReadonlyMap<string, SubagentRecord>,
+    ) => ReadonlyMap<string, SubagentRecord>,
+  ): void {
+    this._subagents.update((prev) => {
+      const next = fn(prev);
+      if (next === prev) return next;
+      let fixed: Map<string, SubagentRecord> | null = null;
+      for (const [key, record] of next) {
+        if (prev.get(key) === record) continue;
+        const withNotice = this.reconcileSubagentNotice(record);
+        if (withNotice !== record) (fixed ??= new Map(next)).set(key, withNotice);
+      }
+      return fixed ?? next;
+    });
+  }
+
+  /**
+   * The buffered notice key that fits a record. A notice with a session fits only a record of
+   * that session, or a record whose session is not known yet. A notice with no session fits any
+   * record of the agent id.
+   */
+  private pendingNoticeKeyFor(
+    agentId: string,
+    parentSessionId: string | undefined,
+  ): string | undefined {
+    const session = knownSessionId(parentSessionId);
+    for (const key of this._pendingSubagentNotices.keys()) {
+      const split = key.indexOf(PENDING_NOTICE_SEPARATOR);
+      if (key.slice(split + 1) !== agentId) continue;
+      const noticeSession = key.slice(0, split);
+      if (!noticeSession || !session || noticeSession === session) return key;
+    }
+    return undefined;
+  }
+
+  private reconcileSubagentNotice(record: SubagentRecord): SubagentRecord {
+    const id = record.agentId;
+    if (this.isTerminal(record.status)) {
+      if (id) {
+        const pendingKey = this.pendingNoticeKeyFor(id, record.parentSessionId);
+        if (pendingKey) this._pendingSubagentNotices.delete(pendingKey);
+      }
+      return record.actionNotice || record.actionNoticeText !== undefined
+        ? { ...record, actionNotice: undefined, actionNoticeText: undefined }
+        : record;
+    }
+    if (!id) return record;
+    const pendingKey = this.pendingNoticeKeyFor(id, record.parentSessionId);
+    const pending = pendingKey
+      ? this._pendingSubagentNotices.get(pendingKey)
+      : undefined;
+    if (!pendingKey || !pending) return record;
+    this._pendingSubagentNotices.delete(pendingKey);
+    return {
+      ...record,
+      actionNotice: pending.notice,
+      actionNoticeText: pending.text,
+    };
+  }
 
   private readonly historyCandidates = new Map<
     string,
@@ -1022,7 +1216,7 @@ export class AgentMonitorStore implements OnDestroy {
     if (!candidate || candidate.generation !== generation) return;
     this.clearHistoryCandidates(sessionId);
     if (evidence === 'live') return;
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       const next = new Map(map);
       for (const key of candidate.keys) {
         const record = map.get(key);
@@ -1104,7 +1298,7 @@ export class AgentMonitorStore implements OnDestroy {
     status: SubagentRecord['status'],
   ): void {
     this.claimHistoryCandidate(event.toolCallId);
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       const existing = map.get(event.toolCallId);
       if (
         !existing ||
@@ -1422,6 +1616,139 @@ export class AgentMonitorStore implements OnDestroy {
     this._pendingPermissionBuffer.clear();
     this._subagentRequestUsage.clear();
     this._pendingBackgroundIdentity.clear();
+    this._pendingSubagentNotices.clear();
+    for (const timer of this.stopFallbacks.values()) clearTimeout(timer);
+    this.stopFallbacks.clear();
+  }
+
+  /**
+   * The user pressed Stop on a CLI lane. The card reads "Stopping…" until
+   * the lane's process is seen to exit, and the run renders as stopped, never
+   * as failed. A card that is not live is left alone. The fallback timer is
+   * armed here, so a lost exit event (or a stop that emits none) can never
+   * leave the card on "Stopping…".
+   */
+  markStopRequested(agentId: string): void {
+    let marked = false;
+    this.updateAgents((list) => {
+      const index = list.findIndex((agent) => agent.agentId === agentId);
+      if (index < 0 || !isLiveAgentStatus(list[index].status)) return list;
+      marked = true;
+      const next = [...list];
+      next[index] = {
+        ...list[index],
+        stopRequestedAt: Date.now(),
+        stopAcknowledged: undefined,
+        stoppedByUser: true,
+        stopError: undefined,
+      };
+      return next;
+    });
+    if (marked) this.armStopFallback(agentId);
+  }
+
+  /**
+   * The host accepted the Stop. A card that is already terminal with a
+   * non-stopped status (the turn ended before the stop landed; the host only
+   * released the idle process and emits no exit) is not stopping any more.
+   */
+  confirmStopRequest(agentId: string): void {
+    this.updateAgents((list) => {
+      const index = list.findIndex((agent) => agent.agentId === agentId);
+      if (index < 0) return list;
+      const agent = list[index];
+      if (agent.stopRequestedAt === undefined || isLiveAgentStatus(agent.status) || agent.status === 'stopped') {
+        return list;
+      }
+      this.clearStopFallback(agentId);
+      const next = [...list];
+      next[index] = { ...agent, stopRequestedAt: undefined, stopAcknowledged: undefined, stoppedByUser: undefined };
+      return next;
+    });
+  }
+
+  /**
+   * The Stop failed (the host refused it or the call errored): the lane is as
+   * it was. The pending stop and the user-stop mark go, and the reason stays
+   * on the card for the footer.
+   */
+  cancelStopRequest(agentId: string, error?: string): void {
+    this.clearStopFallback(agentId);
+    this.updateAgents((list) => {
+      const index = list.findIndex((agent) => agent.agentId === agentId);
+      if (index < 0) return list;
+      const next = [...list];
+      next[index] = {
+        ...list[index],
+        stopRequestedAt: undefined,
+        stopAcknowledged: undefined,
+        stoppedByUser: undefined,
+        stopError: error?.trim() || 'The lane could not be stopped.',
+      };
+      return next;
+    });
+  }
+
+  /**
+   * The current id of a CLI lane: a resume of a stopped lane spawns a new
+   * agent id that replaces the old card, so a selection that still names the
+   * old id follows the chain to the card that is shown now.
+   */
+  currentAgentId(agentId: string): string {
+    const successors = this._agentSuccessors();
+    let id = agentId;
+    for (let hops = 0; hops < MAX_SUCCESSOR_HOPS; hops++) {
+      const next = successors.get(id);
+      if (next === undefined || next === id) break;
+      id = next;
+    }
+    return id;
+  }
+
+  private recordSuccessor(previousId: string, nextId: string): void {
+    if (previousId === nextId) return;
+    this._agentSuccessors.update((current) => {
+      const next = new Map(current);
+      next.delete(previousId);
+      next.set(previousId, nextId);
+      while (next.size > MAX_AGENT_SUCCESSORS) {
+        const oldest = next.keys().next();
+        if (oldest.done) break;
+        next.delete(oldest.value);
+      }
+      return next;
+    });
+  }
+
+  /**
+   * Fallback for a stop whose process exit never arrives (a lost event, or a
+   * stop the host settles without an exit): "Stopping…" ends after this delay.
+   */
+  private armStopFallback(agentId: string): void {
+    this.clearStopFallback(agentId);
+    this.stopFallbacks.set(
+      agentId,
+      setTimeout(() => {
+        this.stopFallbacks.delete(agentId);
+        this.updateAgents((list) => {
+          const index = list.findIndex((agent) => agent.agentId === agentId);
+          if (index < 0 || list[index].stopRequestedAt === undefined) return list;
+          const agent = list[index];
+          const next = [...list];
+          // Still live after the wait: the stop never took, so it is no user stop.
+          next[index] = { ...agent, stopRequestedAt: undefined, stopAcknowledged: undefined,
+            ...(isLiveAgentStatus(agent.status) ? { stoppedByUser: undefined } : {}) };
+          return next;
+        });
+      }, STOP_EXIT_FALLBACK_MS),
+    );
+  }
+
+  private clearStopFallback(agentId: string): void {
+    const timer = this.stopFallbacks.get(agentId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.stopFallbacks.delete(agentId);
   }
 
   togglePanel(): void {
@@ -1527,13 +1854,23 @@ export class AgentMonitorStore implements OnDestroy {
           ...existing,
           turnSeq: info.turnSeq ?? existing.turnSeq,
           status: info.status,
+          turnStartedAt: reopenedTurnStart(existing, info),
           completedAt: undefined,
+          stopRequestedAt: undefined,
+          stopAcknowledged: undefined,
+          stoppedByUser: undefined,
+          stopError: undefined,
           exitCode: undefined,
           cliSessionId: info.cliSessionId || existing.cliSessionId,
           // A card restored without a name learns it from the respawn.
           displayName:
             info.displayName || info.ptahCliName || existing.displayName,
           providerId: info.providerId ?? existing.providerId,
+          // A new turn may change the model, the effort or the served model;
+          // an absent value keeps what the card already knows.
+          model: info.model ?? existing.model,
+          reasoningEffort: info.reasoningEffort ?? existing.reasoningEffort,
+          observedModel: info.observedModel ?? existing.observedModel,
           // Prefer-known, never downgrade: a respawn that arrives before the
           // session UUID resolves must not erase an owner we already captured.
           parentSessionId: parentSessionId ?? existing.parentSessionId,
@@ -1552,6 +1889,7 @@ export class AgentMonitorStore implements OnDestroy {
           role: info.role ?? existing.role,
           failureKind: info.failureKind,
           stopReason: info.stopReason,
+          ...carriedActionNotice(existing, info),
           quotaOwner: info.quotaOwner ?? existing.quotaOwner,
           // The backend always sends the run's resolved model scope (spawn and
           // exit share the same tracked.info), so `null` is authoritative and
@@ -1571,6 +1909,7 @@ export class AgentMonitorStore implements OnDestroy {
       const oldCard = this.findReplacementCard(list, info, parentSessionId);
 
       if (oldCard) {
+        this.recordSuccessor(oldCard.agentId, info.agentId);
         // The replaced card may have been created before its owner resolved,
         // so key the "resumed" marker off whichever session is known.
         const resumeScope = oldCard.parentSessionId ?? parentSessionId;
@@ -1588,6 +1927,7 @@ export class AgentMonitorStore implements OnDestroy {
           task: info.task,
           status: info.status,
           startedAt: new Date(info.startedAt).getTime(),
+          turnStartedAt: new Date(info.startedAt).getTime(),
           stdout: '',
           stderr: '',
           expanded: oldCard.expanded,
@@ -1601,6 +1941,8 @@ export class AgentMonitorStore implements OnDestroy {
           permissionQueue: [],
           displayName: info.displayName || info.ptahCliName,
           model: info.model,
+          reasoningEffort: info.reasoningEffort,
+          observedModel: info.observedModel,
           supportsContinuation: info.supportsContinuation,
           potentialCapabilities: info.potentialCapabilities,
           effectiveCapabilities: info.effectiveCapabilities,
@@ -1611,6 +1953,7 @@ export class AgentMonitorStore implements OnDestroy {
           role: info.role,
           failureKind: info.failureKind,
           stopReason: info.stopReason,
+          ...(info.actionNotice ? { actionNotice: info.actionNotice } : {}),
           quotaOwner: info.quotaOwner,
           modelScope: info.modelScope ?? null,
           accountProfileId: laneAccountProfileId(info),
@@ -1629,6 +1972,7 @@ export class AgentMonitorStore implements OnDestroy {
         task: info.task,
         status: info.status,
         startedAt: new Date(info.startedAt).getTime(),
+        turnStartedAt: new Date(info.startedAt).getTime(),
         stdout: '',
         stderr: '',
         expanded: true,
@@ -1642,13 +1986,21 @@ export class AgentMonitorStore implements OnDestroy {
         permissionQueue: [],
         displayName: info.displayName || info.ptahCliName,
         model: info.model,
+        reasoningEffort: info.reasoningEffort,
+        observedModel: info.observedModel,
         supportsContinuation: info.supportsContinuation,
+        // A first spawn carries the lane's capabilities too (F3: a running ACP
+        // lane without them showed no composer until its first turn ended).
+        potentialCapabilities: info.potentialCapabilities,
+        effectiveCapabilities: info.effectiveCapabilities,
+        effectivePolicy: info.effectivePolicy,
         workflowRunId: wf.workflowRunId,
         workflowName: wf.workflowName,
         usageTotals: null,
         role: info.role,
         failureKind: info.failureKind,
         stopReason: info.stopReason,
+        ...(info.actionNotice ? { actionNotice: info.actionNotice } : {}),
         quotaOwner: info.quotaOwner,
         modelScope: info.modelScope ?? null,
         accountProfileId: laneAccountProfileId(info),
@@ -1866,10 +2218,15 @@ export class AgentMonitorStore implements OnDestroy {
       const completedAt = info.completedAt
         ? new Date(info.completedAt).getTime()
         : Date.now();
+      const stop = settleStopRequest(agent, info);
+      // The fallback armed by markStopRequested keeps running while the stop
+      // waits for its process exit; any settled stop releases it.
+      if (!stop.stopAcknowledged) this.clearStopFallback(agent.agentId);
 
       const next = [...list];
       next[foundIndex] = {
         ...agent,
+        ...stop,
         turnSeq: info.turnSeq ?? agent.turnSeq,
         status: info.status,
         exitCode: info.exitCode,
@@ -1886,9 +2243,13 @@ export class AgentMonitorStore implements OnDestroy {
         permissionQueue: [],
         supportsContinuation:
           info.supportsContinuation ?? agent.supportsContinuation,
+        model: info.model ?? agent.model,
+        reasoningEffort: info.reasoningEffort ?? agent.reasoningEffort,
+        observedModel: info.observedModel ?? agent.observedModel,
         role: info.role ?? agent.role,
         failureKind: info.failureKind,
         stopReason: info.stopReason,
+        ...carriedActionNotice(agent, info),
         // The backend may only upgrade an unknown owner to a known one, or a
         // cli-store owner to an account of the same provider, so the exit
         // payload's owner wins; keep the spawn-time one if absent.
@@ -1902,6 +2263,76 @@ export class AgentMonitorStore implements OnDestroy {
       };
       return this.evictOldCompletedAgents(next);
     });
+  }
+
+  /**
+   * A Ptah monitor asked a live lane for a handoff, paused its new work, or released the notice
+   * (`null`). The card keeps the latest notice and the lane stays alive. An id that matches no lane
+   * goes to the SDK subagent fallback; no lane card is ever created here, since the notice follows
+   * the spawn event and a missing card was already evicted.
+   */
+  onAgentActionNotice(payload: AgentMonitorActionNoticePayload): void {
+    let laneMatched = false;
+    this.updateAgents((list) => {
+      const index = list.findIndex((a) => a.agentId === payload.agentId);
+      if (index === -1) return list;
+      laneMatched = true;
+      const next = [...list];
+      next[index] = payload.notice
+        ? {
+            ...next[index],
+            actionNotice: payload.notice,
+            actionNoticeText: payload.text,
+          }
+        : { ...next[index], actionNotice: undefined, actionNoticeText: undefined };
+      return next;
+    });
+    if (!laneMatched) this.applySubagentActionNotice(payload);
+  }
+
+  /**
+   * SDK subagent fallback (TASK_2026_2310): `agentId` is the short SDK agent id. A live record
+   * with that id takes the notice; a terminal one ignores it. With no record yet, a notice waits
+   * in a bounded buffer for the `agent_start` that sets the id. A `null` notice clears both.
+   */
+  private applySubagentActionNotice(
+    payload: AgentMonitorActionNoticePayload,
+  ): void {
+    const { agentId, notice, text } = payload;
+    const sessionId = payload.sessionId ?? '';
+    const pendingKey = `${sessionId}${PENDING_NOTICE_SEPARATOR}${agentId}`;
+    // A newer push replaces any buffered one; drop it first so the writer cannot re-apply it.
+    this._pendingSubagentNotices.delete(pendingKey);
+    let recordMatched = false;
+    this.updateSubagents((map) => {
+      let next: Map<string, SubagentRecord> | null = null;
+      for (const [key, record] of map) {
+        if (record.agentId !== agentId) continue;
+        // Another parent session reuses this agent id: leave its card alone.
+        if (
+          sessionId &&
+          record.parentSessionId &&
+          record.parentSessionId !== sessionId
+        ) {
+          continue;
+        }
+        recordMatched = true;
+        if (this.isTerminal(record.status)) continue;
+        (next ??= new Map(map)).set(
+          key,
+          notice
+            ? { ...record, actionNotice: notice, actionNoticeText: text }
+            : { ...record, actionNotice: undefined, actionNoticeText: undefined },
+        );
+      }
+      return next ?? map;
+    });
+    if (recordMatched || !notice) return;
+    this._pendingSubagentNotices.set(pendingKey, { notice, text });
+    for (const oldest of this._pendingSubagentNotices.keys()) {
+      if (this._pendingSubagentNotices.size <= MAX_PENDING_SUBAGENT_NOTICES) break;
+      this._pendingSubagentNotices.delete(oldest);
+    }
   }
 
   /**
@@ -2315,7 +2746,7 @@ export class AgentMonitorStore implements OnDestroy {
       const next = list.filter((a) => a.parentSessionId !== sessionId);
       return next.length === list.length ? list : next;
     });
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       let next: Map<string, SubagentRecord> | null = null;
       for (const [key, rec] of map) {
         if (rec.parentSessionId !== sessionId) continue;
@@ -2414,7 +2845,7 @@ export class AgentMonitorStore implements OnDestroy {
     // same placeholder until `init` resolves it. They were never rekeyed, so a
     // subagent spawned in the first turn stayed owned by the tab id and the
     // tile's panel — scoped by `claudeSessionId` — never showed it.
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       let changed = false;
       const next = new Map(map);
       for (const [key, rec] of map) {
@@ -2462,7 +2893,7 @@ export class AgentMonitorStore implements OnDestroy {
       });
       return changed ? next : list;
     });
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       let changed = false;
       const next = new Map(map);
       for (const [key, rec] of map) {
@@ -2525,7 +2956,7 @@ export class AgentMonitorStore implements OnDestroy {
     const key = event.toolCallId;
     if (!key) return;
     const wf = readWorkflowFields(event);
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(key);
       const existing = map.get(key);
       if (
@@ -2628,7 +3059,7 @@ export class AgentMonitorStore implements OnDestroy {
       }
       return;
     }
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(key);
       const existing = map.get(key);
       if (!existing) return map;
@@ -2667,7 +3098,7 @@ export class AgentMonitorStore implements OnDestroy {
     if (!key) return;
     if (this.isShellParentWithoutRecord(key, parentToolName)) return;
     const wf = readWorkflowFields(event);
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(key);
       const existing = map.get(key);
       const restart = this.isNewExecution(existing, event.taskId);
@@ -2732,7 +3163,7 @@ export class AgentMonitorStore implements OnDestroy {
     }
     const taskId = event.native === undefined ? event.taskId : undefined;
     const wf = readWorkflowFields(event);
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(key);
       const existing = map.get(key);
       const restart = this.isNewExecution(existing, taskId);
@@ -2778,7 +3209,7 @@ export class AgentMonitorStore implements OnDestroy {
 
   private onNativeCodexAgentStatus(event: NativeCodexAgentStatusEvent): void {
     const key = event.parentToolUseId;
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       const existing = map.get(key);
       const merged = reduceNativeCodexStatus(existing, event, knownSessionId(event.sessionId));
       if (!merged) return map;
@@ -2814,7 +3245,7 @@ export class AgentMonitorStore implements OnDestroy {
     if (!key) return;
     if (this.isShellParentWithoutRecord(key, parentToolName)) return;
     const wf = readWorkflowFields(event);
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(key);
       const existing = map.get(key);
       const restart = this.isNewExecution(existing, event.taskId);
@@ -2895,7 +3326,7 @@ export class AgentMonitorStore implements OnDestroy {
       }
       entry.requests.set(event.messageId, request);
     }
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(key);
       const existing = map.get(key);
       if (!existing) return map;
@@ -2958,7 +3389,7 @@ export class AgentMonitorStore implements OnDestroy {
     );
     if (!remote) return;
     const cacheTtl = asCacheTtl(remote.cacheInfo?.effectiveTtl);
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       const existing = map.get(parentToolUseId);
       if (!existing) return map;
       const nextTtl = cacheTtl ?? existing.cacheTtl;
@@ -2981,63 +3412,6 @@ export class AgentMonitorStore implements OnDestroy {
       });
       return next;
     });
-  }
-
-  /**
-   * Send a follow-up message to an agent the backend still holds in memory.
-   *
-   * `ok` means the CONTINUATION was accepted, not that the round trip landed.
-   * The handler answers a refusal (`not_found` / `busy` / `unsupported`) as a
-   * transport SUCCESS carrying `{ success: false, code }`, so reading
-   * `isSuccess()` alone reports every refusal as a sent message — the caller
-   * clears the user's draft and shows nothing while the follow-up went nowhere.
-   */
-  async continueAgent(
-    agentId: string,
-    message: string,
-  ): Promise<{ ok: boolean; code?: string }> {
-    const result = await this.rpc.call('agent:continue', {
-      agentId,
-      message,
-    });
-    return {
-      ok: result.isSuccess() && result.data.success === true,
-      code: result.data?.code,
-    };
-  }
-
-  /**
-   * Deliver a follow-up by RESUMING the agent's CLI-native session instead of
-   * continuing its process — the recovery path for an agent the backend no
-   * longer tracks (TTL sweep, host restart).
-   *
-   * The message is passed as the resumed run's `task`, which is what the
-   * conversation continues WITH; history comes from `cliSessionId`. A caller
-   * without one has nothing to resume and must not reach here.
-   */
-  async resumeAgentWithMessage(
-    agent: MonitoredAgent,
-    message: string,
-  ): Promise<{ ok: boolean; error?: string }> {
-    if (!agent.cliSessionId) {
-      return { ok: false, error: 'This agent has no session to resume.' };
-    }
-
-    const result = await this.rpc.call('agent:resumeCliSession', {
-      cliSessionId: agent.cliSessionId,
-      cli: agent.cli,
-      task: message,
-      parentSessionId: agent.parentSessionId,
-      ptahCliId: agent.ptahCliId,
-      previousAgentId: agent.agentId,
-    });
-
-    if (!result.isSuccess()) {
-      return { ok: false, error: result.error };
-    }
-    return result.data.success
-      ? { ok: true }
-      : { ok: false, error: result.data.error };
   }
 
   /**
@@ -3066,7 +3440,7 @@ export class AgentMonitorStore implements OnDestroy {
     isError: boolean,
     timestamp?: number,
   ): void {
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       this.claimHistoryCandidate(toolCallId);
       const existing = map.get(toolCallId);
       if (!existing) return map;
@@ -3132,7 +3506,7 @@ export class AgentMonitorStore implements OnDestroy {
     summary?: string,
     timestamp?: number,
   ): void {
-    this._subagents.update((map) => {
+    this.updateSubagents((map) => {
       const existing = map.get(toolCallId);
       if (!existing) return map;
       if (!LIVE_SUBAGENT_STATUSES.has(existing.status)) return map;
@@ -3232,37 +3606,8 @@ export class AgentMonitorStore implements OnDestroy {
   }
 
   /**
-   * Interrupt the entire active session (all running subagents in scope).
-   */
-  async interruptSession(): Promise<void> {
-    const sessionId = this.tabManager.activeTabSessionId();
-    if (!sessionId) {
-      this.recordSubagentRpcError({
-        parentToolUseId: '',
-        method: 'subagent:interrupt',
-        message: 'No active session — cannot interrupt',
-        timestamp: Date.now(),
-      });
-      return;
-    }
-    const result = await this.rpc.call('subagent:interrupt', {
-      sessionId,
-    });
-    if (!result.isSuccess()) {
-      this.recordSubagentRpcError({
-        parentToolUseId: '',
-        method: 'subagent:interrupt',
-        message: result.error ?? 'Unknown error',
-        timestamp: Date.now(),
-      });
-    } else {
-      this._subagentRpcError.set(null);
-    }
-  }
-
-  /**
    * Move a running foreground subagent to the background. Follows the exact
-   * shape of {@link interruptSession}: fire-and-report the RPC, record any
+   * shape of {@link stopAgent}: fire-and-report the RPC, record any
    * error on the shared channel, and never mutate state optimistically — the
    * `background_agent_started` push event is the sole source of truth for the
    * resulting background record.

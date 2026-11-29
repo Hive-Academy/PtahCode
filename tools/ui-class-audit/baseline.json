@@ -16,12 +16,7 @@
     "<dynamic>": 2
   },
   "libs/frontend/canvas/src/lib/canvas-detail/canvas-lane-view.component.ts": {
-    "<dynamic>": 4,
-    "btn": 2,
-    "btn-error": 1,
-    "btn-outline": 1,
-    "btn-success": 1,
-    "btn-xs": 2
+    "<dynamic>": 4
   },
   "libs/frontend/canvas/src/lib/canvas-rail/canvas-empty-board.component.ts": {
     "btn": 1,
@@ -86,12 +81,6 @@
   },
   "libs/frontend/chat-ui/src/lib/molecules/composer-compact-bar.component.ts": {
     "<dynamic>": 1
-  },
-  "libs/frontend/chat-ui/src/lib/molecules/lane-composer.component.ts": {
-    "<dynamic>": 4,
-    "btn": 1,
-    "btn-sm": 1,
-    "btn-warning": 1
   },
   "libs/frontend/chat-ui/src/lib/molecules/lane-result/lane-result-card.component.ts": {
     "<dynamic>": 1
@@ -215,8 +204,17 @@
   "libs/frontend/chat/src/lib/components/molecules/chat-input/chat-input.component.ts": {
     "<dynamic>": 1
   },
-  "libs/frontend/chat/src/lib/components/molecules/chat-input/effort-selector.component.ts": {
-    "<dynamic>": 4
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-attach-menu.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-effort-picker.component.ts": {
+    "<dynamic>": 7
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-model-picker.component.ts": {
+    "<dynamic>": 3
+  },
+  "libs/frontend/chat/src/lib/components/molecules/composer-controls/composer-voice-button.component.ts": {
+    "<dynamic>": 1
   },
   "libs/frontend/chat/src/lib/components/molecules/confirmation-dialog.component.ts": {
     "btn": 1,
@@ -226,6 +224,12 @@
   },
   "libs/frontend/chat/src/lib/components/molecules/execution-header/execution-header.component.ts": {
     "<dynamic>": 1
+  },
+  "libs/frontend/chat/src/lib/components/molecules/lane-composer/lane-composer.component.html": {
+    "<dynamic>": 5,
+    "btn": 1,
+    "btn-warning": 1,
+    "btn-xs": 1
   },
   "libs/frontend/chat/src/lib/components/molecules/mcp-server-list.component.ts": {
     "<dynamic>": 1
@@ -291,27 +295,7 @@
     "<dynamic>": 2
   },
   "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-agents-section.component.ts": {
-    "<dynamic>": 2
-  },
-  "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-session-actions.component.html": {
-    "btn": 2,
-    "btn-ghost": 2,
-    "btn-sm": 1,
-    "btn-square": 1,
-    "btn-xs": 1
-  },
-  "libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.ts": {
-    "alert": 2,
-    "alert-error": 2,
-    "alert-soft": 2,
-    "btn": 1,
-    "btn-active": 1,
-    "btn-ghost": 1,
-    "btn-xs": 1,
-    "skeleton": 3
-  },
-  "libs/frontend/chat/src/lib/components/organisms/subagent-lane/subagent-lane-composer.component.ts": {
-    "<dynamic>": 2
+    "<dynamic>": 1
   },
   "libs/frontend/chat/src/lib/components/organisms/subagent-lane/subagent-lane.component.ts": {
     "<dynamic>": 4
@@ -328,9 +312,6 @@
     "btn-square": 1,
     "btn-xs": 6
   },
-  "libs/frontend/chat/src/lib/settings/advanced/advanced-settings-group.component.ts": {
-    "<dynamic>": 2
-  },
   "libs/frontend/chat/src/lib/settings/advanced/codex-sandbox-setting.component.ts": {
     "<dynamic>": 2,
     "btn": 1,
@@ -342,11 +323,6 @@
     "btn-sm": 1,
     "btn-warning": 1
   },
-  "libs/frontend/chat/src/lib/settings/output-style/output-style-parity-section.component.ts": {
-    "btn": 1,
-    "btn-outline": 1,
-    "btn-xs": 1
-  },
   "libs/frontend/chat/src/lib/settings/providers/accounts/account-detail-view.component.ts": {
     "<dynamic>": 5,
     "btn": 2,
@@ -357,13 +333,10 @@
   "libs/frontend/chat/src/lib/settings/providers/accounts/ambient-account-row.component.ts": {
     "<dynamic>": 1
   },
-  "libs/frontend/chat/src/lib/settings/providers/agents-routing-settings.component.ts": {
-    "<dynamic>": 1
-  },
   "libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.ts": {
     "<dynamic>": 1
   },
-  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/advanced-tab.component.ts": {
+  "libs/frontend/chat/src/lib/settings/providers/connection-drawer/advanced-tab.component.html": {
     "<dynamic>": 1,
     "btn": 2,
     "btn-outline": 2,
@@ -393,24 +366,15 @@
     "skeleton": 1
   },
   "libs/frontend/chat/src/lib/settings/providers/decision-model-key-field.component.ts": {
-    "<dynamic>": 3
+    "<dynamic>": 1
   },
-  "libs/frontend/chat/src/lib/settings/providers/decision-model-row.base-url-field.component.ts": {
-    "<dynamic>": 2
+  "libs/frontend/chat/src/lib/settings/providers/decision-model-row.component.html": {
+    "<dynamic>": 6
   },
-  "libs/frontend/chat/src/lib/settings/providers/decision-model-row.component.ts": {
-    "<dynamic>": 10
-  },
-  "libs/frontend/chat/src/lib/settings/providers/decision-model-row.timeout-field.component.ts": {
-    "<dynamic>": 2
-  },
-  "libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.ts": {
-    "<dynamic>": 10
+  "libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.html": {
+    "<dynamic>": 7
   },
   "libs/frontend/chat/src/lib/settings/providers/main-agent-scope-badges.component.ts": {
-    "<dynamic>": 2
-  },
-  "libs/frontend/chat/src/lib/settings/providers/provider-catalog-modal.component.ts": {
     "<dynamic>": 2
   },
   "libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts": {
@@ -425,16 +389,11 @@
   "libs/frontend/chat/src/lib/settings/providers/setting-scope-row.component.ts": {
     "<dynamic>": 5
   },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/agent-orchestration-config.component.ts": {
-    "<dynamic>": 5
+  "libs/frontend/chat/src/lib/settings/ptah-ai/agent-orchestration-config.component.html": {
+    "<dynamic>": 4
   },
   "libs/frontend/chat/src/lib/settings/ptah-ai/claude-lane-account-cell.component.ts": {
     "<dynamic>": 2
-  },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/cli-lane-default-cell.component.ts": {
-    "btn": 1,
-    "btn-sm": 1,
-    "btn-warning": 1
   },
   "libs/frontend/chat/src/lib/settings/ptah-ai/cli-model-effort-popover.component.ts": {
     "<dynamic>": 2
@@ -445,17 +404,11 @@
     "toggle-success": 1,
     "toggle-xs": 1
   },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/cursor-credential-popover.component.ts": {
+  "libs/frontend/chat/src/lib/settings/ptah-ai/cursor-credential-popover.component.html": {
     "<dynamic>": 2,
     "btn": 1,
     "btn-primary": 1,
     "btn-xs": 1
-  },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/ptah-cli-instances.component.ts": {
-    "<dynamic>": 9
-  },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/voice-config.component.ts": {
-    "<dynamic>": 1
   },
   "libs/frontend/command-center/src/lib/components/command-center-page.component.html": {
     "alert": 1
@@ -478,20 +431,6 @@
   },
   "libs/frontend/command-center/src/lib/components/command-work-list.component.ts": {
     "<dynamic>": 2
-  },
-  "libs/frontend/cron-scheduler-ui/src/lib/components/cron-job-card.component.ts": {
-    "<dynamic>": 1
-  },
-  "libs/frontend/cron-scheduler-ui/src/lib/components/cron-job-detail-drawer.component.ts": {
-    "<dynamic>": 2
-  },
-  "libs/frontend/cron-scheduler-ui/src/lib/components/cron-scheduler-tab.component.ts": {
-    "alert": 1,
-    "alert-error": 1
-  },
-  "libs/frontend/dashboard/src/lib/components/builders-card/builders-card.component.html": {
-    "card-actions": 1,
-    "card-title": 1
   },
   "libs/frontend/dashboard/src/lib/components/skill-selection-card/skill-selection-card.component.ts": {
     "card-title": 1
@@ -522,9 +461,6 @@
   },
   "libs/frontend/declarative-dashboard/src/lib/components/dashboard-stat.component.ts": {
     "<dynamic>": 1
-  },
-  "libs/frontend/declarative-dashboard/src/lib/components/dashboard-table.component.ts": {
-    "<dynamic>": 2
   },
   "libs/frontend/declarative-dashboard/src/lib/components/surface-layout.component.ts": {
     "<dynamic>": 2
@@ -720,11 +656,6 @@
     "alert": 2,
     "alert-error": 2
   },
-  "libs/frontend/memory-curator-ui/src/lib/components/memory-search-bar.component.ts": {
-    "btn": 2,
-    "btn-primary": 2,
-    "btn-sm": 2
-  },
   "libs/frontend/memory-curator-ui/src/lib/components/timeline-view.component.ts": {
     "alert": 1,
     "alert-error": 1,
@@ -775,10 +706,6 @@
   },
   "libs/frontend/onboarding/src/lib/shared/run-status-chip.component.ts": {
     "<dynamic>": 1
-  },
-  "libs/frontend/review-runs-ui/src/lib/components/review-bot-identity.component.ts": {
-    "alert": 1,
-    "alert-warning": 1
   },
   "libs/frontend/review-runs-ui/src/lib/components/review-run-detail.component.ts": {
     "<dynamic>": 3,

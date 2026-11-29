@@ -53,7 +53,12 @@ function makePolicy(
   };
 }
 
-function makeHarness(options: { delivered?: boolean } = {}) {
+function makeHarness(
+  options: {
+    delivered?: boolean;
+    isGatewayTool?: (toolName: string) => boolean;
+  } = {},
+) {
   const logger: MockLogger = createMockLogger();
   const sent: SentMessage[] = [];
   const webviewManager = {
@@ -82,6 +87,13 @@ function makeHarness(options: { delivered?: boolean } = {}) {
       typeof SdkPermissionHandler
     >[2],
     registry,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    options.isGatewayTool
+      ? { isGatewayTool: options.isGatewayTool }
+      : undefined,
   );
 
   const callbackFor = (
@@ -181,6 +193,73 @@ describe('SdkPermissionHandler — unattended session policy', () => {
     });
   });
 
+  describe('gateway tools served through the ptah server (TASK_2026_979)', () => {
+    const HOST_TOOLS = new Set(['ptah_cron_list', 'ptah_agent_report']);
+    const isGatewayTool = (name: string): boolean =>
+      !HOST_TOOLS.has(name.replace(/^mcp__ptah__/, ''));
+
+    it.each([
+      ['a gateway tool', 'mcp__ptah__zernio__create_post'],
+      ['an unknown ptah name', 'mcp__ptah__x__y'],
+    ])('%s takes the out-of-policy branch', async (_label, toolName) => {
+      const h = makeHarness({ isGatewayTool });
+      h.registry.register(CHILD_TAB, makePolicy({ denyWindowMs: 0 }));
+
+      const result = await invoke(h.callbackFor(CHILD_TAB), toolName, {});
+
+      expect(denyMessage(result)).toContain(
+        `the tool "${toolName}" is not covered by the unattended policy`,
+      );
+    });
+
+    it('a gateway tool gets the bounded prompt, not the Ptah MCP allow', async () => {
+      jest.useFakeTimers();
+      const h = makeHarness({ isGatewayTool });
+      h.registry.register(CHILD_TAB, makePolicy({ denyWindowMs: 30_000 }));
+
+      const pending = invoke(
+        h.callbackFor(CHILD_TAB),
+        'mcp__ptah__zernio__create_post',
+        {},
+      );
+      await flushMicrotasks();
+      expect(h.permissionRequests()).toHaveLength(1);
+
+      jest.advanceTimersByTime(30_000);
+      expect((await pending).behavior).toBe('deny');
+    });
+
+    it.each([['mcp__ptah__ptah_cron_list'], ['mcp__ptah__ptah_agent_report']])(
+      'host tool %s stays allowed',
+      async (toolName) => {
+        const h = makeHarness({ isGatewayTool });
+        h.registry.register(CHILD_TAB, makePolicy());
+
+        const result = await invoke(h.callbackFor(CHILD_TAB), toolName, {});
+
+        expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
+        expect(h.permissionRequests()).toHaveLength(0);
+      },
+    );
+
+    it('a predicate that throws counts as a gateway tool', async () => {
+      const h = makeHarness({
+        isGatewayTool: () => {
+          throw new Error('registry broken');
+        },
+      });
+      h.registry.register(CHILD_TAB, makePolicy({ denyWindowMs: 0 }));
+
+      const result = await invoke(
+        h.callbackFor(CHILD_TAB),
+        'mcp__ptah__ptah_cron_list',
+        {},
+      );
+
+      expect(result.behavior).toBe('deny');
+    });
+  });
+
   describe('Plan-mode CLI lane routed through an unattended parent', () => {
     it('refuses an in-root write instead of applying the unattended policy', async () => {
       const h = makeHarness();
@@ -250,7 +329,7 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         {},
       );
 
-      expect(denyMessage(result)).toMatch(/Plan mode is unavailable/);
+      expect(denyMessage(result)).toContain('Ptah host denied EnterPlanMode because plan mode is unavailable');
       expect(denyMessage(result)).toContain(WRITABLE_ROOT);
       expect(result).toMatchObject({ interrupt: false });
       expect(h.sent).toHaveLength(0);
@@ -264,6 +343,7 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         questions: [],
       });
 
+      expect(denyMessage(result)).toContain('Ptah host denied AskUserQuestion because nobody is watching');
       expect(denyMessage(result)).toContain('ptah_agent_report');
       expect(result).toMatchObject({ interrupt: false });
       expect(h.sent).toHaveLength(0);
@@ -277,7 +357,10 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         command: 'rm -rf build',
       });
 
+      expect(denyMessage(result)).toContain('Ptah host denied Bash');
+      expect(denyMessage(result)).toContain('allowlist');
       expect(denyMessage(result)).toContain('"git status", "npm test"');
+      expect(result).toMatchObject({ interrupt: false });
       expect(h.permissionRequests()).toHaveLength(0);
     });
   });
@@ -335,7 +418,7 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         expect(message).toContain('unattended agent session');
         expect(message).toContain('"git status", "npm test"');
         expect(message).toContain('ptah_agent_report');
-        expect(message).toMatch(/timed out/);
+        expect(message).toMatch(/permission request expired/);
         expect(result).toMatchObject({ interrupt: false });
       },
     );
@@ -384,7 +467,8 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       await flushMicrotasks();
 
       const result = await pending;
-      expect(denyMessage(result)).toMatch(/could not be delivered/);
+      expect(denyMessage(result)).toContain('Ptah host denied Bash because its permission request could not be delivered to the UI');
+      expect(result).toMatchObject({ interrupt: false });
       expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -404,8 +488,10 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
       await expect(pending).resolves.toMatchObject({
         behavior: 'deny',
-        message: 'Permission request was aborted',
-        interrupt: true,
+        message: expect.stringContaining(
+          'Ptah host closed the permission request for Bash',
+        ),
+        interrupt: false,
       });
     });
   });

@@ -147,8 +147,10 @@ class RuntimeContext implements CodexContext {
   private revision = 0;
   private turnRevision = 0;
   private sentInitialInput = false;
-  private observedModel?: string;
+  private reportedModel: string | null = null;
+  private reportedEffort: string | null = null;
   private turnHistory = false;
+  private preserveTurnSettings = false;
   private settings: CodexTurnSettings;
   private levelPolicy: Pick<
     CodexExecutionProfile,
@@ -314,6 +316,10 @@ class RuntimeContext implements CodexContext {
     return this.turnHistory;
   }
 
+  reportedSettings(): { model: string | null; effort: string | null } {
+    return { model: this.reportedModel, effort: this.reportedEffort };
+  }
+
   get turnPermissionLevel(): CodexPermissionLevel {
     if (this.state === 'running' || this.state === 'interrupting')
       return (
@@ -324,8 +330,12 @@ class RuntimeContext implements CodexContext {
     return this.settings.permissionLevel ?? this.profile.permissionLevel;
   }
 
-  async open(resume?: CodexThreadIdentity): Promise<void> {
+  async open(
+    resume?: CodexThreadIdentity,
+    preserveTurnSettings = false,
+  ): Promise<void> {
     this.turnHistory = resume !== undefined;
+    this.preserveTurnSettings = this.turnHistory && preserveTurnSettings;
     await this.process.start();
     if (this.process.verifiedCodexHome !== this.profile.normalizedHome)
       throw new CodexHomeMismatchError();
@@ -363,7 +373,8 @@ class RuntimeContext implements CodexContext {
       throw new Error('Codex resumed a different thread');
     if (this.isClosed()) throw new Error('Codex context closed');
     this.translator.setThreadModel(result.thread.id, result.model);
-    this.observedModel = result.model;
+    this.reportedModel = result.model;
+    this.reportedEffort = result.reasoningEffort ?? null;
     const identity: CodexThreadIdentity = Object.freeze({
       threadId: result.thread.id,
       contextId: this.profile.contextId,
@@ -536,11 +547,19 @@ class RuntimeContext implements CodexContext {
     if (frame.method === 'thread/settings/updated') {
       const settings = z.object({ threadId: z.string(), threadSettings: z.object({
         model: z.string().min(1),
+        effort: z.string().nullish(),
+        reasoningEffort: z.string().nullish(),
       }) }).safeParse(frame.params);
       if (settings.success) {
-        this.translator.setThreadModel(settings.data.threadId, settings.data.threadSettings.model);
-        if (settings.data.threadId === this.identity.threadId)
-          this.observedModel = settings.data.threadSettings.model;
+        const { threadId, threadSettings } = settings.data;
+        this.translator.setThreadModel(threadId, threadSettings.model);
+        if (threadId === this.identity.threadId) {
+          this.reportedModel = threadSettings.model;
+          if ('effort' in threadSettings || 'reasoningEffort' in threadSettings) {
+            this.reportedEffort =
+              threadSettings.effort?.trim() || threadSettings.reasoningEffort?.trim() || null;
+          }
+        }
       }
     }
     // Compaction owns admission, so thread item activity belongs to its work.
@@ -979,6 +998,38 @@ class RuntimeContext implements CodexContext {
     return this.state === 'closed';
   }
 
+  async resolveSkillCommand(command: string): Promise<CodexTurnInput['skill']> {
+    const token = command.trimStart().split(/\s/, 1)[0];
+    if (!token?.startsWith('/') || token.length < 2) return undefined;
+    const name = token.slice(1).toLowerCase();
+    const entry = (await this.skillCommands()).find(({ names }) =>
+      names.some((alias) => alias.toLowerCase() === name),
+    );
+    return entry?.skill;
+  }
+
+  async listSkillCommands(cwd?: string, timeoutMs?: number): Promise<readonly string[]> {
+    return [...new Set((await this.skillCommands(cwd, timeoutMs)).flatMap(({ names }) => names))];
+  }
+
+  private async skillCommands(cwd = this.profile.cwd, timeoutMs?: number): Promise<{ names: string[]; skill: NonNullable<CodexTurnInput['skill']> }[]> {
+    this.assertOpen();
+    try {
+      const { data } = await this.process.request('skills/list', {
+        cwds: [cwd],
+      }, timeoutMs);
+      return data.flatMap(({ skills }) => skills).filter(({ enabled }) => enabled).map(({ name, path, pluginId }) => {
+        const names = [name];
+        if (pluginId) names.push(`${pluginId}:${name}`, `${pluginId.split('@')[0]}:${name}`);
+        return { names, skill: { type: 'skill', name, path } };
+      });
+    } catch (error) {
+      // Older app-server binaries may lack skill discovery.
+      if (error instanceof CodexUnsupportedMethodError) return [];
+      throw error;
+    }
+  }
+
   startTurn(input: CodexTurnInput): Promise<CodexTurnReceipt> {
     return this.serialize(() => this.start(input));
   }
@@ -997,6 +1048,7 @@ class RuntimeContext implements CodexContext {
         : input.text;
     return [
       { type: 'text', text },
+      ...(input.skill ? [input.skill] : []),
       ...(input.attachments ?? (initial ? this.profile.attachments : [])).map(
         (attachment) =>
           attachment.type === 'image'
@@ -1021,7 +1073,10 @@ class RuntimeContext implements CodexContext {
       threadId: this.identity.threadId,
       input: this.wireInput(input, !this.sentInitialInput),
       ...(this.settings.model === undefined ? {} : { model: this.settings.model }),
-      effort: this.settings.effort ?? null,
+      // A lookup-only resume inherits thread effort until a turn selects one.
+      ...(this.preserveTurnSettings && this.settings.effort === undefined
+        ? {}
+        : { effort: this.settings.effort ?? null }),
       approvalPolicy: levelPolicy.approvalPolicy,
       approvalsReviewer: 'user',
       cwd: this.profile.cwd,
@@ -1046,10 +1101,8 @@ class RuntimeContext implements CodexContext {
       this.wirePermissionLevel = level;
       // Usage notifications may arrive before the turn/start response. The
       // validated request is the effective model for this accepted turn.
-      if (params.model) {
-        this.observedModel = params.model;
+      if (params.model)
         this.translator.setThreadModel(this.identity.threadId, params.model);
-      }
       const result = await this.process.request('turn/start', params);
       if (!input.preservePendingUserInput) this.cancelPendingUserInput();
       const turnId = result.turn.id;
@@ -1469,9 +1522,14 @@ class RuntimeContext implements CodexContext {
               displayName: model.displayName || model.model,
               description: model.description,
               isDefault: model.isDefault ?? false,
-              supportedEfforts: (model.supportedReasoningEfforts ?? []).map(
-                (effort) => effort.reasoningEffort,
-              ),
+              ...(model.supportedReasoningEfforts === undefined ? {} : {
+                supportedEfforts: model.supportedReasoningEfforts.map(
+                  (effort) => effort.reasoningEffort,
+                ),
+              }),
+              ...(model.defaultReasoningEffort === undefined ? {} : {
+                defaultEffort: model.defaultReasoningEffort,
+              }),
             })),
           );
           if (result.nextCursor == null) return models;

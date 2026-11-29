@@ -1,21 +1,22 @@
 /**
  * GrokCliAdapter — detection, capabilities, the `grok models` parser and
  * probe, the credential check, and `runSdk` end to end against the fake ACP
- * agent. `runSdk` reaches the real ACP runner; only its `transportFactory`
- * seam is redirected to an in-memory transport, so the argv the runner would
- * spawn is pinned exactly.
+ * agent. `runSdk` reaches the real lane handle and ACP runtime; only its
+ * `transportFactory` seam is redirected to an in-memory transport, so the argv
+ * the runtime would spawn is pinned exactly.
  */
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import type { CliOutputSegment } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
+import type { AcpSpawnOptions } from '@ptah-extension/acp-runtime';
 import {
   createFakeAcpAgent,
   type FakeAcpAgent,
   type FakeAcpMessage,
-} from './acp/__fixtures__/fake-acp-agent';
-import type { AcpSessionHandleConfig, AcpSpawnOptions } from './acp';
+} from '@ptah-extension/acp-runtime/testing';
+import type { ProviderSessionLaneHandleConfig } from './provider-session/provider-session-lane-handle';
 
 const mockSpawnCli = jest.fn();
 const mockResolveCliPath = jest.fn();
@@ -42,21 +43,25 @@ jest.mock('fs/promises', () => ({
 
 /** The fake agent `runSdk` connects to, and what the runner was handed. */
 let mockFakeAgent: FakeAcpAgent | undefined;
-let mockHandleConfig: AcpSessionHandleConfig | undefined;
+let mockHandleConfig: ProviderSessionLaneHandleConfig | undefined;
 let mockSpawnOptions: AcpSpawnOptions | undefined;
 
-jest.mock('./acp', () => {
-  const actual = jest.requireActual<typeof import('./acp')>('./acp');
+jest.mock('./provider-session/provider-session-lane-handle', () => {
+  const actual = jest.requireActual<
+    typeof import('./provider-session/provider-session-lane-handle')
+  >('./provider-session/provider-session-lane-handle');
   const fixtures = jest.requireActual<
-    typeof import('./acp/__fixtures__/fake-acp-agent')
-  >('./acp/__fixtures__/fake-acp-agent');
+    typeof import('@ptah-extension/acp-runtime/testing')
+  >('@ptah-extension/acp-runtime/testing');
   return {
     ...actual,
-    createAcpSessionHandle: (config: AcpSessionHandleConfig) => {
+    createProviderSessionLaneHandle: (
+      config: ProviderSessionLaneHandleConfig,
+    ) => {
       mockHandleConfig = config;
       if (!mockFakeAgent) throw new Error('no fake agent scripted');
       const transport = fixtures.createFakeAcpTransport(mockFakeAgent);
-      return actual.createAcpSessionHandle({
+      return actual.createProviderSessionLaneHandle({
         ...config,
         transportFactory: (options) => {
           mockSpawnOptions = options;
@@ -68,6 +73,13 @@ jest.mock('./acp', () => {
 });
 
 import { GrokCliAdapter, parseGrokModels } from './grok-cli.adapter';
+import { grokAcpProfile } from '@ptah-extension/acp-runtime';
+import type { AgentMessagePreview, AgentProcessInfo } from '@ptah-extension/shared';
+import type { SdkHandle } from './cli-adapter.interface';
+import { blockedLaneCommand } from './lane-command-filter';
+import { resolveEffectiveLaneCapabilities } from '../messaging/agent-effective-capabilities';
+import { turnInputRefusal } from '../messaging/agent-delivery-planner';
+import { resolveCliLanePolicy } from '../cli-lane-policy-resolver';
 
 /** `grok models` as grok 1.0.46 printed it (`grok-probe.md` §6). */
 const PROBED_MODELS_OUTPUT = [
@@ -142,22 +154,92 @@ describe('GrokCliAdapter', () => {
   });
 
   describe('identity and capabilities', () => {
-    it('is the grok lane with MCP, continuation and no steer or interrupt', () => {
+    it('is the grok lane with MCP, continuation and interrupt but no steer', () => {
       expect(adapter.name).toBe('grok');
       expect(adapter.displayName).toBe('Grok');
       expect(adapter.roleChannel).toBe('task-prompt');
       expect(adapter.supportsMcp).toBe(true);
       expect(adapter.capabilities().messaging.continuation.state).toBe('supported');
+      expect(adapter.capabilities().messaging.interrupt.state).toBe('supported');
+      expect(adapter.capabilities().messaging.steer.state).toBe('unsupported');
       expect(adapter.capabilities().permissionModes.plan?.state).toBe('unsupported');
+    });
+
+    it('defaults a lane with no explicit mode to its only verified mode, yolo with network', () => {
+      expect(resolveCliLanePolicy({ cli: 'grok', manifest: adapter.capabilities(), saved: {}, request: {} }))
+        .toMatchObject({ permission: 'yolo', network: 'allow',
+          permissionSource: 'built-in', networkSource: 'built-in' });
     });
 
     it('strips ANSI codes from raw output', () => {
       expect(adapter.parseOutput('\u001b[32mok\u001b[0m')).toBe('ok');
     });
+
+    it('serves a stopped lane the effort levels a live lane would, for any model', () => {
+      expect(adapter.laneEfforts()).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+      expect(adapter.laneEfforts('grok-4.7')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    });
+  });
+
+  describe('lane turn input (B8, D18)', () => {
+    const info = { agentId: 'grok-lane', cli: 'grok', displayName: 'Grok' } as unknown as AgentProcessInfo;
+    const liveHandle = {
+      abort: new AbortController(),
+      done: Promise.resolve(0),
+      onOutput: () => undefined,
+      applyTurnSettings: async () => ({ appliesAt: 'next-turn' as const }),
+      listTurnOptions: async () => ({ models: [], efforts: [], commands: [] }),
+      turnInputSupport: () => ({}),
+    } as SdkHandle;
+
+    it('declares the ACP turn input, live usage and no lane prompts', () => {
+      const manifest = adapter.capabilities();
+      expect(manifest.turnInput).toEqual({
+        model: { state: 'supported', appliesAt: 'next-turn' },
+        effort: { state: 'supported', appliesAt: 'next-turn' },
+        images: { state: 'supported', onSteer: false },
+        files: { state: 'supported', delivery: 'reference' },
+        commands: { state: 'supported', blocked: ['always-approve'] },
+        skills: { state: 'supported' },
+      });
+      expect(manifest.turnInput?.commands.blocked).toEqual(grokAcpProfile.hiddenLaneCommands);
+      // Per-call `response_completed` usage streams during the turn.
+      expect(manifest.usage).toEqual({ timing: 'live' });
+      expect(manifest.prompts?.approvals).toEqual({
+        state: 'unsupported',
+        reason: 'Grok exposes no native per-lane ask flag.',
+      });
+    });
+
+    it.each(['/always-approve on', '  /always-approve', '\n/Always-Approve off', '/ALWAYS-APPROVE'])(
+      'refuses %j on live and restored Grok lanes',
+      (text) => {
+        const manifest = adapter.capabilities();
+        for (const caps of [
+          resolveEffectiveLaneCapabilities(info, manifest, liveHandle),
+          resolveEffectiveLaneCapabilities(info, manifest),
+        ]) {
+          expect(caps.turnInput?.commands.blocked).toEqual(['always-approve']);
+          expect(blockedLaneCommand(text, caps.turnInput?.commands.blocked ?? [])).toBe('always-approve');
+          const plan = { mode: 'queue-next-turn', usesResume: caps.source === 'restored-record', effectiveCapabilities: caps } as unknown as AgentMessagePreview;
+          expect(turnInputRefusal(plan, text, undefined)).toEqual({
+            code: 'turn-input-unsupported',
+            reason: 'Ptah does not allow /always-approve in a lane: its approval mode is set at spawn.',
+          });
+        }
+      },
+    );
+
+    it('does not refuse ordinary text or a longer command name', () => {
+      const blocked = adapter.capabilities().turnInput?.commands.blocked ?? [];
+      expect(blockedLaneCommand('please /always-approve', blocked)).toBeUndefined();
+      expect(blockedLaneCommand('/always-approved', blocked)).toBeUndefined();
+      expect(blockedLaneCommand('/compact', blocked)).toBeUndefined();
+    });
   });
 
   describe('detect()', () => {
-    it('reports the resolved binary and version, with a queue messaging mode', async () => {
+    it('reports the resolved binary and version, with the interrupt messaging mode', async () => {
       mockResolveCliPath.mockResolvedValue('C:\\bin\\grok.exe');
       mockProbeCliVersion.mockResolvedValue('grok 1.0.46');
 
@@ -166,7 +248,7 @@ describe('GrokCliAdapter', () => {
         installed: true,
         path: 'C:\\bin\\grok.exe',
         version: 'grok 1.0.46',
-        messagingMode: 'queue',
+        messagingMode: 'interrupt',
       });
       expect(mockResolveCliPath).toHaveBeenCalledWith('grok');
     });
@@ -176,7 +258,7 @@ describe('GrokCliAdapter', () => {
       await expect(adapter.detect()).resolves.toEqual({
         cli: 'grok',
         installed: false,
-        messagingMode: 'queue',
+        messagingMode: 'interrupt',
       });
     });
 
@@ -325,47 +407,10 @@ describe('GrokCliAdapter', () => {
     });
   });
 
-  describe('ensureTokensFresh()', () => {
-    let savedKey: string | undefined;
-    beforeEach(() => {
-      savedKey = process.env['XAI_API_KEY'];
-      delete process.env['XAI_API_KEY'];
-    });
-    afterEach(() => {
-      if (savedKey === undefined) delete process.env['XAI_API_KEY'];
-      else process.env['XAI_API_KEY'] = savedKey;
-    });
-
-    it('is true when ~/.grok/auth.json exists and parses', async () => {
-      mockReadFile.mockResolvedValue('{"provider":"grok.com"}');
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(true);
-      const [path] = mockReadFile.mock.calls[0] as [string];
-      expect(path.replace(/\\/g, '/')).toMatch(/\/\.grok\/auth\.json$/);
-    });
-
-    it('ignores XAI_API_KEY: false when auth.json is missing', async () => {
-      mockReadFile.mockRejectedValue(new Error('ENOENT'));
-      process.env['XAI_API_KEY'] = 'xai-test';
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-    });
-
-    it('is false with a malformed auth.json', async () => {
-      mockReadFile.mockResolvedValue('{not json');
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-    });
-
-    it.each(['{}', '[]', '["grok.com"]', 'null', '"token"'])(
-      'is false when auth.json parses to %s (not a non-empty object)',
-      async (content) => {
-        mockReadFile.mockResolvedValue(content);
-        await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-      },
-    );
-
-    it('is false with no login at all', async () => {
-      mockReadFile.mockRejectedValue(new Error('ENOENT'));
-      await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
-    });
+  it('leaves Grok sign-in to ACP on open', async () => {
+    await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(mockSpawnCli).not.toHaveBeenCalled();
   });
 
   describe('runSdk() against the fake ACP agent', () => {
@@ -375,6 +420,28 @@ describe('GrokCliAdapter', () => {
         m.method === method;
     const paramsOf = (m: FakeAcpMessage | undefined): Record<string, unknown> =>
       (m?.params ?? {}) as Record<string, unknown>;
+
+    it('surfaces ACP authentication failure before sending a prompt', async () => {
+      mockFakeAgent = createFakeAcpAgent();
+      mockFakeAgent.handle('session/new', () => ({
+        error: { code: -32000, message: 'Authentication required' },
+      }));
+      const handle = await adapter.runSdk({
+        task: 't',
+        workingDirectory: process.cwd(),
+      });
+      const segments: CliOutputSegment[] = [];
+      handle.onSegment?.((segment) => segments.push(segment));
+
+      await expect(handle.done).resolves.toBe(1);
+      expect(segments).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          type: 'error',
+          content: expect.stringContaining('Grok is not signed in: run `grok login`'),
+        }),
+      ]));
+      expect(mockFakeAgent.received.filter(byMethod('session/prompt'))).toHaveLength(0);
+    });
 
     it('spawns `grok agent --no-leader stdio` with no model, effort or approval flags', async () => {
       mockFakeAgent = createFakeAcpAgent({ sessionId: 'grok-sess-1' });
@@ -398,7 +465,9 @@ describe('GrokCliAdapter', () => {
       expect(args).not.toContain('--always-approve');
       expect(args).not.toContain('-m');
       expect(args).not.toContain('--reasoning-effort');
-      expect(mockSpawnOptions?.env).toBeUndefined();
+      // The lane base environment (host + clean-output variables), no Grok extras.
+      expect(mockSpawnOptions?.env).toMatchObject({ NO_COLOR: '1', FORCE_COLOR: '0' });
+      expect(mockSpawnOptions?.needsConsole).toBe(false);
       handle.abort.abort();
     });
 

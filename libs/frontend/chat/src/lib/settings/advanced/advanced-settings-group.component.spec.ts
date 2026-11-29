@@ -1,3 +1,4 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
@@ -11,6 +12,10 @@ import {
   SettingsSaveFeedbackService,
   type SettingsGenericSaveRequest,
 } from '../feedback/settings-save-feedback.service';
+
+function overlay(): HTMLElement {
+  return TestBed.inject(OverlayContainer).getContainerElement();
+}
 
 const mockRpcCall = jest.fn();
 jest.mock('@ptah-extension/core', () => {
@@ -400,8 +405,8 @@ describe('AdvancedSettingsGroupComponent', () => {
       trigger?.click();
       fixture.detectChanges();
       await settle();
-      expect(help?.querySelector('[content]')?.textContent).toContain(setting?.help);
-      expect(help?.querySelector('[content]')?.textContent).toContain('Applies on the next cleanup run.');
+      expect(overlay().querySelector('[content]')?.textContent).toContain(setting?.help);
+      expect(overlay().querySelector('[content]')?.textContent).toContain('Applies on the next cleanup run.');
       expect(field('memory.retention.processedDays').getAttribute('aria-describedby'))
         .toContain('advanced-setting-memory.retention.processedDays-help');
     });
@@ -413,7 +418,7 @@ describe('AdvancedSettingsGroupComponent', () => {
       restart?.querySelector<HTMLButtonElement>('button')?.click();
       fixture.detectChanges();
       await settle();
-      expect(restart?.querySelector('[content]')?.textContent).toContain('Restart Ptah to apply.');
+      expect(overlay().querySelector('[content]')?.textContent).toContain('Restart Ptah to apply.');
       expect(restart?.querySelector('[data-restart-badge]')?.textContent?.trim()).toBe(
         'Restart',
       );
@@ -433,7 +438,7 @@ describe('AdvancedSettingsGroupComponent', () => {
       background?.querySelector<HTMLButtonElement>('button')?.click();
       fixture.detectChanges();
       await settle();
-      expect(background?.querySelector('[content]')?.textContent).toContain('Applies right away.');
+      expect(overlay().querySelector('[content]')?.textContent).toContain('Applies right away.');
     });
   });
 
@@ -542,6 +547,49 @@ describe('AdvancedSettingsGroupComponent', () => {
       await create('scheduled-jobs');
       await enter('cron.catchupWindowMs', '0');
       expect(writes()).toEqual([{ key: 'cron.catchupWindowMs', value: 0 }]);
+    });
+  });
+
+  it("'section' with its own glass card has no stacked block padding; without the card it keeps the padding", async () => {
+    const FLUSH = '[[data-glass=on]_&]:py-0';
+    fixture = TestBed.createComponent(AdvancedSettingsGroupComponent);
+    fixture.componentRef.setInput('groupId', 'context-budgets');
+    fixture.componentRef.setInput('headingStyle', 'section');
+    fixture.detectChanges();
+    await settle();
+    const formSection = (): Element | null => host().querySelector('ptah-form-section');
+    const inner = (): Element | null => host().querySelector('ptah-form-section > section');
+    expect(host().querySelector('section')?.getAttribute('data-glass-surface')).toBe('content');
+    expect(inner()?.classList.contains(FLUSH)).toBe(true);
+    fixture.componentRef.setInput('contentSurface', false);
+    fixture.detectChanges();
+    expect(inner()?.classList.contains(FLUSH)).toBe(false);
+    // The host classes of the form section stay.
+    expect(formSection()?.classList.contains('block')).toBe(true);
+  });
+
+  describe('rowLayout', () => {
+    const controls = (): HTMLElement[] =>
+      Array.from(host().querySelectorAll<HTMLElement>('ptah-setting-row [data-ptah-setting-control]'));
+    const rows = (): HTMLElement[] => Array.from(host().querySelectorAll<HTMLElement>('ptah-setting-row'));
+    const TRIM = ['first:[&>div]:pt-0', 'last:[&>div]:pb-0'];
+
+    it("default renders today's rows: no right-edge alignment and no trimmed padding", async () => {
+      await create('codex-agents');
+      expect(rows().length).toBeGreaterThan(0);
+      expect(controls().some((control) => control.classList.contains('justify-end'))).toBe(false);
+      expect(rows().some((row) => TRIM.some((name) => row.classList.contains(name)))).toBe(false);
+    });
+
+    it("'aligned' puts each switch at the right edge and trims the row padding", async () => {
+      fixture = TestBed.createComponent(AdvancedSettingsGroupComponent);
+      fixture.componentRef.setInput('groupId', 'codex-agents');
+      fixture.componentRef.setInput('rowLayout', 'aligned');
+      fixture.detectChanges();
+      await settle();
+      expect(rows().length).toBeGreaterThan(0);
+      expect(controls().every((control) => control.classList.contains('justify-end'))).toBe(true);
+      expect(rows().every((row) => TRIM.every((name) => row.classList.contains(name)))).toBe(true);
     });
   });
 

@@ -35,6 +35,7 @@ import {
   AgentMessageRpcHandlers,
   AgentOutcomeRpcHandlers,
   CapabilityMatrixRpcHandlers,
+  RoutingEvidenceRpcHandlers,
   AnalyticsRpcHandlers,
   DecisionModelCatalogRpcHandlers,
   ConfigScopeRpcHandlers,
@@ -66,7 +67,6 @@ import {
   HarnessRpcHandlers,
   ImagePickerRpcHandlers,
   IndexingRpcHandlers,
-  LicenseRpcHandlers,
   LlmRpcHandlers,
   McpDirectoryRpcHandlers,
   MemoryRpcHandlers,
@@ -186,6 +186,12 @@ export const RPC_HANDLER_MANIFEST = [
     methods: CapabilityMatrixRpcHandlers.METHODS,
     requires: [],
     handler: CapabilityMatrixRpcHandlers,
+  },
+  {
+    key: 'routingEvidence',
+    methods: RoutingEvidenceRpcHandlers.METHODS,
+    requires: [],
+    handler: RoutingEvidenceRpcHandlers,
   },
   {
     // Usage dashboard read (TASK_2026_707 PR 2). Every host serves it; sources
@@ -334,12 +340,6 @@ export const RPC_HANDLER_MANIFEST = [
     methods: CapabilityRpcHandlers.METHODS,
     requires: [],
     handler: CapabilityRpcHandlers,
-  },
-  {
-    key: 'license',
-    methods: LicenseRpcHandlers.METHODS,
-    requires: [],
-    handler: LicenseRpcHandlers,
   },
   {
     key: 'llm',

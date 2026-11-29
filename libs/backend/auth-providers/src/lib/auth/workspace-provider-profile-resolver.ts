@@ -38,17 +38,19 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import {
-  CODEX_DEFAULT_TIERS,
+  resolveCodexModel,
   type AuthEnv,
   type ProviderProfile,
   type SessionRuntimeIdentity,
   type RuntimeHostCapabilities,
   type RuntimeConsumer,
   type CodexProfileSeed,
+  type ProviderSessionSeed,
   sessionRuntimeIdentityMismatch,
   type AnthropicProvider,
   createEmptyAuthEnv,
   getAnthropicProvider,
+  isProviderSessionProviderId,
   getProviderAuthEnvVar,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   ANTHROPIC_DIRECT_PROVIDER_ID,
@@ -56,7 +58,7 @@ import {
 import {
   ALL_TIER_ENV_KEYS,
   AuthRequiredError,
-  buildStaticTierCapabilityEnv,
+  buildTierCapabilityEnv,
 } from '@ptah-extension/agent-sdk';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import {
@@ -67,7 +69,6 @@ import type { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import type { ProviderModelsService } from '../provider-models.service';
 import {
   ActiveProviderResolver,
-  createAuthCredentialProbe,
   type ActiveAuth,
   type AuthCredentialProbe,
 } from './active-provider-resolver';
@@ -75,10 +76,69 @@ import type { AuthManager } from './auth-manager';
 import type { ModelResolver } from './model-resolver';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import { isStoredModelOffered } from './stored-model-offer';
+import {
+  providerSessionTargetOf,
+  resolveProviderSessionExecution,
+} from './provider-session-execution';
 import { API_KEY_RECOVERY_HINT } from './auth-method.utils';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 import { OLLAMA_AUTH_TOKEN_PLACEHOLDER } from '../providers/local';
+import type { ICopilotAuthService } from '../providers/copilot';
+import {
+  KIMI_CODE_PROVIDER_ID,
+  type IKimiCodeAuthService,
+} from '../providers/kimi-code';
+import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
+import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
+
+/**
+ * Single direct Anthropic API key lookup shared by both the credential probe
+ * and the isolated Setup profile builder, so env-only `ANTHROPIC_API_KEY`
+ * behaves identically across probe and dispatch.
+ */
+export async function resolveDirectApiKey(
+  authSecrets: Pick<IAuthSecretsService, 'getCredential'>,
+): Promise<string | null> {
+  const stored = (await authSecrets.getCredential('apiKey'))?.trim();
+  if (stored) return stored;
+  const envKey = process.env['ANTHROPIC_API_KEY']?.trim();
+  return envKey || null;
+}
+
+/**
+ * True when `id` is a concrete model identifier rather than empty/whitespace
+ * or an SDK tier alias (`default`, `opus`, `sonnet`, `haiku`).
+ */
+export function isConcreteModelId(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower !== 'default' &&
+    lower !== 'opus' &&
+    lower !== 'sonnet' &&
+    lower !== 'haiku'
+  );
+}
+
+export type SetupProfileBuildResult =
+  | { readonly ok: true; readonly profile: ProviderProfile }
+  | {
+      readonly ok: false;
+      readonly kind: 'invalid';
+      readonly cause:
+        | 'provider-unknown'
+        | 'provider-unsupported'
+        | 'model-stale'
+        | 'not-signed-in';
+    }
+  | {
+      readonly ok: false;
+      readonly kind: 'unavailable';
+      readonly cause: 'provider-unavailable';
+    };
 
 /**
  * Start a workspace snapshot with every tier-scoped key PRESENT and
@@ -135,6 +195,10 @@ export type ResolvedExecutionProfile =
         readonly used: string;
         readonly reason: 'not-in-catalog' | 'case-mismatch';
       };
+    }
+  | {
+      runtime: 'provider-session';
+      seed: ProviderSessionSeed;
     };
 
 @injectable()
@@ -160,8 +224,35 @@ export class WorkspaceProviderProfileResolver {
     private readonly codexHome: CodexHomeResolver,
     @inject(ClaudeAmbientLoginStatusReader)
     ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH, { isOptional: true })
+    private readonly copilotAuth?: ICopilotAuthService,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
+    private readonly openRouterAuth?: IOpenRouterAuthService,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
+    private readonly kimiCodeAuth?: IKimiCodeAuthService,
   ) {
-    this.credentialProbe = createAuthCredentialProbe(authSecrets, ambientLogin);
+    this.credentialProbe = {
+      hasAnthropicApiKey: async () =>
+        (await resolveDirectApiKey(authSecrets)) !== null,
+      isClaudeCliConnected: async () =>
+        (await ambientLogin.read()).state === 'connected',
+    };
+  }
+
+  /**
+   * Unified credential probe used by Setup resolution so direct API key
+   * (stored or env) and Claude CLI readiness agree between probe and builder.
+   */
+  getSetupCredentialProbe(): AuthCredentialProbe {
+    return this.credentialProbe;
+  }
+
+  /**
+   * Resolve the workspace's active auth for Unset Setup resolution using the
+   * unified credential probe.
+   */
+  resolveSetupWorkspaceAuth(workspacePath: string): Promise<ActiveAuth> {
+    return this.resolveAuthForPath(workspacePath);
   }
 
   /**
@@ -259,6 +350,22 @@ export class WorkspaceProviderProfileResolver {
         },
       };
     }
+    const providerSession = providerSessionTargetOf(
+      input,
+      () =>
+        this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
+          .providerId,
+    );
+    if (providerSession) {
+      return resolveProviderSessionExecution(
+        input,
+        providerSession,
+        (id) => this.providerModels.getCachedModelIds(id),
+        () =>
+          this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
+            .providerId,
+      );
+    }
     // A stored session keeps its own provider; only a new session follows the
     // workspace's active provider.
     const servingProviderId = existingIdentity
@@ -326,11 +433,8 @@ export class WorkspaceProviderProfileResolver {
   } {
     const requested = requestedModel.trim();
     const tier = requested.toLowerCase();
-    if (tier === 'opus' || tier === 'sonnet' || tier === 'haiku') {
-      return { model: CODEX_DEFAULT_TIERS[tier] };
-    }
+    const model = resolveCodexModel(requested);
     if (!requested || tier === 'default') {
-      const model = CODEX_DEFAULT_TIERS.opus;
       return {
         model,
         modelSubstitution: {
@@ -342,7 +446,7 @@ export class WorkspaceProviderProfileResolver {
     }
     // Dynamic catalogs can contain IDs unknown to this Ptah release. Codex is
     // the authority on a requested ID; never substitute from a static list.
-    return { model: requested };
+    return { model };
   }
 
   /**
@@ -442,6 +546,293 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
+   * Build an isolated {@link ProviderProfile} for Setup execution with a
+   * discriminated error classification (`undefined` never classifies auth).
+   *
+   * Guarantees:
+   * - `concreteModel` must be a concrete model ID (never `'default'` or a tier
+   *   alias) and is assigned directly without `resolveModel` rewriting.
+   * - Direct `apiKey` uses {@link resolveDirectApiKey} (stored or env
+   *   `ANTHROPIC_API_KEY`).
+   * - `claudeCli` requires `credentialProbe.isClaudeCliConnected()`.
+   * - Proxy providers verify credentials/OAuth BEFORE calling
+   *   `proxyPool.acquire`, separating `not-signed-in` from
+   *   `provider-unavailable`.
+   * - Asserts `modelResolver.resolve(concreteModel, profile.authEnv) === concreteModel`
+   *   (the exact rewrite check `SdkQueryRunnerService` runs via
+   *   `SdkModelService.resolveModelId`) so no silent dispatch-time rewrite can
+   *   occur.
+   */
+  async buildSetupProfile(
+    { authMethod, providerId }: ActiveAuth,
+    workspacePath: string,
+    concreteModel: string,
+  ): Promise<SetupProfileBuildResult> {
+    if (
+      providerId === 'openai-codex' ||
+      isProviderSessionProviderId(providerId)
+    ) {
+      return { ok: false, kind: 'invalid', cause: 'provider-unsupported' };
+    }
+
+    const model = typeof concreteModel === 'string' ? concreteModel.trim() : '';
+    if (!isConcreteModelId(model)) {
+      return { ok: false, kind: 'invalid', cause: 'model-stale' };
+    }
+
+    let profile: ProviderProfile;
+    if (authMethod === 'claudeCli') {
+      const connected = await this.credentialProbe.isClaudeCliConnected();
+      if (!connected) {
+        return { ok: false, kind: 'invalid', cause: 'not-signed-in' };
+      }
+      const snapshot = createIsolatedSnapshot();
+      snapshot.ANTHROPIC_API_KEY = '';
+      snapshot.ANTHROPIC_AUTH_TOKEN = '';
+      snapshot.ANTHROPIC_BASE_URL = '';
+      profile = {
+        providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+        authEnv: snapshot,
+        model,
+      };
+    } else if (authMethod === 'apiKey') {
+      const apiKey = await resolveDirectApiKey(this.authSecrets);
+      if (!apiKey) {
+        return { ok: false, kind: 'invalid', cause: 'not-signed-in' };
+      }
+      const snapshot = createIsolatedSnapshot();
+      snapshot.ANTHROPIC_API_KEY = apiKey;
+      snapshot.ANTHROPIC_AUTH_TOKEN = '';
+      snapshot.ANTHROPIC_BASE_URL = '';
+      profile = {
+        providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+        authEnv: snapshot,
+        model,
+      };
+    } else {
+      const provider = getAnthropicProvider(providerId);
+      if (!provider) {
+        return { ok: false, kind: 'invalid', cause: 'provider-unknown' };
+      }
+
+      if (provider.nativeAuth === true) {
+        const connected = await this.credentialProbe.isClaudeCliConnected();
+        if (!connected) {
+          return { ok: false, kind: 'invalid', cause: 'not-signed-in' };
+        }
+        const snapshot = createIsolatedSnapshot();
+        snapshot.ANTHROPIC_API_KEY = '';
+        snapshot.ANTHROPIC_AUTH_TOKEN = '';
+        snapshot.ANTHROPIC_BASE_URL = '';
+        profile = {
+          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+          authEnv: snapshot,
+          model,
+        };
+      } else if (provider.requiresProxy === true) {
+        const hasCreds = await this.hasProxyCredentials(providerId, provider);
+        if (!hasCreds) {
+          return { ok: false, kind: 'invalid', cause: 'not-signed-in' };
+        }
+        let acquired: { baseUrl: string; authToken: string } | undefined;
+        try {
+          acquired = await this.proxyPool.acquire(
+            workspacePath,
+            providerId,
+            provider,
+          );
+        } catch (error: unknown) {
+          this.logger.warn(
+            '[WorkspaceProviderProfileResolver] Failed to acquire isolated proxy for Setup',
+            {
+              providerId,
+              workspacePath,
+              error: error instanceof Error ? error.name : 'unknown',
+            },
+          );
+          return {
+            ok: false,
+            kind: 'unavailable',
+            cause: 'provider-unavailable',
+          };
+        }
+        if (!acquired) {
+          this.logger.warn(
+            '[WorkspaceProviderProfileResolver] No isolated proxy acquired for Setup',
+            { providerId, workspacePath },
+          );
+          return {
+            ok: false,
+            kind: 'unavailable',
+            cause: 'provider-unavailable',
+          };
+        }
+        const snapshot = createIsolatedSnapshot();
+        snapshot.ANTHROPIC_BASE_URL = acquired.baseUrl;
+        snapshot.ANTHROPIC_AUTH_TOKEN = acquired.authToken;
+        snapshot.ANTHROPIC_API_KEY = '';
+        this.applyProviderTiers(snapshot, providerId);
+        profile = {
+          providerId,
+          authEnv: snapshot,
+          model,
+          baseUrl: acquired.baseUrl,
+        };
+      } else {
+        const snapshot = createIsolatedSnapshot();
+        const customUrl = this.config
+          .get<string>(`provider.${providerId}.baseUrl`)
+          ?.trim();
+        if (provider.authType === 'none') {
+          if (providerId === 'ollama-cloud' && !customUrl) {
+            const cloudKey = (
+              await this.authSecrets.getProviderKey('ollama-cloud')
+            )?.trim();
+            if (cloudKey) {
+              snapshot.ANTHROPIC_BASE_URL = OLLAMA_CLOUD_DIRECT_BASE_URL;
+              snapshot.ANTHROPIC_AUTH_TOKEN = cloudKey;
+            } else {
+              snapshot.ANTHROPIC_BASE_URL = provider.baseUrl;
+              snapshot.ANTHROPIC_AUTH_TOKEN = OLLAMA_AUTH_TOKEN_PLACEHOLDER;
+            }
+          } else {
+            snapshot.ANTHROPIC_BASE_URL = customUrl || provider.baseUrl;
+            snapshot.ANTHROPIC_AUTH_TOKEN = OLLAMA_AUTH_TOKEN_PLACEHOLDER;
+          }
+          snapshot.ANTHROPIC_API_KEY = '';
+          this.applyProviderTiers(snapshot, providerId);
+          profile = {
+            providerId,
+            authEnv: snapshot,
+            model,
+            baseUrl: snapshot.ANTHROPIC_BASE_URL,
+          };
+        } else {
+          const providerKey = (
+            await this.authSecrets.getProviderKey(providerId)
+          )?.trim();
+          if (!providerKey) {
+            return { ok: false, kind: 'invalid', cause: 'not-signed-in' };
+          }
+          const baseUrl = customUrl || provider.baseUrl;
+          const authEnvVar = getProviderAuthEnvVar(providerId);
+          snapshot.ANTHROPIC_API_KEY = '';
+          snapshot.ANTHROPIC_AUTH_TOKEN = '';
+          snapshot.ANTHROPIC_BASE_URL = baseUrl;
+          snapshot[authEnvVar as keyof AuthEnv] = providerKey;
+          this.applyProviderTiers(snapshot, providerId);
+          profile = {
+            providerId,
+            authEnv: snapshot,
+            model,
+            baseUrl,
+          };
+        }
+      }
+    }
+
+    // Assert no silent dispatch-time rewrite (`SdkQueryRunnerService` resolves
+    // via `SdkModelService.resolveModelId`, which delegates to `modelResolver`).
+    const resolvedAtDispatch = this.modelResolver.resolve(
+      model,
+      profile.authEnv,
+    );
+    if (resolvedAtDispatch !== model) {
+      this.logger.warn(
+        '[WorkspaceProviderProfileResolver] Setup model would be rewritten at dispatch — rejecting as model-stale',
+        { providerId: profile.providerId, model, resolvedAtDispatch },
+      );
+      return { ok: false, kind: 'invalid', cause: 'model-stale' };
+    }
+
+    return { ok: true, profile };
+  }
+
+  /**
+   * Verify credential/OAuth presence for a proxy-requiring provider BEFORE
+   * acquiring a proxy instance, so missing/expired credentials surface as
+   * `not-signed-in` rather than `provider-unavailable`.
+   */
+  private async hasProxyCredentials(
+    providerId: string,
+    provider: AnthropicProvider,
+  ): Promise<boolean> {
+    if (provider.authType === 'none') {
+      return true;
+    }
+    if (providerId === 'github-copilot') {
+      if (!this.copilotAuth) return false;
+      try {
+        return (
+          (await this.copilotAuth.isAuthenticated()) ||
+          (await this.copilotAuth.tryRestoreAuth())
+        );
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
+        this.logger.warn(
+          '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
+          {
+            providerId: 'github-copilot',
+            error: error instanceof Error ? error.name : 'unknown',
+          },
+        );
+        return false;
+      }
+    }
+    if (providerId === KIMI_CODE_PROVIDER_ID) {
+      if (this.kimiCodeAuth) {
+        try {
+          await this.kimiCodeAuth.ensureFresh();
+        } catch {
+          // A refresh failure is not fatal when a stored API key fallback exists.
+        }
+        try {
+          return await this.kimiCodeAuth.isAuthenticated();
+        } catch (error: unknown) {
+          // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
+          this.logger.warn(
+            '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
+            {
+              providerId: providerId,
+              error: error instanceof Error ? error.name : 'unknown',
+            },
+          );
+          return false;
+        }
+      }
+      return Boolean(
+        (await this.authSecrets.getProviderKey(providerId))?.trim(),
+      );
+    }
+    if (providerId === 'openrouter') {
+      if (this.openRouterAuth) {
+        try {
+          return await this.openRouterAuth.isAuthenticated();
+        } catch (error: unknown) {
+          // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
+          this.logger.warn(
+            '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
+            {
+              providerId: providerId,
+              error: error instanceof Error ? error.name : 'unknown',
+            },
+          );
+          return false;
+        }
+      }
+      return Boolean(
+        (await this.authSecrets.getProviderKey(providerId))?.trim(),
+      );
+    }
+    if (provider.authType === 'apiKey' || provider.authType === undefined) {
+      return Boolean(
+        (await this.authSecrets.getProviderKey(providerId))?.trim(),
+      );
+    }
+    return false;
+  }
+
+  /**
    * The model a send without its own `model` runs on: the stored model,
    * unless it belongs to another provider than the one `workspacePath`
    * resolves to — then `'default'` (the provider's default, as for an empty
@@ -483,6 +874,9 @@ export class WorkspaceProviderProfileResolver {
     // This also protects callers that bypass resolveExecutionProfile, including
     // hosts whose AGENT_ADAPTER alias points directly at SdkAgentAdapter.
     if (providerId === 'openai-codex') this.rejectLegacyCodexProfile();
+    if (isProviderSessionProviderId(providerId)) {
+      throw providerSessionNativeRuntimeRequired(providerId);
+    }
     try {
       if (authMethod === 'claudeCli') {
         return this.buildNativeAnthropicProfile(requestedModel);
@@ -515,6 +909,8 @@ export class WorkspaceProviderProfileResolver {
         requestedModel,
       );
     } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn here; the caller gets
+      // undefined (no isolated snapshot) and uses the global provider.
       this.logger.warn(
         '[WorkspaceProviderProfileResolver] Failed to resolve per-workspace provider profile — no isolated snapshot',
         {
@@ -556,7 +952,7 @@ export class WorkspaceProviderProfileResolver {
     snapshot.ANTHROPIC_API_KEY = '';
     snapshot.ANTHROPIC_AUTH_TOKEN = '';
     snapshot.ANTHROPIC_BASE_URL = '';
-    const model = this.resolveModel(requestedModel, snapshot, undefined);
+    const model = this.resolveModel(requestedModel, snapshot);
     return {
       providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
       authEnv: snapshot,
@@ -579,7 +975,7 @@ export class WorkspaceProviderProfileResolver {
     snapshot.ANTHROPIC_API_KEY = apiKey;
     snapshot.ANTHROPIC_AUTH_TOKEN = '';
     snapshot.ANTHROPIC_BASE_URL = '';
-    const model = this.resolveModel(requestedModel, snapshot, undefined);
+    const model = this.resolveModel(requestedModel, snapshot);
     return {
       providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
       authEnv: snapshot,
@@ -631,7 +1027,7 @@ export class WorkspaceProviderProfileResolver {
       }
       snapshot.ANTHROPIC_API_KEY = '';
       this.applyProviderTiers(snapshot, providerId);
-      const model = this.resolveModel(requestedModel, snapshot, provider);
+      const model = this.resolveModel(requestedModel, snapshot);
       return {
         providerId,
         authEnv: snapshot,
@@ -662,7 +1058,7 @@ export class WorkspaceProviderProfileResolver {
     snapshot.ANTHROPIC_BASE_URL = baseUrl;
     snapshot[authEnvVar as keyof AuthEnv] = providerKey;
     this.applyProviderTiers(snapshot, providerId);
-    const model = this.resolveModel(requestedModel, snapshot, provider);
+    const model = this.resolveModel(requestedModel, snapshot);
     return { providerId, authEnv: snapshot, model, baseUrl };
   }
 
@@ -706,7 +1102,7 @@ export class WorkspaceProviderProfileResolver {
     snapshot.ANTHROPIC_AUTH_TOKEN = acquired.authToken;
     snapshot.ANTHROPIC_API_KEY = '';
     this.applyProviderTiers(snapshot, providerId);
-    const model = this.resolveModel(requestedModel, snapshot, provider);
+    const model = this.resolveModel(requestedModel, snapshot);
 
     this.logger.info(
       '[WorkspaceProviderProfileResolver] Pinned workspace session to isolated proxy',
@@ -821,55 +1217,31 @@ export class WorkspaceProviderProfileResolver {
     if (haiku) snapshot.ANTHROPIC_DEFAULT_HAIKU_MODEL = haiku;
     Object.assign(
       snapshot,
-      buildStaticTierCapabilityEnv(providerId, { opus, sonnet, haiku }),
+      buildTierCapabilityEnv(providerId, { opus, sonnet, haiku }),
     );
   }
 
   /**
    * Resolve the requested model against the SNAPSHOT env (not the global one) so
    * a tier alias / 'default' maps to the workspace provider's model, then fall
-   * back to a concrete static id if the alias survives (direct-Anthropic keeps
+   * back to a snapshot tier id if the alias survives (direct-Anthropic keeps
    * 'default', which is a valid SDK sentinel).
    *
-   * ## The post-fallback ladder NARROWS; it does not go away
+   * Ladder: snapshot opus -> sonnet -> haiku -> the requested alias.
    *
-   * TASK_2026_262 gave {@link applyProviderTiers} a third link, so the snapshot
-   * now carries tier values for the providers that previously left it empty and
-   * `modelResolver.resolve` maps the alias itself. This ladder is therefore
-   * reached far less often — but it is reached, so it stays. What it does NOT
-   * keep is a rung that can never decide:
-   *
-   *  - `provider?.defaultTiers?.opus` is **removed**. It was already
-   *    unreachable, before this change and after it. Every call site that
-   *    passes a defined `provider` runs `applyProviderTiers` with that same
-   *    `provider` first, and that method writes
-   *    `persisted ?? defaults ?? derived` into the snapshot — so the three
-   *    snapshot rungs above are falsy only when `defaults.opus` is falsy too.
-   *    A rung that fires exactly when its own value is empty is noise, and
-   *    worse, it implies the snapshot might NOT already include `defaultTiers`,
-   *    which is the one thing a reader must not conclude here. The subsumption
-   *    is pinned by a spec rather than left to this paragraph.
-   *  - `provider?.staticModels?.[0]?.id` **stays**, and is now the only real
-   *    backstop. It is not subsumed: the tier derivation reads the provider's
-   *    LIVE catalogue and deliberately refuses `staticModels` (a repo literal
-   *    frozen at release time), so an entry carrying static models but no
-   *    `defaultTiers` and no fetched catalogue reaches this rung with nothing
-   *    above it having fired. No registry entry is shaped that way TODAY — the
-   *    only two with `staticModels` also declare `defaultTiers` — but that is a
-   *    fact about the data, which the next entry can change, whereas the rung
-   *    removed above is dead by construction whatever the registry contains.
-   *    Delete only what cannot fire; keep what merely does not.
+   *  - No `provider.defaultTiers` rung: every caller with a provider runs
+   *    {@link applyProviderTiers} first, which writes
+   *    `persisted ?? defaults ?? derived` into the snapshot, so such a rung
+   *    could never decide. The subsumption is pinned by a spec.
+   *  - No repository model-list rung: model lists are live only. A provider
+   *    with no tiers and no catalogue on hand reaches the terminal.
    *  - `model` stays as the terminal. Sending the tier word verbatim is the
    *    residual TASK_2026_262 Q2 decided NOT to convert into a failure channel:
    *    this method has no error route, and a profile that refused to build
    *    would take the workspace's chat down rather than let the endpoint say
    *    what is wrong.
    */
-  private resolveModel(
-    requestedModel: string,
-    snapshot: AuthEnv,
-    provider: AnthropicProvider | undefined,
-  ): string {
+  private resolveModel(requestedModel: string, snapshot: AuthEnv): string {
     const requested = requestedModel?.trim() || 'default';
     let model = this.modelResolver.resolve(requested, snapshot);
     if (this.isTierAliasOrDefault(model)) {
@@ -877,7 +1249,6 @@ export class WorkspaceProviderProfileResolver {
         snapshot.ANTHROPIC_DEFAULT_OPUS_MODEL ||
         snapshot.ANTHROPIC_DEFAULT_SONNET_MODEL ||
         snapshot.ANTHROPIC_DEFAULT_HAIKU_MODEL ||
-        provider?.staticModels?.[0]?.id ||
         model;
     }
     return model;

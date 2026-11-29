@@ -17,6 +17,7 @@ import {
   AlertCircle,
   Clock,
   Download,
+  FileText,
   LucideAngularModule,
   RotateCw,
   Sparkles,
@@ -66,7 +67,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
  * - A15: Regenerate prompt (S-confirm: inline confirm first; inline progress up to 120 s; failure in the page toast)
  * - A16: Download prompt as markdown file (D15: {success:false} or failed RPC shows an alert toast, never silent)
  * - A17: View/Hide prompt preview rendered through {@link MarkdownBlockComponent} (safe DOMPurify chokepoint)
- * - A18: Empty-state guidance when no prompt has been generated yet â€” only after a successful status read
+ * - A18: Empty-state guidance when no prompt has been generated yet — only after a successful status read
  *
  * The host reports a running regeneration in status. The drawer refreshes that status while open.
  *
@@ -127,7 +128,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
         @if (error(); as err) {
           <div
             role="alert"
-            class="flex items-center gap-[var(--ptah-gap-label)] rounded border border-error/40 text-xs text-base-content"
+            class="flex items-center gap-[var(--ptah-gap-label)] rounded border border-error/40 p-[var(--ptah-space-3)] text-xs text-base-content"
             data-testid="system-prompt-drawer-error"
           >
             <lucide-angular
@@ -142,7 +143,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
                 ptahButton
                 variant="ghost"
                 size="xs"
-                (click)="loadStatus()"
+                (click)="refreshObservedStatus()"
                 data-testid="system-prompt-status-retry"
               >
                 Retry
@@ -154,7 +155,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
         @if (regenerationStartedAt() !== null) {
           <div
             role="status"
-            class="flex items-center gap-[var(--ptah-gap-label)] rounded border border-base-300 text-xs text-base-content"
+            class="flex items-center gap-[var(--ptah-gap-label)] rounded border border-base-300 p-[var(--ptah-space-3)] text-xs text-base-content"
             data-testid="regenerate-may-be-running"
           >
             <lucide-angular
@@ -165,7 +166,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
             <span class="flex-1">
               Regeneration may still be running ({{
                 regenerationElapsedSeconds() === null
-                  ? 'â€”'
+                  ? '—'
                   : regenerationElapsedSeconds() + ' s elapsed'
               }}). Regenerate stays off until the host finishes.
             </span>
@@ -189,11 +190,11 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
             role="status"
             data-testid="system-prompt-drawer-loading"
           >
-            Loading system prompt statusâ€¦
+            Loading system prompt status…
           </p>
         } @else if (hasGeneratedPrompt()) {
           <!-- Metadata (A14) -->
-          <div class="rounded border border-base-300 bg-base-200/40">
+          <div class="rounded border border-base-300 bg-base-200/40 p-[var(--ptah-space-3)]">
             @if (generatedAt(); as ts) {
               <div
                 class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content-muted"
@@ -245,7 +246,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
               <div
                 class="flex items-center justify-between text-xs text-base-content-muted"
               >
-                <span>Generating fresh guidanceâ€¦</span>
+                <span>Generating fresh guidance…</span>
                 <span>Up to 120 s</span>
               </div>
               <progress
@@ -290,11 +291,11 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
                     class="loading loading-spinner loading-xs"
                     aria-hidden="true"
                   ></span>
-                  <span>Loading prompt contentâ€¦</span>
+                  <span>Loading prompt content…</span>
                 </div>
               } @else if (promptPreviewContent(); as content) {
                 <div
-                  class="max-h-96 overflow-y-auto border border-base-300 rounded bg-base-200/50"
+                  class="max-h-[min(24rem,50dvh)] overflow-y-auto border border-base-300 rounded bg-base-200/50"
                   data-testid="system-prompt-markdown-preview"
                 >
                   <ptah-markdown-block [content]="content" />
@@ -306,7 +307,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
           <!-- Empty state guidance (A18): only a successful read can say there is no prompt -->
           <div class="text-center" data-testid="system-prompt-empty-state">
             <lucide-angular
-              [img]="SparklesIcon"
+              [img]="FileTextIcon"
               class="w-8 h-8 text-secondary/40 self-center"
               aria-hidden="true"
             />
@@ -321,7 +322,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
       @if (isOpen()) {
         <div
           drawer-footer
-          class="flex items-center justify-between gap-[var(--ptah-gap-controls)] border-t border-base-300"
+          class="flex items-center justify-between gap-[var(--ptah-gap-controls)] border-t border-base-300 px-[calc(var(--ptah-space-4)_+_var(--ptah-space-1))] py-[var(--ptah-space-3)]"
         >
           <div class="flex items-center gap-[var(--ptah-gap-controls)]">
             <button
@@ -344,7 +345,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
                   class="loading loading-spinner loading-xs"
                   aria-hidden="true"
                 ></span>
-                <span>Generatingâ€¦</span>
+                <span>Generating…</span>
               } @else {
                 <lucide-angular
                   [img]="RotateCwIcon"
@@ -370,7 +371,7 @@ const DOWNLOAD_CANCELLED_BY_USER = 'Save cancelled by user';
                   class="loading loading-spinner loading-xs"
                   aria-hidden="true"
                 ></span>
-                <span>Downloadingâ€¦</span>
+                <span>Downloading…</span>
               } @else {
                 <lucide-angular
                   [img]="DownloadIcon"
@@ -410,6 +411,7 @@ export class SystemPromptDrawerComponent {
     viewChild<ElementRef<HTMLButtonElement>>('regenerateButton');
 
   readonly SparklesIcon = Sparkles;
+  readonly FileTextIcon = FileText;
   readonly ClockIcon = Clock;
   readonly RotateCwIcon = RotateCw;
   readonly DownloadIcon = Download;
@@ -417,9 +419,20 @@ export class SystemPromptDrawerComponent {
 
   readonly isOpen = input<boolean>(false);
   readonly closed = output<void>();
-  readonly changed = output<void>();
+  readonly changed = output<string>();
+  readonly statusObserved = output<string>();
+  private statusReadId = 0;
+  private contentReadId = 0;
+  private previewWorkspaceGeneration = this.workspaceScope.generation();
 
-  readonly status = signal<EnhancedPromptsGetStatusResponse | null>(null);
+  private readonly scopedStatus = signal<{
+    workspacePath: string;
+    status: EnhancedPromptsGetStatusResponse;
+  } | null>(null);
+  readonly status = computed(() => {
+    const observed = this.scopedStatus();
+    return observed?.workspacePath === this.workspacePath() ? observed.status : null;
+  });
   readonly isLoading = signal(false);
   readonly error = signal<string | null>(null);
   /** The last status read failed; the alert offers Retry and the empty state is not shown. */
@@ -474,7 +487,7 @@ export class SystemPromptDrawerComponent {
   });
 
   readonly subtitle = computed(() => {
-    if (this.isLoading()) return 'Loading system promptâ€¦';
+    if (this.isLoading()) return 'Loading system prompt…';
     if (this.statusLoadFailed() && this.status() === null)
       return 'Status not loaded';
     if (!this.hasGeneratedPrompt()) return 'No prompt generated yet';
@@ -482,13 +495,20 @@ export class SystemPromptDrawerComponent {
   });
 
   constructor() {
-    // Runs once for a drawer created open, and again on every reopen: the only status load (Minor 13).
+    effect(() => {
+      const generation = this.workspaceScope.generation();
+      if (generation === this.previewWorkspaceGeneration) return;
+      this.previewWorkspaceGeneration = generation;
+      this.resetPromptPreview();
+    });
+    // Runs once for a drawer created open, and again on every reopen.
     effect(() => {
       if (this.isOpen()) {
+        const workspacePath = this.workspacePath();
         untracked(() => {
           this.error.set(null);
           this.confirmingRegenerate.set(false);
-          void this.loadStatus();
+          void this.refreshObservedStatus(workspacePath);
         });
       }
     });
@@ -511,27 +531,36 @@ export class SystemPromptDrawerComponent {
     });
   }
 
+  async refreshObservedStatus(workspacePath = this.workspacePath()): Promise<void> {
+    if (await this.loadStatus(false, workspacePath)) {
+      this.statusObserved.emit(workspacePath);
+    }
+  }
+
   /** Reads the status; an RPC failure, a throw or a host-reported `error` all show the fixed load error. */
-  async loadStatus(background = false): Promise<boolean> {
+  private async loadStatus(
+    background = false,
+    workspacePath = this.workspacePath(),
+  ): Promise<boolean> {
+    const readId = ++this.statusReadId;
     if (!background) this.isLoading.set(true);
     this.error.set(null);
+    let status: EnhancedPromptsGetStatusResponse | null = null;
     try {
-      const result = await this.rpcService.call('enhancedPrompts:getStatus', {
-        workspacePath: this.workspacePath(),
-      });
-      if (result.isSuccess() && !result.data.error) {
-        this.status.set(result.data);
-        this.statusLoadFailed.set(false);
-        return true;
-      }
+      const result = await this.rpcService.call('enhancedPrompts:getStatus', { workspacePath });
+      if (result.isSuccess() && !result.data.error) status = result.data;
     } catch {
-      // Falls through to the fixed load error below.
-    } finally {
-      if (!background) this.isLoading.set(false);
+      // The drawer offers Retry for a failed status read.
     }
-    this.statusLoadFailed.set(true);
-    this.error.set(PROMPT_STATUS_LOAD_FAILED);
-    return false;
+    if (readId !== this.statusReadId || workspacePath !== this.workspacePath()) return false;
+    this.isLoading.set(false);
+    this.statusLoadFailed.set(status === null);
+    if (status === null) {
+      this.error.set(PROMPT_STATUS_LOAD_FAILED);
+      return false;
+    }
+    this.scopedStatus.set({ workspacePath, status });
+    return true;
   }
 
   requestRegenerate(): void {
@@ -554,11 +583,12 @@ export class SystemPromptDrawerComponent {
     this.confirmingRegenerate.set(false);
     this.isRegenerating.set(true);
     this.error.set(null);
+    const workspacePath = this.workspacePath();
     const generatedBefore = this.status()?.generatedAt ?? null;
     try {
       await this.rpcService.call(
         'enhancedPrompts:regenerate',
-        { workspacePath: this.workspacePath(), force: true },
+        { workspacePath, force: true },
         { timeout: REGENERATE_TIMEOUT_MS },
       );
     } catch {
@@ -566,24 +596,26 @@ export class SystemPromptDrawerComponent {
     } finally {
       this.isRegenerating.set(false);
     }
-    if (await this.loadStatus()) this.resolveRegeneration(generatedBefore);
+    if (workspacePath === this.workspacePath() && (await this.loadStatus(false, workspacePath))) {
+      this.resolveRegeneration(workspacePath, generatedBefore);
+    }
   }
 
   /** Reconcile a host-reported run on demand or on the shared coarse tick. */
   async checkRegenerate(background = false): Promise<void> {
     if (this.regenerationStartedAt() === null) return;
+    const workspacePath = this.workspacePath();
     const generatedBefore = this.status()?.generatedAt ?? null;
-    if (!(await this.loadStatus(background))) return;
-    this.resolveRegeneration(generatedBefore);
+    if (!(await this.loadStatus(background, workspacePath))) return;
+    this.resolveRegeneration(workspacePath, generatedBefore);
   }
 
-  private resolveRegeneration(generatedBefore: string | null): void {
-    if (this.regenerationStartedAt() !== null) return;
+  private resolveRegeneration(workspacePath: string, generatedBefore: string | null): void {
+    if (workspacePath !== this.workspacePath() || this.regenerationStartedAt() !== null) return;
     const current = this.status()?.generatedAt ?? null;
     if (current !== null && current !== generatedBefore) {
-      this.promptPreviewContent.set(null);
-      this.promptPreviewExpanded.set(false);
-      this.changed.emit();
+      this.resetPromptPreview();
+      this.changed.emit(workspacePath);
     } else {
       this.feedback.announce(PROMPT_REGENERATE_FAILED, 'alert');
     }
@@ -616,30 +648,44 @@ export class SystemPromptDrawerComponent {
     }
   }
 
+  private resetPromptPreview(): void {
+    this.contentReadId++;
+    this.promptPreviewContent.set(null);
+    this.promptPreviewExpanded.set(false);
+    this.isLoadingContent.set(false);
+  }
+
   async togglePromptPreview(): Promise<void> {
     if (this.promptPreviewExpanded()) {
       this.promptPreviewExpanded.set(false);
       return;
     }
     if (!this.promptPreviewContent()) {
+      const workspacePath = this.workspacePath();
+      const generation = this.workspaceScope.generation();
+      const readId = ++this.contentReadId;
+      const isCurrent = () =>
+        readId === this.contentReadId && generation === this.workspaceScope.generation();
       this.isLoadingContent.set(true);
       try {
         const result = await this.rpcService.call(
           'enhancedPrompts:getPromptContent',
           {
-            workspacePath: this.workspacePath(),
+            workspacePath,
           },
         );
+        if (!isCurrent()) return;
         if (result.isSuccess() && result.data.content) {
           this.promptPreviewContent.set(result.data.content);
         } else {
           this.error.set(PROMPT_PREVIEW_LOAD_FAILED);
         }
       } catch {
-        this.error.set(PROMPT_PREVIEW_LOAD_FAILED);
+        if (isCurrent()) this.error.set(PROMPT_PREVIEW_LOAD_FAILED);
       } finally {
-        this.isLoadingContent.set(false);
+        if (isCurrent()) this.isLoadingContent.set(false);
       }
+      if (!isCurrent()) return;
     }
     this.promptPreviewExpanded.set(true);
   }

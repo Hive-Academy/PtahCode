@@ -75,6 +75,7 @@ import {
   unsavedCompletionView,
 } from './lane-completion-replay';
 import type {
+  AgentActionNotice,
   AgentProcessInfo,
   CliOutputSegment,
   IAgentAdapter,
@@ -435,6 +436,64 @@ export class LaneCompletionNotifier {
     return deliveryTarget(this.handoffs, target, (error) =>
       this.logger.error('Handoff delivery lineage read failed', error),
     );
+  }
+
+  /**
+   * Tell the parent about a Ptah ask/pause notice on a live lane. Non-terminal:
+   * no completion, outcome or checkpoint. One message per
+   * `${agentId}:notice:${action}:${reason}`; a lane without a parent is logged only.
+   */
+  async notifyActionNotice(
+    info: AgentProcessInfo,
+    notice: AgentActionNotice,
+    text: string,
+  ): Promise<'delivered' | 'queued' | 'duplicate' | 'no-parent' | 'failed'> {
+    const key = `${info.agentId}:notice:${notice.action}:${notice.reason}`;
+    if (this.signalledKeys.includes(key)) return 'duplicate';
+    const recorded = info.parentSessionId?.trim();
+    if (!recorded) {
+      this.logger.info('[LaneCompletionNotifier] Lane notice has no parent', {
+        agentId: info.agentId,
+        action: notice.action,
+        reason: notice.reason,
+      });
+      return 'no-parent';
+    }
+    this.remember(key);
+    try {
+      const parentSessionId = await this.forwardTarget(recorded);
+      const originName = `${info.cli} · ${laneLabel(info)}`;
+      if (this.parentDelivery) {
+        const saved = await this.parentDelivery.enqueue({
+          id: `lane-delivery:${key}`,
+          dedupeKey: key,
+          agentId: info.agentId,
+          parentSessionId,
+          kind: 'report',
+          body: text,
+          createdAt: Date.now(),
+          originName,
+        });
+        if (!('refused' in saved)) return 'queued';
+        throw new Error(`Lane notice enqueue refused: ${saved.refused}`);
+      }
+      const target = SessionId.safeParse(parentSessionId);
+      if (!this.agentAdapter || !target || !this.agentAdapter.isSessionActive(target))
+        throw new Error('Parent session is not active');
+      await this.agentAdapter.sendMessageToSession(target, text, {
+        origin: { kind: 'peer', from: `ptah-agent:${info.agentId}`, name: originName },
+      });
+      return 'delivered';
+    } catch (error: unknown) {
+      // Forget the key so a later crossing of the same notice can retry delivery.
+      const index = this.signalledKeys.indexOf(key);
+      if (index >= 0) this.signalledKeys.splice(index, 1);
+      this.logger.error(
+        '[LaneCompletionNotifier] Lane notice delivery failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return 'failed';
+    }
   }
 
   /**
@@ -1185,6 +1244,7 @@ export class LaneCompletionNotifier {
       reportAttempts: context.reportAttempts ?? 0,
       reportsFailed: context.reportsFailed ?? 0,
       ...(context.heldBudgetWarning ? { heldBudgetWarning: true } : {}),
+      ...(info.mcpAttachment ? { mcpAttachment: info.mcpAttachment } : {}),
       ...(info.mcpAttachmentWarning
         ? { mcpAttachmentWarning: info.mcpAttachmentWarning }
         : {}),
@@ -1268,7 +1328,9 @@ export class LaneCompletionNotifier {
    *
    * A lane the HOST stopped (`stopReason`, a repeat-call loop) may already
    * have written its deliverables, so it is judged by them like a completed
-   * lane. `failed` stays for a crash, a timeout or a caller stop.
+   * lane. A caller stop (the user's Stop or `ptah_agent_stop`: status
+   * `stopped`, no `stopReason`) is `stopped`, not a failure. `failed` stays
+   * for a crash or a timeout.
    */
   private static verdictOf(
     status: AgentProcessInfo['status'],
@@ -1278,6 +1340,7 @@ export class LaneCompletionNotifier {
     _reportsDelivered = 0,
   ): LaneCompletionVerdict {
     if (stopReason === 'usage-limit' || stopReason === 'auth') return 'failed';
+    if (status === 'stopped' && stopReason === undefined) return 'stopped';
     const hostStopped = status === 'stopped' && stopReason !== undefined;
     if (status !== 'completed' && !hostStopped) return 'failed';
     const allFresh =
@@ -1297,16 +1360,13 @@ export class LaneCompletionNotifier {
     signal: LaneCompletionSignal,
     info: AgentProcessInfo,
   ): string {
-    const attachment = info.mcpAttachmentWarning
-      ? `MCP attachment: not attached (${info.mcpAttachmentWarning}).`
-      : 'MCP attachment: status unavailable.';
     const failed = signal.reportsFailed ?? 0;
     const reports = `Report delivery: ${signal.reportsDelivered} sent; ${failed} failed.`;
     const body = buildLaneCompletionEnvelope(signal).replace(
       `verdict="${signal.verdict}"`,
       `verdict="${signal.verdict}"` +
         ` report-delivery="${signal.reportsDelivered}-sent" reports-failed="${failed}"`,
-    ).replace('\nDeliverables:', `\n${attachment}\n${reports}${failed ? `\nNext: ${failed} report attempts failed; inspect the lane output and deliverable.` : ''}\nDeliverables:`);
+    ).replace('\nDeliverables:', `\n${reports}${failed ? `\nNext: ${failed} report attempts failed; inspect the lane output and deliverable.` : ''}\nDeliverables:`);
     if (info.stopReason !== 'usage-limit' && info.stopReason !== 'auth')
       return body;
     const resetDate =
@@ -1336,7 +1396,9 @@ export class LaneCompletionNotifier {
         phaseKindFromAgentInfo(info),
         info.role ?? null,
       ).taskKind === 'review' &&
+      // A stopped review is unfinished: its file can be partial.
       signal.verdict !== 'failed' &&
+      signal.verdict !== 'stopped' &&
       signal.verdict !== 'no-deliverable' &&
       signal.deliverables.length > 0
     );

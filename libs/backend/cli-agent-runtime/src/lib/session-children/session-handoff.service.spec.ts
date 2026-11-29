@@ -11,7 +11,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
-import type { IStateStorage } from '@ptah-extension/platform-core';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import type { IStateStorage, LiveChatSessionResolver } from '@ptah-extension/platform-core';
 import {
   SESSION_HANDOFF_START_FAILED_DETAIL,
   SESSION_HANDOFF_START_TIMEOUT_DETAIL,
@@ -220,6 +221,7 @@ function makeHarness(storage?: IStateStorage) {
       idResolved?: unknown;
       chain?: unknown;
       spawner?: unknown;
+      liveChatSessions?: LiveChatSessionResolver;
     } = {},
   ) =>
     new SessionHandoffService(
@@ -240,6 +242,7 @@ function makeHarness(storage?: IStateStorage) {
       ackStore,
       ('spawner' in overrides ? overrides.spawner : null) as never,
       sessionEnds as never,
+      overrides.liveChatSessions,
     );
 
   const request = (
@@ -254,6 +257,7 @@ function makeHarness(storage?: IStateStorage) {
   return {
     service: build(),
     build,
+    containerWith,
     request,
     host,
     records,
@@ -275,6 +279,10 @@ function makeHarness(storage?: IStateStorage) {
     notifyResolved,
     notifyEnded: (sessionId: string) =>
       endListeners.forEach((cb) => cb({ sessionId })),
+    notifyEndedWith: (sessionId: string, cause: string, zeroOutwardEvents?: boolean) =>
+      endListeners.forEach((cb) =>
+        cb({ sessionId, cause, zeroOutwardEvents } as { sessionId: string }),
+      ),
   };
 }
 
@@ -562,6 +570,51 @@ describe('SessionHandoffService', () => {
     expect(h.closer.close).toHaveBeenCalledTimes(1);
     expect(h.closer.close).toHaveBeenCalledWith(CALLER, CALLER_SDK);
   });
+  it.each(['codex-app-server', 'provider-session'] as const)(
+    'starts a successor and retires a %s predecessor after verified acknowledgement',
+    async (runtime) => {
+      const h = makeHarness();
+      const closeSession = jest.fn().mockResolvedValue(undefined);
+      const scope = h.containerWith(h.host);
+      scope.register(
+        runtime === 'codex-app-server' ? SDK_TOKENS.CODEX_CHAT_ADAPTER : SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER,
+        { useValue: { closeSession } },
+      );
+      h.host.startHandoffSession.mockImplementationOnce(async (input) => {
+        h.notifyResolved({ tabId: input.tabId, realSessionId: CALLER_NEW_TAB });
+        return { started: true, uiAnnounced: true };
+      });
+      const service = h.build({
+        container: scope,
+        liveChatSessions: {
+          resolve: (id) => id === CALLER || id === CALLER_SDK
+            ? {
+                kind: 'resolved',
+                session: { runtime, sessionId: CALLER_SDK, tabId: CALLER, workspaceRoot: root, cwd: root },
+              }
+            : { kind: 'unresolved' },
+        },
+      });
+      const started = await service.handoff(h.request());
+      if (!started.ok) throw new Error('handoff should start');
+      expect(h.host.startHandoffSession).toHaveBeenCalledWith(
+        expect.objectContaining({ expectedRuntime: runtime, workspaceRoot: root, cwd: root }),
+      );
+      service.onCallerTurnFlushed({ tabId: CALLER, sessionId: CALLER_SDK });
+      expect(closeSession).not.toHaveBeenCalled();
+      const acknowledgement = {
+        callerSessionId: CALLER_NEW_TAB,
+        predecessorSessionId: CALLER,
+        handoffPath,
+      };
+      expect((await service.acknowledge({ ...acknowledgement, callerSessionId: CALLER_SDK })).status)
+        .toBe('refused');
+      expect((await service.acknowledge(acknowledgement)).status).toBe('closed');
+      expect(closeSession).toHaveBeenCalledWith(CALLER_SDK);
+      expect(h.lifecycle.endSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('removes a reservation when the predecessor ends', async () => {
     const h = makeHarness();
     await h.service.handoff(h.request());
@@ -665,6 +718,36 @@ describe('SessionHandoffService', () => {
     });
     expect(input.tabId).not.toBe(CALLER);
     expect(h.host.startChildSession).not.toHaveBeenCalled();
+  });
+
+  it('retries a top-level successor one time after a watchdog stop (TASK_2026_2288 C)', async () => {
+    const h = makeHarness();
+    const recoverAfterWatchdogStop = jest.fn(async () => ({ recovered: true as const }));
+    Object.assign(h.host, { recoverAfterWatchdogStop });
+    const result = await h.service.handoff(h.request());
+    if (!result.ok) throw new Error('handoff did not start');
+    // The successor record exists once the start settled.
+    await expect(h.ackStore.findBySuccessor(result.tabId)).resolves.toBeDefined();
+
+    jest.useFakeTimers();
+    try {
+      h.notifyEndedWith(result.tabId, 'user-stop');
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(recoverAfterWatchdogStop).not.toHaveBeenCalled();
+
+      h.notifyEndedWith(result.tabId, 'provider-no-response', true);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(recoverAfterWatchdogStop).toHaveBeenCalledTimes(1);
+      expect(recoverAfterWatchdogStop).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tabId: result.tabId,
+          senderName: 'Ptah recovery',
+          endedAt: expect.any(Number),
+        }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('uses a given label, truncated to 60 characters', async () => {
@@ -793,6 +876,23 @@ describe('SessionHandoffService', () => {
         reason:
           'A successor child needs no acknowledgement; the host retires its predecessor.',
       });
+    });
+    it('lets the spawner retire the predecessor when a successor child acknowledges', async () => {
+      const h = makeHarness();
+      h.children.add(CALLER);
+      const spawner = {
+        succeed: jest.fn(),
+        retireAcknowledgedPredecessor: jest.fn(() => 'retired' as const),
+      };
+      await expect(
+        h.build({ spawner }).acknowledge({
+          callerSessionId: CALLER,
+          predecessorSessionId: CALLER_SDK,
+          handoffPath,
+        }),
+      ).resolves.toMatchObject({ status: 'already-closed' });
+      expect(spawner.retireAcknowledgedPredecessor).toHaveBeenCalledWith(CALLER);
+      expect(h.lifecycle.endSession).not.toHaveBeenCalled();
     });
     it('lets a successor retry while its late-start record is being written', async () => {
       const h = makeHarness();

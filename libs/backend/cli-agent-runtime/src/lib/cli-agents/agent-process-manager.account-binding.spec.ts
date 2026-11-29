@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve, sep } from 'path';
 import 'reflect-metadata';
 import {
   AgentId,
@@ -17,6 +17,7 @@ import type {
   ProviderAccountAdmissionPort,
 } from '@ptah-extension/auth-providers-tokens';
 import type { ClaudeLaneAccountPersistence } from '../claude/claude-sdk-lane-runner';
+import { announceLaneNotice } from './tracked-agent';
 import { AgentProcessManager } from './agent-process-manager.service';
 import {
   LaneAccountResumeError,
@@ -71,7 +72,12 @@ jest.mock('./cli-adapters/pi-cli.adapter', () => ({ PiCliAdapter: jest.fn(() => 
 jest.mock('./cli-adapters/grok-cli.adapter', () => ({ GrokCliAdapter: jest.fn(() => mockRosterAdapter('grok')) }));
 
 const CLAUDE: CliType = 'claude';
-const ROOT = 'D:/lane-account-fixture';
+// An absolute path at the filesystem root, so no `.git` marker sits above it.
+// A relative fixture such as 'D:/lane-account-fixture' resolves against the
+// jest cwd on POSIX, and a path under `tmpdir()` can sit inside a linked
+// worktree when TMPDIR points there. In either case `worktreeMainRoot` finds
+// the main checkout and the lane lookup reads the stored selection a second time.
+const ROOT = resolve(sep, 'lane-account-fixture');
 const ID = AgentId.from('aaaaaaaa-bbbb-4ccc-8ddd-000000000001');
 const binding: ProviderAccountBinding = {
   version: 1, provider: 'claude', profileId: 'account123', runId: 'run12345',
@@ -162,7 +168,8 @@ function harness(
   const resume = gate();
   const manager = new AgentProcessManager(
     logger,
-    stub<Args[1]>({ getAdapter: jest.fn().mockReturnValue(adapter), getDetection: jest.fn().mockResolvedValue({ installed: true }) }),
+    stub<Args[1]>({ getAdapter: jest.fn().mockReturnValue(adapter), getDetection: jest.fn().mockResolvedValue({ installed: true }),
+      nativeEfforts: jest.fn().mockReturnValue({ provenance: 'unknown' }) }),
     stub<Args[2]>({ getRunningBySession: jest.fn().mockReturnValue([]) }),
     stub<Args[3]>({ captureException: jest.fn() }),
     stub<Args[4]>({ flushPending: jest.fn().mockResolvedValue(undefined), discardPending: jest.fn() }),
@@ -346,6 +353,27 @@ describe('AgentProcessManager account reference lifecycle', () => {
     expect(laneAccountFields(manager.findAgentInfo(manager.listTrackedAgents()[0].agentId)!)).toEqual(reference);
   });
 
+  it('starts an over-ceiling fresh handoff on the original named account with selection omitted', async () => {
+    const registry = port();
+    const { manager, adapter } = harness(registry);
+    manager.restoreAgents([ref({
+      agentBudget: {
+        weightedTokens: 210_000_000, rawTokens: 0, turnIds: [],
+        startedAtMs: Date.parse('2026-01-01T00:00:00Z'),
+      },
+    })], ROOT);
+    adapter.runSdk = jest.fn().mockResolvedValue(lane().handle);
+
+    const result = await manager.spawn({ cli: CLAUDE, task: 'next', resumeSessionId: 'sdk-session', timeout: 0 });
+
+    expect(result.resumeDecision?.decision).toBe('fresh');
+    expect(registry.validateResume).toHaveBeenCalledWith(reference);
+    expect(adapter.runSdk).toHaveBeenCalledWith(expect.objectContaining({
+      resumeSessionId: undefined,
+      accountAdmission: expect.objectContaining({ selection: { kind: 'named', profileId: binding.profileId } }),
+    }));
+  });
+
   it('does not retry a failed named persistence checkpoint as ambient', async () => {
     const registry = port();
     registry.persistReference.mockRejectedValue(new Error('storage unavailable'));
@@ -370,6 +398,30 @@ describe('AgentProcessManager account reference lifecycle', () => {
     await expect(manager.spawn({ cli: CLAUDE, task: 'next', resumeSessionId: 'sdk-session' })).rejects.toMatchObject({ code: 'invalid-bound' });
     expect(registry.persistReference).not.toHaveBeenCalled();
     expect(adapter.runSdk).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks the host pause after awaiting account validation for a continuation', async () => {
+    const registry = port();
+    const validation = deferred<{ code: 'ok' }>();
+    registry.validateResume.mockReturnValueOnce(validation.promise);
+    const { manager, spawnHandle } = harness(registry);
+    const running = lane(reference);
+    await spawnHandle(running.handle);
+    running.done.resolve(0);
+    await settle();
+
+    const continuation = manager.continueConversation(ID, 'next');
+    const tracked = manager.getMessageRoutableAgent(ID);
+    if (!tracked) throw new Error('Expected the tracked Claude lane');
+    announceLaneNotice(tracked, 'budget', {
+      actor: 'ptah-budget', action: 'paused', reason: 'weighted-budget',
+      nextStep: 'review-live-agent', measured: 2000, limit: 1000, unit: 'tokens',
+    });
+    validation.resolve({ code: 'ok' });
+
+    await expect(continuation).rejects.toThrow('Ptah budget monitor paused new work');
+    expect(registry.validateResume).toHaveBeenCalledWith(reference);
+    expect(running.handle.continue).not.toHaveBeenCalled();
   });
 
   it('revalidates live turns and idle-release resume without a parent', async () => {
@@ -593,7 +645,14 @@ describe('Batch 26 typed Claude runtime policy', () => {
     expect(environment({ 'agentOrchestration.codexReasoningEffort': 'max' }).resolveReasoningEffort('codex'))
       .toMatchObject({ effort: 'xhigh', step: 2 });
     expect(environment({ 'agentOrchestration.claudeReasoningEffort': 'minimal' }).resolveReasoningEffort(CLAUDE))
-      .toEqual({ effort: undefined, step: 6, ignored: [{ step: 2, value: 'minimal' }] });
+      .toEqual({
+        effort: undefined,
+        step: 6,
+        ignored: [{ step: 2, value: 'minimal', reason: 'fallback-refused' }],
+        requested: 'minimal',
+        provenance: 'ptah-fallback',
+        disposition: 'fallback-refused',
+      });
     expect(environment({ 'agentOrchestration.claudeReasoningEffort': 'inherit' }, SYSTEM_CLI_TYPES, 'high').resolveReasoningEffort(CLAUDE))
       .toMatchObject({ effort: 'high', step: 3 });
     expect(environment({}).resolveReasoningEffort(CLAUDE, { effort: 'xhigh' })).toMatchObject({ effort: 'xhigh', step: 1 });

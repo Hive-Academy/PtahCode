@@ -1,4 +1,4 @@
-import { movePreferredAgentOrder } from './move-preferred-agent-order';
+import type { LaneOrderMove } from './lane-order-drag';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -15,6 +15,7 @@ import {
 } from '@angular/core';
 import { LucideAngularModule, Terminal } from 'lucide-angular';
 import { ProvidersSettingsStateService } from '@ptah-extension/core';
+import { PTAH_CLI_PERMISSION_CAPABILITIES, resolveCliLaneDefaultPair } from '@ptah-extension/shared';
 import type { CliLaneDefaults, SystemCliType } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import {
@@ -35,16 +36,18 @@ import {
   type CliTierMappingTarget,
 } from '../providers/cli-tier-mapping-modal.component';
 import { AgentOrchestrationConfigComponent } from './agent-orchestration-config.component';
-import { PtahCliInstancesComponent } from './ptah-cli-instances.component';
 import { CliLaneDefaultsStore } from './cli-lane-defaults.store';
 import { CliProviderGridComponent } from './cli-provider-grid.component';
+import { LaneModelEffortCellComponent } from './lane-model-effort-cell.component';
+import { LANE_NETWORK_LABELS, LANE_PERMISSION_LABELS } from './lane-option-labels';
 import type { LaneTableRow } from './lanes-table.component';
-import { CliSharedDefaultsComponent } from './cli-shared-defaults.component';
-import { savePreferredAgentOrder } from './preferred-agent-order-save';
+import { LanesAddMoreStripComponent } from './lanes-add-more-strip.component';
 import {
-  PtahButtonDirective,
-} from '@ptah-extension/ui';
-
+  savePreferredAgentOrder,
+  verifiedPreferredAgentOrder,
+} from './preferred-agent-order-save';
+import { LanesSectionHeaderComponent } from './lanes-section-header.component';
+import { LanesMaxConcurrentComponent } from './lanes-max-concurrent.component';
 
 /**
  * #77: install copy per system CLI. Codex and Copilot keep the old "No CLI agents found" commands; the other four are
@@ -101,10 +104,10 @@ const SAVE_SCOPE = 'global';
 
 /**
  * CLI Agents & Custom Instances matrix (plan :710-742, design-spec §3.5).
- * System CLI cards follow the preferred order, then an "Uninstalled" group with
- * install guides (#71, #77), collapsed by default behind a disclosure row (Gate V 36 decision 1, the Electron fold).
- * Under a hairline, the Ptah CLI instances in their own sub-section (`PtahCliInstancesComponent`: one card each, with
- * the Add). Rows come from `cliMatrixRows` (Batch 29); this component owns every write, modal and focus return.
+ * One Lanes table with two groups: CLI agents (installed system CLIs in the preferred order, then recovery rows such
+ * as a keyless Cursor) and Ptah CLI instances (with the group defaults and the one Add). System CLIs that are not
+ * installed are cards in the "Add more CLI agents" strip, with install guides (#71, #77; decision 8).
+ * Rows come from `cliMatrixRows` (Batch 29); this component owns every write, modal and focus return.
  * - On/off: system → `disabledClis`; instance → `ptahCli:update.enabled`. Model and Effort cells open
  *   `CliModelEffortPopoverComponent`. Every write is `state.saveSettings` through `SettingsSaveFeedbackService`
  *   (Undo except Delete; Batch 17 constraint), and each caller acts on that save's own result (M2).
@@ -125,96 +128,93 @@ const SAVE_SCOPE = 'global';
     LucideAngularModule,
     AddCliInstanceModalComponent,
     CliTierMappingModalComponent,
-    PtahCliInstancesComponent,
     CliProviderGridComponent,
-    CliSharedDefaultsComponent,
-    PtahButtonDirective,
+    LanesAddMoreStripComponent,
+    LanesSectionHeaderComponent,
+    LanesMaxConcurrentComponent,
+    LaneModelEffortCellComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="flex flex-col gap-[var(--ptah-gap-field)]">
-    <section
-      class="flex flex-col gap-[var(--ptah-gap-field)]"
-      aria-labelledby="cli-matrix-heading"
-      data-testid="settings-cli-matrix"
-      data-glass-surface="content"
+    <div
+      class="flex flex-col gap-[var(--ptah-gap-field)] [&>*:focus-within]:z-[var(--ptah-z-raised)]"
     >
-      <div section-header class="flex flex-wrap items-center gap-x-[var(--ptah-gap-inline)] gap-y-[var(--ptah-gap-label)]">
-        <h2
-          id="cli-matrix-heading"
-          class="flex items-center gap-[var(--ptah-gap-inline)] text-sm font-semibold normal-case text-base-content"
+      <section
+        class="flex flex-col gap-[var(--ptah-gap-field)]"
+        aria-labelledby="cli-matrix-heading"
+        data-testid="settings-cli-matrix"
+        data-glass-surface="content"
+      >
+        <ptah-lanes-section-header
+          [total]="laneCounts().total"
+          [enabled]="laneCounts().enabled"
+          [editing]="orderMode()"
+          [disabled]="busy() || !canReorder()"
+          (editRequested)="orderMode.set(!orderMode())"
         >
-          <lucide-angular
-            [img]="TerminalIcon"
-            class="h-4 w-4 text-primary"
-            aria-hidden="true"
+          <ptah-lanes-max-concurrent controls />
+        </ptah-lanes-section-header>
+        @if (!orderMode()) {
+          <ptah-agent-orchestration-config />
+        }
+
+        <div
+          class="flex min-w-0 flex-col gap-[var(--ptah-gap-field)]"
+          data-testid="cli-matrix"
+          tabindex="-1"
+          [attr.aria-busy]="loading()"
+        >
+          <ptah-cli-provider-grid
+            [rows]="tableRows()"
+            [defaults]="state.orchestration().data?.cliLaneDefaults"
+            [ptahDefaults]="ptahDefaults()"
+            [busy]="busy()"
+            [canWrite]="canWrite()"
+            [canReorder]="canReorder()"
+            [loading]="loading()"
+            [testingRows]="testingRows()"
+            [testResults]="tableTestResults()"
+            [orderMode]="orderMode()"
+            [detecting]="guideDetecting()"
+            [guides]="CLI_INSTALL_GUIDES"
+            [error]="laneReadError()"
+            (toggled)="toggle($event.row, $event.event)"
+            (reordered)="reorderLanes($event)"
+            (test)="test($event.id)"
+            (edit)="editLane($event)"
+            (delete)="deleteLane($event)"
+            (signIn)="signInLane($event)"
+            (retry)="retryLanes()"
+            (redetect)="redetectFromGuide($event)"
+            (codexSettings)="codexSettingsRequested.emit()"
+            (tiers)="editTiers($event)"
+            (defaultSelected)="selectTableDefault($event.row, $event.choice)"
+            (defaultResetRequested)="resetTableDefault($event)"
+            (addRequested)="openAdd($event)"
+            (ptahDefaultSelected)="savePtahDefault($event)"
+            (ptahDefaultResetRequested)="resetPtahDefault()"
           />
-          CLI Agents &amp; Custom Instances Matrix
-        </h2>
-        <!-- Wide only: the narrow (Electron) box keeps the header to one line. -->
-        <span class="cli-wide-only text-xs text-base-content-muted"
-          >Click model or effort cells to reassign in place</span
-        >
-      </div>
-
-      <p class="text-xs text-base-content-muted">These are CLI capabilities. Permission and network defaults are editable. A running lane may offer fewer actions.</p>
-
-      <ptah-agent-orchestration-config />
-      <button type="button" ptahButton variant="ghost" data-testid="lanes-order-edit"
-        [attr.aria-pressed]="orderMode()" (click)="orderMode.set(!orderMode())">
-        {{ orderMode() ? 'Done editing order' : 'Edit lane order' }}
-      </button>
-
-      <div class="flex min-w-0 flex-col gap-[var(--ptah-gap-field)]" data-testid="cli-matrix" tabindex="-1" [attr.aria-busy]="loading()">
-        <ptah-cli-provider-grid
-          [rows]="tableRows()" [defaults]="state.orchestration().data?.cliLaneDefaults"
-          [busy]="busy()" [canWrite]="canWrite()" [loading]="loading()"
-          [testingRows]="testingRows()" [testResults]="tableTestResults()"
-          [orderMode]="orderMode()" [guides]="CLI_INSTALL_GUIDES"
-          [error]="laneReadError()"
-          (toggled)="toggle($event.row, $event.event)"
-          (moved)="moveLane($event.row, $event.direction)"
-          (test)="test($event.id)"
-          (edit)="editLane($event)"
-          (delete)="deleteLane($event)"
-          (capabilities)="showCapabilities($event)"
-          (installGuide)="showInstallGuide($event)"
-          (signIn)="signInLane($event)"
-          (retry)="retryLanes()" (redetect)="redetectFromGuide($event)"
-          (codexSettings)="codexSettingsRequested.emit()"
-          (tiers)="editTiers($event)"
-          (defaultSelected)="selectTableDefault($event.row, $event.choice)"
-          (defaultResetRequested)="resetTableDefault($event)" />
-        @if (!loading() && tableRows().length === 0) {
-          <p data-testid="cli-matrix-empty">No CLI agent is installed. Install one from the list below, then Re-detect.</p>
-        }
-        @if (loading() && !hostReadStates()) {
-          <p data-testid="cli-matrix-empty">Loading CLI agents…</p>
-        }
-      </div>
-      <!-- The host's read states (loading and retry per source) show inside this card, outside the
+          @if (confirmedEmpty()) {
+            <p data-testid="cli-matrix-empty">
+              No CLI agent installed yet. Use Add more below.
+            </p>
+          }
+          @if (!orderMode()) {
+            <ptah-lanes-add-more-strip
+              [rows]="stripRows()"
+              [guides]="CLI_INSTALL_GUIDES"
+              [busy]="guideDetecting()"
+              (redetect)="redetectFromGuide($event)"
+            />
+          }
+          @if (loading() && !hostReadStates()) {
+            <p data-testid="cli-matrix-empty">Loading CLI agents…</p>
+          }
+        </div>
+        <!-- The host's read states (loading and retry per source) show inside this card, outside the
            aria-busy region, so a failed read is announced (TASK_2026_2256). -->
-      <ng-content select="[read-states]" />
-
-    </section>
-
-      @if (ptahManifest(); as manifest) {
-        <ptah-cli-shared-defaults [manifest]="manifest"
-          [saved]="state.orchestration().data?.cliLaneDefaults?.['ptah-cli']"
-          [disabled]="busy() || !canWrite()"
-          (selected)="savePtahDefault($event)" (resetRequested)="resetPtahDefault()" />
-      }
-
-      <!-- The Ptah CLI instances: their own sub-section under a hairline, with Add and one card per instance. -->
-      <ptah-cli-instances
-        [rows]="[]"
-        [empty]="!loading() && instances().length === 0"
-        [busy]="busy()"
-        [canWrite]="canWrite()"
-        [testing]="testing()"
-        [testingId]="testingId()"
-        (addRequested)="openAdd($event)"
-      />
+        <ng-content select="[read-states]" />
+      </section>
     </div>
 
     <!-- Batch 32: centered modals on the shared native <dialog> (design-spec §6), in this lazy chunk. -->
@@ -223,24 +223,82 @@ const SAVE_SCOPE = 'global';
       [editing]="editTarget()"
       (created)="onCreated($event)"
       (closed)="closeAdd()"
-    />
+    >
+      <ng-container instanceEditFields>
+        @if (editRow(); as row) {
+          <div class="col-span-2 flex min-w-0 flex-col gap-[var(--ptah-gap-label)] lg:col-span-1">
+            <span class="block font-semibold">Model / Effort</span>
+            <ptah-lane-model-effort-cell
+              class="h-[var(--ptah-control-h-sm)] max-w-full"
+              data-testid="cli-instance-edit-model-effort"
+              [row]="row"
+              place="edit"
+              [openField]="editModelField()"
+              [interactive]="row.interactive"
+              [canWrite]="canWrite()"
+              [busy]="busy()"
+              (toggled)="toggleEditModelField($event)"
+              (closed)="editModelField.set(null)"
+            />
+          </div>
+          <div class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]">
+            <span id="cli-instance-edit-permission-label" class="block font-semibold">Permission</span>
+            <output
+              class="flex h-[var(--ptah-control-h-sm)] items-center"
+              aria-labelledby="cli-instance-edit-permission-label"
+              title="From Ptah CLI defaults"
+              data-testid="cli-instance-edit-permission"
+            >{{ inheritedEditDefaults().permission }}</output>
+          </div>
+          <div class="flex min-w-0 flex-col gap-[var(--ptah-gap-label)]">
+            <span id="cli-instance-edit-network-label" class="block font-semibold">Network</span>
+            <output
+              class="flex h-[var(--ptah-control-h-sm)] items-center"
+              aria-labelledby="cli-instance-edit-network-label"
+              title="From Ptah CLI defaults"
+              data-testid="cli-instance-edit-network"
+            >{{ inheritedEditDefaults().network }}</output>
+          </div>
+        }
+      </ng-container>
+    </ptah-add-cli-instance-modal>
     <ptah-cli-tier-mapping-modal
       [open]="tierTarget() !== null"
       [target]="tierTarget()"
       (closed)="closeTiers()"
     />
   `,
-  styles: `:host { display: block; min-width: 0; max-width: 100%; }
-    :host-context([data-glass='on']) [data-testid='settings-cli-matrix'] { padding: 1.25rem; }`,
+  styles: `
+    :host {
+      display: block;
+      min-width: 0;
+      max-width: 100%;
+      container-type: inline-size;
+    }
+    /* Card inset: 0.75rem on a narrow card (design-spec "Card", 800px with nav). */
+    @container (max-width: 639px) {
+      [data-testid='settings-cli-matrix'] {
+        padding: 0.75rem;
+      }
+    }
+  `,
 })
 export class CliOrchestrationMatrixComponent {
   private readonly providerGrid = viewChild(CliProviderGridComponent);
+  private readonly addMoreStrip = viewChild(LanesAddMoreStripComponent);
   readonly codexSettingsRequested = output<void>();
   /** The host projects its own read states into `[read-states]`, so the matrix's loading line would repeat them. */
   readonly hostReadStates = input(false, { transform: booleanAttribute });
   protected readonly TerminalIcon = Terminal;
   protected readonly CLI_INSTALL_GUIDES = CLI_INSTALL_GUIDES;
-  protected readonly guideDetecting = computed(() => this.state.cliDetection().status === 'loading');
+  /** An install-guide Re-detect stays pending through its read-backs, not only its detection call. */
+  private readonly guidePending = signal(false);
+  protected readonly guideDetecting = computed(
+    () =>
+      this.guidePending() ||
+      this.state.cliRedetecting() ||
+      this.state.cliDetection().status === 'loading',
+  );
 
   protected readonly state = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
@@ -256,55 +314,151 @@ export class CliOrchestrationMatrixComponent {
       cliTest: this.state.cliTest().data,
     }),
   );
-  protected readonly systemTestTexts = computed((): Readonly<Record<string, string>> => {
-    const test = this.state.cliTest().data;
-    if (!test || !test.id) return {};
-    return { [test.id]: test.success
-      ? (test.latencyMs === null ? 'Test passed.' : `Test passed in ${test.latencyMs}ms.`)
-      : cliTestFailedText(test.reason) };
-  });
+  protected readonly systemTestTexts = computed(
+    (): Readonly<Record<string, string>> => {
+      const test = this.state.cliTest().data;
+      if (!test || !test.id) return {};
+      return {
+        [test.id]: test.success
+          ? test.latencyMs === null
+            ? 'Passed.'
+            : `Passed in ${test.latencyMs}ms.`
+          : (test.reason ?? 'Failed.'),
+      };
+    },
+  );
   /** The Ptah CLI instances, in the preferred order, for their own sub-section. */
   protected readonly instances = computed(() =>
     this.rows().installed.filter(
       (row): row is InstanceCliMatrixRow => row.kind === 'instance',
     ),
   );
-  protected readonly tableRows = computed((): readonly LaneTableRow[] =>
-    [...this.rows().installed, ...this.rows().uninstalled].map((row, index) => ({
-      ...row,
-      order: row.kind === 'system' && !row.installed ? undefined : index + 1,
-    })),
+  /** Not installed, but a key makes them work (keyless Cursor): they stay in the CLI agents group, unnumbered. */
+  protected readonly recoveryRows = computed(() =>
+    this.rows().uninstalled.filter((row) => row.status.kind === 'needs-key'),
   );
+  /** Not installed: the Add more strip lists them (decision 8). */
+  protected readonly stripRows = computed(() =>
+    this.rows().uninstalled.filter(
+      (row) => row.status.kind === 'not-installed',
+    ),
+  );
+  protected readonly tableRows = computed((): readonly LaneTableRow[] => [
+    ...this.rows().installed.map((row, index) => ({
+      ...row,
+      order: index + 1,
+    })),
+    ...this.recoveryRows().map((row) => ({ ...row, order: undefined })),
+  ]);
+  protected readonly laneCounts = computed(() => ({
+    enabled: this.rows().installed.filter((row) => row.enabled).length,
+    total: this.tableRows().length,
+  }));
   protected readonly laneReadError = computed(() =>
     this.state.orchestration().status === 'error' ||
     this.state.cliAgents().status === 'error'
       ? 'Could not load lanes.'
-      : this.rows().missing.length ? 'Some lane data could not be loaded. Showing the lanes that could be read.' : null,
+      : this.rows().missing.length
+        ? 'Some lane data could not be loaded. Showing the lanes that could be read.'
+        : null,
   );
+  /** Both lane sources (orchestration, Ptah CLI instance list) are ready with no missing field. */
+  private laneReadsComplete(): boolean {
+    return (
+      this.state.orchestration().status === 'ready' &&
+      this.state.cliAgents().status === 'ready' &&
+      this.rows().missing.length === 0
+    );
+  }
   protected async retryLanes(): Promise<void> {
-    await Promise.all([this.state.refreshOrchestration(), this.state.refreshCliAgents()]);
+    await Promise.all([
+      this.state.refreshOrchestration(),
+      this.state.refreshCliAgents(),
+    ]);
   }
   protected readonly orderMode = signal(false);
-  protected readonly testingRows = computed((): Readonly<Record<string, boolean>> => {
-    const id = this.testingId();
-    return id ? { [id]: true } : {};
-  });
-  protected readonly tableTestResults = computed((): Readonly<Record<string, string>> => {
-    const result: Record<string, string> = { ...this.systemTestTexts() };
-    for (const row of this.instances()) {
-      if (row.lastTest) result[row.id] = row.lastTest.success
-        ? (row.lastTest.latencyMs === null ? 'Test passed.' : `Test passed in ${row.lastTest.latencyMs}ms.`)
-        : cliTestFailedText(row.lastTest.reason);
+  protected readonly testingRows = computed(
+    (): Readonly<Record<string, boolean>> => {
+      const id = this.testingId();
+      return id ? { [id]: true } : {};
+    },
+  );
+  protected readonly tableTestResults = computed(
+    (): Readonly<Record<string, string>> => {
+      const result: Record<string, string> = { ...this.systemTestTexts() };
+      for (const row of this.instances()) {
+        if (row.lastTest)
+          result[row.id] = row.lastTest.success
+            ? row.lastTest.latencyMs === null
+              ? 'Passed.'
+              : `Passed in ${row.lastTest.latencyMs}ms.`
+            : 'Failed.';
+      }
+      return result;
+    },
+  );
+  /** The saved order from a ready, complete read; `null` blocks Reorder (a move would drop saved ids). */
+  private readonly verifiedOrder = computed(() =>
+    verifiedPreferredAgentOrder(this.state),
+  );
+  /**
+   * Reorder starts, and moves are requested, only with a verified saved order and at least two numbered lanes.
+   * Done stays operable: the header disables only the Reorder entry, never Done.
+   */
+  protected readonly canReorder = computed(
+    () =>
+      this.canWrite() &&
+      this.verifiedOrder() !== null &&
+      this.rows().installed.length >= 2,
+  );
+  /**
+   * One Reorder move (drag or up / down) = one write of the whole saved order, with Undo. `move.order` holds only
+   * the displayed numbered ids; `savePreferredAgentOrder` keeps every other saved id in its slot and refuses an
+   * unverified base. The grid settles with the outcome and the confirmed numbered order from the read-back.
+   */
+  protected async reorderLanes(move: LaneOrderMove): Promise<void> {
+    if (this.busy() || !this.canReorder()) {
+      this.settleOrder(move, false);
+      return;
     }
-    return result;
-  });
-  protected async moveLane(row: LaneTableRow, direction: -1 | 1): Promise<void> {
-    if (!this.state.reviewContext() || this.busy()) return;
-    const installed = this.rows().installed.map(item => item.id);
-    const saved = this.state.orchestration().data?.preferredAgentOrder;
-    const order = movePreferredAgentOrder(Array.isArray(saved) ? saved : [], installed, row.id, direction);
-    if (!order) return;
-    await savePreferredAgentOrder(this.state, this.feedback, order);
+    const result = await savePreferredAgentOrder(
+      this.state,
+      this.feedback,
+      move.order,
+    );
+    this.settleOrder(move, result === 'saved');
+  }
+  /**
+   * The announced position comes only from a verified refresh: the rows rank by the refreshed saved order. No
+   * position is announced when the refresh after the write is incomplete (it dropped `preferredAgentOrder`, so the
+   * rows fall back to discovery order), when a lane source (orchestration, Ptah CLI instances) is not ready and
+   * complete, or when the numbered lanes are not the same lanes as before the move (the position would count a
+   * different list). When no move control of the row is usable then, focus goes to Done.
+   */
+  private settleOrder(move: LaneOrderMove, saved: boolean): void {
+    const order = this.rows().installed.map((row) => row.id);
+    const announce =
+      saved &&
+      this.verifiedOrder() !== null &&
+      this.laneReadsComplete() &&
+      order.length === move.order.length &&
+      move.order.every((id) => order.includes(id));
+    this.providerGrid()?.orderSettled({
+      id: move.movedId,
+      direction: move.direction,
+      saved: announce,
+      order: announce ? order : [],
+    });
+    // Runs after the table's own focus return (registered first), so it only fills the gap it leaves.
+    afterNextRender(
+      () => {
+        if (this.canReorder()) return;
+        this.element.nativeElement
+          .querySelector<HTMLElement>('[data-testid="lanes-order-edit"]')
+          ?.focus();
+      },
+      { injector: this.injector },
+    );
   }
   protected editLane(row: LaneTableRow): void {
     if (row.kind === 'instance') this.openEdit(row);
@@ -313,20 +467,17 @@ export class CliOrchestrationMatrixComponent {
   protected async deleteLane(row: LaneTableRow): Promise<void> {
     if (row.kind === 'instance') await this.remove(row);
   }
-  protected showCapabilities(row: LaneTableRow): void {
-    this.focusAfterRender(`#lane-detail-${row.id} [data-popover-kind="capabilities"]`);
-  }
-  protected showInstallGuide(row: LaneTableRow): void {
-    this.focusAfterRender(`#lane-detail-${row.id} [data-popover-kind="install"]`);
-  }
   protected signInLane(row: LaneTableRow): void {
-    this.focusAfterRender(`#lane-detail-${row.id} [data-popover-kind="credentials"]`);
+    this.focusAfterRender(
+      `#lane-detail-${row.id} [data-popover-kind="credentials"]`,
+    );
   }
   protected editTiers(row: LaneTableRow): void {
     if (row.kind === 'instance') this.openTiers(row);
   }
   protected async selectTableDefault(
-    row: LaneTableRow, choice: NonNullable<CliLaneDefaults[SystemCliType]>,
+    row: LaneTableRow,
+    choice: NonNullable<CliLaneDefaults[SystemCliType]>,
   ): Promise<void> {
     if (row.kind === 'system') await this.saveLaneDefault(row, choice);
   }
@@ -335,11 +486,40 @@ export class CliOrchestrationMatrixComponent {
   }
   protected readonly ptahManifest = computed(() => {
     const detected = this.state.orchestration().data?.detectedClis;
-    return Array.isArray(detected) ? detected.find(cli => cli.ptahCliId)?.manifest : undefined;
+    return Array.isArray(detected)
+      ? detected.find((cli) => cli.ptahCliId)?.manifest
+      : undefined;
   });
-  /** Neither source has data yet (the container shows each section's own loading or error line). */
-  protected readonly loading = computed(
-    () => !this.state.orchestration().data && !this.state.cliAgents().data,
+  /** The Ptah CLI group defaults in the table's group header (merged control 9, P-58, P-59). */
+  protected readonly ptahDefaults = computed(() => {
+    const manifest = this.ptahManifest();
+    return manifest
+      ? {
+          manifest,
+          saved: this.state.orchestration().data?.cliLaneDefaults?.['ptah-cli'],
+        }
+      : null;
+  });
+  /**
+   * From the source statuses: no row is readable yet and a source read is still pending. Two failed reads are
+   * not loading: the table shows its terminal error and Retry.
+   */
+  protected readonly loading = computed(() => {
+    const pending = (status: string) =>
+      status === 'unloaded' || status === 'loading';
+    return (
+      this.tableRows().length === 0 &&
+      (pending(this.state.orchestration().status) ||
+        pending(this.state.cliAgents().status))
+    );
+  });
+  /** The empty copy needs a confirmed read: both sources ready and complete, with no row. */
+  protected readonly confirmedEmpty = computed(
+    () =>
+      this.tableRows().length === 0 &&
+      this.state.orchestration().status === 'ready' &&
+      this.state.cliAgents().status === 'ready' &&
+      this.laneReadError() === null,
   );
   /** Save triggers wait while any save runs (D3). */
   protected readonly busy = this.feedback.saving;
@@ -353,6 +533,25 @@ export class CliOrchestrationMatrixComponent {
   /** Batch 32 modals: the add/edit form (with the instance it edits, or `null` to create) and the tier mapping. */
   protected readonly addOpen = signal(false);
   protected readonly editTarget = signal<CliInstanceEditTarget | null>(null);
+  protected readonly editRow = computed(() =>
+    this.instances().find((row) => row.id === this.editTarget()?.id),
+  );
+  protected readonly editModelField = signal<'model' | 'effort' | null>(null);
+  protected readonly inheritedEditDefaults = computed(() => {
+    const defaults = this.ptahDefaults();
+    const pair = resolveCliLaneDefaultPair(
+      defaults?.manifest ?? PTAH_CLI_PERMISSION_CAPABILITIES,
+      defaults?.saved ?? this.state.orchestration().data?.cliLaneDefaults?.['ptah-cli'] ?? {},
+    );
+    return {
+      permission: 'unsupported' in pair || !pair.permission
+        ? 'Default'
+        : LANE_PERMISSION_LABELS[pair.permission],
+      network: 'unsupported' in pair || !pair.network
+        ? 'Default'
+        : LANE_NETWORK_LABELS[pair.network],
+    };
+  });
   protected readonly tierTarget = signal<CliTierMappingTarget | null>(null);
   private tiersOpener: HTMLElement | null = null;
   /** Which Add button opened the form: the empty-state one disappears once an instance exists (Minor 2). */
@@ -374,7 +573,13 @@ export class CliOrchestrationMatrixComponent {
     this.addOpen.set(true);
   }
 
+  protected toggleEditModelField(field: 'model' | 'effort'): void {
+    if (this.busy()) return;
+    this.editModelField.update((open) => open === field ? null : field);
+  }
+
   protected closeAdd(): void {
+    this.editModelField.set(null);
     this.addOpen.set(false);
     this.editTarget.set(null);
   }
@@ -406,7 +611,8 @@ export class CliOrchestrationMatrixComponent {
   }
 
   protected openTiers(row: InstanceCliMatrixRow): void {
-    this.tiersOpener = this.element.nativeElement.ownerDocument.activeElement as HTMLElement | null;
+    this.tiersOpener = this.element.nativeElement.ownerDocument
+      .activeElement as HTMLElement | null;
     this.tierTarget.set({
       id: row.id,
       name: row.name,
@@ -438,24 +644,78 @@ export class CliOrchestrationMatrixComponent {
   );
 
   /**
-   * The install guide's Re-detect: the same re-read as the policy bar's Re-detect CLIs. A CLI that is found
-   * leaves the Uninstalled group, so the guide closes and focus follows the row; otherwise the page toast says why.
+   * The install guide's Re-detect: the same re-read as the policy bar's Re-detect CLIs. It stays pending until
+   * the detection and its read-backs end. Only a lane that the read-back shows as installed closes the guide and
+   * takes focus (its toggle, or the matrix region when the toggle is disabled or absent). An incomplete read-back
+   * is not "still missing": the page toast says which one it is.
    */
   protected async redetectFromGuide(rowId: string): Promise<void> {
     if (this.guideDetecting()) return;
-    if (!(await this.state.redetectClis())) {
+    this.guidePending.set(true);
+    let detected: boolean;
+    try {
+      detected = await this.state.redetectClis();
+    } finally {
+      this.guidePending.set(false);
+    }
+    if (!detected) {
       this.feedback.announce('Detection failed. Try again.', 'alert');
+      this.keepFocusAfterFailedRead();
       return;
     }
-    if (this.rows().uninstalled.some((row) => row.id === rowId)) {
+    // The lane reads of this Re-detect are done and current (`redetectClis` waits for a newer Retry). A read that
+    // still runs shows the previous snapshot: it gives no installed state.
+    const settled =
+      this.state.orchestration().status !== 'loading' &&
+      this.state.cliAgents().status !== 'loading';
+    const installed =
+      settled &&
+      this.rows().installed.some(
+        (row) => row.kind === 'system' && row.id === rowId && row.installed,
+      );
+    if (installed) {
+      this.providerGrid()?.closeGuide(rowId);
+      this.addMoreStrip()?.closeGuide(rowId);
+      this.focusAfterRender(
+        `[data-testid="cli-provider-card-${rowId}"] input[type="checkbox"]`,
+        '[data-testid="cli-matrix"]',
+      );
+      return;
+    }
+    const complete = this.laneReadsComplete();
+    if (complete && this.rows().uninstalled.some((row) => row.id === rowId)) {
       this.feedback.announce(
         'Still not found. Check the step above, then try again.',
         'status',
       );
       return;
     }
-    this.providerGrid()?.closeGuide(rowId);
-    this.focusAfterRender(`[data-testid="cli-provider-card-${rowId}"] input[type="checkbox"]`);
+    this.feedback.announce(
+      'Detection ran, but the lane list could not be read. Try again.',
+      'alert',
+    );
+    this.keepFocusAfterFailedRead();
+  }
+
+  /**
+   * A failed read can destroy the guide (its strip card or detail row goes with the cleared data). When that took
+   * the focus with it, focus goes to the table's Retry, else to the stable matrix region. Focus that the user moved
+   * to another control stays where it is.
+   */
+  private keepFocusAfterFailedRead(): void {
+    afterNextRender(
+      () => {
+        const active = this.element.nativeElement.ownerDocument.activeElement;
+        if (active && active !== active.ownerDocument.body && active.isConnected)
+          return;
+        const root = this.element.nativeElement;
+        (
+          root.querySelector<HTMLElement>('[data-testid="lanes-retry"]') ??
+          root.querySelector<HTMLElement>('[data-testid="cli-matrix"]')
+        )?.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   /**
@@ -465,21 +725,28 @@ export class CliOrchestrationMatrixComponent {
    * own fixed reason when it has one.
    */
   private testResult(
-    row: InstanceCliMatrixRow,
+    row: CliMatrixRow,
   ): { readonly ok: boolean; readonly text: string } | null {
-    if (row.lastTest) {
-      if (row.lastTest.success) {
+    const current = this.state.cliTest().data;
+    const lastTest =
+      row.kind === 'instance'
+        ? row.lastTest
+        : current?.id === row.id
+          ? current
+          : null;
+    if (lastTest) {
+      if (lastTest.success) {
         return {
           ok: true,
           text:
-            row.lastTest.latencyMs === null
+            lastTest.latencyMs === null
               ? 'Test passed.'
-              : `Test passed in ${row.lastTest.latencyMs}ms.`,
+              : `Test passed in ${lastTest.latencyMs}ms.`,
         };
       }
       return {
         ok: false,
-        text: cliTestFailedText(row.lastTest.reason),
+        text: cliTestFailedText(lastTest.reason),
       };
     }
     if (
@@ -492,21 +759,29 @@ export class CliOrchestrationMatrixComponent {
 
   protected async test(id: string): Promise<void> {
     if (this.testing()) return;
+    const { installed, uninstalled } = this.rows();
+    const row = [...installed, ...uninstalled].find(
+      (candidate) => candidate.id === id,
+    );
+    if (!row) return;
     this.testingId.set(id);
     this.lastTestedId.set(id);
     try {
-      await this.state.testCliConnection(id);
+      if (row.kind === 'system') await this.state.testSystemLane(row.cli);
+      else await this.state.testCliConnection(id);
     } finally {
       this.testingId.set(null);
     }
-    const { installed, uninstalled } = this.rows();
-    const row = [...installed, ...uninstalled].find(
-      (candidate): candidate is InstanceCliMatrixRow =>
-        candidate.kind === 'instance' && candidate.id === id,
+    const latest = [...this.rows().installed, ...this.rows().uninstalled].find(
+      (candidate) => candidate.id === id,
     );
-    const result = row ? this.testResult(row) : null;
+    const result = latest ? this.testResult(latest) : null;
     // Named: a later Test of another instance replaces this toast, so each one says whose result it is.
-    if (row && result) this.feedback.announce(`${row.name}: ${result.text}`, result.ok ? 'status' : 'alert');
+    if (row && result)
+      this.feedback.announce(
+        `${row.name}: ${result.text}`,
+        result.ok ? 'status' : 'alert',
+      );
   }
 
   /**
@@ -524,7 +799,9 @@ export class CliOrchestrationMatrixComponent {
     if (row.kind === 'system') {
       const set = (on: boolean) => () => {
         const disabled = this.state.orchestration().data?.disabledClis;
-        const others = (Array.isArray(disabled) ? disabled : []).filter((cli) => cli !== row.cli);
+        const others = (Array.isArray(disabled) ? disabled : []).filter(
+          (cli) => cli !== row.cli,
+        );
         return this.state.saveSettings(
           {
             orchestration: { disabledClis: on ? others : [...others, row.cli] },
@@ -553,10 +830,15 @@ export class CliOrchestrationMatrixComponent {
     });
   }
 
-  protected async saveLaneDefault(row: SystemCliMatrixRow, choice: NonNullable<CliLaneDefaults[SystemCliType]>): Promise<void> {
+  protected async saveLaneDefault(
+    row: SystemCliMatrixRow,
+    choice: NonNullable<CliLaneDefaults[SystemCliType]>,
+  ): Promise<void> {
     await this.laneDefaults.save(row.cli, row.name, choice);
   }
-  protected async savePtahDefault(choice: NonNullable<CliLaneDefaults['ptah-cli']>): Promise<void> {
+  protected async savePtahDefault(
+    choice: NonNullable<CliLaneDefaults['ptah-cli']>,
+  ): Promise<void> {
     await this.laneDefaults.save('ptah-cli', 'Ptah CLI', choice);
   }
 
@@ -591,9 +873,13 @@ export class CliOrchestrationMatrixComponent {
         for (const selector of selectors) {
           const target = root.querySelector<HTMLElement>(selector);
           // The narrow layout hides inline Tiers and Test (they move into More).
-          if (target && !target.closest('[hidden], [aria-hidden="true"]') &&
-              getComputedStyle(target).display !== 'none' &&
-              getComputedStyle(target).visibility !== 'hidden') {
+          if (
+            target &&
+            !target.matches(':disabled') &&
+            !target.closest('[hidden], [aria-hidden="true"]') &&
+            getComputedStyle(target).display !== 'none' &&
+            getComputedStyle(target).visibility !== 'hidden'
+          ) {
             target.focus();
             return;
           }

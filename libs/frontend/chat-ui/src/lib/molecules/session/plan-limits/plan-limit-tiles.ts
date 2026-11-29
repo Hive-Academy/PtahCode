@@ -19,6 +19,7 @@ import {
   ownerDisplayLabel,
   ownerKeySuffix,
   PLAN_LIMIT_SOURCE_LABELS,
+  planLimitReasonLabel,
   resetPassage,
   usedPercent,
   windowObservedAt,
@@ -49,6 +50,7 @@ export const PLAN_EMPTY = { usage: 'Plan usage unavailable', account: 'Account n
 
 export interface SessionPlan {
   readonly owner?: QuotaOwnerRef;
+  readonly source?: PlanLimitOwnerSnapshot['source'];
   readonly tiles: readonly PlanLimitTileModel[];
   readonly indicator?: StatsLimitIndicator;
   /** Windows a plan tile renders (A2), keyed by window key. */
@@ -123,6 +125,7 @@ export function sessionPlan(
   const indicator = indicatorFor(result, ctx);
   return {
     owner: snapshot.owner,
+    ...(snapshot.source && { source: snapshot.source }),
     tiles,
     ...(indicator && { indicator }),
     renderedWindows: new Map(
@@ -251,13 +254,15 @@ function statusTiles(
     ];
   }
   if (snapshot.status === 'no-usage-source') {
+    const reason = planLimitReasonLabel(snapshot.statusReason, snapshot.owner.providerId);
     return [
       {
         id,
         kind: 'status',
         label: 'Usage',
         ...caption,
-        value: 'No usage source',
+        value: reason ?? 'No usage source',
+        unavailableReason: reason ?? 'No usage source',
         resetLine: 'plan usage is not reported',
         tone: 'neutral',
         sourceChips: [],
@@ -268,24 +273,55 @@ function statusTiles(
     ];
   }
   if (snapshot.status === 'available' || windowCount > 0) return [];
-  const reason =
-    snapshot.unavailableReason === 'no-open-session'
-      ? 'no open session'
-      : snapshot.status;
+  if (snapshot.unavailableReason === 'no-open-session') {
+    return [
+      {
+        ...unavailableTile(id, 'Usage', 'no open session', [
+          'Plan usage could not be read (no open session).',
+        ]),
+        ...caption,
+      },
+    ];
+  }
+  const cause = planUnavailableCause(snapshot);
   return [
     {
-      ...unavailableTile(id, 'Usage', reason, [
-        `Plan usage could not be read (${reason}).`,
+      ...unavailableTile(id, 'Usage', cause, [
+        `Plan usage could not be read: ${cause}.`,
       ]),
       ...caption,
     },
   ];
 }
 
+/** A sentence for a window-less owner status, never the raw status value. */
+export function planStatusSentence(status: string): string {
+  const sentences = new Map([
+    ['unsupported-config', 'This configuration does not support plan usage'],
+    ['provider-unsupported', 'This provider does not report plan usage'],
+    ['cli-unavailable', 'The CLI is unavailable'],
+    ['cli-version-unsupported', 'This CLI version does not support plan usage'],
+    ['service-unavailable', 'The usage service is unavailable'],
+  ]);
+  return sentences.get(status) ?? 'The latest usage could not be retrieved';
+}
+
+/**
+ * Why an owner has no plan windows: its typed `statusReason` in the
+ * dashboard's words ("Antigravity CLI (agy) not found"), else the sentence
+ * for its status.
+ */
+export function planUnavailableCause(snapshot: PlanLimitOwnerSnapshot): string {
+  return (
+    planLimitReasonLabel(snapshot.statusReason, snapshot.owner.providerId) ??
+    planStatusSentence(snapshot.status)
+  );
+}
+
 function unavailableTile(
   id: string,
   label: string,
-  resetLine: string,
+  reason: string,
   detailLines: readonly string[],
 ): PlanLimitTileModel {
   return {
@@ -295,10 +331,11 @@ function unavailableTile(
     captionLead: '',
     caption: '',
     value: 'Unavailable',
+    unavailableReason: reason,
     resetLine: '',
     tone: 'neutral',
     sourceChips: [],
-    detailLines: [resetLine, ...detailLines],
+    detailLines: [reason, ...detailLines],
   };
 }
 
@@ -466,10 +503,25 @@ export function windowDetail(
         ? formatted
         : `${formatted} used`,
     ...(percent !== undefined && { percent }),
+    ...(shown.used?.kind === 'amount' && { amount: { value: shown.used.amount, max: shown.used.limit } }),
     resetFacts: windowResetFacts(entry, snapshot, ctx),
     ...(note && { note }),
     sourceChips: formatSourceChips(shown),
   };
+}
+
+/** A meter uses the underlying scale of the reported value. */
+export function windowMeter(
+  window: PlanWindowDetailModel | undefined,
+): { readonly value: number; readonly max: number } | null {
+  if (window?.amount) {
+    const { value, max } = window.amount;
+    return Number.isFinite(value) && value >= 0 && Number.isFinite(max) && max > 0
+      ? window.amount : null;
+  }
+  const percent = window?.percent;
+  return percent !== undefined && Number.isFinite(percent) && percent >= 0
+    ? { value: percent, max: 100 } : null;
 }
 
 function windowNote(

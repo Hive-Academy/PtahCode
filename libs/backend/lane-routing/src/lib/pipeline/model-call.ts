@@ -2,11 +2,16 @@
  * Sends one fitted decision-model request. A live HTTP 404/405 is reported
  * as `notFoundDetail` and is not marked here.
  */
+import {
+  DECISION_MODEL_TIMEOUT_MIN_MS,
+  type ModelPair,
+} from '@ptah-extension/shared';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import type {
   DecisionOption,
   DecisionPayload,
 } from '../decision-model/decision-payload';
+import type { SystemOneCallResult } from '../decision-model/system-one.client';
 import type { SystemOneResult } from '../decision-model/system-one.schema';
 import type { FallbackCause } from '../reasons/compile-reasons';
 import {
@@ -21,20 +26,50 @@ import type {
   FixedQuestion,
   LaneQuestion,
   ModelDispatch,
+  ModelRequestCause,
   ModelRequestOutcome,
   SystemOneCaller,
 } from './model-refine';
+import type { PrefillRateStore } from './prefill-rate.store';
+
+export interface SystemOneAdmission {
+  readonly targetKey: string;
+  readonly rates: PrefillRateStore;
+  readonly configuredRate?: number;
+  readonly maxTimeoutMs: number;
+  readonly remainingMs: () => number;
+  readonly now: () => number;
+  readonly signal: AbortSignal;
+}
+
+interface SystemOneMetrics {
+  readonly promptTokens: number;
+  readonly logger: LaneRoutingLogger;
+  readonly admission?: SystemOneAdmission;
+}
 
 interface AskedQuestion {
   readonly phaseId: string;
   readonly labels: readonly string[];
 }
 
-export function emptyOutcome(cause: FallbackCause): ModelRequestOutcome {
+interface ProviderSubmission {
+  readonly signal?: AbortSignal;
+  readonly onProviderSubmit?: (submitted: ModelPair) => void;
+}
+
+type SystemOneSubmission = ProviderSubmission & { readonly pair: ModelPair };
+type StructuredDispatch = Extract<ModelDispatch, { kind: 'structured' }>;
+
+export function emptyOutcome<Cause extends ModelRequestCause>(
+  cause: Cause,
+  requestReason?: string,
+): ModelRequestOutcome<Cause> {
   return {
     sent: false,
     succeeded: false,
     requestCause: cause,
+    ...(requestReason === undefined ? {} : { requestReason }),
     notFoundDetail: null,
     answers: new Map(),
     offered: new Map(),
@@ -48,12 +83,14 @@ export function askedFromLane(
   phases: readonly LaneQuestion[],
   offered: ReadonlyMap<string, readonly DecisionOption[]>,
 ): readonly AskedQuestion[] {
-  return phases.filter((phase) => offered.has(phase.phaseId)).map((phase) => ({
-    phaseId: phase.phaseId,
-    labels: (offered.get(phase.phaseId) ?? []).map(
-      (_, index) => `o${index + 1}`,
-    ),
-  }));
+  return phases
+    .filter((phase) => offered.has(phase.phaseId))
+    .map((phase) => ({
+      phaseId: phase.phaseId,
+      labels: (offered.get(phase.phaseId) ?? []).map(
+        (_, index) => `o${index + 1}`,
+      ),
+    }));
 }
 
 export function askedFromFixed(
@@ -65,13 +102,122 @@ export function askedFromFixed(
   }));
 }
 
+export function callSystemOne(
+  caller: SystemOneCaller,
+  payload: DecisionPayload,
+  offered: ReadonlyMap<string, readonly DecisionOption[]>,
+  questions: readonly AskedQuestion[],
+  metrics?: SystemOneMetrics,
+  submission?: SystemOneSubmission & { readonly signal?: undefined },
+): Promise<ModelRequestOutcome>;
+export function callSystemOne(
+  caller: SystemOneCaller,
+  payload: DecisionPayload,
+  offered: ReadonlyMap<string, readonly DecisionOption[]>,
+  questions: readonly AskedQuestion[],
+  metrics: SystemOneMetrics | undefined,
+  submission: SystemOneSubmission,
+): Promise<ModelRequestOutcome<ModelRequestCause>>;
 export async function callSystemOne(
   caller: SystemOneCaller,
   payload: DecisionPayload,
   offered: ReadonlyMap<string, readonly DecisionOption[]>,
   questions: readonly AskedQuestion[],
-): Promise<ModelRequestOutcome> {
-  const result = await caller.decide(payload);
+  metrics?: SystemOneMetrics,
+  submission?: SystemOneSubmission,
+): Promise<ModelRequestOutcome<ModelRequestCause>> {
+  const admission = metrics?.admission;
+  let acquired = false;
+  const release = (): void => {
+    if (admission === undefined || !acquired) return;
+    acquired = false;
+    admission.rates.finish(admission.targetKey);
+  };
+  let result: SystemOneCallResult | undefined;
+  let timeoutCapMs: number | undefined;
+
+  try {
+    if (admission !== undefined && metrics !== undefined) {
+      const remainingMs = admission.remainingMs();
+      timeoutCapMs = Math.floor(remainingMs);
+      if (
+        admission.signal.aborted ||
+        timeoutCapMs < DECISION_MODEL_TIMEOUT_MIN_MS
+      ) {
+        return emptyOutcome('deadline');
+      }
+      const { rates, targetKey } = admission;
+      acquired = rates.tryStart(targetKey);
+      if (!acquired) return emptyOutcome('model-busy');
+      const rate = admission.configuredRate ?? rates.rate(targetKey);
+      if (rate !== undefined) {
+        const costMs =
+          (metrics.promptTokens * 1000) / rate + DECISION_RETURN_MARGIN_MS;
+        const effectiveBudgetMs = Math.min(remainingMs, admission.maxTimeoutMs);
+        if (costMs > effectiveBudgetMs) {
+          return emptyOutcome(
+            'deadline',
+            `estimated decision model cost ${Math.ceil(costMs)} ms exceeds ${Math.floor(effectiveBudgetMs)} ms remaining`,
+          );
+        }
+      }
+    }
+
+    const started = admission?.now();
+    if (admission?.signal.aborted) return emptyOutcome('deadline');
+    let measured = false;
+    const measure = (
+      usage: number | null,
+      aborted: boolean,
+      completed: boolean,
+    ): void => {
+      if (measured || metrics === undefined) return;
+      measured = true;
+      const inputTokens = usage ?? metrics.promptTokens;
+      if (admission !== undefined && started !== undefined) {
+        const elapsedMs = admission.now() - started;
+        if (aborted) {
+          admission.rates.recordAbort(
+            admission.targetKey,
+            metrics.promptTokens,
+            elapsedMs,
+          );
+        } else if (completed) {
+          admission.rates.recordCompleted(
+            admission.targetKey,
+            inputTokens,
+            elapsedMs,
+          );
+        }
+      }
+      logInputTokens(
+        metrics.logger,
+        inputTokens,
+        usage === null ? 'bytes/4' : 'usage',
+      );
+    };
+    const onAbort = (): void => {
+      release();
+      measure(null, true, false);
+    };
+    if (submission?.signal?.aborted) return emptyOutcome('cancelled');
+    admission?.signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      submission?.onProviderSubmit?.(submission.pair);
+      result = await caller.decide(payload, timeoutCapMs);
+    } finally {
+      admission?.signal.removeEventListener('abort', onAbort);
+      release();
+      measure(
+        result?.ok ? tokenCount(result.result.usage?.input_tokens) : null,
+        admission?.signal.aborted === true ||
+          (result?.ok === false && result.cause === 'timeout'),
+        result?.ok === true,
+      );
+    }
+  } finally {
+    release();
+  }
   if (!result.ok) {
     return {
       sent: true,
@@ -99,33 +245,78 @@ export async function callSystemOne(
   };
 }
 
-export async function callStructured(
-  dispatch: Extract<ModelDispatch, { kind: 'structured' }>,
+function logInputTokens(
+  logger: LaneRoutingLogger,
+  inputTokens: number,
+  inputTokensSource: 'usage' | 'bytes/4',
+): void {
+  try {
+    logger.debug('[lane-routing] decision model input tokens', {
+      inputTokens,
+      inputTokensSource,
+    });
+  } catch {
+    // degradation-audit: optional-capability - telemetry cannot interrupt routing.
+  }
+}
+
+export function callStructured(
+  dispatch: StructuredDispatch,
   prompt: string,
   schema: Record<string, unknown>,
   offered: ReadonlyMap<string, readonly DecisionOption[]>,
   questions: readonly AskedQuestion[],
   logger: LaneRoutingLogger,
-): Promise<ModelRequestOutcome> {
-  const pending = dispatch.completer.complete({
+  submission?: ProviderSubmission & { readonly signal?: undefined },
+): Promise<ModelRequestOutcome>;
+export function callStructured(
+  dispatch: StructuredDispatch,
+  prompt: string,
+  schema: Record<string, unknown>,
+  offered: ReadonlyMap<string, readonly DecisionOption[]>,
+  questions: readonly AskedQuestion[],
+  logger: LaneRoutingLogger,
+  submission: ProviderSubmission,
+): Promise<ModelRequestOutcome<ModelRequestCause>>;
+export async function callStructured(
+  dispatch: StructuredDispatch,
+  prompt: string,
+  schema: Record<string, unknown>,
+  offered: ReadonlyMap<string, readonly DecisionOption[]>,
+  questions: readonly AskedQuestion[],
+  logger: LaneRoutingLogger,
+  submission?: ProviderSubmission,
+): Promise<ModelRequestOutcome<ModelRequestCause>> {
+  const signal = submission?.signal
+    ? AbortSignal.any([dispatch.signal, submission.signal])
+    : dispatch.signal;
+  const input = {
     providerId: dispatch.providerId,
     model: dispatch.model,
     prompt,
     jsonSchema: schema,
-    signal: dispatch.signal,
+    signal,
+  };
+  if (submission?.signal && signal.aborted) {
+    return emptyOutcome('cancelled');
+  }
+  submission?.onProviderSubmit?.({
+    provider: input.providerId,
+    model: input.model,
   });
+  const pending = dispatch.completer.complete(input);
+  const deadlineMs =
+    dispatch.timeoutMs !== undefined
+      ? dispatch.timeoutMs + DECISION_RETURN_MARGIN_MS
+      : STRUCTURED_DEADLINE_MS;
   let payload: unknown;
   try {
-    const raced = await raceDeadline(
-      pending,
-      STRUCTURED_DEADLINE_MS,
-      (error) => {
-        logger.warn(
-          '[lane-routing] structured decision rejected after the deadline',
-          structuredFacts(error),
-        );
-      },
-    );
+    const raced = await raceDeadline(pending, deadlineMs, (error) => {
+      logger.warn(
+        '[lane-routing] structured decision rejected after the deadline',
+        structuredFacts(error),
+      );
+    });
     if (raced.expired) {
       return {
         sent: true,

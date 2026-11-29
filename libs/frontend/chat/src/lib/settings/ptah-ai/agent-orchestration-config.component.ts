@@ -11,314 +11,60 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { LucideAngularModule, Pencil, RefreshCw, X } from 'lucide-angular';
 import { ProvidersSettingsStateService } from '@ptah-extension/core';
-import {
-  NativePopoverComponent,
-  PtahButtonDirective,
-  PtahIconButtonDirective,
-  PtahInputDirective,
-} from '@ptah-extension/ui';
-import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
-import { savePreferredAgentOrder as saveSharedPreferredAgentOrder } from './preferred-agent-order-save';
 import { cliMatrixRows } from './cli-matrix-rows';
-import {
-  LaneOrderListComponent,
-  type LaneOrderChip,
-  type LaneOrderMove,
-} from './lane-order-list.component';
 
-/** Bounds of the max-concurrent field; the runtime enforces the same range (`MAX_CONCURRENT_AGENTS`). */
-const MIN_CONCURRENT = 1;
-const MAX_CONCURRENT = 100;
-const FOCUS =
-  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
+/** One chip of the preferred lane order: an installed system CLI or a Ptah CLI instance. */
+interface LaneOrderChip {
+  readonly id: string;
+  readonly name: string;
+  readonly enabled: boolean;
+}
+
 /** One order chip (the strip, its measuring copy and "+N"). */
 const CHIP =
   'shrink-0 whitespace-nowrap rounded border border-base-300 bg-base-100 px-1.5 py-0.5 font-bold';
-/** `gap-1` between the strip's items. */
+/** `--ptah-gap-label` (0.25rem) between the strip's items. */
 const ORDER_GAP_PX = 4;
 const ORDER_SUBPIXEL_SLACK_PX = 1;
-/** Orchestration policy lives in the user settings (plan §3 rows 891-892), like the CLI matrix's writes. */
-const SAVE_SCOPE = 'global';
-const DETECT_FAILED =
-  'Could not re-detect CLI agents. Your saved settings have not changed.';
 
 /**
- * Agent Orchestration policy toolbar (plan :702-709, design-spec §1.2 item 2, prototype `orchestration.html` :107-147),
- * rendered inside the CLI matrix card above its table (no card of its own).
- * One row: max concurrent agents (number input 1-100), the preferred agent order as compact read-only chips
- * (the prototype's `1. Codex → 2. Antigravity → …`), and Re-detect CLIs.
- * - The chip group opens the order popover (the "popover for short choices" save model). Its rows are
- *   `ptah-lane-order-list` (drag and drop plus Move up/down buttons); each requested move saves here.
+ * The read-only order line of the Lanes card (P-7, design-spec "Card"), under the card header (no card of its own).
+ * It shows the preferred agent order as compact chips (the prototype's `1. Codex → 2. Antigravity → …`), then "+N"
+ * for the chips that do not fit, and names the whole order for screen readers.
  * - Reads `state.orchestration()` and `state.cliAgents()`; the chips are the CLI matrix's installed rows
- *   (`cliMatrixRows`, same rank rule), so the bar and the matrix always show one order.
- * - Every write is `state.saveSettings({orchestration:{…}})` through `SettingsSaveFeedbackService` (toast, Undo, D15:
- *   the shown values are the read-back ones). Re-detect is `state.redetectClis()`; its result is announced through the page toast.
- * Since Batch 33 the old body (system CLI cards, the Copilot toggle now in the matrix, the "Manage … in Providers"
- * links, RUX-9) and its private `agent:*` calls are gone. Class and selector are kept (exported from the barrel).
+ *   (`cliMatrixRows`, same rank rule), so the line and the table always show one order.
+ * - It writes nothing. Max concurrent and Re-detect live in the Lanes header and the CLI group header
+ *   (`ptah-lanes-max-concurrent`, `ptah-lanes-redetect-button`); the order is edited in the table's Reorder mode (R-3).
+ * Class and selector are kept (exported from the barrel).
  */
 @Component({
   selector: 'ptah-agent-orchestration-config',
   standalone: true,
-  imports: [
-    LaneOrderListComponent,
-    LucideAngularModule,
-    NativePopoverComponent,
-    PtahButtonDirective,
-    PtahIconButtonDirective,
-    PtahInputDirective,
-  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
+    .policy-host {
+      margin-bottom: var(--ptah-space-2);
+    }
+    .policy-bar,
+    .policy-order-group {
+      gap: var(--ptah-gap-inline);
+    }
+    .policy-order-strip {
+      gap: var(--ptah-gap-label);
+    }
     @container (max-width: 28rem) {
-      .policy-order-label { display: none; }
-    }
-    @container (max-width: 34rem) {
-      .policy-bar { gap: var(--ptah-gap-inline); }
-      .policy-max-input { width: 3.5rem; }
-      .policy-order-group { min-width: 12.5rem; }
-      .policy-redetect {
-        width: var(--ptah-control-h-sm);
-        min-width: var(--ptah-control-h-sm);
-        padding-inline: 0 !important;
-      }
-      .policy-redetect-label {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        padding: 0;
-        margin: -1px;
-        overflow: hidden;
-        clip: rect(0, 0, 0, 0);
-        white-space: nowrap;
-        border: 0;
+      .policy-order-label {
+        display: none;
       }
     }
   `,
-  template: `
-    <div
-      class="mb-2 [container-type:inline-size]"
-      role="group"
-      aria-label="Orchestration policy"
-      data-testid="settings-section-orchestration-policy"
-    >
-      <!-- The policy groups wrap in a narrow box so the order strip can show whole chips. -->
-      <div
-        class="policy-bar flex flex-wrap items-center gap-2.5 text-xs text-base-content"
-        data-testid="orchestration-policy-bar"
-      >
-        <div class="flex shrink-0 items-center gap-1.5">
-          <label
-            for="agent-max-concurrent"
-            class="whitespace-nowrap text-sm font-medium"
-            >Max Concurrent:</label
-          >
-          <input
-            ptahInput
-            size="sm"
-            id="agent-max-concurrent"
-            type="number"
-            min="1"
-            max="100"
-            step="1"
-            inputmode="numeric"
-            [class]="'policy-max-input w-16 px-1.5 text-center font-mono text-xs ' + focusRing"
-            [value]="maxConcurrent() ?? ''"
-            [disabled]="maxConcurrent() === null || !canWrite()"
-            aria-label="Max concurrent agents (1 to 100)"
-            data-testid="policy-max-concurrent-input"
-            (change)="saveMaxConcurrent($event)"
-          />
-        </div>
-
-        <div class="policy-order-group relative flex min-w-52 flex-1 items-center gap-1.5">
-          <span
-            class="policy-order-label shrink-0 whitespace-nowrap text-sm font-medium text-base-content-muted"
-            aria-hidden="true"
-            >Order:</span
-          >
-          @if (chips().length) {
-            <!-- Read-only chips (the prototype's row). Only whole chips that fit are shown, then "+N" for the rest
-                 (Batch 53.4, B38-4: never a chip cut mid-glyph). The Edit button names the whole order for screen readers,
-                 and its popover lists it. -->
-            <span
-              #orderStrip
-              class="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-xs"
-              aria-hidden="true"
-              data-testid="policy-order"
-            >
-              @for (
-                chip of shownChips();
-                track chip.id;
-                let i = $index, first = $first
-              ) {
-                @if (!first) {
-                  <span class="shrink-0 text-xs text-base-content-muted"
-                    >→</span
-                  >
-                }
-                <span
-                  [class]="chipClass"
-                  [class.text-base-content]="chip.enabled"
-                  [class.text-base-content-muted]="!chip.enabled"
-                  [attr.data-testid]="'policy-order-chip-' + chip.id"
-                  >{{ i + 1 }}. {{ chip.name }}</span
-                >
-              }
-              @if (hiddenCount()) {
-                @if (shownChips().length) {
-                  <span class="shrink-0 text-xs text-base-content-muted"
-                    >→</span
-                  >
-                }
-                <span
-                  [class]="chipClass + ' text-base-content'"
-                  [title]="orderSummary()"
-                  data-testid="policy-order-more"
-                  >+{{ hiddenCount() }}</span
-                >
-              }
-            </span>
-            <!-- Measuring copy of every chip (invisible, out of the flow): the widths decide how many whole chips fit.
-                 Clipped to the strip: an invisible box still counts as scrollable overflow, and the full chain is wider
-                 than the glass shell's narrower Settings scroller at 1024 px (a page-wide horizontal scrollbar). -->
-            <span
-              #orderMeasure
-              class="pointer-events-none invisible absolute left-0 top-0 flex max-w-full items-center gap-1 overflow-hidden whitespace-nowrap text-xs"
-              aria-hidden="true"
-            >
-              <span data-measure="arrow" class="text-xs">→</span>
-              @for (chip of chips(); track chip.id; let i = $index) {
-                <span data-measure="chip" [class]="chipClass"
-                  >{{ i + 1 }}. {{ chip.name }}</span
-                >
-              }
-              <span data-measure="more" [class]="chipClass"
-                >+{{ chips().length }}</span
-              >
-            </span>
-            <ptah-native-popover
-              class="shrink-0"
-              [isOpen]="orderOpen()"
-              placement="bottom-end"
-              [keepInViewport]="true"
-              [hasBackdrop]="true"
-              backdropClass="transparent"
-              (closed)="closeOrder()"
-              (opened)="focusOrderTitle()"
-            >
-              <button
-                trigger
-                type="button"
-                ptahIconButton
-                [label]="orderSummary() + '. Edit order'"
-                [tooltipOnFocus]="!orderFocusReturning()"
-                aria-haspopup="dialog"
-                [attr.aria-expanded]="orderOpen()"
-                (click)="toggleOrder()"
-                data-testid="policy-order-edit"
-              >
-                <lucide-angular
-                  [img]="EditIcon"
-                  class="h-3.5 w-3.5"
-                  aria-hidden="true"
-                />
-              </button>
-              @if (orderOpen()) {
-                <div
-                  content
-                  role="dialog"
-                  aria-labelledby="policy-order-title"
-                  class="flex w-[16rem] max-w-[calc(100vw-2rem)] max-h-[calc(100vh_-_var(--ptah-space-8))] flex-col gap-[var(--ptah-gap-controls)] overflow-y-auto p-[var(--ptah-gap-heading)]"
-                  data-testid="policy-order-popover"
-                >
-                  <div
-                    class="flex items-center justify-between gap-[var(--ptah-gap-controls)] border-b border-base-300 pb-[var(--ptah-gap-label)]"
-                  >
-                    <!-- A plain title, not a heading: the popover sits in the page outline below the tab heading (axe heading-order). -->
-                    <p
-                      id="policy-order-title"
-                      tabindex="-1"
-                      class="text-xs font-bold text-base-content"
-                    >
-                      Preferred order
-                    </p>
-                    <button
-                      type="button"
-                      ptahIconButton
-                      label="Close"
-                      (click)="closeOrder()"
-                    >
-                      <lucide-angular
-                        [img]="CloseIcon"
-                        class="h-3.5 w-3.5"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
-                  <ptah-lane-order-list
-                    [chips]="chips()"
-                    [canReorder]="canReorder()"
-                    (reorder)="savePreferredOrder($event)"
-                  />
-                </div>
-              }
-            </ptah-native-popover>
-          } @else {
-            <span
-              class="text-xs text-base-content-muted"
-              data-testid="policy-order-empty"
-            >
-              {{ loaded() ? 'No CLI agent installed yet.' : 'Loading…' }}
-            </span>
-          }
-        </div>
-
-        <button
-          type="button"
-          ptahButton
-          class="policy-redetect shrink-0"
-          [busy]="detecting()"
-          (click)="redetectClis()"
-          aria-label="Re-detect CLI agents"
-          title="Re-detect CLI agents"
-          data-testid="policy-redetect"
-        >
-          @if (detecting()) {
-            <span
-              class="loading loading-spinner loading-xs"
-              aria-hidden="true"
-            ></span>
-            <span class="policy-redetect-label">Detecting…</span>
-          } @else {
-            <lucide-angular
-              [img]="RefreshIcon"
-              class="h-3 w-3"
-              aria-hidden="true"
-            />
-            <span class="policy-redetect-label">Re-detect CLIs</span>
-          }
-        </button>
-      </div>
-    </div>
-  `,
+  templateUrl: './agent-orchestration-config.component.html',
 })
 export class AgentOrchestrationConfigComponent {
-  protected readonly RefreshIcon = RefreshCw;
-  protected readonly EditIcon = Pencil;
-  protected readonly CloseIcon = X;
-  protected readonly focusRing = FOCUS;
-
   private readonly state = inject(ProvidersSettingsStateService);
-  private readonly feedback = inject(SettingsSaveFeedbackService);
-  private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
 
-  /** The saved value, or `null` before the first read. */
-  protected readonly maxConcurrent = computed(
-    () => this.state.orchestration().data?.maxConcurrentAgents ?? null,
-  );
   protected readonly loaded = computed(
     () => this.state.orchestration().data !== null,
   );
@@ -335,7 +81,7 @@ export class AgentOrchestrationConfigComponent {
       enabled: row.enabled,
     })),
   );
-  /** The whole order for the trigger's accessible name (the chips may clip in a narrow box). */
+  /** The whole order for screen readers and the "+N" title (the chips may clip in a narrow box). */
   protected readonly orderSummary = computed(
     () =>
       'Preferred order: ' +
@@ -345,21 +91,6 @@ export class AgentOrchestrationConfigComponent {
         )
         .join(', '),
   );
-  /** The slider stays enabled while a save runs (disabling it would drop its focus); the save is refused then (D3). */
-  protected readonly canWrite = computed(
-    () =>
-      this.state.scopes().status === 'ready' &&
-      this.state.reviewContext() !== null,
-  );
-  /** Both lists must be read: an order written from one of them would drop the other's ids. No move while saving. */
-  protected readonly canReorder = computed(
-    () =>
-      this.canWrite() &&
-      !this.feedback.saving() &&
-      this.state.orchestration().data !== null &&
-      this.state.cliAgents().data !== null,
-  );
-
   /** How many whole chips fit the strip (Batch 53.4); all of them until measured (and in a layout-less test DOM). */
   private readonly fittingCount = signal<number | null>(null);
   protected readonly chipClass = CHIP;
@@ -374,7 +105,6 @@ export class AgentOrchestrationConfigComponent {
     viewChild<ElementRef<HTMLElement>>('orderStrip');
   private readonly orderMeasure =
     viewChild<ElementRef<HTMLElement>>('orderMeasure');
-  private readonly orderList = viewChild(LaneOrderListComponent);
 
   constructor() {
     // A changed list recounts the chips that fit.
@@ -440,103 +170,5 @@ export class AgentOrchestrationConfigComponent {
     )
       used += step(count++);
     this.fittingCount.set(count);
-  }
-
-  protected readonly orderOpen = signal(false);
-
-  private readonly redetecting = signal(false);
-  protected readonly detecting = computed(
-    () => this.redetecting() || this.state.cliDetection().status === 'loading',
-  );
-
-  protected toggleOrder(): void {
-    this.orderOpen.update((open) => !open);
-  }
-
-  /** True while the closed popover returns focus to the trigger: no tooltip then. */
-  protected readonly orderFocusReturning = signal(false);
-
-  /** Esc, the backdrop and Close end here; the popover returns focus to the trigger. */
-  protected closeOrder(): void {
-    this.orderFocusReturning.set(true);
-    this.orderOpen.set(false);
-    // The popover restores focus in the next change detection; a later Tab shows the tooltip.
-    setTimeout(() => this.orderFocusReturning.set(false));
-  }
-
-  /** Focus the dialog title without opening a move-button tooltip. */
-  protected focusOrderTitle(): void {
-    this.element.nativeElement
-      .querySelector<HTMLElement>('#policy-order-title')
-      ?.focus();
-  }
-
-  /**
-   * Saves on commit (blur / Enter / spinner). A fractional or out-of-range number is clamped to an integer in
-   * 1..MAX_CONCURRENT; an empty or non-numeric entry keeps the previous value. The field then shows the read-back value.
-   */
-  protected async saveMaxConcurrent(event: Event): Promise<void> {
-    const input = event.target as HTMLInputElement;
-    const raw = input.valueAsNumber;
-    const previous = this.state.orchestration().data?.maxConcurrentAgents;
-    const context = this.state.reviewContext();
-    try {
-      if (!context || previous === undefined || !Number.isFinite(raw)) return;
-      const value = Math.min(
-        MAX_CONCURRENT,
-        Math.max(MIN_CONCURRENT, Math.round(raw)),
-      );
-      if (value === previous) return;
-      await this.feedback.save({
-        label: 'max concurrent agents',
-        scope: SAVE_SCOPE,
-        write: () =>
-          this.state.saveSettings(
-            { orchestration: { maxConcurrentAgents: value } },
-            context,
-          ),
-        undo: () =>
-          this.state.saveSettings(
-            { orchestration: { maxConcurrentAgents: previous } },
-            context,
-          ),
-      });
-    } finally {
-      // The binding may not change (the same saved value), so the field is set to the read-back value directly.
-      const saved = this.state.orchestration().data?.maxConcurrentAgents;
-      if (saved !== undefined) input.value = String(saved);
-    }
-  }
-
-  async redetectClis(): Promise<void> {
-    if (this.detecting()) return;
-    this.redetecting.set(true);
-    let ok = false;
-    try {
-      ok = await this.state.redetectClis();
-    } catch (error: unknown) {
-      // degradation-audit: reported - the toast says re-detect failed.
-      // The state settles its own read failures; a throw means the command itself broke.
-      void error;
-    } finally {
-      this.redetecting.set(false);
-    }
-    if (ok) this.feedback.announce('CLI agents re-detected.', 'status');
-    else this.feedback.announce(DETECT_FAILED, 'alert');
-  }
-
-  /**
-   * One move = one write of the whole order, with Undo. The rows show the read-back order (D15); when this move's own
-   * write did not save (refused, failed or threw), the page toast from `save()` says so with the details.
-   */
-  protected async savePreferredOrder({
-    order,
-    movedId,
-    direction,
-  }: LaneOrderMove): Promise<void> {
-    if (!this.canReorder()) return;
-    await saveSharedPreferredAgentOrder(this.state, this.feedback, order);
-    // A popover closed while the save ran has no list: focus stays where Esc put it.
-    this.orderList()?.settled(movedId, direction);
   }
 }

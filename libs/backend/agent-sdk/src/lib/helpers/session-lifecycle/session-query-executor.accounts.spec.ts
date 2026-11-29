@@ -202,8 +202,9 @@ function fixture(settings: { fail?: string; cancel?: string; unproved?: string; 
     }),
   };
   const log = { warn: jest.fn(), info: jest.fn(), debug: jest.fn(), error: jest.fn() };
+  const recordAbort = jest.fn();
   const flow = new NamedAccountQueryAdmission(runner, admission, persistence, registry, log, controller,
-    settings.deadlineMs ?? 50, settings.budgetMs, settings.operationDeadline);
+    settings.deadlineMs ?? 50, settings.budgetMs, settings.operationDeadline, recordAbort);
   const queryFn = jest.fn() as QueryFunction;
   const source = { async *[Symbol.asyncIterator]() {
     events.push('turn-1');
@@ -221,8 +222,8 @@ function fixture(settings: { fail?: string; cancel?: string; unproved?: string; 
   'tab-a', metadata);
   const run = async (resume?: string) => { await bootstrap(resume); return launch(); };
   return { flow, events, reads, options, registry, persistence, admission, controller, log, bootstrap, launch, run,
-    paused, entered, terminations, runner, iterators, preInitTools, yielded: () => yielded, saved: () => saved,
-    epoch: () => epochListener };
+    paused, entered, terminations, runner, queryFn, certifiedResources, iterators, preInitTools, yielded: () => yielded, saved: () => saved,
+    recordAbort, epoch: () => epochListener };
 }
 
 /** Refusals after the identity proof release the first turn (D69); nothing else reaches the run. */
@@ -498,8 +499,12 @@ describe('named SDK bootstrap and final admission', () => {
     expect(f.admission.retainUnresolvedReservation).toHaveBeenCalledTimes(1);
   });
 
-  it('accepts a personal Claude Ultra subscription word', async () => {
-    const f = fixture({ identityPatch: { subscriptionType: 'Claude Ultra' } });
+  it.each<[string, Partial<AccountInfo>]>([
+    ['a personal Claude Ultra subscription word', { subscriptionType: 'Claude Ultra' }],
+    // A login that reports no plan yet is unknown, not refused (TASK_2026_2287).
+    ['no subscription', { subscriptionType: undefined }],
+  ])('accepts %s', async (_name, identityPatch) => {
+    const f = fixture({ identityPatch });
     await f.run();
     await f.flow.dispose();
     expect(f.admission.releaseReservation).toHaveBeenCalledTimes(1);
@@ -510,7 +515,8 @@ describe('named SDK bootstrap and final admission', () => {
     ['api key helper', { apiKeySource: 'apiKeyHelper' }],
     ['team subscription', { subscriptionType: 'team' }],
     ['team-qualified ultra subscription', { subscriptionType: 'Ultra Team' }],
-    ['no subscription', { subscriptionType: undefined }],
+    ['enterprise subscription', { subscriptionType: 'Claude Enterprise' }],
+    ['api subscription', { subscriptionType: 'Claude API' }],
     ['bedrock provider', { apiProvider: 'bedrock' }],
   ])('tripwire refuses %s before the gate opens', async (_name, identityPatch) => {
     const f = fixture({ identityPatch });
@@ -758,6 +764,7 @@ describe('named SDK bootstrap and final admission', () => {
     const error = await refusal;
     expect(error).toMatchObject({ code: 'identity-unproved' });
     expect(namedRefusalReason(error)).toBe('step-timeout');
+    expect(f.recordAbort).toHaveBeenCalledWith('query.named-admission-timeout');
     f.paused.resolve();
     await flush();
     await f.flow.dispose();
@@ -781,6 +788,7 @@ describe('named SDK bootstrap and final admission', () => {
     f.paused.resolve();
     await rejected;
     expect(f.controller.signal.aborted).toBe(true);
+    expect(f.recordAbort).toHaveBeenCalledWith('query.named-admission-expired');
     await flush();
     await f.flow.dispose();
     expect(f.persistence.commitRunBinding).toHaveBeenCalledTimes(1);
@@ -1084,6 +1092,46 @@ describe('named admission failure logs only fixed text', () => {
   });
 });
 
+it('builds with the certified named resources and passes the builder prompt to launch', async () => {
+  const f = fixture();
+  const rawPrompt = (async function* () { yield message; })();
+  const wrappedPrompt: AsyncIterable<SDKUserMessage> = {
+    [Symbol.asyncIterator]: () => rawPrompt[Symbol.asyncIterator](),
+  };
+  const build = jest.fn().mockResolvedValue({ prompt: wrappedPrompt, options: {} });
+  const launch = jest.spyOn(NamedAccountQueryAdmission.prototype, 'launch')
+    .mockRejectedValue(new Error('stop before starting the final query'));
+  const Ctor = SessionQueryExecutor as unknown as new (...args: unknown[]) => SessionQueryExecutor;
+  const executor = new Ctor(
+    f.log,
+    { ...f.registry, register: () => ({ token: 'named-run' }), remove: jest.fn(), recordAbort: f.recordAbort },
+    { createUserMessageStream: jest.fn().mockReturnValue(rawPrompt) },
+    { getPermissionLevel: () => 'ask' },
+    { getQueryFunction: async () => f.queryFn },
+    { build },
+    {},
+    {},
+    { ...f.runner, accountAdmission: f.admission, accountPersistence: f.persistence },
+  );
+  try {
+    await expect(executor.executeQuery({
+      sessionId: 'tab-a',
+      sessionConfig: {
+        model: 'claude-sonnet-4-5',
+        projectPath: launchContext.cwd,
+        accountSelection: { kind: 'named', profileId: route.profileId },
+      },
+    } as unknown as Parameters<SessionQueryExecutor['executeQuery']>[0])).rejects.toBeDefined();
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(build.mock.calls[0][0].accountResources).toBe(f.certifiedResources);
+    expect(build.mock.calls[0][0].userMessageStream).toBe(rawPrompt);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(launch.mock.calls[0]?.[1]).toBe(wrappedPrompt);
+  } finally {
+    launch.mockRestore();
+  }
+});
+
 // P3 finding 7: a host without admission or persistence refuses `unavailable-storage`.
 describe('SessionQueryExecutor named run without account ports', () => {
   function executorWith(ports: { admission: boolean; persistence: boolean }, projectPath?: string) {
@@ -1097,7 +1145,7 @@ describe('SessionQueryExecutor named run without account ports', () => {
     };
     const moduleLoader = { getQueryFunction: jest.fn() };
     const builder = { build: jest.fn() };
-    const registry = { register: jest.fn(() => ({ messageQueue: [] })), remove: jest.fn() };
+    const registry = { register: jest.fn(() => ({ messageQueue: [] })), remove: jest.fn(), recordAbort: jest.fn() };
     const logger = { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() };
     const Ctor = SessionQueryExecutor as unknown as new (...args: unknown[]) => SessionQueryExecutor;
     const executor = new Ctor(logger, registry, {}, {}, moduleLoader, builder, { createUserMessage: jest.fn() }, {},
@@ -1113,6 +1161,9 @@ describe('SessionQueryExecutor named run without account ports', () => {
     const h = executorWith({ admission: true, persistence: true }, join(tmpdir(), 'ptah-named-project'));
     await h.executor.settleNamedAccountReservations();
     await expect(h.execute()).rejects.toMatchObject({ code: 'cancelled' });
+    expect(h.registry.recordAbort).toHaveBeenCalledWith(
+      expect.any(Object), 'query.named-bootstrap-failed',
+    );
     expect(h.admitClaudeRoute).not.toHaveBeenCalled();
     expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
     expect(h.queryRunner.invokeNamedQuery).not.toHaveBeenCalled();

@@ -38,9 +38,25 @@ import {
 } from '@ptah-extension/agent-generation';
 import { SDK_TOKENS, PluginLoaderService } from '@ptah-extension/agent-sdk';
 import type {
+  IWorkspaceLlmResolver,
+  SetupResolution,
+} from '@ptah-extension/agent-sdk';
+import {
+  SETTINGS_TOKENS,
+  type WorkspaceScopeResolver,
+} from '@ptah-extension/settings-core';
+import type {
+  ModelPair,
+  SetupPairState,
   MultiPhaseAnalysisResponse,
   SavedAnalysisMetadata,
   WizardDeepAnalyzeParams,
+  WizardGenerateSkillDraftParams,
+  WizardGenerateSkillDraftResult,
+  WizardGetSetupModelParams,
+  WizardGetSetupModelResult,
+  WizardSetSetupModelParams,
+  WizardSetSetupModelResult,
   WizardGetResumableRunParams,
   WizardGetResumableRunResponse,
   WizardAnalysisStatusParams,
@@ -49,6 +65,8 @@ import type {
   WizardRecommendSkillsResponse,
   WizardRecommendAnalysisSkillsParams,
   WizardRecommendAnalysisSkillsResult,
+  WizardGetSkillReviewParams,
+  WizardGetSkillReviewResult,
   WizardSearchSkillsParams,
   WizardSearchSkillsResponse,
   WizardGetProjectGuidanceParams,
@@ -57,11 +75,19 @@ import type {
   WizardPreviewSkillsForConsentResponse,
   WizardInstallSkillsWithConsentParams,
   WizardInstallSkillsWithConsentResponse,
+  WizardCancelSkillInstallParams,
+  WizardCancelSkillInstallResponse,
 } from '@ptah-extension/shared';
-import { Result } from '@ptah-extension/shared';
-import type { MultiPhaseManifest } from '@ptah-extension/agent-generation';
+import type {
+  MultiPhaseAnalysisService,
+  MultiPhaseManifest,
+} from '@ptah-extension/agent-generation';
 import type { RpcMethodName } from '@ptah-extension/shared';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import {
+  findOpenWorkspaceRoot,
+  isAuthorizedWorkspace,
+} from '../utils/workspace-authorization';
+import { sameWorkspacePath } from './wizard-generation-binding';
 import { toResumableGenerationRun } from './wizard-generation-checkpoint.service';
 import {
   WizardDeepAnalyzeParamsSchema,
@@ -71,10 +97,12 @@ import {
   WizardLoadAnalysisParamsSchema,
   WizardRecommendSkillsParamsSchema,
   WizardRecommendAnalysisSkillsParamsSchema,
+  WizardGetSkillReviewParamsSchema,
   WizardSearchSkillsParamsSchema,
   WizardGetProjectGuidanceParamsSchema,
   WizardPreviewSkillsForConsentParamsSchema,
   WizardInstallSkillsWithConsentParamsSchema,
+  WizardCancelSkillInstallParamsSchema,
 } from './setup-rpc.schema';
 import { SkillsShApiClient } from '@ptah-extension/cli-agent-runtime';
 import { SkillsShRpcHandlers } from './skills-sh-rpc.handlers';
@@ -86,13 +114,130 @@ import {
 } from '@ptah-extension/harness-sync';
 import {
   SKILL_CONSENT_SERVICE,
+  SKILL_DRAFT_GENERATION_SERVICE,
   SKILL_RECOMMENDATION_SERVICE,
   SKILL_SELECTION_SERVICE,
   SKILL_PROJECT_GUIDANCE_SERVICE,
 } from '../di/tokens';
 import type { SkillRecommendationService } from '../skills-sh/services/skill-recommendation.service';
+import type { SkillDraftGenerationService } from '../skills-sh/services/skill-draft-generation.service';
 import type { SkillSelectionService } from '../skills-sh/services/skill-selection.service';
 import type { ProjectGuidanceService } from '../skills-sh/services/project-guidance.service';
+
+const RECOMMEND_PRE_SEARCH_MS = 6_000;
+const SETUP_RESOLUTION_MS = 15_000;
+let setupCommitSeq = 0;
+
+const SetupModelParamsSchema = z.strictObject({
+  provider: z.string().trim(),
+  model: z.string().trim(),
+});
+
+function draftText(max: number, multiline = false) {
+  return z
+    .string()
+    .max(max)
+    .transform((value) => {
+      const text = value
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, (char) =>
+          multiline && char === '\n' ? '\n' : ' ',
+        );
+      return text.trim();
+    });
+}
+
+const DraftParamsSchema = z.strictObject({
+  runId: draftText(200).pipe(z.string().min(1)),
+  proposalId: draftText(200).pipe(z.string().min(1)),
+  proposalName: draftText(64).pipe(z.string().min(1)),
+  items: z
+    .array(
+      z.strictObject({
+        itemId: draftText(200).pipe(z.string().min(1)),
+        name: draftText(200).pipe(z.string().min(1)),
+        kind: draftText(200).pipe(z.string().min(1)),
+        evidence: draftText(2_000, true),
+        buildReasons: z.array(draftText(2_000, true)).max(10),
+      }),
+    )
+    .min(1)
+    .max(30),
+});
+
+async function beforeDeadline<T>(
+  deadline: number,
+  operation: () => Promise<T>,
+  failure: RpcUserError,
+): Promise<T> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw failure;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(failure), remaining);
+    });
+    return await Promise.race([operation(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sanitizeProviderId(
+  provider: string | null | undefined,
+): string | null {
+  const cleaned = provider?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
+  return cleaned ? cleaned.slice(0, 64) : null;
+}
+
+function setupModelError(
+  resolution?: Extract<SetupResolution, { kind: 'invalid' | 'unavailable' }>,
+  fallbackProvider?: string,
+): RpcUserError {
+  const provider = sanitizeProviderId(resolution?.provider ?? fallbackProvider);
+  const sourceLabel = resolution
+    ? resolution.source === 'setup'
+      ? 'Setup'
+      : 'workspace'
+    : null;
+  const parts: string[] = [];
+  if (sourceLabel && provider) {
+    parts.push(`${sourceLabel} provider ${provider}`);
+  } else if (sourceLabel) {
+    parts.push(sourceLabel);
+  } else if (provider) {
+    parts.push(`Setup provider ${provider}`);
+  }
+  if (resolution) {
+    parts.push(resolution.cause);
+  }
+  const detail = parts.length > 0 ? ` (${parts.join(': ')})` : '';
+  return new RpcUserError(
+    `The Setup model could not be resolved${detail}. Update Background models and retry.`,
+    'SETUP_MODEL_INVALID',
+  );
+}
+
+function requireSetup(resolution: SetupResolution) {
+  if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
+    throw setupModelError(resolution);
+  }
+  return resolution.snapshot;
+}
+
+function setupPairState(resolution: SetupResolution): SetupPairState {
+  if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
+    return resolution;
+  }
+  const pair = {
+    provider: resolution.snapshot.providerId,
+    model: resolution.snapshot.model,
+  };
+  return resolution.kind === 'set'
+    ? { kind: 'set', pair }
+    : { kind: 'unset', effective: pair };
+}
 
 type SkillConsentPort = {
   hasScripts(packagePath: string): boolean;
@@ -120,18 +265,25 @@ export class SetupRpcHandlers {
   static readonly METHODS = [
     'setup-status:get-status',
     'wizard:deep-analyze',
+    'wizard:get-setup-model',
+    'wizard:set-setup-model',
+    'wizard:generate-skill-draft',
     'wizard:get-resumable-run',
     'wizard:analysis-status',
     'wizard:recommend-skills',
     'wizard:recommend-analysis-skills',
+    'wizard:get-skill-review',
     'wizard:search-skills',
     'wizard:get-project-guidance',
     'wizard:preview-skills-for-consent',
     'wizard:install-skills-with-consent',
+    'wizard:cancel-skill-install',
     'wizard:cancel-analysis',
     'wizard:list-analyses',
     'wizard:load-analysis',
   ] as const satisfies readonly RpcMethodName[];
+
+  private readonly skillInstallRuns = new Map<string, AbortController>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -170,6 +322,29 @@ export class SetupRpcHandlers {
   }
 
   /**
+   * Safely read the active in-process analysis run for a workspace without
+   * failing in test or minimal DI containers where MultiPhaseAnalysisService
+   * is not registered.
+   */
+  private getActiveAnalysisRun(
+    workspaceRoot: string,
+  ): ReturnType<MultiPhaseAnalysisService['getActiveRun']> {
+    try {
+      const multiPhaseService =
+        this.container.resolve<MultiPhaseAnalysisService>(
+          AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
+        );
+      return multiPhaseService &&
+        typeof multiPhaseService.getActiveRun === 'function'
+        ? multiPhaseService.getActiveRun(workspaceRoot)
+        : null;
+    } catch {
+      // degradation-audit: optional-capability - tests or minimal containers may not register MultiPhaseAnalysisService
+      return null;
+    }
+  }
+
+  /**
    * Resolve plugin paths for the analysis run.
    */
   private resolvePluginPaths(): string[] | undefined {
@@ -198,14 +373,18 @@ export class SetupRpcHandlers {
   register(): void {
     this.registerGetStatus();
     this.registerDeepAnalyze();
+    this.registerSetupModel();
+    this.registerGenerateSkillDraft();
     this.registerGetResumableRun();
     this.registerAnalysisStatus();
     this.registerRecommendSkills();
     this.registerRecommendAnalysisSkills();
+    this.registerGetSkillReview();
     this.registerSearchSkills();
     this.registerGetProjectGuidance();
     this.registerPreviewSkillsForConsent();
     this.registerInstallSkillsWithConsent();
+    this.registerCancelSkillInstall();
     this.registerCancelAnalysis();
     this.registerListAnalyses();
     this.registerLoadAnalysis();
@@ -225,6 +404,113 @@ export class SetupRpcHandlers {
       );
     }
     return result.data;
+  }
+
+  private async resolveSetup(
+    workspaceRoot: string | undefined,
+    deadline = Date.now() + SETUP_RESOLUTION_MS,
+    pair?: ModelPair,
+  ): Promise<SetupResolution> {
+    const failure = setupModelError(undefined, pair?.provider);
+    try {
+      return await beforeDeadline(
+        deadline,
+        () => {
+          const resolver = this.container.resolve<IWorkspaceLlmResolver>(
+            SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER,
+          );
+          if (!pair) return resolver.resolveSetup(workspaceRoot);
+          if (!resolver.validateSetupPair) throw failure;
+          return resolver.validateSetupPair(workspaceRoot, pair);
+        },
+        failure,
+      );
+    } catch {
+      throw failure;
+    }
+  }
+
+  private registerSetupModel(): void {
+    this.rpcHandler.registerMethod<
+      WizardGetSetupModelParams,
+      WizardGetSetupModelResult
+    >('wizard:get-setup-model', async (rawParams) => {
+      this.parse(z.strictObject({}), rawParams);
+      const resolution = await this.resolveSetup(
+        this.workspaceProvider.getWorkspaceRoot(),
+      );
+      const state = setupPairState(resolution);
+      return resolution.kind === 'set'
+        ? { state, committed: resolution.storedPair }
+        : { state };
+    });
+
+    this.rpcHandler.registerMethod<
+      WizardSetSetupModelParams,
+      WizardSetSetupModelResult
+    >('wizard:set-setup-model', async (rawParams) => {
+      const pair = this.parse(SetupModelParamsSchema, rawParams);
+      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+      if (pair.provider || pair.model) {
+        requireSetup(await this.resolveSetup(workspaceRoot, undefined, pair));
+      }
+
+      let committed: ModelPair | null;
+      try {
+        const scope = this.container.resolve<WorkspaceScopeResolver>(
+          SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER,
+        );
+        committed = await scope.commitSetupPair(pair);
+      } catch {
+        this.logger.warn('Could not persist the Setup model settings.');
+        throw new RpcUserError(
+          'Could not save the Setup model.',
+          'PERSISTENCE_UNAVAILABLE',
+        );
+      }
+      const commitSeq = ++setupCommitSeq;
+      let state: SetupPairState;
+      try {
+        state = setupPairState(await this.resolveSetup(workspaceRoot));
+      } catch {
+        this.logger.warn(
+          'Could not resolve the Setup model state after commit.',
+        );
+        state = {
+          kind: 'unavailable',
+          source: committed ? 'setup' : 'workspace',
+          provider: committed?.provider ?? '',
+          model: committed?.model ?? '',
+          cause: 'provider-unavailable',
+        };
+      }
+      return { committed, state, commitSeq };
+    });
+  }
+
+  private registerGenerateSkillDraft(): void {
+    this.rpcHandler.registerMethod<
+      WizardGenerateSkillDraftParams,
+      WizardGenerateSkillDraftResult
+    >('wizard:generate-skill-draft', async (rawParams) => {
+      const params = this.parse(DraftParamsSchema, rawParams);
+      try {
+        const service = this.container.resolve<SkillDraftGenerationService>(
+          SKILL_DRAFT_GENERATION_SERVICE,
+        );
+        return await service.generateDraft(
+          params,
+          this.workspaceProvider.getWorkspaceRoot(),
+        );
+      } catch {
+        this.logger.warn('Could not generate the skill draft.');
+        return {
+          ok: false,
+          category: 'provider-error',
+          message: 'Could not generate the skill draft.',
+        };
+      }
+    });
   }
 
   /**
@@ -321,20 +607,12 @@ export class SetupRpcHandlers {
         throw new Error('MCP server required for workspace analysis.');
       }
 
+      const setupSnapshot = requireSetup(
+        await this.resolveSetup(workspaceRoot),
+      );
       const pluginPaths = this.resolvePluginPaths();
 
-      const multiPhaseService = this.resolveService<{
-        analyzeWorkspace: (
-          workspacePath: string,
-          options?: {
-            model?: string;
-            mcpServerRunning?: boolean;
-            mcpPort?: number;
-            pluginPaths?: string[];
-            resume?: boolean;
-          },
-        ) => Promise<Result<MultiPhaseManifest, Error>>;
-      }>(
+      const multiPhaseService = this.resolveService<MultiPhaseAnalysisService>(
         AGENT_GENERATION_TOKENS.MULTI_PHASE_ANALYSIS_SERVICE,
         'MultiPhaseAnalysisService',
       );
@@ -342,9 +620,7 @@ export class SetupRpcHandlers {
       const multiPhaseResult = await multiPhaseService.analyzeWorkspace(
         workspaceRoot,
         {
-          // The analysis resolves provider + model for `workspaceRoot` itself;
-          // a frontend model is only a request it validates against them.
-          model: params?.model,
+          setupSnapshot,
           mcpServerRunning,
           mcpPort,
           pluginPaths,
@@ -411,22 +687,45 @@ export class SetupRpcHandlers {
       WizardGetResumableRunParams,
       WizardGetResumableRunResponse
     >('wizard:get-resumable-run', async (rawParams) => {
-      this.parse(WizardGetResumableRunParamsSchema, rawParams);
+      const params = this.parse(WizardGetResumableRunParamsSchema, rawParams);
       this.logger.debug('RPC: wizard:get-resumable-run called');
       const none: WizardGetResumableRunResponse = {
         analysis: null,
         generation: null,
+        analysisActive: false,
       };
 
-      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
+      const workspaceRoot = await this.analysisWorkspaceRoot(
+        params.workspacePath,
+      );
       if (!workspaceRoot) return none;
 
+      const activeBefore = this.getActiveAnalysisRun(workspaceRoot);
       const storageService = this.resolveService<AnalysisStorageService>(
         AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
         'AnalysisStorageService',
       );
-      const run = await storageService.findLatestResumableRun(workspaceRoot);
-      if (!run) return none;
+      let run = await storageService.findLatestResumableRun(workspaceRoot);
+      let activeAfter = this.getActiveAnalysisRun(workspaceRoot);
+      if (
+        activeBefore !== null &&
+        activeAfter === null &&
+        run?.manifest?.lifecycle === 'running'
+      ) {
+        run = await storageService.findLatestResumableRun(workspaceRoot);
+        activeAfter = this.getActiveAnalysisRun(workspaceRoot);
+      }
+
+      if (!run) {
+        return activeAfter
+          ? {
+              analysis: null,
+              generation: null,
+              analysisActive: true,
+              activeAnalysisStartedAt: activeAfter.startedAt,
+            }
+          : none;
+      }
 
       let analysis: MultiPhaseAnalysisResponse | null = null;
       if (run.manifest && run.slugDir) {
@@ -441,6 +740,44 @@ export class SetupRpcHandlers {
           phaseContents,
         );
       }
+
+      const wasActiveBeforePhases = activeAfter !== null;
+      activeAfter = this.getActiveAnalysisRun(workspaceRoot);
+      if (
+        wasActiveBeforePhases &&
+        activeAfter === null &&
+        run.manifest?.lifecycle === 'running'
+      ) {
+        const refreshed =
+          await storageService.findLatestResumableRun(workspaceRoot);
+        activeAfter = this.getActiveAnalysisRun(workspaceRoot);
+        if (!refreshed) {
+          return activeAfter
+            ? {
+                analysis: null,
+                generation: null,
+                analysisActive: true,
+                activeAnalysisStartedAt: activeAfter.startedAt,
+              }
+            : none;
+        }
+        run = refreshed;
+        if (run.manifest && run.slugDir) {
+          const phaseContents = await this.readCompletedPhases(
+            storageService,
+            run.slugDir,
+            run.manifest,
+          );
+          analysis = storageService.toResponse(
+            run.slugDir,
+            run.manifest,
+            phaseContents,
+          );
+        } else {
+          analysis = null;
+        }
+      }
+
       const generation = run.generation
         ? toResumableGenerationRun(run.generation)
         : null;
@@ -448,8 +785,18 @@ export class SetupRpcHandlers {
       this.logger.info('Resumable wizard run discovered', {
         analysisLifecycle: run.manifest?.lifecycle ?? null,
         generationLifecycle: generation?.lifecycle ?? null,
+        analysisActive: activeAfter !== null,
       });
-      return { analysis, generation };
+      return {
+        analysis,
+        generation,
+        ...(activeAfter
+          ? {
+              analysisActive: true,
+              activeAnalysisStartedAt: activeAfter.startedAt,
+            }
+          : { analysisActive: false }),
+      };
     });
   }
 
@@ -459,15 +806,44 @@ export class SetupRpcHandlers {
       WizardAnalysisStatusParams,
       WizardAnalysisStatusResponse
     >('wizard:analysis-status', async (rawParams) => {
-      this.parse(WizardAnalysisStatusParamsSchema, rawParams);
+      const params = this.parse(WizardAnalysisStatusParamsSchema, rawParams);
+      const workspaceRoot = await this.analysisWorkspaceRoot(
+        params.workspacePath,
+      );
       const freshnessService = this.resolveService<AnalysisFreshnessService>(
         AGENT_GENERATION_TOKENS.ANALYSIS_FRESHNESS_SERVICE,
         'AnalysisFreshnessService',
       );
-      return freshnessService.getStatus(
-        this.workspaceProvider.getWorkspaceRoot() ?? null,
-      );
+      const activeRun = workspaceRoot
+        ? this.getActiveAnalysisRun(workspaceRoot)
+        : null;
+      return activeRun
+        ? freshnessService.getStatus(workspaceRoot, {
+            excludeRunId: activeRun.runId,
+            excludeSlug: activeRun.slug,
+          })
+        : freshnessService.getStatus(workspaceRoot);
     });
+  }
+
+  private async analysisWorkspaceRoot(
+    workspacePath?: string,
+  ): Promise<string | null> {
+    if (workspacePath === undefined)
+      return this.workspaceProvider.getWorkspaceRoot() ?? null;
+
+    const openRoot = path.isAbsolute(workspacePath)
+      ? findOpenWorkspaceRoot(workspacePath, this.workspaceProvider)
+      : undefined;
+    if (openRoot) {
+      // Resolve the original spelling before comparing. A symlink followed by
+      // '..' can resolve outside the folder that the lexical path matched.
+      if (await sameWorkspacePath(workspacePath, openRoot)) return openRoot;
+    }
+    throw new RpcUserError(
+      'Access denied: workspace path is not an open folder.',
+      'UNAUTHORIZED_WORKSPACE',
+    );
   }
 
   /** Contents of every `completed` phase file; failed partials stay excluded. */
@@ -555,19 +931,11 @@ export class SetupRpcHandlers {
       const params = this.parse(WizardListAnalysesParamsSchema, rawParams);
       this.logger.debug('RPC: wizard:list-analyses called');
 
-      const workspaceRoot =
-        params?.workspacePath || this.workspaceProvider.getWorkspaceRoot();
+      const workspaceRoot = await this.analysisWorkspaceRoot(
+        params.workspacePath,
+      );
       if (!workspaceRoot) {
         return { analyses: [] };
-      }
-      if (
-        params?.workspacePath &&
-        !isAuthorizedWorkspace(params.workspacePath, this.workspaceProvider)
-      ) {
-        throw new RpcUserError(
-          'Access denied: workspace path is not an open folder.',
-          'UNAUTHORIZED_WORKSPACE',
-        );
       }
 
       const storageService = this.resolveService<AnalysisStorageService>(
@@ -576,7 +944,15 @@ export class SetupRpcHandlers {
       );
 
       const analyses = await storageService.list(workspaceRoot);
-      return { analyses };
+      const activeRun = this.getActiveAnalysisRun(workspaceRoot);
+      if (!activeRun || activeRun.slug === null) {
+        return { analyses };
+      }
+      return {
+        analyses: analyses.map((item) =>
+          item.filename === activeRun.slug ? { ...item, isActive: true } : item,
+        ),
+      };
     });
   }
 
@@ -593,34 +969,45 @@ export class SetupRpcHandlers {
         filename: params.filename,
       });
 
-      const workspaceRoot =
-        params?.workspacePath || this.workspaceProvider.getWorkspaceRoot();
+      const workspaceRoot = await this.analysisWorkspaceRoot(
+        params.workspacePath,
+      );
       if (!workspaceRoot) {
         throw new RpcUserError(
           'No workspace folder open.',
           'WORKSPACE_NOT_OPEN',
         );
       }
-      if (
-        params?.workspacePath &&
-        !isAuthorizedWorkspace(params.workspacePath, this.workspaceProvider)
-      ) {
+
+      let loaded: MultiPhaseAnalysisResponse;
+      try {
+        const storageService = this.container.resolve<AnalysisStorageService>(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        );
+        const filename = path.basename(params.filename);
+        try {
+          loaded = await storageService.loadMultiPhase(workspaceRoot, filename);
+        } catch (error) {
+          // Record-based Setup links can carry the manifest ID in place of a slug.
+          if (
+            params.filename !== filename ||
+            !/^[a-z0-9_-]{1,200}$/i.test(filename)
+          )
+            throw error;
+          const match = await storageService.loadByRunId(
+            workspaceRoot,
+            filename,
+          );
+          if (match?.manifest.runId !== filename) throw error;
+          loaded = match;
+        }
+      } catch {
+        this.logger.warn('Could not read the saved analysis.');
         throw new RpcUserError(
-          'Access denied: workspace path is not an open folder.',
-          'UNAUTHORIZED_WORKSPACE',
+          'Could not read the saved analysis.',
+          'ANALYSIS_LOAD_FAILED',
         );
       }
-
-      const storageService = this.resolveService<AnalysisStorageService>(
-        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
-        'AnalysisStorageService',
-      );
-
-      const safeFilename = path.basename(params.filename);
-      const loaded = await storageService.loadMultiPhase(
-        workspaceRoot,
-        safeFilename,
-      );
       if (loaded.manifest.lifecycle === 'completed') {
         const linker = this.resolveService<AnalysisClaudeMdLinker>(
           AGENT_GENERATION_TOKENS.ANALYSIS_CLAUDE_MD_LINKER,
@@ -639,51 +1026,180 @@ export class SetupRpcHandlers {
       WizardRecommendAnalysisSkillsParams,
       WizardRecommendAnalysisSkillsResult
     >('wizard:recommend-analysis-skills', async (rawParams) => {
-      const { runId } = this.parse(
+      const rpcEntry = Date.now();
+      const { runId, workspacePath } = this.parse(
         WizardRecommendAnalysisSkillsParamsSchema,
         rawParams,
       );
-      const empty = (warning: string): WizardRecommendAnalysisSkillsResult => ({
+      const empty = (
+        warning: string,
+        analysisPair: ModelPair | null = null,
+      ): WizardRecommendAnalysisSkillsResult => ({
         skills: [],
         detectedItems: [],
         unmatchedItems: [],
         searchFailures: [],
         summarySource: 'none',
         warning,
+        analysisPair,
+        judge: {
+          method: 'none',
+          counts: { decision: 0, normal: 0, notJudged: 0 },
+          items: [],
+          candidates: [],
+          proposals: [],
+          stages: [],
+        },
       });
-      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
-      if (!workspaceRoot)
-        return empty('Open a workspace to review recommended skills.');
+
+      const workspaceRoot = await this.skillReviewWorkspaceRoot(workspacePath);
+
+      const preSearchDeadline = rpcEntry + RECOMMEND_PRE_SEARCH_MS;
+      const resolved = requireSetup(
+        await this.resolveSetup(workspaceRoot, preSearchDeadline),
+      );
+      const loadError = new RpcUserError(
+        'Could not read the saved analysis.',
+        'ANALYSIS_LOAD_FAILED',
+      );
+      let saved: MultiPhaseAnalysisResponse | null;
       try {
-        const storage = this.resolveService<AnalysisStorageService>(
-          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
-          'AnalysisStorageService',
+        saved = await beforeDeadline(
+          preSearchDeadline,
+          () => {
+            const storage = this.container.resolve<AnalysisStorageService>(
+              AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+            );
+            return storage.loadByRunId(workspaceRoot, runId);
+          },
+          loadError,
         );
-        const saved = await storage.loadByRunId(workspaceRoot, runId);
-        if (!saved)
-          return empty(
-            'The saved analysis run was not found in this workspace.',
+      } catch {
+        this.logger.warn(loadError.message);
+        throw loadError;
+      }
+
+      if (!saved)
+        throw new RpcUserError(
+          'The saved analysis run was not found in this workspace.',
+          'ANALYSIS_LOAD_FAILED',
+        );
+      const analysisPair = saved.analysisPair ?? null;
+      const summary = saved.stackSummary;
+      if (!summary?.items.length)
+        return empty(
+          'No technology stack was found in this analysis.',
+          analysisPair,
+        );
+
+      let review: WizardRecommendAnalysisSkillsResult;
+      try {
+        const recommendation =
+          this.container.resolve<SkillRecommendationService>(
+            SKILL_RECOMMENDATION_SERVICE,
           );
-        const summary = saved.stackSummary;
-        if (!summary?.items.length)
-          return empty('No technology stack was found in this analysis.');
-        const recommendation = this.resolveService<SkillRecommendationService>(
-          SKILL_RECOMMENDATION_SERVICE,
-          'SkillRecommendationService',
-        );
-        return await recommendation.recommendAnalysis({
+        review = await recommendation.recommendAnalysis({
+          workspaceRoot,
           items: summary.items,
           summarySource: summary.source,
           search: (query) => this.skillsShApi.search(query),
+          rpcEntry,
+          resolved,
+          analysisPair,
         });
       } catch (error: unknown) {
-        this.logger.error(
-          'Could not recommend skills from saved analysis',
-          error instanceof Error ? error : new Error(String(error)),
+        if (error instanceof RpcUserError) throw error;
+        this.logger.warn('Could not load skill recommendations.');
+        throw new RpcUserError(
+          'Could not load skill recommendations.',
+          'SKILLS_RECOMMEND_FAILED',
         );
-        return empty('Could not read the saved analysis or search for skills.');
       }
+      await this.persistSkillReview(workspaceRoot, runId, review);
+      return review;
     });
+  }
+
+  /**
+   * Store a completed skill review next to its analysis run so a revisit
+   * reads it instead of repeating the judged call.
+   */
+  private async persistSkillReview(
+    workspaceRoot: string,
+    runId: string,
+    review: WizardRecommendAnalysisSkillsResult,
+  ): Promise<void> {
+    try {
+      const storage = this.container.resolve<AnalysisStorageService>(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+      );
+      const written = await storage.writeSkillReview(
+        workspaceRoot,
+        runId,
+        review,
+      );
+      if (!written)
+        this.logger.warn('Skill review not stored: analysis run not found.', {
+          runId,
+        });
+    } catch (error: unknown) {
+      // degradation-audit: reported — the review is still returned to the
+      // caller; only the cached copy for later visits is missing.
+      this.logger.warn(
+        'Could not store the skill review.',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  }
+
+  /**
+   * wizard:get-skill-review - Read the stored skill review of an analysis
+   * run. A supplied workspace path must match the active root.
+   */
+  private registerGetSkillReview(): void {
+    this.rpcHandler.registerMethod<
+      WizardGetSkillReviewParams,
+      WizardGetSkillReviewResult
+    >('wizard:get-skill-review', async (rawParams) => {
+      const { runId, workspacePath } = this.parse(
+        WizardGetSkillReviewParamsSchema,
+        rawParams,
+      );
+      const none: WizardGetSkillReviewResult = {
+        review: null,
+        reviewedAt: null,
+      };
+      const workspaceRoot = await this.skillReviewWorkspaceRoot(workspacePath);
+
+      const storage = this.resolveService<AnalysisStorageService>(
+        AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+        'AnalysisStorageService',
+      );
+      const stored = await storage.readSkillReview(workspaceRoot, runId);
+      return stored
+        ? { review: stored.review, reviewedAt: stored.reviewedAt }
+        : none;
+    });
+  }
+
+  private async skillReviewWorkspaceRoot(
+    workspacePath?: string,
+  ): Promise<string> {
+    const activeRoot = this.workspaceProvider.getWorkspaceRoot();
+    if (!activeRoot)
+      throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
+    if (
+      workspacePath !== undefined &&
+      (!path.isAbsolute(workspacePath) ||
+        (workspacePath !== activeRoot &&
+          !(await sameWorkspacePath(workspacePath, activeRoot))))
+    ) {
+      throw new RpcUserError(
+        'The skill review belongs to a different workspace.',
+        'UNAUTHORIZED_WORKSPACE',
+      );
+    }
+    return activeRoot;
   }
 
   private registerRecommendSkills(): void {
@@ -960,104 +1476,177 @@ export class SetupRpcHandlers {
         WizardInstallSkillsWithConsentParamsSchema,
         rawParams,
       );
-      if (params.skills.length === 0) return { success: true, installed: [] };
-      const workspaceRoot = this.workspaceProvider.getWorkspaceRoot();
-      if (!workspaceRoot)
+      const { workspacePath, installRunId } = params;
+      const workspaceRoot = workspacePath
+        ? findOpenWorkspaceRoot(workspacePath, this.workspaceProvider)
+        : this.workspaceProvider.getWorkspaceRoot();
+      if (workspacePath && !workspaceRoot) {
+        throw new RpcUserError(
+          'Access denied: workspace path is not an open folder.',
+          'UNAUTHORIZED_WORKSPACE',
+        );
+      }
+      if (installRunId && this.skillInstallRuns.has(installRunId)) {
+        throw new RpcUserError(
+          'A skill install with this run ID is already running.',
+          'INVALID_PARAMS',
+        );
+      }
+      if (params.skills.length === 0) {
+        return {
+          success: true,
+          installed: [],
+          workspacePath: workspaceRoot || undefined,
+          cancelled: false,
+        };
+      }
+      if (!workspaceRoot) {
         throw new RpcUserError(
           'No workspace folder open.',
           'WORKSPACE_NOT_OPEN',
         );
-      const consent = this.resolveService<SkillConsentPort>(
-        SKILL_CONSENT_SERVICE,
-        'SkillConsentService',
-      );
-      const installed: string[] = [];
-      let failure: { failedSkill: string; reason: string } | undefined;
-      const installer = this.container.resolve(SkillsShRpcHandlers);
-      for (const skillName of [...new Set(params.skills)]) {
-        const parts = skillName.split('/');
-        if (
-          parts.length !== 3 ||
-          parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part))
-        ) {
-          failure = {
-            failedSkill: skillName,
-            reason: 'Invalid skill name. Expected owner/repo/skill.',
-          };
-          break;
-        }
-        try {
-          const [owner, repo, skillId] = parts;
-          let verifiedHash: string | undefined;
-          let hasScripts = false;
-          const result = await installer.install(
-            { source: `${owner}/${repo}`, skillId, scope: 'workspace' },
-            (staged) => {
-              if (staged.length !== 1 || staged[0].slug !== skillId) {
-                throw new RpcUserError(
-                  'Unexpected skill in install.',
-                  'INVALID_PARAMS',
-                );
-              }
-              const dir = staged[0].dir;
-              const expectedHash = consent.computeContentHash(dir);
-              verifiedHash = expectedHash;
-              const record = params.consentRecords.find(
-                (entry) => entry.skillName === skillName,
-              );
-              if (record && record.contentHash.toLowerCase() !== expectedHash) {
-                throw new RpcUserError(
-                  'Skill content changed since preview. Preview it again.',
-                  'INVALID_PARAMS',
-                );
-              }
-              hasScripts = consent.hasScripts(dir);
-              if (hasScripts) {
-                const approved = !!record;
-                if (!approved && !consent.canInstall(skillName, expectedHash)) {
-                  throw new RpcUserError(
-                    'This skill contains scripts and requires consent for its current content.',
-                    'INVALID_PARAMS',
-                  );
-                }
-              }
-            },
-          );
-          if (!result.success || !verifiedHash)
-            throw new Error('Skill install failed.');
-          if (hasScripts) consent.recordConsent(skillName, verifiedHash);
-          installed.push(skillName);
-          this.skillsShApi.invalidateInstallCaches();
-        } catch (error) {
-          this.logger.error(
-            `Failed to install skill ${skillName}`,
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          failure = {
-            failedSkill: skillName,
-            reason:
-              error instanceof RpcUserError
-                ? error.message
-                : 'Skill install failed.',
-          };
-          break;
-        }
       }
-      if (installed.length === 0)
-        return { success: false, installed, ...failure };
+
+      const controller = new AbortController();
+      if (installRunId) this.skillInstallRuns.set(installRunId, controller);
+      try {
+        return await this.installConsentSkills(
+          params,
+          workspaceRoot,
+          controller.signal,
+        );
+      } finally {
+        if (installRunId) this.skillInstallRuns.delete(installRunId);
+      }
+    });
+  }
+
+  private registerCancelSkillInstall(): void {
+    this.rpcHandler.registerMethod<
+      WizardCancelSkillInstallParams,
+      WizardCancelSkillInstallResponse
+    >('wizard:cancel-skill-install', async (rawParams) => {
+      const { installRunId } = this.parse(
+        WizardCancelSkillInstallParamsSchema,
+        rawParams,
+      );
+      const controller = this.skillInstallRuns.get(installRunId);
+      controller?.abort();
+      return { cancelled: controller !== undefined };
+    });
+  }
+
+  private async installConsentSkills(
+    params: WizardInstallSkillsWithConsentParams,
+    workspaceRoot: string,
+    signal: AbortSignal,
+  ): Promise<WizardInstallSkillsWithConsentResponse> {
+    const consent = this.resolveService<SkillConsentPort>(
+      SKILL_CONSENT_SERVICE,
+      'SkillConsentService',
+    );
+    const installed: string[] = [];
+    let failure: { failedSkill: string; reason: string } | undefined;
+    const installer = this.container.resolve(SkillsShRpcHandlers);
+    for (const skillName of [...new Set(params.skills)]) {
+      if (signal.aborted) break;
+      const parts = skillName.split('/');
+      if (
+        parts.length !== 3 ||
+        parts.some((part) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part))
+      ) {
+        failure = {
+          failedSkill: skillName,
+          reason: 'Invalid skill name. Expected owner/repo/skill.',
+        };
+        break;
+      }
+      try {
+        const [owner, repo, skillId] = parts;
+        let verifiedHash: string | undefined;
+        let hasScripts = false;
+        const result = await installer.install(
+          { source: `${owner}/${repo}`, skillId, scope: 'workspace' },
+          (staged) => {
+            if (staged.length !== 1 || staged[0].slug !== skillId) {
+              throw new RpcUserError(
+                'Unexpected skill in install.',
+                'INVALID_PARAMS',
+              );
+            }
+            const dir = staged[0].dir;
+            const expectedHash = consent.computeContentHash(dir);
+            verifiedHash = expectedHash;
+            const record = params.consentRecords.find(
+              (entry) => entry.skillName === skillName,
+            );
+            if (record && record.contentHash.toLowerCase() !== expectedHash) {
+              throw new RpcUserError(
+                'Skill content changed since preview. Preview it again.',
+                'INVALID_PARAMS',
+              );
+            }
+            hasScripts = consent.hasScripts(dir);
+            if (hasScripts) {
+              const approved = !!record;
+              if (!approved && !consent.canInstall(skillName, expectedHash)) {
+                throw new RpcUserError(
+                  'This skill contains scripts and requires consent for its current content.',
+                  'INVALID_PARAMS',
+                );
+              }
+            }
+          },
+          workspaceRoot,
+        );
+        if (!result.success || !verifiedHash)
+          throw new Error('Skill install failed.');
+        installed.push(skillName);
+        if (hasScripts) consent.recordConsent(skillName, verifiedHash);
+        this.skillsShApi.invalidateInstallCaches();
+      } catch (error) {
+        this.logger.error(
+          `Failed to install skill ${skillName}`,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        failure = {
+          failedSkill: skillName,
+          reason:
+            error instanceof RpcUserError
+              ? error.message
+              : 'Skill install failed.',
+        };
+        break;
+      }
+    }
+    if (installed.length > 0) {
       const gate = this.resolveService<SkillSyncGate>(
         HARNESS_SYNC_TOKENS.SKILL_SYNC_GATE,
         'SkillSyncGate',
       );
-      const selectionSaved = gate.keepSelected(
-        workspaceRoot,
-        installed.map((name) => name.split('/')[2]),
-      );
-      if (!selectionSaved) {
-        throw new RpcUserError(
-          'Could not save the skill selection.',
-          'PERSISTENCE_UNAVAILABLE',
+      let selectionSaved = false;
+      try {
+        selectionSaved = gate.keepSelected(
+          workspaceRoot,
+          installed.map((name) => name.split('/')[2]),
         );
+      } catch (error) {
+        this.logger.error(
+          'Failed to save the skill selection',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+      if (!selectionSaved) {
+        return {
+          success: false,
+          workspacePath: workspaceRoot,
+          installed,
+          cancelled: signal.aborted,
+          failedSkill: failure?.failedSkill,
+          reason: [failure?.reason, 'Could not save the skill selection.']
+            .filter(Boolean)
+            .join(' '),
+        };
       }
       const propagation = this.resolveService<HarnessPropagationService>(
         HARNESS_SYNC_TOKENS.PROPAGATION,
@@ -1067,8 +1656,14 @@ export class SetupRpcHandlers {
         workspaceRoot,
         'wizard:install-skills-with-consent',
       );
-      return { success: !failure, installed, ...failure };
-    });
+    }
+    return {
+      success: !signal.aborted && !failure,
+      workspacePath: workspaceRoot,
+      installed,
+      cancelled: signal.aborted,
+      ...failure,
+    };
   }
 
   /**

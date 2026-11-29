@@ -9,7 +9,7 @@
 
 import { injectable, inject } from 'tsyringe';
 import { SessionHandoffCloser } from './session-handoff-closer';
-import { claudeProjectDir, normalizeWorkspaceRoot, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
+import { claudeProjectDir, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
 import { SYSTEM_PROMPT_MAX_LENGTH } from './chat-rpc.schema';
 import {
   Logger,
@@ -41,8 +41,12 @@ import {
   MESSAGE_ID_NOT_FOUND_PHRASE,
   SessionTurnStateRegistry,
   SessionTitleService,
+  nativeExecutionOf,
+  parseProviderSessionThreadRecord,
   type JsonlReaderService,
+  type SessionMetadata,
 } from '@ptah-extension/agent-sdk';
+import { parseSessionRuntimeIdentity } from '@ptah-extension/shared/schemas';
 import {
   SessionId,
   SessionListParams,
@@ -138,6 +142,19 @@ const STATS_PAGE_BUDGET_MS = 20_000;
 /** `session:list` calls slower than this log one warn line (AC1, L13). */
 const SESSION_LIST_SLOW_MS = 200;
 
+/**
+ * Host port that stops a provider-session agent when its chat session is
+ * deleted (`ProviderSessionPool.release(id, 'deleted')`). Bound only by a host
+ * that admits provider sessions (Electron); absent elsewhere.
+ */
+export interface ProviderSessionDeleteRelease {
+  release(sessionId: SessionId): Promise<void>;
+}
+
+export const SESSION_DELETE_TOKENS = {
+  PROVIDER_SESSION_RELEASE: Symbol.for('SessionDeleteProviderSessionRelease'),
+} as const;
+
 // The metadata parser is internal to agent-sdk; validate the persisted resume
 // fields here before treating a native session as available without a JSONL.
 const CodexThreadResumeSchema = z.object({
@@ -214,6 +231,37 @@ function storedCodexMessageCount(value: number | undefined): number {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0
     ? value
     : 0;
+}
+
+/**
+ * A native row's listed count, never from a Claude transcript scan. Codex
+ * stores its own count; a provider session has no stored count yet, so it
+ * lists 0, which hides "N msgs".
+ */
+function storedNativeMessageCount(row: SessionMetadata): number {
+  return row.codexExecution?.runtime === 'codex-app-server'
+    ? storedCodexMessageCount(row.codexMessageCount)
+    : 0;
+}
+
+/**
+ * A provider session is resumable without a Claude JSONL when its binding
+ * parses for this session and its native session id is stored.
+ */
+function hasResumableProviderSession(
+  sessionId: string,
+  metadata: SessionMetadata,
+): boolean {
+  const execution = parseSessionRuntimeIdentity(
+    metadata.providerSessionExecution,
+  );
+  return (
+    execution.ok &&
+    execution.value.runtime === 'provider-session' &&
+    execution.value.sessionId === sessionId &&
+    parseProviderSessionThreadRecord(metadata.providerSessionThread) !==
+      undefined
+  );
 }
 
 /**
@@ -327,6 +375,9 @@ export class SessionRpcHandlers {
     private readonly statsRepository: SessionStatsRepository | null = null,
     @inject(SessionHandoffCloser, { isOptional: true })
     private readonly handoffCloser: SessionHandoffCloser | null = null,
+    /** Stops a deleted provider session's agent; absent without provider sessions. */
+    @inject(SESSION_DELETE_TOKENS.PROVIDER_SESSION_RELEASE, { isOptional: true })
+    private readonly providerSessionRelease: ProviderSessionDeleteRelease | null = null,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -598,7 +649,7 @@ export class SessionRpcHandlers {
           // without a count keeps 0, which hides "N msgs".
           const messageCounts = this.messageCounter.peekAndWarm(
             paginated.flatMap((s): SessionTranscriptRef[] => {
-              if (s.codexExecution?.runtime === 'codex-app-server') return [];
+              if (nativeExecutionOf(s)) return [];
               const index = transcriptIndexOf(s.sessionId);
               return index && index.ids.has(s.sessionId)
                 ? [
@@ -654,8 +705,8 @@ export class SessionRpcHandlers {
                 name: s.name,
                 lastActivityAt: s.lastActiveAt,
                 createdAt: s.createdAt,
-                messageCount: s.codexExecution?.runtime === 'codex-app-server'
-                  ? storedCodexMessageCount(s.codexMessageCount)
+                messageCount: nativeExecutionOf(s)
+                  ? storedNativeMessageCount(s)
                   : messageCounts.get(s.sessionId) ?? 0,
                 isActive: false, // Listed sessions are not currently active
                 ...(transcriptIndex
@@ -899,6 +950,7 @@ export class SessionRpcHandlers {
         this.logger.info('RPC: session:delete called', { sessionId });
         const metadata = await this.metadataStore.get(sessionId);
         const workspacePath = metadata?.workspaceId;
+        await this.releaseProviderSession(sessionId, metadata);
         await this.beginMessagingPurge(sessionId);
         const transcriptCleanup = await this.sessionFileLock.run(
           sessionId,
@@ -936,6 +988,31 @@ export class SessionRpcHandlers {
         };
       }
     });
+  }
+
+  /**
+   * Stop the agent of a deleted provider session before its metadata goes.
+   * Never fails the delete: a release failure is logged, and the pool's idle
+   * sweep closes the process later.
+   */
+  private async releaseProviderSession(
+    sessionId: string,
+    metadata: SessionMetadata | null | undefined,
+  ): Promise<void> {
+    if (
+      !this.providerSessionRelease ||
+      metadata?.providerSessionExecution?.runtime !== 'provider-session'
+    )
+      return;
+    try {
+      await this.providerSessionRelease.release(SessionId.from(sessionId));
+    } catch (error: unknown) {
+      // degradation-audit: reported - the delete proceeds; the idle sweep closes the agent.
+      this.logger.error(
+        'RPC: session:delete - provider session not released',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
 
   /**
@@ -1373,6 +1450,13 @@ export class SessionRpcHandlers {
             });
             return { exists: true };
           }
+          if (metadata && hasResumableProviderSession(sessionId, metadata)) {
+            this.logger.debug(
+              'RPC: session:validate - native provider session exists',
+              { sessionId },
+            );
+            return { exists: true };
+          }
           const resolvedWorkspacePath = await this.resolveTranscriptDirectory(
             metadata?.workingDirectory,
             workspacePath,
@@ -1608,7 +1692,7 @@ export class SessionRpcHandlers {
         if (scope.kind === 'range' && this.statsRepository) {
           for (const sessionId of sessionIds) {
             try {
-              const entry = await readSessionStatsRangeFromLedger(this.statsRepository, sessionId, normalizeWorkspaceRoot(workspacePath), scope.since, scope.until);
+              const entry = await readSessionStatsRangeFromLedger(this.statsRepository, sessionId, workspacePath, scope.since, scope.until);
               if (entry) fromLedger.set(sessionId, entry);
               else if (await this.statsRepository.hasSessionStats(sessionId)) {
                 fromLedger.set(sessionId, {

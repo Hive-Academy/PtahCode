@@ -31,6 +31,9 @@ export const STATUS_BAR_MANAGER = Symbol.for('StatusBarManager');
 export const FILE_SYSTEM_MANAGER = Symbol.for('FileSystemManager');
 export const COMMAND_MANAGER = Symbol.for('CommandManager');
 export const WEBVIEW_MANAGER = Symbol.for('WebviewManager');
+// Spend registration lands in batches 2I/2J.
+export const LANE_SPEND_READER = Symbol.for('LaneSpendReader');
+export const LANE_SPEND_LEDGER = Symbol.for('LaneSpendLedger');
 export const LOGGER = Symbol.for('Logger');
 export const ERROR_HANDLER = Symbol.for('ErrorHandler');
 export const CONFIG_MANAGER = Symbol.for('ConfigManager');
@@ -85,8 +88,6 @@ export const DEPENDENCY_GRAPH_SERVICE = Symbol.for('DependencyGraphService');
 export const AGENT_PROCESS_MANAGER = Symbol.for('AgentProcessManager');
 export const CLI_DETECTION_SERVICE = Symbol.for('CliDetectionService');
 export const AUTH_SECRETS_SERVICE = Symbol.for('AuthSecretsService');
-export const LICENSE_SERVICE = Symbol.for('LicenseService');
-export const LICENSE_COMMANDS = Symbol.for('LicenseCommands');
 
 export const PTAH_API_BUILDER = Symbol.for('PtahAPIBuilder');
 export const CODE_EXECUTION_MCP = Symbol.for('CodeExecutionMCP');
@@ -207,6 +208,8 @@ export const DEGRADATION_REPORTER = Symbol.for('DegradationReporter');
  * Provides a single source of truth for all dependency injection symbols
  */
 export const TOKENS = {
+  LANE_SPEND_READER,
+  LANE_SPEND_LEDGER,
   EXTENSION_CONTEXT,
   COMMAND_MANAGER,
   WEBVIEW_MANAGER,
@@ -256,8 +259,6 @@ export const TOKENS = {
   AGENT_PROCESS_MANAGER,
   CLI_DETECTION_SERVICE,
   AUTH_SECRETS_SERVICE,
-  LICENSE_SERVICE,
-  LICENSE_COMMANDS,
   PTAH_API_BUILDER,
   CODE_EXECUTION_MCP,
   PERMISSION_PROMPT_SERVICE,

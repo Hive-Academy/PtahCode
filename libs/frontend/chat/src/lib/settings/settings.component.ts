@@ -14,10 +14,12 @@ import {
   ArrowLeft,
   Plug,
   Layers,
-  TableProperties,
   SlidersHorizontal,
+  TableProperties,
   AudioLines,
   ShieldCheck,
+  Play,
+  RefreshCw,
 } from 'lucide-angular';
 import {
   MotionStageDirective,
@@ -25,7 +27,6 @@ import {
   PtahButtonDirective,
   PtahIconButtonDirective,
   PtahSettingsLayoutComponent,
-  PtahDescriptionListComponent,
   PtahStatusComponent,
   PtahStatePanelComponent,
   PtahFormSectionComponent,
@@ -69,6 +70,7 @@ const PROVIDERS_SECTIONS: ReadonlySet<string> =
 const AGENTS_ROUTING_SECTIONS: ReadonlySet<string> =
   new Set<AgentsRoutingFocusTarget>([
     'background-models',
+    'setup',
     'cli-agents',
     'memory-curator',
     'enhancement',
@@ -107,7 +109,7 @@ const isAgentsRoutingSection = (
  *   CLI matrix and the background model roles)
  * - OrchestrationSettingsComponent: Context Management tab (tab id `orchestration`: subagent cache TTL, session
  *   budget, lane guards, context budgets, Codex agents, background queries)
- * - AdvancedSettingsComponent: Advanced tab (membership, data portability, agent behaviour, MCP, VS Code LM)
+ * - AdvancedSettingsComponent: Advanced tab (data portability, agent behaviour, MCP, VS Code LM)
  * - SearchVoiceSettingsComponent: Search & Voice tab (web search, voice, go vet consent)
  *
  * Deep links (`AppStateManager.requestSettingsTab`) are routed by section to the tab that owns
@@ -132,7 +134,6 @@ const isAgentsRoutingSection = (
     PtahButtonDirective,
     PtahIconButtonDirective,
     PtahSettingsLayoutComponent,
-    PtahDescriptionListComponent,
     PtahStatusComponent,
     PtahStatePanelComponent,
     PtahFormSectionComponent,
@@ -151,10 +152,6 @@ const isAgentsRoutingSection = (
     :host-context([data-glass='on']) .settings-page {
       background-color: transparent;
     }
-    /* The Setup section is a glass card like the Advanced sections above it (same inset as theirs). */
-    :host-context([data-glass='on']) [data-glass-surface='content'] {
-      padding: 1.25rem;
-    }
   `,
 })
 export class SettingsComponent implements OnInit {
@@ -165,23 +162,41 @@ export class SettingsComponent implements OnInit {
   private readonly document = inject(DOCUMENT);
   readonly ArrowLeftIcon = ArrowLeft;
   readonly SecurityIcon = ShieldCheck;
-  /** Card tabs, in order. Each label is the button's exact accessible name (live-app scripts use it). */
-  readonly settingsTabs = [
-    { id: 'claude-auth', label: 'Providers', icon: Plug },
-    { id: 'orchestration', label: 'Context Management', icon: Layers },
-    ...(this.vscodeService.isElectron
-      ? ([
-          {
-            id: 'matrix',
-            label: 'Decision matrix',
-            icon: TableProperties,
-            parent: 'orchestration',
-          },
-        ] as const)
-      : []),
-    { id: 'pro-features', label: 'Advanced', icon: SlidersHorizontal },
-    { id: 'tools', label: 'Search & Voice', icon: AudioLines },
-  ] as const;
+  /** Section icon of Setup: the icon map entry for the other Advanced sections. */
+  readonly SetupIcon = SlidersHorizontal;
+  readonly PlayIcon = Play;
+  readonly RefreshIcon = RefreshCw;
+  /**
+   * Card tabs, in order. Each label is the button's exact accessible name (live-app scripts use it).
+   */
+  readonly settingsTabs = computed(() => {
+    return [
+      { id: 'claude-auth', label: 'Providers', icon: Plug },
+      { id: 'orchestration', label: 'Context Management', icon: Layers },
+      ...(this.vscodeService.isElectron
+        ? ([
+            {
+              id: 'matrix',
+              label: 'Decision matrix',
+              icon: TableProperties,
+              parent: 'orchestration',
+            },
+          ] as const)
+        : []),
+      {
+        id: 'pro-features',
+        label: 'Advanced',
+        icon: SlidersHorizontal,
+      },
+      { id: 'tools', label: 'Search & Voice', icon: AudioLines },
+    ] as const;
+  });
+  /** The icon of the open page, shown before the page title. */
+  readonly activeTabIcon = computed(
+    () =>
+      this.settingsTabs().find((tab) => tab.id === this.selectedSettingsTab())
+        ?.icon ?? null,
+  );
   readonly activeSettingsTab = signal<
     | 'providers'
     | 'claude-auth'
@@ -197,7 +212,7 @@ export class SettingsComponent implements OnInit {
   );
   readonly activeTabTitle = computed(
     () =>
-      this.settingsTabs.find((tab) => tab.id === this.selectedSettingsTab())
+      this.settingsTabs().find((tab) => tab.id === this.selectedSettingsTab())
         ?.label ?? 'Providers',
   );
   readonly activeTabDescription = computed(
@@ -211,18 +226,20 @@ export class SettingsComponent implements OnInit {
           'Limits that keep chats and lanes inside your budget and plan limits.',
         matrix: 'Routing suggestions, executor rotation and the ratings behind them.',
         'pro-features':
-          'Membership, agent behaviour, the MCP server, tools and setup.',
+          'Import and export, agent behaviour, the MCP server, tools and setup.',
         tools: 'Web search providers, voice engines and workspace checks.',
       })[this.selectedSettingsTab()],
   );
   readonly contextRows = computed(() => [
     ...(this.workspaceName()
-      ? [{ key: 'workspace', term: 'Workspace', value: this.workspaceName() }]
+      ? [{ key: 'workspace', term: 'Workspace', value: this.workspaceName(), title: this.workspacePath() }]
       : []),
-    { key: 'app', term: 'App', value: this.appLabel },
+    { key: 'app', term: 'App', value: this.appLabel, title: this.appLabel },
   ]);
   readonly settingsTabIndex = computed(() =>
-    this.settingsTabs.findIndex((tab) => tab.id === this.selectedSettingsTab()),
+    this.settingsTabs().findIndex(
+      (tab) => tab.id === this.selectedSettingsTab(),
+    ),
   );
 
   readonly providersTarget = signal<ProvidersSettingsFocusTarget | null>(null);
@@ -297,8 +314,9 @@ export class SettingsComponent implements OnInit {
 
   /**
    * The one routing table for deep links (implementation-plan.md Component 10). The section decides the tab, not the
-   * caller's `tab`: Providers sections and every `providerId` land on Providers; `cli-agents`, `background-models` and
-   * the role ids land on Providers too, where `AgentsRoutingSettingsComponent` focuses the CLI matrix table
+   * caller's `tab`: Providers sections and every `providerId` land on Providers. The `cli-agents`,
+   * `background-models` and role sections (including `setup`) land on Providers too, where
+   * `AgentsRoutingSettingsComponent` focuses the CLI matrix table
    * (`[data-testid="cli-matrix"]`) or opens the background roles. Callers that still name `tab: 'orchestration'` for
    * those sections keep working unchanged.
    */

@@ -22,6 +22,16 @@ import 'reflect-metadata';
 
 const mockCallOrder: string[] = [];
 
+jest.mock('@ptah-extension/agent-generation', () => ({
+  ...jest.requireActual<object>('../../../../libs/backend/agent-generation/src/lib/di/tokens'),
+  migrateWorkspaceAnalysisIndex: jest.fn(async (...args: Parameters<typeof import('../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index').migrateWorkspaceAnalysisIndex>) => {
+    mockCallOrder.push('analysisIndex.migrate');
+    await jest.requireActual<typeof import('../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index')>(
+      '../../../../libs/backend/agent-generation/src/lib/services/migrate-workspace-analysis-index',
+    ).migrateWorkspaceAnalysisIndex(...args);
+  }),
+}));
+
 jest.mock('./table-size-report-start', () => ({
   startTableSizeReportAfterMigrations: jest.fn(() => {
     mockCallOrder.push('tableSizeReport.start');
@@ -68,6 +78,7 @@ import type { DependencyContainer } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { InstallScopeMigrationService } from '@ptah-extension/rpc-handlers';
+import { AGENT_GENERATION_TOKENS, migrateWorkspaceAnalysisIndex } from '@ptah-extension/agent-generation';
 
 import { BootCoordinator } from './boot-coordinator';
 import { createHeavyServicesBooter } from './boot-heavy-services';
@@ -86,6 +97,23 @@ function makeContainer(
   } as unknown as DependencyContainer;
 }
 
+/** Wraps `container` so `TOKENS.BACKGROUND_WORK_GOVERNOR` resolves to `governor`. */
+function withGovernor(
+  container: DependencyContainer,
+  governor: { isClear: () => boolean; whenClear: () => Promise<unknown> },
+): DependencyContainer {
+  return {
+    isRegistered: (token: unknown, recursive?: boolean) =>
+      token === TOKENS.BACKGROUND_WORK_GOVERNOR
+        ? true
+        : container.isRegistered(token as never, recursive),
+    resolve: (token: unknown) =>
+      token === TOKENS.BACKGROUND_WORK_GOVERNOR
+        ? governor
+        : container.resolve(token as never),
+  } as unknown as DependencyContainer;
+}
+
 interface Harness {
   container: DependencyContainer;
   run: jest.Mock;
@@ -96,10 +124,11 @@ interface Harness {
  * `run` is the migration's `run()`. Pass `null` to leave the service
  * unregistered, so resolving it throws.
  */
-function makeHarness(run: jest.Mock | null): Harness {
+function makeHarness(run: jest.Mock | null, migrateLegacyBlock: () => Promise<void> = jest.fn(async () => undefined)): Harness {
   const logger = { error: jest.fn(), warn: jest.fn(), info: jest.fn() };
   const entries: Array<[unknown, unknown]> = [
     [TOKENS.LOGGER, logger],
+    [AGENT_GENERATION_TOKENS.ANALYSIS_CLAUDE_MD_LINKER, { migrateLegacyBlock }],
     [
       PLATFORM_TOKENS.CONTENT_DOWNLOAD,
       {
@@ -121,10 +150,11 @@ function makeHarness(run: jest.Mock | null): Harness {
 async function driveBoot(
   container: DependencyContainer,
   roots: readonly string[] = ['/ws'],
+  coordinator = new BootCoordinator(),
 ): Promise<void> {
   const booter = createHeavyServicesBooter({
     container,
-    coordinator: new BootCoordinator(),
+    coordinator,
   });
   const reserved = roots.map((root) => booter.startOrJoin(root));
   // Several turns: the reservation must not start anything before the window.
@@ -145,9 +175,50 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 describe('Electron heavy boot — install-scope migration trigger', () => {
+  it('finishes boot after the timeout while analysis index migration remains pending', async () => {
+    jest.useFakeTimers();
+    const pending = jest.fn(() => new Promise<void>(() => undefined));
+    const { container } = makeHarness(null, pending);
+    const boot = driveBoot(container);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(refreshUserLayer).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    await boot;
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(container, '/ws');
+    expect(refreshUserLayer).toHaveBeenCalledWith(container, '/ws', 'activation');
+    expect(mockCallOrder).toContain('reconcileHarness');
+  });
+
+  it('waits for migration completion before activating the workspace', async () => {
+    let finish: (() => void) | undefined;
+    const pending = jest.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { container } = makeHarness(null, pending);
+    const boot = driveBoot(container);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(refreshUserLayer).not.toHaveBeenCalled();
+    if (!finish) throw new Error('Migration did not start');
+    finish();
+    await boot;
+    expect(refreshUserLayer).toHaveBeenCalled();
+  });
+
+  it('migrates the analysis index for each opened workspace before harness activation', async () => {
+    const { container } = makeHarness(null);
+    await driveBoot(container, ['/first', '/second']);
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(container, '/first');
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledWith(container, '/second');
+    expect(migrateWorkspaceAnalysisIndex).toHaveBeenCalledTimes(2);
+    expect(mockCallOrder.indexOf('analysisIndex.migrate')).toBeGreaterThan(
+      mockCallOrder.indexOf('createMainWindow'),
+    );
+    expect(mockCallOrder.indexOf('analysisIndex.migrate')).toBeLessThan(
+      mockCallOrder.indexOf('refreshUserLayer'),
+    );
+  });
   it('starts table size reporting after the final heavy boot phase', async () => {
     const { container } = makeHarness(null);
     await driveBoot(container);
@@ -158,20 +229,35 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
       mockCallOrder.indexOf('reconcileHarness'),
     );
   });
-  it('starts the migration after the window and before refreshUserLayer', async () => {
+  it('starts the migration after heavy boot even when the governor is clear', async () => {
     const run = jest.fn(async () => {
       mockCallOrder.push('migration.run');
     });
     const { container } = makeHarness(run);
+    const governor = {
+      isClear: jest.fn(() => true),
+      whenClear: jest.fn(async () => {
+        mockCallOrder.push('governor.whenClear');
+        return 'clear';
+      }),
+    };
 
-    await driveBoot(container);
+    await driveBoot(withGovernor(container, governor));
 
+    expect(run).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(governor.whenClear).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
+      lane: 'install-scope-migration',
+    });
     expect(run).toHaveBeenCalledTimes(1);
     const at = (name: string) => mockCallOrder.indexOf(name);
     expect(at('createMainWindow')).toBeGreaterThanOrEqual(0);
     expect(at('migration.run')).toBeGreaterThan(at('createMainWindow'));
     expect(at('migration.run')).toBeGreaterThan(at('initPluginLoader'));
-    expect(at('migration.run')).toBeLessThan(at('refreshUserLayer'));
+    expect(at('governor.whenClear')).toBeGreaterThan(at('startThothCron'));
+    expect(at('migration.run')).toBeGreaterThan(at('reconcileHarness'));
     expect(at('refreshUserLayer')).toBeLessThan(at('reconcileHarness'));
   });
 
@@ -188,6 +274,8 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
     // Resolves although `run()` is still pending.
     await driveBoot(container);
 
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(run).toHaveBeenCalledTimes(1);
     expect(settled).toBe(false);
     expect(refreshUserLayer).toHaveBeenCalledWith(
       container,
@@ -222,6 +310,7 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
 
     await driveBoot(container);
 
+    await new Promise((resolve) => setImmediate(resolve));
     expect(console.error).toHaveBeenCalledWith(
       '[Ptah Electron] Install-scope migration could not start (non-fatal):',
       expect.stringContaining('not registered'),
@@ -237,7 +326,98 @@ describe('Electron heavy boot — install-scope migration trigger', () => {
 
     await driveBoot(container, ['/ws-a', '/ws-b']);
 
+    await new Promise((resolve) => setImmediate(resolve));
     expect(refreshUserLayer).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers the migration until the background-work governor clears, without the boot waiting on it', async () => {
+    const run = jest.fn(async () => {
+      mockCallOrder.push('migration.run');
+    });
+    let releaseClear: ((outcome: 'clear' | 'timeout') => void) | undefined;
+    const governor = {
+      isClear: jest.fn(() => false),
+      whenClear: jest.fn(
+        () =>
+          new Promise<'clear' | 'timeout'>((resolve) => {
+            releaseClear = resolve;
+          }),
+      ),
+    };
+    const { container } = makeHarness(run);
+
+    await driveBoot(withGovernor(container, governor));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(governor.whenClear).toHaveBeenCalledTimes(1);
+    // The boot itself finishes without waiting for the governor to clear.
+    expect(run).not.toHaveBeenCalled();
+
+    releaseClear?.('clear');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the migration when the background-work governor is disposed (AbortError)', async () => {
+    const run = jest.fn(async () => {
+      mockCallOrder.push('migration.run');
+    });
+    const abortError = Object.assign(new Error('governor disposed'), {
+      name: 'AbortError',
+    });
+    const governor = {
+      isClear: jest.fn(() => false),
+      whenClear: jest.fn(() => Promise.reject(abortError)),
+    };
+    const { container } = makeHarness(run);
+
+    await driveBoot(withGovernor(container, governor));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(governor.whenClear).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('skips the migration if boot aborts while waiting for admission', async () => {
+    const run = jest.fn(async () => undefined);
+    const coordinator = new BootCoordinator();
+    let release: ((outcome: 'clear') => void) | undefined;
+    const governor = {
+      isClear: jest.fn(() => false),
+      whenClear: jest.fn(() => new Promise<'clear'>((resolve) => {
+        release = resolve;
+      })),
+    };
+    const { container } = makeHarness(run);
+
+    await driveBoot(withGovernor(container, governor), ['/ws'], coordinator);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(governor.whenClear).toHaveBeenCalledWith({
+      signal: coordinator.abortSignal,
+      lane: 'install-scope-migration',
+    });
+    coordinator.abort();
+    release?.('clear');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('runs the migration anyway when the governor wait fails for a reason other than disposal', async () => {
+    const run = jest.fn(async () => {
+      mockCallOrder.push('migration.run');
+    });
+    const governor = {
+      isClear: jest.fn(() => false),
+      whenClear: jest.fn(() => Promise.reject(new Error('governor defect'))),
+    };
+    const { container } = makeHarness(run);
+
+    await driveBoot(withGovernor(container, governor));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(governor.whenClear).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledTimes(1);
   });
 });

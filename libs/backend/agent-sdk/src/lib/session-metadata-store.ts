@@ -65,7 +65,14 @@ import {
   repositoryLeaseStore,
   stateStorageLeaseStore,
 } from './host-run-lease-stores';
-import { CodexSessionUsageOwner, codexUsageCheckpointSchema, type CodexUsageCheckpoint } from './codex-app-server/codex-session-usage-owner';
+import {
+  CodexSessionUsageOwner,
+  codexTurnDurationSchema,
+  codexTurnDurationTotal,
+  codexUsageCheckpointSchema,
+  type CodexTurnDuration,
+  type CodexUsageCheckpoint,
+} from './codex-app-server/codex-session-usage-owner';
 import { parseQuotaOwnerRef } from './helpers/plan-limits/quota-owner-ref.schema';
 import {
   parseSessionUsageContribution,
@@ -78,10 +85,12 @@ import {
 import type {
   CliOutputSegment,
   CliSessionReference,
+  CliType,
   FlatStreamEventUnion,
   SessionMetadataChangedNotification,
   SessionMetadataChangeKind,
   SubagentRecord,
+  ToolCallSummary,
 } from '@ptah-extension/shared';
 import {
   EFFECTIVE_LANE_POLICY_SCHEMA,
@@ -95,6 +104,11 @@ import {
 type CodexExecution = Extract<
   SessionRuntimeIdentity,
   { runtime: 'codex-app-server' }
+>;
+
+type ProviderSessionExecution = Extract<
+  SessionRuntimeIdentity,
+  { runtime: 'provider-session' }
 >;
 
 // Registry migration 58 uses zero-based epochs/revisions. Strict objects reject
@@ -174,6 +188,72 @@ function codexSessionName(
   return title?.trim() || current?.trim() || sessionId;
 }
 
+/**
+ * Native session mapping stored beside `providerSessionExecution`: the
+ * provider's own session id and the process generation that last held it.
+ */
+const providerSessionThreadRecordSchema = z
+  .object({
+    nativeSessionId: z.string().min(1),
+    processGeneration: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  })
+  .strict();
+
+export type ProviderSessionThreadRecord = z.infer<
+  typeof providerSessionThreadRecordSchema
+>;
+
+/** Returns the current record or the same reference to skip the write. */
+export type ProviderSessionThreadRecordUpdater = (
+  current: ProviderSessionThreadRecord | undefined,
+  execution: ProviderSessionExecution | undefined,
+) => ProviderSessionThreadRecord | undefined;
+
+/** Malformed or absent stored mappings read as absent; they never throw. */
+export function parseProviderSessionThreadRecord(
+  value: unknown,
+): ProviderSessionThreadRecord | undefined {
+  const parsed = providerSessionThreadRecordSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Keep a stored caller path only when it names the same workspace key;
+ * otherwise (absent, foreign or damaged) use the proposed caller path.
+ */
+function providerSessionCallerPath(
+  stored: string | undefined,
+  key: string,
+  proposed: string,
+): string {
+  if (!stored) return proposed;
+  try {
+    return normalizeCodexWorkspaceKey(stored, process.platform) === key
+      ? stored
+      : proposed;
+  } catch {
+    // degradation-audit: optional-capability -- a stored path that cannot be
+    // normalized is treated as foreign; the proposed caller path repairs it.
+    return proposed;
+  }
+}
+
+/**
+ * The session's native runtime binding (Codex or provider session), or
+ * `undefined` for a Claude SDK or legacy session.
+ */
+export function nativeExecutionOf(
+  metadata:
+    | {
+        readonly codexExecution?: CodexExecution;
+        readonly providerSessionExecution?: ProviderSessionExecution;
+      }
+    | null
+    | undefined,
+): CodexExecution | ProviderSessionExecution | undefined {
+  return metadata?.codexExecution ?? metadata?.providerSessionExecution;
+}
+
 const codexMessageCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
 
 function codexMessageCount(value: unknown): number {
@@ -203,6 +283,24 @@ function checkpointRegresses(next: CodexUsageCheckpoint, current: CodexUsageChec
     return !updated || updated.epoch < thread.epoch ||
       classes.some((key) => updated.accrued[key] < thread.accrued[key]);
   });
+}
+
+/**
+ * The turn-time record to store: never lower than the stored one, so a stale
+ * or replayed write cannot shorten the session Time. An invalid record on
+ * either side counts as absent.
+ */
+function nextTurnDuration(
+  next: CodexTurnDuration | undefined,
+  stored: unknown,
+): CodexTurnDuration | undefined {
+  const current = codexTurnDurationSchema.safeParse(stored);
+  const incoming = next === undefined ? undefined : codexTurnDurationSchema.safeParse(next);
+  const kept = current.success ? current.data : undefined;
+  const offered = incoming?.success ? incoming.data : undefined;
+  if (!offered) return kept;
+  if (!kept) return offered;
+  return codexTurnDurationTotal(offered) >= codexTurnDurationTotal(kept) ? offered : kept;
 }
 
 function validCheckpoint(sessionId: string, raw: unknown): CodexUsageCheckpoint | undefined {
@@ -363,6 +461,22 @@ export class CodexSessionMetadataError extends Error {
   }
 }
 
+export class ProviderSessionMetadataError extends Error {
+  constructor(
+    readonly code:
+      | 'legacy-conversion'
+      | 'invalid-identity'
+      | 'binding-change'
+      | 'unavailable-storage'
+      | 'direct-runtime-write'
+      | 'account-linkage',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ProviderSessionMetadataError';
+  }
+}
+
 export type SessionAccountBindingLookup =
   | { readonly status: 'absent' }
   | { readonly status: 'bound'; readonly binding: ProviderAccountBinding }
@@ -443,6 +557,18 @@ export interface SessionMetadata {
 
   /** Two visible messages per completed native turn: user prompt and assistant reply. */
   readonly codexMessageCount?: number;
+
+  /**
+   * Codex wall-clock turn time, beside `codexUsageCheckpoint` (not inside its
+   * strict shape, so older builds keep reading the checkpoint). Never lowered.
+   */
+  readonly codexTurnDuration?: CodexTurnDuration;
+
+  /** Provider-session binding; history remains owned by the provider. */
+  readonly providerSessionExecution?: ProviderSessionExecution;
+
+  /** Native session mapping; written with `providerSessionExecution`. */
+  readonly providerSessionThread?: ProviderSessionThreadRecord;
 
   /**
    * Real SDK session UUID (from system 'init' message)
@@ -563,11 +689,36 @@ export interface PersistedAgentOutput {
   readonly agentId: string;
   /** When the snapshot was taken (ms epoch). */
   readonly savedAt: number;
+  /** CLI adapter that ran this lane (`codex`, `claude`, `ptah-cli`, etc.). */
+  readonly cli?: CliType;
+  /** Model selected or observed for this lane, when known. */
+  readonly model?: string;
+  /** ISO timestamp when the lane started. */
+  readonly startedAt?: string;
+  /** True when structured segments exceeded the persistence cap and were dropped. */
+  readonly segmentsTruncated?: boolean;
+  /** Metadata-only tool-call summary across the run, including past the cap. */
+  readonly toolCallSummary?: ToolCallSummary;
   /** Full structured segments (already capped upstream at 500). */
   readonly segments?: readonly CliOutputSegment[];
   /** Rich stream events for the execution-tree renderer (Ptah CLI only). */
   readonly streamEvents?: readonly FlatStreamEventUnion[];
 }
+
+/**
+ * Metadata-only header persisted alongside (or inside) an agent output record.
+ * Excludes bulk `segments` and `streamEvents`.
+ */
+export type PersistedAgentOutputHeader = Pick<
+  PersistedAgentOutput,
+  | 'agentId'
+  | 'savedAt'
+  | 'cli'
+  | 'model'
+  | 'startedAt'
+  | 'segmentsTruncated'
+  | 'toolCallSummary'
+>;
 
 /**
  * Storage key for session metadata
@@ -601,6 +752,9 @@ const SESSION_DETAIL_KEY_PREFIX = 'ptah.session:';
 
 /** Key prefix for per-agent bulk output. One key per agent, written once. */
 const AGENT_OUTPUT_KEY_PREFIX = 'ptah.agentOutput:';
+
+/** Key prefix for per-agent output header metadata on async sequence storage. */
+const AGENT_OUTPUT_HEADER_KEY_PREFIX = 'ptah.agentOutputHeader:';
 
 const SESSION_INDEX_SCHEMA_VERSION = 1;
 
@@ -666,6 +820,7 @@ export const SESSION_METADATA_MIGRATION: StateStorageArraySplitPlan = {
 export const SESSION_METADATA_WORKER_CACHE_EXCLUSIONS = [
   SESSION_DETAIL_KEY_PREFIX,
   AGENT_OUTPUT_KEY_PREFIX,
+  AGENT_OUTPUT_HEADER_KEY_PREFIX,
 ] as const;
 
 function sessionDetailKey(sessionId: string): string {
@@ -699,6 +854,29 @@ function agentOutputKey(agentId: string): string {
   return `${AGENT_OUTPUT_KEY_PREFIX}${agentId}`;
 }
 
+function agentOutputHeaderKey(agentId: string): string {
+  return `${AGENT_OUTPUT_HEADER_KEY_PREFIX}${agentId}`;
+}
+
+function extractAgentOutputHeader(
+  record: PersistedAgentOutput | PersistedAgentOutputHeader | undefined,
+): PersistedAgentOutputHeader | undefined {
+  if (!record || typeof record.agentId !== 'string') return undefined;
+  return {
+    agentId: record.agentId,
+    savedAt: record.savedAt,
+    ...(record.cli !== undefined ? { cli: record.cli } : {}),
+    ...(record.model !== undefined ? { model: record.model } : {}),
+    ...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
+    ...(record.segmentsTruncated !== undefined
+      ? { segmentsTruncated: record.segmentsTruncated }
+      : {}),
+    ...(record.toolCallSummary !== undefined
+      ? { toolCallSummary: record.toolCallSummary }
+      : {}),
+  };
+}
+
 /** Blob name of an agent's output inside its session's folder (PTAH-35). */
 export function agentOutputBlobName(agentId: string): string {
   return `agent-output.${agentId}`;
@@ -709,6 +887,7 @@ export const LEGACY_SESSION_STORAGE_KEYS = {
   index: STORAGE_KEY,
   detailPrefix: SESSION_DETAIL_KEY_PREFIX,
   agentOutputPrefix: AGENT_OUTPUT_KEY_PREFIX,
+  agentOutputHeaderPrefix: AGENT_OUTPUT_HEADER_KEY_PREFIX,
 } as const;
 
 /** Lean listing entry: the record without its CLI references. */
@@ -841,6 +1020,25 @@ const lanePermissionCapabilitySchema = laneCapabilitySupportSchema.extend({
   nativeMode: z.string().optional(),
   networkModes: z.array(z.enum(['allow', 'deny'])),
 }).strict();
+/** `LaneTurnInputCapabilities` and its item types (shared `agent-process.types.ts`). */
+const laneTurnSettingSchema = laneCapabilitySupportSchema.extend({
+  appliesAt: z.enum(['next-turn', 'next-spawn']).optional(),
+}).strict();
+const laneTurnInputSchema = z.object({
+  model: laneTurnSettingSchema,
+  effort: laneTurnSettingSchema,
+  images: laneCapabilitySupportSchema.extend({
+    onSteer: z.boolean().optional(),
+    onResume: z.boolean().optional(),
+  }).strict(),
+  files: laneCapabilitySupportSchema.extend({
+    delivery: z.enum(['reference', 'path-text']).optional(),
+  }).strict(),
+  commands: laneCapabilitySupportSchema.extend({
+    blocked: z.array(z.string().max(200)).max(200).optional(),
+  }).strict(),
+  skills: laneCapabilitySupportSchema,
+}).strict();
 const cliAdapterManifestSchema = z.object({
   messaging: z.object({
     steer: laneCapabilitySupportSchema,
@@ -870,6 +1068,17 @@ const cliAdapterManifestSchema = z.object({
     reason: z.string().optional(),
   }).strict(),
   mcp: laneCapabilitySupportSchema,
+  // Optional sections (`CliAdapterManifest` in shared): absent in manifests
+  // persisted before they existed, exact and strict when present.
+  turnInput: laneTurnInputSchema.optional(),
+  usage: z.object({
+    timing: z.enum(['live', 'turn-end']),
+    reason: z.string().optional(),
+  }).strict().optional(),
+  prompts: z.object({
+    approvals: laneCapabilitySupportSchema,
+    questions: laneCapabilitySupportSchema,
+  }).strict().optional(),
 }).strict();
 const restoredWorkspaceKeySchema = z.string().min(1).max(2_048);
 /** A persisted Ptah CLI agent name: a non-blank, bounded label (TASK_2026_905). */
@@ -901,7 +1110,13 @@ function failClosedLanePolicy(
  * unchanged, as the restore path returned it before this seam existed: the `in`
  * checks below would throw on it, and restore must never throw.
  */
-function restoreQuotaOwner(ref: CliSessionReference): CliSessionReference {
+/** Told when a persisted manifest fails validation and is dropped from the restored reference. */
+type DroppedManifestReport = (agentId: unknown, issuePaths: readonly string[]) => void;
+
+function restoreQuotaOwner(
+  ref: CliSessionReference,
+  onDroppedManifest?: DroppedManifestReport,
+): CliSessionReference {
   if (typeof ref !== 'object' || ref === null) return ref;
   const stored = ref as CliSessionReference & { quotaOwnerKey?: unknown };
   if (
@@ -931,6 +1146,11 @@ function restoreQuotaOwner(ref: CliSessionReference): CliSessionReference {
   const scope =
     modelScope === null || typeof modelScope === 'string' ? { modelScope } : {};
   const capabilities = cliAdapterManifestSchema.safeParse(potentialCapabilities);
+  if (!capabilities.success && potentialCapabilities !== undefined)
+    onDroppedManifest?.(
+      rest.agentId,
+      capabilities.error.issues.slice(0, 8).map((issue) => issue.path.join('.') || '(root)'),
+    );
   const workspace = restoredWorkspaceKeySchema.safeParse(workspaceKey);
   const agentName = restoredPtahCliNameSchema.safeParse(ptahCliName);
   const effective = EFFECTIVE_LANE_POLICY_SCHEMA.safeParse(effectivePolicy);
@@ -1002,8 +1222,11 @@ function stampHostRun(ref: CliSessionReference): CliSessionReference {
 }
 
 /** Restore projection: validated owner, no internal host-run stamp. */
-function projectForRestore(ref: CliSessionReference): CliSessionReference {
-  return withoutHostRunId(restoreQuotaOwner(ref));
+function projectForRestore(
+  ref: CliSessionReference,
+  onDroppedManifest?: DroppedManifestReport,
+): CliSessionReference {
+  return withoutHostRunId(restoreQuotaOwner(ref, onDroppedManifest));
 }
 
 /** Normalize a process left running by an earlier host run exactly once. */
@@ -1402,25 +1625,7 @@ export class SessionMetadataStore {
     let workspaceId = '';
     let skipped = false;
     await this.enqueueWrite(async () => {
-      // Read authoritative detail without invoking Claude account gates. Lean
-      // listings omit child references and must not replace an existing detail.
-      let existing = this.strays.get(sessionId);
-      if (!existing && this.records) {
-        await this.gate?.whenReady();
-        const record = await this.records.get(sessionId);
-        existing = record ? validateAccountLinkage(record.detail) : undefined;
-      } else if (!existing && isAsyncStateStorage(this.storage)) {
-        existing = await this.storage.getAsync<SessionMetadata>(
-          sessionDetailKey(sessionId),
-          undefined,
-          DETAIL_READ_OPTIONS,
-        );
-      }
-      if (!existing && !this.records) {
-        existing = (await this.getAll()).find(
-          (row) => row.sessionId === sessionId,
-        );
-      }
+      const existing = await this.readRuntimeWriteDetail(sessionId);
       // The thread updater runs inside the queued write, so its compare and
       // the write are atomic; returning the current record skips the write.
       const currentThread = parseCodexThreadRecord(existing?.codexThread);
@@ -1566,10 +1771,177 @@ export class SessionMetadataStore {
     if (!skipped) this.emitChange(kind, sessionId, workspaceId);
   }
 
+  /**
+   * Authoritative detail for a native identity write, read without invoking
+   * Claude account gates. Lean listings omit child references and must not
+   * replace an existing detail. Call only inside a queued write.
+   */
+  private async readRuntimeWriteDetail(
+    sessionId: SessionId,
+  ): Promise<SessionMetadata | undefined> {
+    let existing = this.strays.get(sessionId);
+    if (!existing && this.records) {
+      await this.gate?.whenReady();
+      const record = await this.records.get(sessionId);
+      existing = record ? validateAccountLinkage(record.detail) : undefined;
+    } else if (!existing && isAsyncStateStorage(this.storage)) {
+      existing = await this.storage.getAsync<SessionMetadata>(
+        sessionDetailKey(sessionId),
+        undefined,
+        DETAIL_READ_OPTIONS,
+      );
+    }
+    if (!existing && !this.records) {
+      existing = (await this.getAll()).find(
+        (row) => row.sessionId === sessionId,
+      );
+    }
+    return existing;
+  }
+
+  /**
+   * The only writer of provider-session identity (parallel to
+   * {@link updateCodexExecution}). The binding is immutable once written:
+   * provider, workspace key, profile and home never change. The workspace
+   * key is the same lexical workspace key Codex uses
+   * (`normalizeCodexWorkspaceKey`: case-folded on win32, roots kept,
+   * drive-less rooted paths refused); the
+   * detail row keeps the caller's spelling of the same folder.
+   */
+  async updateProviderSessionExecution(
+    sessionId: SessionId,
+    updater: (
+      current: ProviderSessionExecution | undefined,
+    ) => ProviderSessionExecution,
+    thread?: ProviderSessionThreadRecordUpdater,
+    title?: string,
+  ): Promise<void> {
+    let kind: SessionMetadataChangeKind = 'created';
+    let workspaceId = '';
+    let skipped = false;
+    await this.enqueueWrite(async () => {
+      const existing = await this.readRuntimeWriteDetail(sessionId);
+      const currentThread = parseProviderSessionThreadRecord(
+        existing?.providerSessionThread,
+      );
+      const nextThread = thread?.(
+        currentThread,
+        existing?.providerSessionExecution
+          ? structuredClone(existing.providerSessionExecution)
+          : undefined,
+      );
+      if (thread && nextThread === currentThread) {
+        skipped = true;
+        return;
+      }
+      if (existing && !existing.providerSessionExecution) {
+        throw new ProviderSessionMetadataError(
+          'legacy-conversion',
+          'Cannot convert another session to a provider session',
+        );
+      }
+      if (existing?.accountBinding) {
+        throw new ProviderSessionMetadataError(
+          'account-linkage',
+          'Provider sessions cannot carry account linkage',
+        );
+      }
+      kind = existing ? 'updated' : 'created';
+      const proposed = updater(
+        existing?.providerSessionExecution
+          ? structuredClone(existing.providerSessionExecution)
+          : undefined,
+      );
+      let workspaceKey: string;
+      try {
+        workspaceKey = normalizeCodexWorkspaceKey(
+          proposed.workspaceId,
+          process.platform,
+        );
+      } catch {
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid provider-session workspace',
+        );
+      }
+      const parsed = SessionRuntimeIdentitySchema.safeParse({
+        ...proposed,
+        workspaceId: workspaceKey,
+      });
+      if (
+        !parsed.success ||
+        parsed.data.runtime !== 'provider-session' ||
+        parsed.data.sessionId !== sessionId
+      ) {
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid provider-session identity',
+        );
+      }
+      const execution = parsed.data;
+      const stored = existing?.providerSessionExecution;
+      if (
+        stored &&
+        (stored.providerId !== execution.providerId ||
+          stored.workspaceId !== execution.workspaceId ||
+          stored.providerSession.profile !==
+            execution.providerSession.profile ||
+          stored.providerSession.normalizedHome !==
+            execution.providerSession.normalizedHome)
+      ) {
+        throw new ProviderSessionMetadataError(
+          'binding-change',
+          'Cannot change a provider-session binding',
+        );
+      }
+      if (this.isForeignWorkspace(execution.workspaceId)) {
+        throw new ProviderSessionMetadataError(
+          'unavailable-storage',
+          'Provider-session storage is unavailable for this workspace',
+        );
+      }
+      const threadRecord = nextThread
+        ? providerSessionThreadRecordSchema.safeParse(nextThread)
+        : undefined;
+      if (threadRecord && !threadRecord.success) {
+        throw new ProviderSessionMetadataError(
+          'invalid-identity',
+          'Invalid provider-session thread mapping',
+        );
+      }
+      workspaceId = providerSessionCallerPath(
+        existing?.workspaceId,
+        execution.workspaceId,
+        proposed.workspaceId,
+      );
+      const now = Date.now();
+      const detail: SessionMetadata = {
+        ...existing,
+        sessionId,
+        name: codexSessionName(existing?.name, sessionId, title),
+        workspaceId,
+        providerId: execution.providerId,
+        providerSessionExecution: execution,
+        ...(threadRecord?.success
+          ? { providerSessionThread: threadRecord.data }
+          : {}),
+        createdAt: existing?.createdAt ?? now,
+        lastActiveAt: now,
+        totalCost: existing?.totalCost ?? null,
+        totalTokens: existing?.totalTokens ?? { input: 0, output: 0 },
+      };
+      await this.persistMetadata(detail);
+      // Identity is a launch checkpoint, durable even when other writes are queued.
+      await this.flush();
+    });
+    if (!skipped) this.emitChange(kind, sessionId, workspaceId);
+  }
+
   /** Atomically persist native identity, normalized usage, and sidebar totals. */
   async updateCodexUsageCheckpoint(
     sessionId: SessionId,
     checkpoint: CodexUsageCheckpoint,
+    duration?: CodexTurnDuration,
   ): Promise<void> {
     const validated = codexUsageCheckpointSchema.parse(checkpoint);
     if (validated.sessionId !== sessionId) {
@@ -1598,9 +1970,11 @@ export class SessionMetadataStore {
         );
       }
       workspaceId = current.workspaceId;
+      const turnDuration = nextTurnDuration(duration, current.codexTurnDuration);
       await this.persistMetadata({
         ...current,
         codexUsageCheckpoint: validated,
+        ...(turnDuration ? { codexTurnDuration: turnDuration } : {}),
         totalCost: nativeCheckpointCost(validated),
         totalTokens: {
           input: validated.total.uncachedInputTokens + validated.total.cacheReadTokens + validated.total.cacheCreationTokens,
@@ -1615,6 +1989,32 @@ export class SessionMetadataStore {
       this.captureCheckpointUsage(sessionId, current, validated, stored);
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
+  }
+
+  /**
+   * Store only the Codex turn-time record, for a turn that ended without a
+   * usage persist. Max wins against the stored record; the checkpoint, the
+   * sidebar totals and the usage sink are untouched.
+   */
+  async updateCodexTurnDuration(
+    sessionId: SessionId,
+    duration: CodexTurnDuration,
+  ): Promise<void> {
+    const offered = codexTurnDurationSchema.parse(duration);
+    await this.enqueueWrite(async () => {
+      const current = await this.get(sessionId);
+      if (current?.codexExecution?.runtime !== 'codex-app-server') {
+        throw new CodexSessionMetadataError(
+          'invalid-identity',
+          'Cannot store native turn time for a non-native session',
+        );
+      }
+      const next = nextTurnDuration(offered, current.codexTurnDuration);
+      // Nothing new: the stored record already wins (or equals the offer).
+      if (!next || JSON.stringify(next) === JSON.stringify(current.codexTurnDuration)) return;
+      await this.persistMetadata({ ...current, codexTurnDuration: next });
+      await this.flush();
+    });
   }
 
   /**
@@ -1730,6 +2130,35 @@ export class SessionMetadataStore {
       );
     }
     if (
+      (metadata.providerSessionExecution !== undefined &&
+        JSON.stringify(metadata.providerSessionExecution) !==
+          JSON.stringify(existing?.providerSessionExecution)) ||
+      (metadata.providerSessionThread !== undefined &&
+        JSON.stringify(metadata.providerSessionThread) !==
+          JSON.stringify(existing?.providerSessionThread))
+    ) {
+      throw new ProviderSessionMetadataError(
+        'direct-runtime-write',
+        'Use updateProviderSessionExecution to write runtime metadata',
+      );
+    }
+    if (
+      existing?.providerSessionExecution &&
+      providerOverride &&
+      providerOverride !== existing.providerId
+    ) {
+      throw new ProviderSessionMetadataError(
+        'binding-change',
+        'Cannot change a provider-session binding',
+      );
+    }
+    if (existing?.providerSessionExecution && metadata.accountBinding) {
+      throw new ProviderSessionMetadataError(
+        'account-linkage',
+        'Provider sessions cannot carry account linkage',
+      );
+    }
+    if (
       metadata.accountBinding &&
       existing &&
       (!existing.accountBinding ||
@@ -1751,8 +2180,20 @@ export class SessionMetadataStore {
           }
         : {}),
       ...(existing?.codexThread ? { codexThread: existing.codexThread } : {}),
+      ...(existing?.providerSessionExecution
+        ? {
+            providerSessionExecution: existing.providerSessionExecution,
+            workspaceId: existing.workspaceId,
+          }
+        : {}),
+      ...(existing?.providerSessionThread
+        ? { providerSessionThread: existing.providerSessionThread }
+        : {}),
       ...(existing?.codexUsageCheckpoint
         ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
+        : {}),
+      ...(existing?.codexTurnDuration
+        ? { codexTurnDuration: existing.codexTurnDuration }
         : {}),
       ...(checkpoint ? { totalTokens: {
         input: checkpoint.total.uncachedInputTokens + checkpoint.total.cacheReadTokens +
@@ -2128,6 +2569,11 @@ export class SessionMetadataStore {
       stdout?: string;
       segments?: readonly CliOutputSegment[];
       streamEvents?: readonly FlatStreamEventUnion[];
+      cli?: CliType;
+      model?: string;
+      startedAt?: string;
+      segmentsTruncated?: boolean;
+      toolCallSummary?: ToolCallSummary;
     },
     sessionId?: string,
   ): Promise<void> {
@@ -2142,12 +2588,34 @@ export class SessionMetadataStore {
     const segments: readonly CliOutputSegment[] = stdoutFallback
       ? [{ type: 'text', content: stdout }]
       : (output.segments ?? []);
-    if (segments.length === 0 && streamEvents.length === 0) return;
+    if (
+      segments.length === 0 &&
+      streamEvents.length === 0 &&
+      output.toolCallSummary === undefined
+    )
+      return;
 
+    const headerMeta: Pick<
+      PersistedAgentOutput,
+      'cli' | 'model' | 'startedAt' | 'segmentsTruncated' | 'toolCallSummary'
+    > = {
+      ...(output.cli !== undefined ? { cli: output.cli } : {}),
+      ...(output.model !== undefined ? { model: output.model } : {}),
+      ...(output.startedAt !== undefined ? { startedAt: output.startedAt } : {}),
+      ...(output.segmentsTruncated !== undefined
+        ? { segmentsTruncated: output.segmentsTruncated }
+        : {}),
+      ...(output.toolCallSummary !== undefined
+        ? { toolCallSummary: output.toolCallSummary }
+        : {}),
+    };
+
+    const savedAt = Date.now();
     if (target) {
       const record: PersistedAgentOutput = {
         agentId,
-        savedAt: Date.now(),
+        savedAt,
+        ...headerMeta,
         ...(segments.length > 0 ? { segments } : {}),
         ...(streamEvents.length > 0 ? { streamEvents } : {}),
       };
@@ -2170,10 +2638,17 @@ export class SessionMetadataStore {
           }
         })(),
       );
+      const header: PersistedAgentOutputHeader = {
+        agentId,
+        savedAt,
+        ...headerMeta,
+      };
+      await this.storage.update(agentOutputHeaderKey(agentId), header);
     } else {
       const record: PersistedAgentOutput = {
         agentId,
-        savedAt: Date.now(),
+        savedAt,
+        ...headerMeta,
         ...(segments.length > 0 ? { segments } : {}),
         ...(streamEvents.length > 0 ? { streamEvents } : {}),
       };
@@ -2346,6 +2821,35 @@ export class SessionMetadataStore {
     };
   }
 
+  /**
+   * Read the metadata-only header for one agent's saved output across all
+   * storage backends (session blob store, async sequence storage, or sync storage).
+   */
+  async getAgentOutputHeader(
+    agentId: string,
+    sessionId?: string,
+  ): Promise<PersistedAgentOutputHeader | undefined> {
+    if (blankToUndefined(agentId) === undefined) return undefined;
+    const target = this.sessionBlobs(sessionId);
+    if (target) {
+      const record = await target.blobs.read<PersistedAgentOutput>(
+        target.sessionId,
+        agentOutputBlobName(agentId),
+      );
+      return extractAgentOutputHeader(record);
+    }
+    if (isAsyncStateStorage(this.storage)) {
+      const header = await this.storage.getAsync<PersistedAgentOutputHeader>(
+        agentOutputHeaderKey(agentId),
+      );
+      return extractAgentOutputHeader(header);
+    }
+    const record = await this.readStorage<PersistedAgentOutput>(
+      agentOutputKey(agentId),
+    );
+    return extractAgentOutputHeader(record);
+  }
+
   /** Drop one agent's bulk output. Silent when there is nothing stored. */
   async deleteAgentOutput(agentId: string, sessionId?: string): Promise<void> {
     if (blankToUndefined(agentId) === undefined) return;
@@ -2355,6 +2859,9 @@ export class SessionMetadataStore {
       return;
     }
     await this.storage.update(agentOutputKey(agentId), undefined);
+    if (isAsyncStateStorage(this.storage)) {
+      await this.storage.update(agentOutputHeaderKey(agentId), undefined);
+    }
   }
 
   private async readHostRunLiveness(
@@ -2405,17 +2912,29 @@ export class SessionMetadataStore {
    * The single restore seam for both resume paths, so each run's persisted
    * `quotaOwner` is validated here (TASK_2026_596 G3).
    */
+  /**
+   * The restore projection with a warning for a dropped manifest: the lane id
+   * and the failing schema paths only, never the persisted values.
+   */
+  private readonly projectRestored = (ref: CliSessionReference): CliSessionReference =>
+    projectForRestore(ref, (agentId, issuePaths) => {
+      this.logger.warn('[SessionMetadataStore] Dropped an invalid persisted lane manifest', {
+        agentId: typeof agentId === 'string' ? agentId.slice(0, 128) : null,
+        issuePaths,
+      });
+    });
+
   async getCliSessionsForRestore(
     sessionId: string,
   ): Promise<CliSessionReference[]> {
     const metadata = await this.get(sessionId);
     const stored = metadata?.cliSessions ?? [];
     if (!stored.some(isForeignRunningReference)) {
-      return stored.map(projectForRestore);
+      return stored.map(this.projectRestored);
     }
     const liveness = await this.readHostRunLiveness(stored, Date.now());
     if (!stored.some((ref) => isStaleRunningReference(ref, liveness))) {
-      return stored.map(projectForRestore);
+      return stored.map(this.projectRestored);
     }
 
     // A running reference whose host run is gone (no stamp, or no fresh
@@ -2441,7 +2960,7 @@ export class SessionMetadataStore {
         this.emitChange('updated', sessionId, current.workspaceId);
       }
     });
-    return refs.map(projectForRestore);
+    return refs.map(this.projectRestored);
   }
 
   /**

@@ -27,7 +27,9 @@ import type {
   SessionId,
 } from '@ptah-extension/shared';
 
+import { formatExplicitUserStopContext } from '@ptah-extension/shared';
 import { SessionControl } from './session-control.service';
+import { NoActivityWatchdog, ProviderTurnEndError } from '../no-activity-watchdog';
 import { SdkAdapterEvents } from '../sdk-adapter-events.service';
 import { SessionRegistry } from './session-registry.service';
 import { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
@@ -152,6 +154,83 @@ function makeCredentialBuilder() {
   return { live, builder, issueFor };
 }
 
+describe('SessionControl provider end ownership', () => {
+  it.each(['user-stop', 'unknown'] as const)('only attributes a trusted explicit stop (%s)', async (cause) => {
+    const { control, registry, notifyAll } = makeHarness();
+    const sdkId = 'sdk-explicit';
+    const record = registry.register(KEY, makeConfig(), new AbortController(), sdkId);
+    registry.markTurnStarted(record);
+
+    await control.endSession(KEY_ID, cause);
+    expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({ cause }));
+
+    const resumed = registry.register('new-tab', makeConfig(), new AbortController(), sdkId);
+    expect(registry.takeStopContext(resumed)).toBe(
+      cause === 'user-stop' ? formatExplicitUserStopContext() : undefined,
+    );
+    expect(registry.takeStopContext(resumed)).toBeUndefined();
+  });
+
+  it('quiets the watchdog as soon as a bulk teardown begins', async () => {
+    jest.useFakeTimers();
+    try {
+      const { control, registry, notifyAll } = makeHarness();
+      const record = registry.register(KEY, makeConfig(), new AbortController());
+      const onTimeout = jest.fn();
+      const watchdog = new NoActivityWatchdog(180_000, onTimeout);
+      record.activityHold = watchdog;
+      registry.markTurnStarted(record);
+      watchdog.start();
+      jest.advanceTimersByTime(179_999);
+      const disposing = control.disposeAllSessions('host-shutdown');
+      jest.advanceTimersByTime(1);
+      await disposing;
+      expect(onTimeout).not.toHaveBeenCalled();
+      expect(notifyAll).toHaveBeenCalledTimes(1);
+      expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({ cause: 'host-shutdown' }));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('publishes a single typed end and records whether retry was zero-event (%s)', async (zeroEvents) => {
+    const { control, registry, notifyAll } = makeHarness();
+    const controller = new AbortController();
+    const sdkId = 'sdk-original';
+    const rec = registry.register(KEY, makeConfig(), controller, sdkId);
+    const watchdog = new NoActivityWatchdog(180_000, jest.fn());
+    rec.activityHold = watchdog;
+    if (!zeroEvents) {
+      watchdog.observe({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        session_id: sdkId,
+        uuid: '00000000-0000-0000-0000-000000000001',
+        tasks: [{ task_id: 'monitor', task_type: 'monitor', description: 'Monitor', ambient: true }],
+      });
+    }
+    const failure = new ProviderTurnEndError('provider-no-response');
+    expect(registry.recordProviderTurnEnd(rec, failure)).toBe(true);
+    controller.abort(failure);
+
+    expect(await control.endSessionIfTokenMatches(KEY_ID, rec.token, 'provider-error')).toBe(true);
+    expect(await control.endSessionIfTokenMatches(KEY_ID, rec.token, 'provider-error')).toBe(false);
+    expect(notifyAll).toHaveBeenCalledTimes(1);
+    expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: sdkId,
+      cause: 'provider-no-response',
+      startedAt: failure.startedAt,
+      zeroOutwardEvents: zeroEvents,
+    }));
+
+    const unrelated = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-different');
+    expect(registry.takeStopContext(unrelated)).toBeUndefined();
+    const resumed = registry.register('new-tab', makeConfig(), new AbortController(), sdkId);
+    expect(registry.takeStopContext(resumed)).toBe(failure.message);
+    expect(registry.takeStopContext(resumed)).toBeUndefined();
+  });
+});
+
 describe('SessionControl end causes', () => {
   it('keeps user-stop for both consumers after session end and clears an earlier cause', async () => {
     const h = makeHarness();
@@ -238,6 +317,31 @@ describe('SessionControl end causes', () => {
 });
 
 describe('SessionControl MCP credential teardown', () => {
+  it('still interrupts and aborts in order when diagnostic recording throws', async () => {
+    const h = makeHarness();
+    const controller = new AbortController();
+    const rec = h.registry.register(KEY, makeConfig(), controller);
+    const calls: string[] = [];
+    jest.spyOn(h.registry, 'recordAbort').mockImplementation(() => {
+      calls.push('diagnostic');
+      throw new Error('Recorder failed');
+    });
+    rec.query = {
+      interrupt: jest.fn().mockImplementation(async () => {
+        calls.push('interrupt');
+        throw new Error('Interrupt failed');
+      }),
+    } as unknown as typeof rec.query;
+    controller.signal.addEventListener('abort', () => calls.push('abort'));
+
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
+    expect(calls).toEqual(['diagnostic', 'interrupt', 'diagnostic', 'abort']);
+    expect(h.logger.debug).toHaveBeenCalledWith(
+      '[SessionLifecycle] Failed to record host interrupt or abort',
+      expect.any(Error),
+    );
+  });
+
   it('revokes the routing tab on endSession', async () => {
     const revoke = jest.fn();
     const h = makeHarness(null, null, revoke);
@@ -256,6 +360,8 @@ describe('SessionControl MCP credential teardown', () => {
     await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
     expect(revoke).toHaveBeenCalledWith(KEY);
     expect(h.registry.find(KEY)).toBeUndefined();
+    expect(h.registry.falseCancellation.recentAborts(rec).map(({ origin }) => origin))
+      .toEqual(['control.interrupt-current-turn', 'control.retire-interrupted-record']);
   });
 
   it('revokes every snapshotted tab on disposeAllSessions', async () => {
@@ -379,6 +485,37 @@ describe('SessionControl unavailable settings', () => {
 });
 
 describe('SessionControl.interruptCurrentTurn', () => {
+  it('holds the watchdog while waiting for an explicit user interrupt', async () => {
+    jest.useFakeTimers();
+    try {
+      const { control, registry } = makeHarness();
+      const rec = registry.register(KEY, makeConfig(), new AbortController());
+      const onTimeout = jest.fn();
+      const watchdog = new NoActivityWatchdog(180_000, onTimeout);
+      rec.activityHold = watchdog;
+      let finishInterrupt: (() => void) | undefined;
+      rec.query = {
+        interrupt: () => new Promise<void>((resolve) => { finishInterrupt = resolve; }),
+      } as typeof rec.query;
+      registry.markTurnStarted(rec);
+      watchdog.start();
+      jest.advanceTimersByTime(179_999);
+
+      const interrupt = control.interruptCurrentTurn(KEY_ID, 'user-stop');
+      jest.advanceTimersByTime(2);
+      expect(onTimeout).not.toHaveBeenCalled();
+      finishInterrupt?.();
+      await expect(interrupt).resolves.toBe(true);
+      expect(registry.takeStopContext(rec)).toBe(formatExplicitUserStopContext());
+
+      registry.markTurnStarted(rec);
+      jest.advanceTimersByTime(180_000);
+      expect(onTimeout).toHaveBeenCalledWith('provider-no-response');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('case 19: captures P before waking Q and keeps queued metadata', async () => {
     let observed:
       | {
@@ -477,6 +614,113 @@ describe('SessionControl.interruptCurrentTurn', () => {
     expect(rec.interruptAwaitingResultYieldSequence).toBe(0);
     expect(rec.interruptRetirement).toBeNull();
     expect(terminal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', () => {
+  function inFlight(h: Harness, interrupt: () => Promise<void>) {
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.turnInFlight = true;
+    rec.query = { interrupt: jest.fn(interrupt) } as never;
+    return rec;
+  }
+
+  it('logs and records send-now before calling interrupt()', async () => {
+    const h = makeHarness();
+    const record = jest.spyOn(h.events, 'recordStopCause');
+    const rec = inFlight(h, () => Promise.resolve());
+
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(true);
+
+    const interrupt = rec.query?.interrupt as unknown as jest.Mock;
+    expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
+      { sessionId: KEY, origin: 'control.interrupt-for-queued-follow-up', time: expect.any(Number) },
+    ]);
+    expect(record).toHaveBeenCalledWith([KEY], 'send-now');
+    expect(record.mock.invocationCallOrder[0]).toBeLessThan(
+      interrupt.mock.invocationCallOrder[0],
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      `[SessionLifecycle] Interrupting current turn to send a queued follow-up (send-now) for session: ${KEY}`,
+    );
+    expect(h.events.peekStopCause(KEY)).toBe('send-now');
+    expect(h.events.takeStopCause(KEY)).toBe('send-now');
+  });
+
+  it('records the cause under the real session id too', async () => {
+    const h = makeHarness();
+    const rec = inFlight(h, () => Promise.resolve());
+    rec.realSessionId = 'real-uuid';
+
+    await h.control.interruptForQueuedFollowUp(KEY_ID);
+
+    expect(h.events.takeStopCause('real-uuid')).toBe('send-now');
+  });
+
+  it('clears the cause and warns when interrupt() times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = makeHarness();
+      inFlight(h, () => new Promise<void>(() => undefined));
+      const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
+      await jest.advanceTimersByTimeAsync(3000);
+      await expect(pending).resolves.toBe(false);
+      expect(h.events.peekStopCause(KEY)).toBeUndefined();
+      expect(h.events.takeStopCause(KEY)).toBeUndefined();
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        `[SessionLifecycle] Follow-up interrupt (send-now) timed out (3s) for session: ${KEY}`,
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('clears the cause when interrupt() throws', async () => {
+    const h = makeHarness();
+    inFlight(h, () => Promise.reject(new Error('interrupt failed')));
+
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(false);
+
+    expect(h.events.peekStopCause(KEY)).toBeUndefined();
+    expect(h.events.takeStopCause(KEY)).toBeUndefined();
+  });
+
+  it('does not clear a replacement record stop cause after a failed interrupt', async () => {
+    const h = makeHarness();
+    let fail: ((error: Error) => void) | undefined;
+    inFlight(h, () => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
+    h.registry.register(KEY, makeConfig(), new AbortController());
+    h.events.recordStopCause([KEY], 'runtime-cap');
+    fail?.(new Error('interrupt failed'));
+
+    await expect(pending).resolves.toBe(false);
+
+    expect(h.events.takeStopCause(KEY)).toBe('runtime-cap');
+  });
+
+  it('keeps a newer cause on the same record after a failed interrupt', async () => {
+    const h = makeHarness();
+    let fail: ((error: Error) => void) | undefined;
+    inFlight(h, () => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    const pending = h.control.interruptForQueuedFollowUp(KEY_ID);
+    // A cause-bearing interrupt of the same record while send-now waits.
+    h.events.recordStopCause([KEY], 'runtime-cap');
+    fail?.(new Error('interrupt failed'));
+
+    await expect(pending).resolves.toBe(false);
+
+    expect(h.events.takeStopCause(KEY)).toBe('runtime-cap');
+  });
+
+  it('records nothing when no turn is in flight', async () => {
+    const h = makeHarness();
+    const rec = h.registry.register(KEY, makeConfig(), new AbortController());
+    rec.query = { interrupt: jest.fn().mockResolvedValue(undefined) } as never;
+
+    await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(false);
+
+    expect(h.events.takeStopCause(KEY)).toBeUndefined();
   });
 });
 

@@ -53,6 +53,9 @@ export {
   flushSessionMetadataStores,
   SESSION_METADATA_MIGRATION,
   SESSION_METADATA_WORKER_CACHE_EXCLUSIONS,
+  ProviderSessionMetadataError,
+  nativeExecutionOf,
+  parseProviderSessionThreadRecord,
 } from './lib/session-metadata-store';
 export {
   LegacySessionStoreMigrator,
@@ -64,7 +67,10 @@ export {
 export type {
   SessionMetadata,
   PersistedAgentOutput,
+  PersistedAgentOutputHeader,
   TaggedAgentOutputItem,
+  ProviderSessionThreadRecord,
+  ProviderSessionThreadRecordUpdater,
 } from './lib/session-metadata-store';
 export { SessionImporterService } from './lib/session-importer.service';
 export {
@@ -81,6 +87,8 @@ export {
 } from './lib/codex-app-server/session-history-router';
 export type {
   NativeSessionHistoryPort,
+  ProviderSessionHistory,
+  ProviderSessionHistoryPort,
   SessionHistoryReadResult,
   SessionHistoryRouteErrorCode,
 } from './lib/codex-app-server/session-history-router';
@@ -118,7 +126,10 @@ export type {
   SessionUsageCostAuthority,
   SessionUsageSink,
 } from './lib/session-stats/session-usage-sink';
-export type { UsageCollector, UsageSourceCursor } from './lib/session-stats/usage-collector.interface';
+export type {
+  UsageCollector,
+  UsageSourceCursor,
+} from './lib/session-stats/usage-collector.interface';
 export { ClaudeJsonlUsageCollector } from './lib/session-stats/claude-jsonl-usage-collector';
 export { ClaudeUsageSourceRegistry } from './lib/session-stats/usage-source-registry';
 
@@ -154,9 +165,22 @@ export {
   type UnattendedSessionPolicy,
 } from './lib/permission/unattended-session-policy.registry';
 export {
+  SessionToolDispositionRegistry,
+  type SessionToolDisposition,
+  type SessionToolDispositionIds,
+  type SessionToolDispositionPort,
+} from './lib/helpers/session-tool-disposition.port';
+export {
   PLAN_LANE_PTAH_TOOLS,
   isPlanLaneAllowedPtahTool,
 } from './lib/permission/plan-lane-tool-policy';
+export {
+  CRON_MUTATING_TOOL_BASE_NAMES,
+  CRON_MUTATING_TOOL_NAMES,
+  CRON_UNATTENDED_DENY_MESSAGE,
+  isCronMutatingTool,
+  type CronMutatingToolBaseName,
+} from './lib/permission/cron-tool-policy';
 export type { IAuthEnvProvider } from './lib/auth-env.port';
 export {
   MODEL_DISPATCH_PROVENANCE_TAP,
@@ -169,6 +193,8 @@ export type {
   IWorkspaceLlmResolver,
   WorkspaceLlmSnapshot,
   WorkspaceLlmResolveOptions,
+  ResolvedSetupSnapshot,
+  SetupResolution,
 } from './lib/auth/workspace-llm-resolver.port';
 export type { OneShotAuthOverride } from './lib/helpers';
 export type { IPricingProvider } from './lib/pricing.port';
@@ -180,6 +206,8 @@ export {
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
   isCodexNativeRuntimeRefusal,
+  isNativeRuntimeRefusal,
+  isProviderSessionNativeRuntimeRefusal,
   InternalQueryQueueTimeoutError,
 } from './lib/errors';
 // Electron codex-runtime-composition.spec.ts and di/register.ts consume registration; hosts must override only nullable port tokens.
@@ -213,8 +241,34 @@ export {
   isWebviewReportedError,
   type CodexChatAdapterErrorCode,
 } from './lib/codex-app-server/codex-chat-adapter-error';
+export {
+  ProviderSessionChatAdapterError,
+  isProviderSessionChatAdapterError,
+  type ProviderSessionChatAdapterErrorCode,
+  type ProviderSessionChatAdapterErrorOptions,
+} from './lib/provider-session/provider-session-chat-adapter-error';
+export {
+  /** @internal Composition specs only; hosts resolve PROVIDER_SESSION_CHAT_ADAPTER. */
+  ProviderSessionChatAdapter,
+  type ProviderSessionChatAdapterDependencies,
+} from './lib/provider-session/provider-session-chat-adapter';
+export type {
+  ProviderSessionAcquireRequest,
+  ProviderSessionApprovalPrompt,
+  ProviderSessionChatApprovalPresentation,
+  ProviderSessionChatBinding,
+  ProviderSessionChatIdentityPort,
+  ProviderSessionChatPorts,
+  ProviderSessionChatPrepared,
+  ProviderSessionExecutionIdentity,
+  ProviderSessionReleaseReason,
+} from './lib/provider-session/provider-session-chat-ports';
 export type { RuntimeAdmissionPort } from './lib/codex-app-server/routing-agent-adapter';
-export type { SessionApprovalRouter } from './lib/codex-app-server/session-approval-router';
+export type {
+  SessionApprovalRouter,
+  ProviderSessionApprovalOwnerSink,
+  ProviderSessionApprovalReply,
+} from './lib/codex-app-server/session-approval-router';
 export type {
   NativeSessionControls,
   StreamlessFollowUpAdmission,
@@ -293,6 +347,7 @@ export {
   type PostToolUsePayload,
   PostToolUseHookHandler,
   SessionIdResolvedCallbackRegistry,
+  AgentNoticeCallbackRegistry,
   type SessionIdResolvedPayload,
   type SessionIdResolvedRegistryCallback,
   SessionMcpStatusCallbackRegistry,
@@ -365,6 +420,12 @@ export type {
   SessionQuotaRoute,
   ClaudePlanUsage,
 } from './lib/helpers/plan-limits/session-quota-probe.service';
+export {
+  CLAUDE_IDLE_USAGE_PROBE_TIMEOUT_MS,
+  type ClaudeIdleUsageProbe,
+  type ClaudeIdleUsageProbeOptions,
+  type ClaudeIdleUsageOutcome,
+} from './lib/helpers/plan-limits/claude-idle-usage-probe.service';
 export { parseQuotaOwnerRef } from './lib/helpers/plan-limits/quota-owner-ref.schema';
 export {
   adviseSubagentResume,
@@ -410,9 +471,13 @@ export {
   unverifiedCapabilityPolicy,
   withClaudeBuiltinSkillDenials,
 } from './lib/helpers/sdk-query-options-builder';
+// Strict MCP when the gateway serves `ptah` (TASK_2026_979 C11), shared with the Claude lanes.
+export { gatewayServesPtah } from './lib/helpers/gateway-session-wiring';
 // Claude built-ins Ptah turns off by default (TASK_2026_853, A-1), shared with
 // the Claude lanes and the settings RPC so all three apply ONE catalog.
 export {
+  CLAUDE_BUNDLED_SKILL_IDS,
+  CLAUDE_BUNDLED_SKILLS,
   CLAUDE_BUILTIN_TOOLS,
   CLAUDE_BUILTIN_TERMINAL_SKILLS,
   CLAUDE_BUILTIN_TOOL_IDS,
@@ -453,18 +518,22 @@ export {
   resolveClaudeConfigDir,
   type SyncedClaudeSkill,
 } from './lib/helpers/synced-claude-skills.reader';
-export { redactMcpUrl, redactMcpOverrideMap } from './lib/helpers';
+export {
+  redactMcpUrl,
+  redactMcpOverrideMap,
+  redactMcpErrorText,
+} from './lib/helpers';
 export {
   TIER_ENV_VAR_MAP,
   TIER_METADATA_ENV_VAR_MAP,
   ALL_TIER_ENV_KEYS,
   buildTierEnvDefaults,
-  buildStaticTierCapabilityEnv,
+  buildTierCapabilityEnv,
   SdkModelService,
   MemoryPromptInjector,
   CodeSymbolPromptInjector,
 } from './lib/helpers';
-export type { ModelTier, EnvMappedTier } from './lib/helpers';
+export type { ModelTier, EnvMappedTier, ApiModelsRead } from './lib/helpers';
 export {
   ANTHROPIC_PROVIDERS,
   DEFAULT_PROVIDER_ID,
@@ -473,7 +542,6 @@ export {
   getAllAnthropicProviders,
   getProviderBaseUrl,
   getProviderAuthEnvVar,
-  seedStaticModelPricing,
   setCustomProviderEntries,
   clearCustomProviderEntries,
   getCustomProviderEntries,
@@ -487,7 +555,6 @@ export {
 export type {
   AnthropicProvider,
   AnthropicProviderId,
-  ProviderStaticModel,
   CustomProviderEntry,
   CustomProviderLane,
   CustomProviderPricing,
@@ -643,3 +710,5 @@ export {
   SDK_SESSION_IMPORT_BINDING_LOOKUP,
   type SessionImportBindingLookup,
 } from './lib/session-importer.service';
+
+export { ProviderTurnEndError } from './lib/helpers/no-activity-watchdog';

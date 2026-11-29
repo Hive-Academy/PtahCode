@@ -416,6 +416,7 @@ function makeHarness(
     };
     transcriptLines?: string[];
     webviewManager?: { broadcastMessage: jest.Mock };
+    providerSessionRelease?: { release: jest.Mock };
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -465,6 +466,9 @@ function makeHarness(
     (opts.organization ?? null) as SessionOrganizationService | null,
     (opts.taskIndex ?? null) as TaskIndexService | null,
     (opts.webviewManager ?? null) as never,
+    null,
+    null,
+    (opts.providerSessionRelease ?? null) as never,
   );
 
   return {
@@ -1075,6 +1079,46 @@ describe('SessionRpcHandlers', () => {
           expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
           expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledWith(
             expect.stringContaining(`${claudeId}.jsonl`),
+            expect.any(Function),
+            expect.any(Object),
+          );
+        });
+
+        it('lists a provider session without a transcript scan and with no stored count', async () => {
+          const providerId = uuidForRow(88);
+          const claudeId = uuidForRow(89);
+          const h = makeHarness({
+            transcriptLines: [userPrompt('hi'), assistant('hello')],
+          });
+          h.metadataStore.getForWorkspace.mockResolvedValue([
+            {
+              ...makeMetadata({ sessionId: providerId }),
+              // Only a Codex row reads this field; it never counts here.
+              codexMessageCount: 6,
+              providerSessionExecution: {
+                version: 1,
+                sessionId: SessionId.from(providerId),
+                runtime: 'provider-session',
+                providerId: 'antigravity-cli',
+                workspaceId: WORKSPACE,
+                providerSession: { profile: 'antigravity' },
+              },
+            },
+            makeMetadata({ sessionId: claudeId }),
+          ]);
+          stubProjectsDir([providerId, claudeId]);
+          mockStat.mockResolvedValue(fileStats as never);
+          h.handlers.register();
+          await call<ListResult>(h, 'session:list', { workspacePath: WORKSPACE });
+          await settleWarm();
+          const warm = await call<ListResult>(h, 'session:list', {
+            workspacePath: WORKSPACE,
+          });
+          expect(countOf(warm, providerId)).toBe(0);
+          expect(countOf(warm, claudeId)).toBe(2);
+          expect(h.jsonlReader.projectJsonlLines).toHaveBeenCalledTimes(1);
+          expect(h.jsonlReader.projectJsonlLines).not.toHaveBeenCalledWith(
+            expect.stringContaining(`${providerId}.jsonl`),
             expect.any(Function),
             expect.any(Object),
           );
@@ -2008,6 +2052,71 @@ describe('SessionRpcHandlers', () => {
       expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
     });
 
+    it('stops a provider session before its metadata is deleted; Claude rows skip it', async () => {
+      const order: string[] = [];
+      const providerSessionRelease = {
+        release: jest.fn(async () => {
+          order.push('release');
+        }),
+      };
+      const h = makeHarness({ providerSessionRelease });
+      h.metadataStore.delete.mockImplementation(async () => {
+        order.push('delete');
+      });
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+          providerSessionExecution: {
+            version: 1,
+            runtime: 'provider-session',
+            sessionId: VALID_SESSION_ID,
+            providerId: 'antigravity-cli',
+            workspaceId: WORKSPACE,
+            providerSession: { profile: 'antigravity' },
+          },
+        } as never) as never,
+      );
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+      expect(result.success).toBe(true);
+      expect(providerSessionRelease.release).toHaveBeenCalledWith(VALID_SESSION_ID);
+      expect(order).toEqual(['release', 'delete']);
+
+      providerSessionRelease.release.mockClear();
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({ sessionId: VALID_SESSION_ID, workspaceId: WORKSPACE }) as never,
+      );
+      await call(h, 'session:delete', { sessionId: VALID_SESSION_ID });
+      expect(providerSessionRelease.release).not.toHaveBeenCalled();
+    });
+
+    it('still deletes a provider session whose release failed', async () => {
+      const failure = new Error('agent close failed');
+      const providerSessionRelease = { release: jest.fn(async () => { throw failure; }) };
+      const h = makeHarness({ providerSessionRelease });
+      h.metadataStore.get.mockResolvedValue(
+        makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+          providerSessionExecution: { runtime: 'provider-session' },
+        } as never) as never,
+      );
+      h.handlers.register();
+      const result = await call<{ success: boolean }>(h, 'session:delete', {
+        sessionId: VALID_SESSION_ID,
+      });
+      expect(result.success).toBe(true);
+      expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
+      expect(h.logger.error).toHaveBeenCalledWith(
+        'RPC: session:delete - provider session not released',
+        failure,
+      );
+    });
+
     it("removes the session's turn change sets alongside its metadata", async () => {
       const h = makeHarness();
       h.metadataStore.get.mockResolvedValue(
@@ -2589,6 +2698,85 @@ describe('SessionRpcHandlers', () => {
                   profileFingerprint: 'native-profile',
                   state: 'inactive',
                 },
+        });
+        h.handlers.register();
+        const result = await call<{ exists: boolean }>(h, 'session:validate', {
+          sessionId: VALID_SESSION_ID,
+          workspacePath: WORKSPACE,
+        });
+        expect(result).toEqual({ exists: false });
+        expect(mockAccess).toHaveBeenCalled();
+      },
+    );
+
+    const providerSessionExecution: NonNullable<
+      SessionMetadata['providerSessionExecution']
+    > = {
+      version: 1,
+      sessionId: VALID_SESSION_ID as SessionId,
+      runtime: 'provider-session',
+      providerId: 'antigravity-cli',
+      workspaceId: WORKSPACE,
+      providerSession: { profile: 'antigravity' },
+    };
+
+    function providerSessionMetadata(): SessionMetadata {
+      return {
+        ...makeMetadata({
+          sessionId: VALID_SESSION_ID,
+          workspaceId: WORKSPACE,
+        }),
+        providerSessionExecution,
+        providerSessionThread: {
+          nativeSessionId: 'agy-native-session',
+          processGeneration: 1,
+        },
+      };
+    }
+
+    it('accepts a provider session with a stored native id without looking for a Claude JSONL', async () => {
+      const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+      h.metadataStore.get.mockResolvedValue(providerSessionMetadata());
+      h.handlers.register();
+      const result = await call<{ exists: boolean; filePath?: string }>(
+        h,
+        'session:validate',
+        { sessionId: VALID_SESSION_ID, workspacePath: WORKSPACE },
+      );
+      expect(result).toEqual({ exists: true });
+      expect(mockAccess).not.toHaveBeenCalled();
+      expect(mockReaddir).not.toHaveBeenCalled();
+    });
+
+    it.each(['missing thread', 'empty native id', 'foreign session binding', 'malformed binding'] as const)(
+      'falls through to the JSONL lookup for a provider session with a %s',
+      async (variant) => {
+        const h = makeHarness({ workspaceFolders: [WORKSPACE] });
+        const metadata = providerSessionMetadata();
+        h.metadataStore.get.mockResolvedValue({
+          ...metadata,
+          ...(variant === 'missing thread'
+            ? { providerSessionThread: undefined }
+            : variant === 'empty native id'
+              ? {
+                  providerSessionThread: {
+                    nativeSessionId: '',
+                    processGeneration: 1,
+                  },
+                }
+              : variant === 'foreign session binding'
+                ? {
+                    providerSessionExecution: {
+                      ...providerSessionExecution,
+                      sessionId: uuidForRow(5) as SessionId,
+                    },
+                  }
+                : {
+                    providerSessionExecution: {
+                      ...providerSessionExecution,
+                      providerSession: { profile: 'not-a-profile' },
+                    } as unknown as SessionMetadata['providerSessionExecution'],
+                  }),
         });
         h.handlers.register();
         const result = await call<{ exists: boolean }>(h, 'session:validate', {

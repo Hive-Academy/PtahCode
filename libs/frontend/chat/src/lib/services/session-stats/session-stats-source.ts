@@ -18,6 +18,7 @@ import {
   type MonitoredAgent,
 } from '@ptah-extension/chat-streaming';
 import type { TabState } from '@ptah-extension/chat-types';
+import { TabManagerService, resolveTabModel } from '@ptah-extension/chat-state';
 import { PlanLimitsStore } from '@ptah-extension/core';
 import type {
   CliType,
@@ -25,6 +26,7 @@ import type {
   PlanLimitOwnerSnapshot,
   PlanLimitsSnapshot,
   SessionBudgetState,
+  SessionStatsEntry,
 } from '@ptah-extension/shared';
 import { parseSessionStatsCache } from '@ptah-extension/shared';
 import { usageTotalsFromSegments } from '../../components/molecules/agent-card/stats-bar.utils';
@@ -115,6 +117,21 @@ function recordedOwnerKeys(agents: readonly MonitoredAgent[]): string[] {
 
 function sameStrings(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+type SessionStatsCache = NonNullable<SessionStatsEntry['cache']>;
+
+/** Structural equality, so an equal parse keeps the previous object (and its consumers idle). */
+function sameSessionStatsCache(a: SessionStatsCache | null, b: SessionStatsCache | null): boolean {
+  if (a === b) return true;
+  return (
+    a !== null &&
+    b !== null &&
+    a.ttl === b.ttl &&
+    a.lastRequestAt === b.lastRequestAt &&
+    a.expiresAt === b.expiresAt &&
+    a.idleCompactAt === b.idleCompactAt
+  );
 }
 
 /**
@@ -273,6 +290,22 @@ export function injectSessionStatsSource(
     });
   });
 
+  /** Parsed once per snapshot change; a plan-limit clock tick keeps the same object. */
+  const cache = computed(() => parseSessionStatsCache(snapshot()?.cache), {
+    equal: sameSessionStatsCache,
+  });
+
+  /**
+   * The session's own model, by the pill's rule (`resolveTabModel`): the tab
+   * override, then the session's model. The global pick is left out on
+   * purpose: reading it would construct `ModelStateService` here, whose
+   * model-list RPC on construction kept hosts without it (the rail board)
+   * unstable. Without an own model the inspector falls back to the latest
+   * turn's model, which is what such a session last ran.
+   */
+  const tabManager = inject(TabManagerService);
+  const currentModel = computed(() => resolveTabModel(host.tab() ?? tabManager.activeTab(), null).model);
+
   const inputs = computed<SessionStatsInputs | null>(() => {
     if (!host.available()) return null;
     const live = liveModelStats();
@@ -280,8 +313,9 @@ export function injectSessionStatsSource(
     return {
       sessionId: host.sessionId(),
       snapshot: snapshot(),
-      cache: parseSessionStatsCache(snapshot()?.cache),
+      cache: cache(),
       liveModelStats: live,
+      currentModel: currentModel(),
       compactionCount: compactionCount(),
       limits: limitView,
       budget: host.budget(),

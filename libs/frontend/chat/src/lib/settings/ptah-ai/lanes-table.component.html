@@ -1,0 +1,684 @@
+<ptah-table
+  #table
+  label="Lanes"
+  density="compact"
+  [wideDetail]="true"
+  [attr.data-model-column]="modelColumn()"
+  [attr.data-order-mode]="orderMode()"
+  [collapseBelow]="950"
+  data-testid="cli-provider-grid"
+>
+  <!-- Column widths of the prototype (rev 2). The last col is the details expander. -->
+  @if (table.collapsed()) {
+    <colgroup data-testid="lanes-colgroup-collapsed">
+      <col class="lane-order" />
+      <col />
+      <col class="lane-status" />
+      @if (modelColumn()) {
+        <col class="lane-model" />
+      }
+      <col class="lane-enabled" />
+      <col class="lane-expander" />
+    </colgroup>
+  } @else {
+    <colgroup data-testid="lanes-colgroup">
+      <col class="lane-order" />
+      <col class="lane-identity" />
+      <col class="lane-status" />
+      <col class="lane-permission" />
+      <col class="lane-network" />
+      <col class="lane-model" />
+      <col class="lane-enabled" />
+      <col class="lane-expander" />
+    </colgroup>
+  }
+  <thead>
+    <tr>
+      <th scope="col">Order</th>
+      <th scope="col">Lane</th>
+      <th scope="col">Status</th>
+      <th scope="col" ptahCollapsible>Permission</th>
+      <th scope="col" ptahCollapsible>Network</th>
+      <th scope="col" [hidden]="table.collapsed() && !modelColumn()">Model</th>
+      <th scope="col">Enabled</th>
+      <th scope="col" class="lane-expander">
+        <span class="sr-only">Details</span>
+      </th>
+    </tr>
+  </thead>
+  @if (error() && rows().length > 0) {
+    <tbody>
+      <tr data-testid="lanes-partial-error">
+        <td [ptahMessageCell]="columnCount()" role="alert">
+          <span class="lanes-state-line">
+            <lucide-angular [img]="AlertIcon" class="lanes-state-icon" aria-hidden="true" />
+            {{ error() }}
+            <button
+              ptahButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-testid="lanes-retry"
+              (click)="retry.emit()"
+            >
+              <lucide-angular [img]="RetryIcon" class="lanes-state-icon" aria-hidden="true" />
+              Retry
+            </button>
+          </span>
+        </td>
+      </tr>
+    </tbody>
+  }
+  @if (rows().length === 0 && (loading() || error())) {
+    <tbody [attr.aria-busy]="loading() ? 'true' : null">
+      @if (loading()) {
+        <tr>
+          <td [ptahMessageCell]="columnCount()" role="status">
+            <span class="lanes-state-line">
+              <lucide-angular
+                [img]="LoadingIcon"
+                class="lanes-state-icon animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              Loading lanes…
+            </span>
+          </td>
+        </tr>
+        @for (index of skeletonRows; track index) {
+          <tr class="lanes-skeleton-row" data-testid="lanes-skeleton-row" aria-hidden="true">
+            <td [ptahMessageCell]="columnCount()"><span class="lanes-skeleton-bar"></span></td>
+          </tr>
+        }
+      } @else {
+        <tr>
+          <td [ptahMessageCell]="columnCount()" role="alert">
+            <span class="lanes-state-line">
+              <lucide-angular [img]="AlertIcon" class="lanes-state-icon" aria-hidden="true" />
+              {{ error() }}
+              <button
+                ptahButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-testid="lanes-retry"
+              (click)="retry.emit()"
+              >
+                <lucide-angular [img]="RetryIcon" class="lanes-state-icon" aria-hidden="true" />
+                Retry
+              </button>
+            </span>
+          </td>
+        </tr>
+      }
+    </tbody>
+  } @else {
+  @for (group of groups(); track group.key) {
+    <tbody [attr.data-lanes-group]="group.key">
+      @if (group.key === 'cli') {
+        <tr class="lanes-group-header" data-testid="lanes-group-cli">
+          <th scope="rowgroup" [attr.colspan]="columnCount()">
+            <span class="lanes-group-in">
+              <lucide-angular [img]="CliGroupIcon" class="lanes-state-icon" aria-hidden="true" />
+              <span class="lanes-group-name">CLI agents</span>
+              <span class="lanes-group-count" data-testid="lanes-group-cli-count">{{ group.rows.length }}</span>
+              <span class="lanes-group-push">
+                <ptah-lanes-redetect-button />
+              </span>
+            </span>
+          </th>
+        </tr>
+      } @else if (group.key === 'ptah') {
+        <tr class="lanes-group-header lanes-group-second" data-testid="lanes-group-ptah">
+          <th scope="rowgroup" [attr.colspan]="columnCount()">
+            <span class="lanes-group-in">
+              <lucide-angular [img]="PtahGroupIcon" class="lanes-state-icon" aria-hidden="true" />
+              <span class="lanes-group-name">Ptah CLI instances</span>
+              <span class="lanes-group-count" data-testid="lanes-group-ptah-count">{{ group.rows.length }}</span>
+              <span class="lanes-group-push">
+                @if (ptahDefaults(); as defaults) {
+                  <span class="lanes-ptah-defaults" data-testid="lanes-ptah-defaults">
+                    <ptah-cli-lane-default-cell
+                      cli="ptah-cli"
+                      name="Ptah CLI"
+                      layout="defaults"
+                      [showCaption]="false"
+                      [manifest]="defaults.manifest"
+                      [saved]="defaults.saved"
+                      [disabled]="busy() || !canWrite()"
+                      (selected)="ptahDefaultSelected.emit($event)"
+                      (resetRequested)="ptahDefaultResetRequested.emit()"
+                    />
+                  </span>
+                }
+                @if (group.rows.length > 0) {
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="outline"
+                    size="xs"
+                    id="cli-matrix-add"
+                    data-testid="cli-matrix-add"
+                    [disabled]="busy() || !canWrite()"
+                    (click)="addRequested.emit('header')"
+                  >
+                    <lucide-angular [img]="AddIcon" class="lanes-state-icon" aria-hidden="true" />
+                    Add Ptah CLI instance
+                  </button>
+                }
+              </span>
+            </span>
+          </th>
+        </tr>
+      }
+    @for (row of group.rows; track row.id) {
+      @let position = positions().get(row.id);
+      <tr
+        [ptahRowState]="
+          row.kind === 'system' && !row.installed ? 'muted' : 'default'
+        "
+        [attr.data-lane-kind]="row.kind"
+        [attr.data-testid]="
+          row.kind === 'system'
+            ? 'cli-provider-card-' + row.id
+            : 'cli-matrix-row-' + row.id
+        "
+        [attr.data-drop]="
+          orderMode() && position !== undefined
+            ? drag.dropIndex() === position
+              ? 'before'
+              : position === orderIds().length - 1 &&
+                  drag.dropIndex() === orderIds().length
+                ? 'after'
+                : null
+            : null
+        "
+        (dragover)="position !== undefined && drag.dragOver($event, position)"
+        (drop)="drag.drop($event)"
+      >
+        <td class="lane-order-cell">
+          @if (position === undefined) {
+            <span aria-hidden="true">—</span>
+          } @else if (orderMode()) {
+            @if (
+              drag.dropIndex() === position ||
+              (position === orderIds().length - 1 &&
+                drag.dropIndex() === orderIds().length)
+            ) {
+              <span
+                class="lane-order-drop-indicator"
+                [attr.data-edge]="
+                  drag.dropIndex() === position ? 'before' : 'after'
+                "
+                aria-hidden="true"
+                data-testid="policy-order-drop-indicator"
+              ></span>
+            }
+            <span class="lane-order-controls">
+              <span
+                class="lane-order-grip"
+                draggable="true"
+                aria-roledescription="sortable"
+                [attr.aria-label]="'Drag ' + row.name + ' to reorder'"
+                [attr.data-testid]="'policy-order-grip-' + row.id"
+                (dragstart)="orderDragStart(row, $event, position)"
+                (dragend)="drag.endDrag()"
+              >
+                <lucide-angular
+                  [img]="GripIcon"
+                  class="lane-order-icon"
+                  aria-hidden="true"
+                />
+              </span>
+              <button
+                type="button"
+                ptahIconButton
+                size="xs"
+                data-order-up
+                [label]="'Move ' + row.name + ' up'"
+                [attr.aria-disabled]="
+                  position === 0 || rowBusy(row) || !canWrite() || !canReorder()
+                    ? 'true'
+                    : null
+                "
+                [attr.data-testid]="'policy-order-up-' + row.id"
+                (click)="orderUp(row, position)"
+              >
+                <lucide-angular
+                  [img]="UpIcon"
+                  class="lane-order-icon"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                ptahIconButton
+                size="xs"
+                data-order-down
+                [label]="'Move ' + row.name + ' down'"
+                [attr.aria-disabled]="
+                  position === orderIds().length - 1 ||
+                  rowBusy(row) ||
+                  !canWrite() ||
+                  !canReorder()
+                    ? 'true'
+                    : null
+                "
+                [attr.data-testid]="'policy-order-down-' + row.id"
+                (click)="orderDown(row, position)"
+              >
+                <lucide-angular
+                  [img]="DownIcon"
+                  class="lane-order-icon"
+                  aria-hidden="true"
+                />
+              </button>
+            </span>
+          } @else {
+            {{ row.order ?? position + 1 }}
+          }
+        </td>
+        <th scope="row" class="ptah-table-control-cell">
+          <ptah-lane-row-identity
+            [row]="row"
+            [defaults]="defaults()"
+            [collapsed]="table.collapsed()"
+          />
+          @if (table.collapsed() && !modelColumn()) {
+            <ptah-lane-model-effort-cell
+              [row]="row"
+              place="cell"
+              [openField]="openFieldOf(row, 'cell')"
+              [interactive]="row.interactive"
+              [canWrite]="canWrite()"
+              [busy]="rowBusy(row)"
+              (toggled)="togglePopover(row, $event, 'cell')"
+              (closed)="closePopover()"
+            />
+          }
+        </th>
+        <td data-lane-status>
+          <ptah-lanes-table-status
+            [row]="row"
+            [collapsed]="table.collapsed()"
+            [testing]="!!testingRows()[row.id]"
+            [testResult]="testResults()[row.id] ?? ''"
+          />
+          <div class="lane-row-actions flex items-center gap-ptah-inline">
+            @if (row.status.kind === 'needs-key') {
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="sm"
+                aria-label="Sign in"
+                data-testid="lanes-sign-in"
+                (click)="recover(row)"
+              >
+                <lucide-angular [img]="SignInIcon" class="lanes-state-icon" aria-hidden="true" />
+                Sign in
+              </button>
+            }
+            <ptah-table-row-actions [rowLabel]="row.name">
+              <button
+                role="menuitem"
+                type="button"
+                [disabled]="
+                  rowBusy(row) ||
+                  testingRows()[row.id] ||
+                  (row.kind === 'system' && !row.installed)
+                "
+                (click)="test.emit(row)"
+                [attr.data-testid]="
+                  row.kind === 'instance' ? 'cli-matrix-test-' + row.id : null
+                "
+              >
+                <lucide-angular [img]="TestIcon" class="lanes-state-icon" aria-hidden="true" />
+                Test
+              </button>
+              @if (row.status.kind === 'needs-key') {
+                <button role="menuitem" type="button" (click)="recover(row)">
+                  <lucide-angular [img]="SignInIcon" class="lanes-state-icon" aria-hidden="true" />
+                  Sign in
+                </button>
+              }
+            </ptah-table-row-actions>
+          </div>
+        </td>
+        <td ptahCollapsible ptahControlCell class="ptah-table-control-cell">
+          @if (row.kind === 'system') {
+            <ptah-cli-lane-default-cell
+              [cli]="row.cli"
+              [name]="row.name"
+              [manifest]="row.manifest"
+              [saved]="defaults()?.[row.cli]"
+              [disabled]="!row.installed || rowBusy(row) || !canWrite()"
+              field="permission"
+              [showCaption]="false"
+              (selected)="defaultSelected.emit({ row, choice: $event })"
+              (resetRequested)="defaultResetRequested.emit(row)"
+            />
+          } @else {
+            <span
+              class="lanes-inherited"
+              [title]="inherited().permission + ' (from Ptah CLI defaults)'"
+              data-testid="lanes-inherited-permission"
+            >
+              <lucide-angular [img]="InheritedIcon" class="lanes-state-icon" aria-hidden="true" />
+              <span class="lanes-inherited-value">
+                {{ inherited().permission }} <span class="lanes-inherited-tag">(default)</span>
+              </span>
+            </span>
+          }
+        </td>
+        <td ptahCollapsible ptahControlCell class="ptah-table-control-cell">
+          @if (row.kind === 'system') {
+            <ptah-cli-lane-default-cell
+              [cli]="row.cli"
+              [name]="row.name"
+              [manifest]="row.manifest"
+              [saved]="defaults()?.[row.cli]"
+              [disabled]="!row.installed || rowBusy(row) || !canWrite()"
+              field="network"
+              [showCaption]="false"
+              (selected)="defaultSelected.emit({ row, choice: $event })"
+              (resetRequested)="defaultResetRequested.emit(row)"
+            />
+          } @else {
+            <span
+              class="lanes-inherited"
+              [title]="inherited().network + ' (from Ptah CLI defaults)'"
+              data-testid="lanes-inherited-network"
+            >
+              <lucide-angular [img]="InheritedIcon" class="lanes-state-icon" aria-hidden="true" />
+              <span class="lanes-inherited-value">
+                {{ inherited().network }} <span class="lanes-inherited-tag">(default)</span>
+              </span>
+            </span>
+          }
+        </td>
+        <td
+          [hidden]="table.collapsed() && !modelColumn()"
+          [attr.title]="modelOf(row).title"
+          data-testid="cli-matrix-model"
+          class="ptah-table-control-cell"
+        >
+          @if (!table.collapsed() || modelColumn()) {
+            <ptah-lane-model-effort-cell
+              [row]="row"
+              place="cell"
+              [openField]="openFieldOf(row, 'cell')"
+              [interactive]="row.interactive"
+              [canWrite]="canWrite()"
+              [busy]="rowBusy(row)"
+              (toggled)="togglePopover(row, $event, 'cell')"
+              (closed)="closePopover()"
+            />
+          }
+        </td>
+        <td ptahControlCell>
+          <input
+            ptahToggle
+            type="checkbox"
+            [checked]="enabledShown(row)"
+            [disabled]="
+              (row.kind === 'system' && !row.installed) ||
+              rowBusy(row) ||
+              !canWrite()
+            "
+            [attr.aria-label]="row.name + ' enabled'"
+            [attr.data-testid]="
+              row.kind === 'instance' ? 'cli-matrix-toggle-' + row.id : null
+            "
+            (change)="toggleRow(row, $event)"
+          />
+        </td>
+        <td class="lane-expander">
+          <ptah-table-row-expander
+            [label]="'Details for ' + row.name"
+            [controls]="'lane-detail-' + row.id"
+            #expander
+            [expanded]="detailRowId() === row.id"
+            (expandedChange)="detailExpanded(row, $event); closePopover()"
+          />
+        </td>
+      </tr>
+      <tr
+        [ptahDetailRow]="detailRowId() === row.id"
+        [id]="'lane-detail-' + row.id"
+      >
+        <td
+          ptahDetailCell
+          [colspan]="columnCount()"
+        >
+          @if (detailRowId() === row.id) {
+            <ptah-lanes-table-detail
+              [row]="row"
+              [openKind]="
+                infoOpen()?.rowId === row.id ? (infoOpen()?.kind ?? null) : null
+              "
+              [testResult]="testResults()[row.id] ?? ''"
+              [testing]="!!testingRows()[row.id]"
+              [busy]="busy()"
+              [detecting]="detecting()"
+              [guides]="guides()"
+              (kindToggled)="toggleInfo(row, $event)"
+              (popoverClosed)="infoOpen.set(null)"
+              (redetect)="redetect.emit($event)"
+              (codexSettings)="codexSettings.emit()"
+              (tiers)="tiers.emit($event)"
+              (test)="test.emit(row)"
+            >
+              @if (row.kind === 'instance') {
+                <dl laneHeader class="lanes-instance-header" data-testid="lanes-instance-header">
+                  <div>
+                    <dt>Name</dt>
+                     <dd><span class="lanes-instance-text" [title]="row.name">{{ row.name }}</span></dd>
+                  </div>
+                  <div>
+                    <dt>Provider</dt>
+                     <dd><span class="lanes-instance-text" [title]="row.provider">{{ row.provider }}</span></dd>
+                  </div>
+                  <div class="lanes-instance-model">
+                    <dt>Model / Effort</dt>
+                    <dd>
+                      <ptah-lane-model-effort-cell
+                        [row]="row"
+                        place="detail"
+                        [openField]="openFieldOf(row, 'detail')"
+                        [interactive]="row.interactive"
+                        [canWrite]="canWrite()"
+                        [busy]="rowBusy(row)"
+                        (toggled)="togglePopover(row, $event, 'detail')"
+                        (closed)="closePopover()"
+                      />
+                    </dd>
+                  </div>
+                   <div class="lanes-instance-permission">
+                     <dt>Permission</dt>
+                    <dd class="lanes-inherited" title="From Ptah CLI defaults">
+                       <span class="lanes-instance-text">{{ inherited().permission }}</span>
+                       <span class="lanes-inherited-tag">(default)</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Network</dt>
+                    <dd class="lanes-inherited" title="From Ptah CLI defaults">
+                       <span class="lanes-instance-text">{{ inherited().network }}</span>
+                       <span class="lanes-inherited-tag">(default)</span>
+                    </dd>
+                  </div>
+                </dl>
+              }
+              <ng-container laneFacts>
+                @if (table.collapsed() && row.kind === 'system') {
+                  <dt>Permission</dt>
+                  <dd class="lane-default-value">
+                    <ptah-cli-lane-default-cell
+                      [cli]="row.cli"
+                      [name]="row.name"
+                      [manifest]="row.manifest"
+                      [saved]="defaults()?.[row.cli]"
+                      [disabled]="
+                        !row.installed || rowBusy(row) || !canWrite()
+                      "
+                      field="permission"
+                      [showCaption]="false"
+                      [showReason]="true"
+                      (selected)="
+                        defaultSelected.emit({ row, choice: $event })
+                      "
+                      (resetRequested)="defaultResetRequested.emit(row)"
+                    />
+                  </dd>
+                  <dt>Network</dt>
+                  <dd class="lane-default-value">
+                    <ptah-cli-lane-default-cell
+                      [cli]="row.cli"
+                      [name]="row.name"
+                      [manifest]="row.manifest"
+                      [saved]="defaults()?.[row.cli]"
+                      [disabled]="
+                        !row.installed || rowBusy(row) || !canWrite()
+                      "
+                      field="network"
+                      [showCaption]="false"
+                      [showReason]="true"
+                      (selected)="
+                        defaultSelected.emit({ row, choice: $event })
+                      "
+                      (resetRequested)="defaultResetRequested.emit(row)"
+                    />
+                  </dd>
+                }
+                @if (row.kind === 'system') {
+                  <dt>Model / Effort</dt>
+                  <dd class="lane-default-value">
+                    <ptah-lane-model-effort-cell
+                      [row]="row"
+                      place="detail"
+                      [openField]="openFieldOf(row, 'detail')"
+                      [interactive]="row.interactive"
+                      [canWrite]="canWrite()"
+                      [busy]="rowBusy(row)"
+                      (toggled)="togglePopover(row, $event, 'detail')"
+                      (closed)="closePopover()"
+                    />
+                  </dd>
+                }
+              </ng-container>
+              <span footer-actions>
+                @if (row.kind === 'system' && defaults()?.[row.cli]) {
+                  <ptah-cli-lane-default-cell
+                    #detailDefaults
+                    layout="reset"
+                    [cli]="row.cli"
+                    [name]="row.name"
+                    [manifest]="row.manifest"
+                    [saved]="defaults()?.[row.cli]"
+                    [disabled]="rowBusy(row) || !canWrite()"
+                    (resetRequested)="defaultResetRequested.emit(row)"
+                  >
+                    <button
+                      type="button"
+                      ptahIconButton
+                      size="sm"
+                      data-testid="lanes-detail-reset-default"
+                      [label]="resetDefaultLabel(row)"
+                      [disabled]="rowBusy(row) || !canWrite()"
+                      (click)="detailDefaults.requestReset()"
+                    >
+                      <lucide-angular [img]="ResetIcon" class="lanes-state-icon" aria-hidden="true" />
+                    </button>
+                  </ptah-cli-lane-default-cell>
+                }
+                @if (row.kind === 'instance') {
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="outline"
+                    size="sm"
+                    [attr.data-testid]="'cli-matrix-edit-' + row.id"
+                    [disabled]="rowBusy(row) || !canWrite()"
+                    (click)="edit.emit(row)"
+                  >
+                    <lucide-angular [img]="EditIcon" class="lanes-state-icon" aria-hidden="true" />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    size="sm"
+                    [attr.data-testid]="'cli-matrix-delete-' + row.id"
+                    [disabled]="rowBusy(row) || !canWrite()"
+                    tone="danger"
+                    (click)="requestDelete(row, $event)"
+                  >
+                    <lucide-angular [img]="DeleteIcon" class="lanes-state-icon" aria-hidden="true" />
+                    Delete
+                  </button>
+                  <!-- The one confirmation group of Delete, next to the footer Delete that opens it. -->
+                  @if (pendingDelete()?.id === row.id) {
+                    <ptah-inline-confirm
+                      [message]="'Delete ' + row.name + '?'"
+                      tone="danger"
+                      data-testid="lanes-delete-confirm"
+                      [confirmTestId]="'lanes-delete-confirm-' + row.id"
+                      [cancelTestId]="'lanes-delete-cancel-' + row.id"
+                      (confirm)="confirmDelete(row)"
+                      (cancelled)="cancelDelete()"
+                    />
+                  }
+                }
+              </span>
+            </ptah-lanes-table-detail>
+          }
+        </td>
+      </tr>
+    } @empty {
+      @if (group.key === 'ptah' && !loading()) {
+        <tr>
+          <td [ptahMessageCell]="columnCount()" data-testid="cli-matrix-no-instances">
+            <span class="lanes-state-line">
+              No Ptah CLI instance yet.
+              <button
+                type="button"
+                ptahButton
+                variant="primary"
+                size="xs"
+                id="cli-matrix-add"
+                data-testid="cli-matrix-add"
+                [disabled]="busy() || !canWrite()"
+                (click)="addRequested.emit('empty')"
+              >
+                <lucide-angular [img]="AddIcon" class="lanes-state-icon" aria-hidden="true" />
+                Add Ptah CLI instance
+              </button>
+            </span>
+          </td>
+        </tr>
+      } @else if (group.key === 'cli' && !loading() && rows().length === 0) {
+        <tr>
+          <td [ptahMessageCell]="columnCount()" data-testid="lanes-empty">
+            <span class="lanes-state-line">
+              <lucide-angular [img]="EmptyIcon" class="lanes-state-icon" aria-hidden="true" />
+              No lanes available
+            </span>
+          </td>
+        </tr>
+      }
+    }
+    </tbody>
+  }
+  }
+</ptah-table>
+@if (orderMode()) {
+  <p
+    class="sr-only"
+    aria-live="polite"
+    aria-atomic="true"
+    data-testid="policy-order-live"
+  >
+    {{ drag.announcement() }}
+  </p>
+}

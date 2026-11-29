@@ -2,7 +2,6 @@ import {
   ONBOARDING_QUERY,
   isOnboardingIdentityValue,
   onboardingGenerationBinding,
-  onboardingGenerationTarget,
   onboardingHarnessTarget,
   onboardingReadyTarget,
   parseOnboardingReadyArea,
@@ -31,20 +30,6 @@ describe('onboarding routes', () => {
       ['null', null],
     ])('rejects %s', (_label, value) => {
       expect(isOnboardingIdentityValue(value)).toBe(false);
-    });
-  });
-
-  describe('onboardingGenerationTarget', () => {
-    it('sends legacy agent generation to Review skills with the tab', () => {
-      expect(
-        onboardingGenerationTarget('setup-agent-generation', 'tab-1'),
-      ).toEqual({ subPath: ['analyze', 'skills'], queryParams: { tab: 'tab-1' } });
-    });
-
-    it('sends project guidance to the guidance-only entry with the tab', () => {
-      expect(onboardingGenerationTarget('setup-project-prompt', 'tab-2')).toEqual(
-        { subPath: ['guidance'], queryParams: { tab: 'tab-2' } },
-      );
     });
   });
 
@@ -80,7 +65,6 @@ describe('onboarding routes', () => {
 
     it.each([
       [['onboarding', 'analyze', 'skills'], 'setup-agent-generation'],
-      [['onboarding', 'analyze', 'agents'], 'setup-agent-generation'],
       [['onboarding', 'analyze', 'generate'], 'setup-agent-generation'],
       [['onboarding', 'analyze', 'guidance'], 'setup-project-prompt'],
       [['onboarding', 'guidance'], 'setup-project-prompt'],
@@ -94,6 +78,8 @@ describe('onboarding routes', () => {
     it.each([
       ['Home', ['onboarding']],
       ['Analyze workspace', ['onboarding', 'analyze']],
+      ['the team builder redirect', ['onboarding', 'analyze', 'agents']],
+      ['AI team builder', ['onboarding', 'team-builder']],
       ['Done', ['onboarding', 'analyze', 'done']],
       ['an unknown analyze step', ['onboarding', 'analyze', 'nope']],
       ['an extra segment', ['onboarding', 'analyze', 'agents', 'x']],
@@ -195,4 +181,3 @@ describe('onboarding routes', () => {
     });
   });
 });
-

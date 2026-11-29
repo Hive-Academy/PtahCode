@@ -11,12 +11,12 @@ import { ProgressRingComponent } from './progress-ring.component';
 
 /** One workspace readiness check. `ready: null` = still being checked. */
 export interface ReadinessCheck {
-  readonly id: 'skills' | 'scan' | 'agents';
+  readonly id: 'skills' | 'scan';
   readonly label: string;
   readonly ready: boolean | null;
 }
 
-/** The single next step the ring offers, e.g. `{ id: 'agents', label: 'Generate agents' }`. */
+/** The single next step the ring offers, such as opening the skills library. */
 export interface ReadinessAction {
   readonly id: string;
   readonly label: string;
@@ -30,7 +30,7 @@ function checkWord(ready: boolean | null): string {
 
 /**
  * ReadinessRingComponent —the workspace readiness hero: a 112 px gold
- * `ptah-progress-ring` reading "2/3 · ready" and, under it, one gold text
+ * `ptah-progress-ring` reading "1/2 · ready" and, under it, one gold text
  * link for the next step (TASK_2026_721 component 10, screen 02).
  *
  * While any check is still unknown (`ready: null`) the ring is indeterminate

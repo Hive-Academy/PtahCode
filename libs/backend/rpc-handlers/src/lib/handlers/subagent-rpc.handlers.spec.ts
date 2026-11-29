@@ -5,7 +5,6 @@
  *   - chat:subagent-query
  *   - subagent:send-message
  *   - subagent:stop
- *   - subagent:interrupt
  *   - subagent:background
  *   - subagent:history-page
  *
@@ -16,7 +15,6 @@
  *     not the schema's — see subagent-rpc.schema.ts.
  *   - subagent:send-message: delegates to dispatcher.sendToSubagent; validates params.
  *   - subagent:stop: delegates to dispatcher.stopSubagent; validates params.
- *   - subagent:interrupt: delegates to dispatcher.interruptSession; validates params.
  *   - subagent:background: delegates to dispatcher.backgroundTask; validates params.
  *   - Failure posture: registry errors return { subagents: [] } and capture to Sentry.
  *     Dispatcher errors propagate as RPC failures (not silently swallowed).
@@ -86,7 +84,7 @@ function createMockSubagentRegistry(): MockSubagentRegistry {
 type MockDispatcher = jest.Mocked<
   Pick<
     SubagentMessageDispatcher,
-    'sendToSubagent' | 'stopSubagent' | 'interruptSession' | 'backgroundTask'
+    'sendToSubagent' | 'stopSubagent' | 'backgroundTask'
   >
 >;
 
@@ -94,7 +92,6 @@ function createMockDispatcher(): MockDispatcher {
   return {
     sendToSubagent: jest.fn().mockResolvedValue(undefined),
     stopSubagent: jest.fn().mockResolvedValue(undefined),
-    interruptSession: jest.fn().mockResolvedValue(undefined),
     backgroundTask: jest.fn().mockResolvedValue(true),
   };
 }
@@ -238,7 +235,7 @@ async function call<TResult>(
 
 describe('SubagentRpcHandlers', () => {
   describe('register()', () => {
-    it('registers all seven methods', () => {
+    it('registers all six methods', () => {
       const h = makeHarness();
       h.handlers.register();
 
@@ -247,10 +244,9 @@ describe('SubagentRpcHandlers', () => {
       expect(methods).toContain('chat:dismiss-resumable-subagents');
       expect(methods).toContain('subagent:send-message');
       expect(methods).toContain('subagent:stop');
-      expect(methods).toContain('subagent:interrupt');
       expect(methods).toContain('subagent:background');
       expect(methods).toContain('subagent:history-page');
-      expect(methods).toHaveLength(7);
+      expect(methods).toHaveLength(6);
     });
   });
 
@@ -1206,16 +1202,30 @@ describe('SubagentRpcHandlers', () => {
       expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
     });
 
-    it('refuses a pending safety stop at low context', async () => {
+    it('refuses new work for a paused live agent and reports the pause reason', async () => {
       const h = makeHarness();
       jest.spyOn(h.budgetMonitor, 'getAgentBudgetState').mockReturnValue({
         contextTokens: 0, handoffTokens: 1000, warningRatio: 0.85,
-        stopped: true, stopState: 'pending',
+        stopped: false, stopState: 'none', lifecycle: 'paused',
+        pauseNotice: { actor: 'ptah-budget', action: 'paused', reason: 'duration', nextStep: 'review-live-agent' },
       });
       h.handlers.register();
       await expect(call(h, 'subagent:send-message', {
         sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'steer',
-      })).rejects.toThrow(/stopped this agent/);
+      })).rejects.toThrow(/Ptah budget monitor paused new work.*runtime reached its limit.*execution remains live/i);
+      expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
+    });
+
+    it('directs new work to the settled handoff record', async () => {
+      const h = makeHarness();
+      jest.spyOn(h.budgetMonitor, 'getAgentBudgetState').mockReturnValue({
+        contextTokens: 0, handoffTokens: 1000, warningRatio: 0.85,
+        stopped: true, stopState: 'none', lifecycle: 'settled', recordPath: 'D:/ws/handoff.md',
+      });
+      h.handlers.register();
+      await expect(call(h, 'subagent:send-message', {
+        sessionId: 'sess-abc', parentToolUseId: 'toolu_xyz', text: 'steer',
+      })).rejects.toThrow(/already returned its handoff to Ptah.*handoff record: D:\/ws\/handoff.md/);
       expect(h.dispatcher.sendToSubagent).not.toHaveBeenCalled();
     });
 
@@ -1294,33 +1304,6 @@ describe('SubagentRpcHandlers', () => {
 
       await expect(
         call(h, 'subagent:stop', { sessionId: 'sess-abc' }),
-      ).rejects.toThrow();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // subagent:interrupt
-  // -------------------------------------------------------------------------
-
-  describe('subagent:interrupt', () => {
-    it('delegates to dispatcher.interruptSession and returns { ok: true }', async () => {
-      const h = makeHarness();
-      h.handlers.register();
-
-      const result = await call<{ ok: boolean }>(h, 'subagent:interrupt', {
-        sessionId: 'sess-abc',
-      });
-
-      expect(result).toEqual({ ok: true });
-      expect(h.dispatcher.interruptSession).toHaveBeenCalledWith('sess-abc');
-    });
-
-    it('rejects when sessionId is empty', async () => {
-      const h = makeHarness();
-      h.handlers.register();
-
-      await expect(
-        call(h, 'subagent:interrupt', { sessionId: '' }),
       ).rejects.toThrow();
     });
   });

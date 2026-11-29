@@ -2,7 +2,8 @@
  * Agent Monitor Message Handler
  *
  * Routes AGENT_MONITOR_* messages from the extension backend to AgentMonitorStore,
- * and receipt / parent-delivery pushes to AgentDeliveryStore.
+ * receipt / parent-delivery pushes to AgentDeliveryStore, and
+ * `session:activity-overdue` to SessionOverdueStore.
  * Implements the MessageHandler interface (same pattern as ChatMessageHandler).
  *
  * It also hydrates the delivery store on renderer start and on every session
@@ -17,12 +18,15 @@ import {
   type AgentOutputDelta,
   type AgentPermissionRequest,
   type AgentMonitorReparentedPayload,
+  type AgentMonitorActionNoticePayload,
+  type SessionActivityOverduePayload,
   AgentMonitorMessageReceiptPayloadSchema,
   AgentMonitorParentDeliveryPayloadSchema,
   AgentId,
 } from '@ptah-extension/shared';
 import { AgentDeliveryStore, AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import { TabManagerService } from '@ptah-extension/chat-state';
+import { SessionOverdueStore } from './session-overdue.store';
 
 /**
  * rAF does not fire while the window is hidden or occluded, so a timer also
@@ -57,6 +61,71 @@ export function parseAgentMonitorReparented(
   return { agentIds: [...agentIds], parentSessionId };
 }
 
+const NOTICE_ACTIONS: readonly string[] = ['asked-handoff', 'paused', 'ended'];
+
+/**
+ * Validate an `agent-monitor:action-notice` payload (TASK_2026_2297_920a): a non-empty
+ * `agentId`, a `text` string and either `null` or a notice with string `actor`, `reason`,
+ * `nextStep` and a known `action`. Returns `null` for anything else. Hand-written to keep Zod out of the initial bundle.
+ */
+export function parseAgentMonitorActionNotice(
+  value: unknown,
+): AgentMonitorActionNoticePayload | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const p = value as Record<string, unknown>;
+  const notice = p['notice'];
+  if (!isNonEmptyString(p['agentId']) || typeof p['text'] !== 'string') return null;
+  // `null` releases the card's notice.
+  if (notice === null) return value as AgentMonitorActionNoticePayload;
+  if (!notice || typeof notice !== 'object' || Array.isArray(notice)) return null;
+  const n = notice as Record<string, unknown>;
+  if (
+    typeof n['action'] !== 'string' ||
+    !NOTICE_ACTIONS.includes(n['action']) ||
+    !isNonEmptyString(n['actor']) ||
+    !isNonEmptyString(n['reason']) ||
+    !isNonEmptyString(n['nextStep'])
+  ) {
+    return null;
+  }
+  return value as AgentMonitorActionNoticePayload;
+}
+
+/**
+ * Validate a `session:activity-overdue` payload (TASK_2026_2310): a non-empty
+ * `sessionId`, an optional string `tabId`, a boolean `overdue`, a string array
+ * `operations` and a `text` string. Returns `null` for anything else.
+ * Hand-written to keep Zod out of the initial bundle.
+ */
+export function parseSessionActivityOverdue(
+  value: unknown,
+): SessionActivityOverduePayload | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const p = value as Record<string, unknown>;
+  const sessionId = p['sessionId'];
+  const tabId = p['tabId'];
+  const overdue = p['overdue'];
+  const operations = p['operations'];
+  const text = p['text'];
+  if (
+    !isNonEmptyString(sessionId) ||
+    (tabId !== undefined && typeof tabId !== 'string') ||
+    typeof overdue !== 'boolean' ||
+    !Array.isArray(operations) ||
+    !operations.every((op) => typeof op === 'string') ||
+    typeof text !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    sessionId,
+    ...(tabId ? { tabId } : {}),
+    overdue,
+    operations: [...(operations as string[])],
+    text,
+  };
+}
+
 /** Type and top-level keys of a refused payload; never its values. */
 function describePayload(payload: unknown): string {
   if (payload === null) return 'null';
@@ -71,6 +140,7 @@ export class AgentMonitorMessageHandler implements MessageHandler {
   private readonly store = inject(AgentMonitorStore);
   private readonly delivery = inject(AgentDeliveryStore);
   private readonly tabManager = inject(TabManagerService);
+  private readonly overdue = inject(SessionOverdueStore);
 
   /**
    * Output deltas waiting for the next frame. A CLI agent streams many small
@@ -88,8 +158,10 @@ export class AgentMonitorMessageHandler implements MessageHandler {
     MESSAGE_TYPES.AGENT_MONITOR_EXPIRED,
     MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
     MESSAGE_TYPES.AGENT_MONITOR_REPARENTED,
+    MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE,
     MESSAGE_TYPES.AGENT_MONITOR_MESSAGE_RECEIPT,
     MESSAGE_TYPES.AGENT_MONITOR_PARENT_DELIVERY,
+    MESSAGE_TYPES.SESSION_ACTIVITY_OVERDUE,
   ] as const;
 
   constructor() {
@@ -102,7 +174,10 @@ export class AgentMonitorMessageHandler implements MessageHandler {
 
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (message.type === MESSAGE_TYPES.AGENT_MONITOR_OUTPUT) {
-      this.pendingOutput.push(message.payload as AgentOutputDelta);
+      const delta = message.payload as AgentOutputDelta;
+      // Not batched: the lane composer refetches its Send now preview at once.
+      if (typeof delta?.steerAvailable === 'boolean') this.delivery.onSteerAvailability(delta.agentId);
+      this.pendingOutput.push(delta);
       this.scheduleOutputFlush();
       return;
     }
@@ -135,6 +210,30 @@ export class AgentMonitorMessageHandler implements MessageHandler {
           break;
         }
         this.store.reparentAgents(parsed.agentIds, parsed.parentSessionId);
+        break;
+      }
+      case MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE: {
+        const parsed = parseAgentMonitorActionNotice(message.payload);
+        if (!parsed) {
+          console.warn(
+            '[AgentMonitorMessageHandler] agent-monitor:action-notice payload rejected — dropped',
+            describePayload(message.payload),
+          );
+          break;
+        }
+        this.store.onAgentActionNotice(parsed);
+        break;
+      }
+      case MESSAGE_TYPES.SESSION_ACTIVITY_OVERDUE: {
+        const parsed = parseSessionActivityOverdue(message.payload);
+        if (!parsed) {
+          console.warn(
+            '[AgentMonitorMessageHandler] session:activity-overdue payload rejected — dropped',
+            describePayload(message.payload),
+          );
+          break;
+        }
+        this.overdue.apply(parsed);
         break;
       }
       case MESSAGE_TYPES.AGENT_MONITOR_MESSAGE_RECEIPT: {

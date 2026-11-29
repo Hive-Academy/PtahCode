@@ -7,11 +7,13 @@ import {
   CLAUDE_CODE_NPM_INSTALL_COMMAND,
   CLAUDE_CODE_SIGN_IN_COMMAND,
   CodexSignInService,
+  LoggingService,
   type ProvidersConnection,
   type ProvidersConnectionDraft,
 } from '@ptah-extension/core';
 import {
   getAnthropicProvider,
+  isProviderSessionProviderId,
   type AuthCancelDraftVerificationParams, type AuthCancelDraftVerificationResult,
   type AuthVerifyDraftConnectionParams, type AuthVerifyDraftConnectionResult, type KimiCodeLoginState,
   type ProbeFailureReason,
@@ -130,6 +132,20 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
   template: `
     <div class="space-y-4 text-sm" data-testid="connection-credentials">
       @switch (view()) {
+        @case ('provider-session') {
+          <!-- A provider session (Antigravity) signs in through its own CLI; Ptah stores no credential. -->
+          <div class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-space-3)]" data-testid="credentials-provider-session">
+            <p class="font-semibold text-base-content">CLI sign-in session</p>
+            <p class="flex items-center gap-[var(--ptah-gap-inline)] text-xs text-base-content" data-testid="credentials-provider-session-state">
+              <span class="h-2 w-2 rounded-full" [class.bg-success]="connection().configured"
+                [class.bg-warning]="!connection().configured" aria-hidden="true"></span>
+              {{ connection().configured ? connection().name + ' is signed in on this machine.' : connection().name + ' is not ready. Install it or sign in, then choose Check again.' }}
+            </p>
+            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ connection().name }} CLI. No API key is stored on this machine. It runs as a chat and agent runtime only.</p>
+            <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('cli-check')"
+              data-testid="credentials-provider-session-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
+          </div>
+        }
         @case ('cli') {
           <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-cli">
             <p class="font-semibold text-base-content">CLI subscription session</p>
@@ -442,6 +458,7 @@ export class CredentialsTabComponent {
   protected readonly probeResult = signal<AuthVerifyDraftConnectionResult | null>(null);
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private readonly codexSignIn = inject(CodexSignInService);
+  private readonly logger = inject(LoggingService);
   protected readonly codexRunning = computed(() => {
     const status = this.codexSignIn.state()?.status;
     return status === 'starting' || status === 'running' || status === 'awaiting-user';
@@ -458,6 +475,7 @@ export class CredentialsTabComponent {
     if (connection.id === 'github-copilot') return 'copilot';
     if (connection.id === 'openai-codex') return 'codex';
     if (connection.id === 'kimi-code') return 'kimi-code';
+    if (isProviderSessionProviderId(connection.id)) return 'provider-session';
     switch (this.kind()) {
       case 'claude-cli': return 'cli';
       case 'oauth': return 'oauth';
@@ -647,7 +665,14 @@ export class CredentialsTabComponent {
   private abandonProbe(): void {
     const probeId = this.probeId;
     if (probeId && this.probeState() === 'checking') {
-      void this.cancelDraftVerification()({ probeId }).catch(() => undefined);
+      // degradation-audit: reported - logged at debug here; the probe is already
+      // settled locally and its late result is discarded by probeId.
+      void this.cancelDraftVerification()({ probeId }).catch(
+        (error: unknown) =>
+          this.logger.debug('CredentialsTab', 'Draft probe cancel failed', {
+            errorName: error instanceof Error ? error.name : typeof error,
+          }),
+      );
     }
     this.probeId = null;
     this.probeState.set('idle');

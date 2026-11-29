@@ -76,7 +76,8 @@ export function orchestratorAgent(
 export function cliActivity(agent: MonitoredAgent): string | null {
   for (let segmentIndex = agent.segments.length - 1; segmentIndex >= 0; segmentIndex--) {
     const segment = agent.segments[segmentIndex];
-    if (isUsageSegment(segment)) continue;
+    // The user's own echoed message is not lane activity.
+    if (isUsageSegment(segment) || segment.type === 'user') continue;
     const lines = segment.content.split(/\r?\n/);
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i].trim();
@@ -165,8 +166,13 @@ export function buildSessionAgentRoster(
         cliId: a.cli,
         providerId: a.providerId ?? null,
         agentType: null,
-        status: cliLaneStatusWord(a.status, openRequestIds.length),
-        startedAt: a.startedAt,
+        status: cliLaneStatusWord(a.status, openRequestIds.length, {
+          stopping: a.stopRequestedAt !== undefined,
+          stoppedByUser: a.stoppedByUser,
+        }),
+        // The current (or last) turn, not the record's first start: a warm
+        // lane's header timer must not count the idle time between turns.
+        startedAt: a.turnStartedAt ?? a.startedAt,
         endedAt: a.completedAt ?? null,
         activity: cliActivity(a),
         usageTotals: a.usageTotals,
@@ -201,7 +207,8 @@ export function buildSessionAgentRoster(
       agent.status === 'starting' ||
       agent.status === 'running' ||
       agent.status === 'waiting' ||
-      agent.status === 'queued',
+      agent.status === 'queued' ||
+      agent.status === 'stopping',
   );
   return [
     orchestratorAgent(

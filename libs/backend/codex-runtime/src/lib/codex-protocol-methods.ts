@@ -237,6 +237,19 @@ export const codexRequestSchemas = {
     }),
     result: modelListResult,
   },
+  'skills/list': {
+    params: z.strictObject({ cwds: z.array(string) }),
+    result: z.object({
+      data: z.array(z.object({
+        skills: z.array(z.object({
+          name: string.min(1),
+          path: string.min(1),
+          enabled: z.boolean(),
+          pluginId: string.nullish(),
+        })),
+      })),
+    }),
+  },
   'account/rateLimits/read': {
     params: empty.nullish(),
     result: z.object({
@@ -246,6 +259,22 @@ export const codexRequestSchemas = {
       rateLimitsByLimitId: z.record(string, rateLimits).nullish(),
       rateLimitResetCredits: object.nullish(),
       rateLimitUpsell: json.optional(),
+    }),
+  },
+  // Usage identity fallback only: read when a rate-limits read names no account.
+  // Only `account` (nullable for a signed-out home) is required; the owner key
+  // needs nothing else, so older servers that omit other fields still validate.
+  'account/read': {
+    params: z.strictObject({ refreshToken: z.boolean().nullish() }),
+    result: z.object({
+      account: z
+        .object({
+          type: string,
+          email: string.nullish(),
+          planType: string.nullish(),
+        })
+        .nullable(),
+      requiresOpenaiAuth: z.boolean().nullish(),
     }),
   },
 } as const;

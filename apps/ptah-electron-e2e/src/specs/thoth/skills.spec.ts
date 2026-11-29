@@ -106,15 +106,15 @@ test.describe('Thoth - Skills Library', () => {
       'provider:listCustomEntries': { entries: [] },
       'provider:listModels': `(params) => params && params.providerId === 'kimi-code'
         ? { models: [{ id: 'k3', name: 'K3', description: 'Kimi Code K3',
-              contextLength: 200000, supportsToolUse: true }], totalCount: 1, isStatic: true }
-        : { models: [], totalCount: 0, isStatic: true }`,
+              contextLength: 200000, supportsToolUse: true }], totalCount: 1, source: 'live' }
+        : { models: [], totalCount: 0, source: 'live' }`,
       'llm:getProviderBaseUrl': { baseUrl: null, defaultBaseUrl: null },
       'provider:getModelTiers': { sonnet: null, opus: null, haiku: null },
     });
     await ui.goto('settings');
     const page = ui.page;
     // Background Model Roles sit on the default Providers tab.
-    await page.locator('[data-testid="background-roles-summary"]').click();
+    await expect(page.locator('[data-testid="consumer-table"]')).toBeVisible();
     const row = page.locator('[data-testid="consumer-row-enhancement"]');
     await expect(row).toBeVisible();
     await expect(
@@ -129,9 +129,9 @@ test.describe('Thoth - Skills Library', () => {
     );
     await expect(
       picker.locator('[data-testid="provider-model-picker-provider"]'),
-    ).toHaveValue('kimi-code');
+    ).toHaveAttribute('data-value', 'kimi-code');
     await expect(
       picker.locator('[data-testid="provider-model-picker-model"]'),
-    ).toHaveValue('k3');
+    ).toHaveAttribute('data-value', 'k3');
   });
 });

@@ -65,6 +65,22 @@ describe('SessionChildRegistry', () => {
     expect(registry.findAttachTarget('attached', 'TASK_2026_584', 'feat/other', child.worktreePath, [PARENT])).toBeUndefined();
     expect(registry.findAttachTarget('attached', 'TASK_2026_584', 'feat/shared', resolve('/another/path'), [PARENT])).toBeUndefined();
   });
+  it('names the failed attach check and admits an unrecorded task id', () => {
+    const registry = new SessionChildRegistry();
+    const linked = addChild(registry, 'linked', { taskId: 'TASK_2026_584', branch: 'feat/shared' });
+    const unlinked = addChild(registry, 'unlinked', { branch: 'feat/free', worktreePath: resolve('/free/path') });
+    const check = (id: string, task: string, branch: string, path: string, callers: string[] = [PARENT]) =>
+      registry.checkAttachTarget(id, task, branch, path, callers);
+    expect(check('missing', 'TASK_2026_584', 'feat/shared', linked.worktreePath)).toEqual({ ok: false, reason: 'not-registered' });
+    expect(check('linked', 'TASK_2026_584', 'feat/shared', linked.worktreePath, ['other'])).toEqual({ ok: false, reason: 'other-parent' });
+    expect(check('linked', 'TASK_2026_584', 'feat/other', linked.worktreePath)).toEqual({ ok: false, reason: 'branch-differs' });
+    expect(check('linked', 'TASK_2026_584', 'feat/shared', resolve('/another/path'))).toEqual({ ok: false, reason: 'worktree-differs' });
+    expect(check('linked', 'TASK_2026_585', 'feat/shared', linked.worktreePath)).toEqual({ ok: false, reason: 'task-differs' });
+    expect(check('unlinked', 'TASK_2026_584', 'feat/free', unlinked.worktreePath)).toEqual({ ok: true, record: unlinked, taskUnrecorded: true });
+    // The legacy lookup never admits a record without a task id.
+    expect(registry.findAttachTarget('unlinked', 'TASK_2026_584', 'feat/free', unlinked.worktreePath, [PARENT])).toBeUndefined();
+    expect(check('unlinked', 'TASK_2026_584', 'feat/free', unlinked.worktreePath, ['other'])).toEqual({ ok: false, reason: 'other-parent' });
+  });
   it('matches an alias of a registered worktree by its real path', () => {
     const workspace = mkdtempSync(join(tmpdir(), 'ptah-child-registry-'));
     const alias = `${workspace}-alias`;
@@ -575,4 +591,33 @@ describe('SessionChildRegistry', () => {
       expect(registry.pendingOf([PARENT])).toEqual([]);
     });
   });
+
+  it('marks a cwd-inferred SDK binding until the child confirms it (TASK_2026_2298)', () => {
+    const registry = new SessionChildRegistry();
+    addChild(registry, 'a');
+    expect(registry.bindSdkSessionId('a', 'sdk-a', { inferred: true })?.sdkSessionIdInferred).toBe(true);
+    expect(registry.bindSdkSessionId('a', 'sdk-a', { inferred: true })?.sdkSessionIdInferred).toBe(true);
+    expect(registry.bindSdkSessionId('a', 'sdk-a')?.sdkSessionIdInferred).toBeUndefined();
+    expect(registry.get('sdk-a')?.childSessionId).toBe('a');
+    expect(registry.bindSdkSessionId('a', 'sdk-b')?.sdkSessionIdInferred).toBeUndefined();
+  });
+});
+
+it('retains the slot and notice through a live pause and clears pause on end', () => {
+  const registry = new SessionChildRegistry();
+  const notice = {
+    actor: 'ptah-budget', action: 'paused', reason: 'runtime-cap', nextStep: 'review-live-agent',
+  } as const;
+  addChild(registry, 'paused-child');
+  expect(registry.markPaused('paused-child', notice)).toBe(true);
+  expect(registry.markPaused('paused-child', notice)).toBe(false);
+  expect(registry.live()).toMatchObject([{ paused: true, notice }]);
+  expect(registry.reserveSlot(1)).toBeNull();
+  registry.clearPause('paused-child');
+  expect(registry.get('paused-child')?.notice).toBeUndefined();
+  expect(registry.get('paused-child')?.paused).toBeUndefined();
+  expect(registry.markPaused('paused-child', notice)).toBe(true);
+  expect(registry.markEnded('paused-child', 'stopped', 'explicit stop'))
+    .toMatchObject({ terminalStatus: 'stopped', notice });
+  expect(registry.get('paused-child')?.paused).toBeUndefined();
 });

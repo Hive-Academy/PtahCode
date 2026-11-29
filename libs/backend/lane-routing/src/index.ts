@@ -8,7 +8,21 @@
  * matrix diagnostics and the failure classifier stay inside the library.
  */
 export { LANE_ROUTING_TOKENS, type LaneRoutingDIToken } from './lib/di/tokens';
+export {
+  DECISION_QUESTIONS_PER_CALL,
+  DECISION_REQUEST_TIMEOUT_MS,
+  ROUTE_DEADLINE_MS,
+  ROUTE_RETURN_RESERVE_MS,
+} from './lib/routing-constants';
+export { skillRankingText } from './lib/decision-model/skill-ranking-caller.types';
+export { SkillRankingCallerService } from './lib/decision-model/skill-ranking-caller.service';
+export type {
+  SkillRankingCandidate,
+  SkillRankingCallerItem,
+  SkillRankingCallerResult,
+} from './lib/decision-model/skill-ranking-caller.types';
 export { ChildSettingRouterService } from './lib/child-session/child-setting-router.service';
+export type { ChildSettingInput, ChildSettingChoice, ChildSettingRuleId, ChildWorkKind } from './lib/child-session/child-setting-rule';
 export { rankChildSettings } from './lib/child-session/child-setting-rule';
 export type {
   LaneRoutingLogMeta,
@@ -53,8 +67,10 @@ export type {
   MatrixViewUnknown,
   MatrixViewValue,
 } from './lib/matrix/capability-matrix.store';
-export type { RotationPick } from './lib/ranking/rotation.store';
+export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
 export type { RotationStateReader } from './lib/route-decide.service';
+export type { RouteRecordReader } from './lib/route/route-record.registry';
+export { RoutingEvidenceService } from './lib/evidence/routing-evidence.service';
 export {
   RouteDecideService,
   type RouteDecideDependencies,
@@ -65,7 +81,14 @@ export {
   RouteDecideArgsSchema,
   type RouteDecideArgs,
 } from './lib/contracts/route-decide-args.schema';
-export { resolvePhaseDefinition, resolvePhaseDispatch, parsePhaseDispatch, effectiveMachineCapabilities, PhaseDefinitionError, type PhaseDefinitionErrorCode } from './lib/contracts/phase-definition-resolver';
+export {
+  resolvePhaseDefinition,
+  resolvePhaseDispatch,
+  parsePhaseDispatch,
+  effectiveMachineCapabilities,
+  PhaseDefinitionError,
+  type PhaseDefinitionErrorCode,
+} from './lib/contracts/phase-definition-resolver';
 export {
   EXCLUSION_RULES,
   FALLBACK_CAUSES,
@@ -73,7 +96,14 @@ export {
   PreflightResultSchema,
   PROVENANCE,
   RouteDecideResultSchema,
+  type CandidateTrace,
   type ChosenEntry,
+  type LimitEvidence,
+  type ModelListStatus,
+  type PreferenceSource,
+  type PrunedCause,
+  type ScoreParts,
+  type UserRuleExclusion,
   type GateResult,
   type PreflightResult,
   type RouteDecideResult,

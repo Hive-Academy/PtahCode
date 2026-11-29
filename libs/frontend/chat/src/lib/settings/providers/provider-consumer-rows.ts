@@ -1,10 +1,13 @@
 import {
+  PROVIDER_SESSION_PROVIDER_IDS,
   getAnthropicProvider,
   type ProviderModelTier,
+  type SetupPairState,
 } from '@ptah-extension/shared';
 import type {
   ProvidersSettingsPatch,
   ProvidersSettingsSection,
+  ProvidersSetupRowState,
 } from '@ptah-extension/core';
 import type { SettingScopeDisplay } from './setting-scope-row.component';
 
@@ -16,6 +19,7 @@ import type { SettingScopeDisplay } from './setting-scope-row.component';
 
 /** Background model roles, including the separate decision model. */
 export type BackgroundConsumerId =
+  | 'setup'
   | 'memory-curator'
   | 'enhancement'
   | 'decision';
@@ -23,8 +27,11 @@ export type BackgroundConsumerId =
 /** Roles that take a provider and model from the providers settings. */
 export type ProviderConsumerId = Exclude<BackgroundConsumerId, 'decision'>;
 
+export type SettingsPatchConsumerId = Exclude<ProviderConsumerId, 'setup'>;
+
 /** Provider-assigned roles in display order. */
 export const PROVIDER_CONSUMER_IDS: readonly ProviderConsumerId[] = [
+  'setup',
   'memory-curator',
   'enhancement',
 ];
@@ -66,7 +73,16 @@ export function formatProviderDisplayName(id: string): string {
  * curation (`libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts:165-167`, `codexNativeRuntimeRequired`):
  * Codex runs only through its native runtime. The picker hides it and readiness blocks a save.
  */
-export const CURATOR_UNSUPPORTED_PROVIDER_IDS = ['openai-codex'] as const;
+export const CURATOR_UNSUPPORTED_PROVIDER_IDS = [
+  'openai-codex',
+  ...PROVIDER_SESSION_PROVIDER_IDS,
+] as const;
+
+/**
+ * A provider session (Antigravity) runs only as a chat or agent runtime; the backend refuses it for every
+ * SDK-internal query (`providerSessionNativeRuntimeRequiredMessage`), so no background role can use it.
+ */
+export const BACKGROUND_UNSUPPORTED_PROVIDER_IDS = PROVIDER_SESSION_PROVIDER_IDS;
 
 /** One background-consumer row descriptor for view rendering. */
 export interface BackgroundConsumerRow {
@@ -77,9 +93,10 @@ export interface BackgroundConsumerRow {
   readonly requiresToolUse: boolean;
   readonly provider: string;
   readonly model: string;
+  readonly fallbackProvider: ReturnType<typeof inheritedConsumerProvider>;
   /** The full route in words, e.g. "Follows main agent → Claude · cli → Default (haiku tier)". */
   readonly resolvedSummary: string;
-  /** The reassignment cell's text: "Follows main agent → {driver}" (no own provider) or "{provider} · {model}". */
+  /** The reassignment cell shows the effective provider and role model. */
   readonly cellLabel: string;
   /** True when the role has no provider of its own and runs on the main agent's route. */
   readonly followsMain: boolean;
@@ -106,7 +123,7 @@ export interface BackgroundConsumerRow {
    */
   readonly loaded: boolean;
   /** Which state-service section a retry re-reads. */
-  readonly retryKey: 'memory' | 'enhancement';
+  readonly retryKey: 'setup' | 'memory' | 'enhancement';
   /** Provider ids this role cannot run on: hidden in its picker and blocked by `providerReadiness`. */
   readonly unsupportedProviders: readonly string[];
 }
@@ -118,6 +135,25 @@ export const ENHANCEMENT_HELPER_COPY =
 export interface ConsumerRouteInfo {
   readonly driverProviderId?: string | null;
   readonly resolvedAuthModality?: string | null;
+  readonly providers?: readonly ProviderRouteStatus[];
+}
+
+const AUTH_MODALITY_LABELS: Readonly<Record<string, string>> = {
+  'api-key': 'API key',
+  oauth: 'OAuth',
+  cli: 'CLI',
+  local: 'Local',
+};
+
+export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
+  const id = route?.driverProviderId;
+  if (!id) return null;
+  const provider = formatProviderDisplayName(id);
+  const modality = AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
+  return {
+    id,
+    name: modality && id !== 'claude-cli' ? `${provider} · ${modality}` : provider,
+  };
 }
 
 /** A setting key's source as `ProvidersSettingsStateService.scopeEntry` reports it. */
@@ -145,19 +181,6 @@ export interface ConsumerRowSpec {
   readonly unsupportedProviders: readonly string[];
 }
 
-/** The main agent's driver in words ("Claude · cli"), or "Active provider" before the route has loaded. */
-function routeLabel(
-  route: ConsumerRouteInfo | null,
-  withModality: boolean,
-): string {
-  if (!route?.driverProviderId) return 'Active provider';
-  const modality =
-    withModality && route.resolvedAuthModality
-      ? ` · ${route.resolvedAuthModality}`
-      : '';
-  return `${formatProviderDisplayName(route.driverProviderId)}${modality}`;
-}
-
 export function formatResolvedSummary(
   route: ConsumerRouteInfo | null,
   provider: string,
@@ -166,7 +189,7 @@ export function formatResolvedSummary(
 ): string {
   const modelStr = model || `Default (${defaultTier} tier)`;
   if (!provider)
-    return `Follows main agent → ${routeLabel(route, true)} → ${modelStr}`;
+    return `Follows main agent → ${inheritedConsumerProvider(route)?.name ?? 'Active provider'} → ${modelStr}`;
   return `${formatProviderDisplayName(provider)} · ${modelStr}`;
 }
 
@@ -183,6 +206,22 @@ export function makeRow(
     modelScope = modelSource?.scope ?? 'mixed';
   const providerOverride = providerSource?.hasOverride === true,
     modelOverride = modelSource?.hasOverride === true;
+  const activeProvider = inheritedConsumerProvider(route);
+  const status = route?.providers?.find((entry) => entry.id === provider)?.status;
+  // The curator rides the active route on auth failure.
+  const fallbackProvider =
+    id === 'memory-curator' &&
+    provider &&
+    activeProvider &&
+    provider !== activeProvider.id &&
+    !spec.unsupportedProviders.includes(provider) &&
+    !spec.unsupportedProviders.includes(activeProvider.id) &&
+    (status === 'needs-key' || status === 'unauthenticated')
+      ? activeProvider
+      : null;
+  const resolvedSummary = fallbackProvider
+    ? `${formatResolvedSummary(route, '', model, tier)} (saved ${formatProviderDisplayName(provider)} unavailable)`
+    : formatResolvedSummary(route, provider, model, tier);
   return {
     id,
     name,
@@ -191,10 +230,9 @@ export function makeRow(
     requiresToolUse: spec.toolUse,
     provider,
     model,
-    resolvedSummary: formatResolvedSummary(route, provider, model, tier),
-    cellLabel: provider
-      ? `${formatProviderDisplayName(provider)} · ${model || `Default (${tier} tier)`}`
-      : `Follows main agent → ${routeLabel(route, false)}`,
+    fallbackProvider,
+    resolvedSummary,
+    cellLabel: resolvedSummary,
     followsMain: !provider,
     tierLabel: model ? 'direct model' : `${tier} tier`,
     providerFieldName: `${name} provider`,
@@ -217,6 +255,7 @@ export function makeRow(
 
 /** Sections read by the provider-assigned rows. */
 export interface ConsumerSources {
+  readonly setup: ProvidersSettingsSection<ProvidersSetupRowState>;
   readonly memory: ProvidersSettingsSection<{
     readonly curatorProvider?: string;
     readonly curatorModel?: string;
@@ -228,13 +267,54 @@ export interface ConsumerSources {
   }>;
 }
 
-/** Memory curator and Enhancement in display order. */
+/** Setup, Memory curator and Enhancement in display order. */
 export function buildConsumerRows(
   sources: ConsumerSources,
   route: ConsumerRouteInfo | null,
   scopeOf: ScopeLookup,
 ): readonly BackgroundConsumerRow[] {
-  const { memory, enhancement } = sources;
+  const { setup, memory, enhancement } = sources;
+  const committed = setup.data?.committed;
+  const state = setup.data?.state;
+  const followsWorkspace =
+    state?.kind === 'unset' ||
+    ((state?.kind === 'invalid' || state?.kind === 'unavailable') &&
+      state.source === 'workspace');
+  const pair =
+    state?.kind === 'unset'
+      ? state.effective
+      : state?.kind === 'set'
+        ? state.pair
+        : state;
+  const providerName = pair?.provider
+    ? formatProviderDisplayName(pair.provider)
+    : '(no provider)';
+  const summary = `${followsWorkspace ? 'Workspace model: ' : ''}${providerName} / ${pair?.model || '(no model chosen)'}`;
+  const setupRow: BackgroundConsumerRow = {
+    ...makeRow(
+      {
+        id: 'setup',
+        name: 'Setup',
+        helperCopy:
+          'Runs project analysis, skill review, agent generation and guidance during setup.',
+        tier: 'sonnet',
+        toolUse: false,
+        provider: committed?.provider ?? '',
+        model: committed?.model ?? '',
+        providerKey: 'setup.provider',
+        modelKey: 'setup.model',
+        section: setup,
+        retryKey: 'setup',
+        unsupportedProviders: CURATOR_UNSUPPORTED_PROVIDER_IDS,
+      },
+      route,
+      () => ({ scope: 'global', hasOverride: false }),
+    ),
+    resolvedSummary: summary,
+    cellLabel: summary,
+    followsMain: followsWorkspace,
+    tierLabel: followsWorkspace ? 'Following workspace' : 'direct model',
+  };
   const memoryRow = makeRow(
     {
       id: 'memory-curator',
@@ -266,17 +346,67 @@ export function buildConsumerRows(
       modelKey: 'skills.enhancement.model',
       section: enhancement,
       retryKey: 'enhancement',
-      unsupportedProviders: [],
+      unsupportedProviders: BACKGROUND_UNSUPPORTED_PROVIDER_IDS,
     },
     route,
     scopeOf,
   );
-  return [memoryRow, enhancementRow];
+  return [setupRow, memoryRow, enhancementRow];
+}
+
+export function setupModelIssue(state: SetupPairState | undefined): {
+  readonly message: string;
+  readonly action: 'provider' | 'model' | 'sign-in' | 'retry';
+  readonly provider: string | null;
+  readonly canUseWorkspace: boolean;
+} | null {
+  if (!state || state.kind === 'set' || state.kind === 'unset') return null;
+  const { provider, cause, source } = state;
+  const name = provider ? formatProviderDisplayName(provider) : '';
+  const subject = source === 'setup' ? 'Setup' : 'The workspace model';
+  const canUseWorkspace = source === 'setup';
+  if (cause === 'not-signed-in') {
+    return {
+      message: `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
+      action: 'sign-in',
+      provider,
+      canUseWorkspace,
+    };
+  }
+  if (cause === 'provider-unavailable')
+    return {
+      message: `${subject} could not reach ${name}.`,
+      action: 'retry',
+      provider,
+      canUseWorkspace,
+    };
+  if (cause === 'model-missing' || cause === 'model-stale') {
+    const problem =
+      cause === 'model-missing'
+        ? `has no model selected for ${name}`
+        : `uses ${state.model}, which ${name} no longer offers`;
+    return {
+      message: `${subject} ${problem}.`,
+      action: 'model',
+      provider,
+      canUseWorkspace,
+    };
+  }
+  const problem =
+    cause === 'provider-missing'
+      ? 'has no provider selected'
+      : `uses ${name}, a provider that is ${cause === 'provider-unknown' ? 'no longer offered' : 'unsupported'}`;
+  return {
+    message: `${subject} ${problem}.`,
+    action: 'provider',
+    provider,
+    canUseWorkspace,
+  };
 }
 
 /** The settings patch that assigns `provider`/`model` to one role (the picker's `''` model is "inherit"). */
 export function consumerPatch(
-  id: ProviderConsumerId,
+  id: SettingsPatchConsumerId,
   provider: string,
   model: string,
 ): ProvidersSettingsPatch {

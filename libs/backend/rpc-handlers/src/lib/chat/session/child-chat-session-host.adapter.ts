@@ -35,6 +35,8 @@ import {
   type ChildChatSessionStartOutcome,
   type HandoffChatSessionStartInput,
   type IChildChatSessionHost,
+  type WatchdogRecoveryInput,
+  type WatchdogRecoveryOutcome,
 } from '@ptah-extension/cli-agent-runtime';
 import {
   SDK_TOKENS,
@@ -48,6 +50,7 @@ import {
 } from '@ptah-extension/shared';
 
 import { CHAT_TOKENS } from '../tokens';
+import type { ChatFollowUpQueueService } from '../follow-up/chat-follow-up-queue.service';
 import type { ChatSessionService } from './chat-session.service';
 
 /**
@@ -78,7 +81,20 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
     private readonly session: ChatSessionService,
     @inject(SDK_TOKENS.SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
     private readonly lifecycle: SessionLifecycleManager | null = null,
+    @inject(CHAT_TOKENS.FOLLOW_UP_QUEUE, { isOptional: true })
+    private readonly followUpQueue: Pick<ChatFollowUpQueueService, 'stoppedSince'> | null = null,
   ) {}
+
+  wasStoppedSince(tabId: string, sinceMs: number): boolean {
+    return this.followUpQueue?.stoppedSince(tabId, sinceMs) ?? false;
+  }
+
+  /** One automatic retry after a no-activity watchdog stop (TASK_2026_2288 C). */
+  recoverAfterWatchdogStop(
+    input: WatchdogRecoveryInput,
+  ): Promise<WatchdogRecoveryOutcome> {
+    return this.session.recoverAfterWatchdogStop(input);
+  }
 
   listChildModels(input: { readonly workspaceRoot: string; readonly parentSessionId: string }) {
     return this.session.listAgentChildModels(input);
@@ -185,6 +201,7 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         tabId: input.tabId,
         workspaceRoot: input.workspaceRoot,
         cwd: input.cwd,
+        ...(input.expectedRuntime ? { expectedRuntime: input.expectedRuntime } : {}),
         prompt: input.prompt,
         sessionName: input.sessionName,
         ...(input.model ? { model: input.model } : {}),

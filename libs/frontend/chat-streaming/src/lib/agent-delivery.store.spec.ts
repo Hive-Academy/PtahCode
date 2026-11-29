@@ -167,8 +167,142 @@ describe('AgentDeliveryStore', () => {
     rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'queued body' }));
     await store.recoverIntoComposer(resumed, lane, 'message-1');
     expect(rpc.call).toHaveBeenCalledWith('agent:getQueuedMessageBody', { agentId: lane, messageId: 'message-1' });
-    expect(store.takeRecovered(resumed)).toBe('queued body');
-    expect(store.takeRecovered(resumed)).toBeNull();
+    expect(store.takeRecoveredMessage(resumed)).toEqual({ text: 'queued body' });
+    expect(store.takeRecoveredMessage(resumed)).toBeNull();
+  });
+
+  it('counts steer-availability changes per lane and drops lanes the monitor no longer knows', () => {
+    agentsById.set(new Map([[lane, {}], [resumed, {}]]));
+    expect(store.steerChange(lane)).toBe(0);
+    store.onSteerAvailability(lane);
+    store.onSteerAvailability(lane);
+    store.onSteerAvailability(resumed);
+    expect(store.steerChange(lane)).toBe(2);
+    expect(store.steerChange(resumed)).toBe(1);
+    agentsById.set(new Map([[lane, {}]]));
+    store.onSteerAvailability(lane);
+    expect(store.steerChange(lane)).toBe(3);
+    expect(store.steerChange(resumed)).toBe(0);
+  });
+
+  it('holds a message for a lane composer without a backend read, apart from one waiting', async () => {
+    rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'recovered' }));
+    await store.recoverIntoComposer(resumed, lane, 'message-1');
+    rpc.call.mockClear();
+    store.holdForComposer(resumed, { text: 'came back', turn: { files: ['a.ts'] } });
+    expect(rpc.call).not.toHaveBeenCalled();
+    expect(store.takeRecoveredMessage(resumed)).toEqual({ text: 'recovered' });
+    expect(store.takeRecoveredMessage(resumed)).toEqual({ text: 'came back', turn: { files: ['a.ts'] } });
+    expect(store.takeRecoveredMessage(resumed)).toBeNull();
+  });
+
+  describe('turn snapshot', () => {
+    const turn = { model: 'gpt-5.5', reasoningEffort: 'high', files: ['src/app.ts'] };
+
+    it('recoverQueuedText still resolves the text alone', async () => {
+      rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'queued body', turn }));
+      await expect(store.recoverQueuedText(lane, 'message-1')).resolves.toBe('queued body');
+    });
+
+    it('recoverQueuedMessage resolves the text and its turn', async () => {
+      rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'queued body', turn }));
+      await expect(store.recoverQueuedMessage(lane, 'message-1')).resolves.toEqual({ text: 'queued body', turn });
+      expect(rpc.call).toHaveBeenCalledWith('agent:getQueuedMessageBody', { agentId: lane, messageId: 'message-1' });
+    });
+
+    it('recoverQueuedMessage omits turn for a text-only message and rejects a missing body', async () => {
+      rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'plain' }));
+      const plain = await store.recoverQueuedMessage(lane, 'message-1');
+      expect(plain).toEqual({ text: 'plain' });
+      expect('turn' in plain).toBe(false);
+      rpc.call.mockResolvedValueOnce(rpcError('gone'));
+      await expect(store.recoverQueuedMessage(lane, 'message-1')).rejects.toThrow('gone');
+    });
+
+    it('Recover text hands the composer the message with its turn', async () => {
+      const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+      rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'queued body', turn: { ...turn, images: [image] } }));
+      await store.recoverIntoComposer(resumed, lane, 'message-1');
+      expect(rpc.call).toHaveBeenCalledWith('agent:getQueuedMessageBody', { agentId: lane, messageId: 'message-1' });
+      expect(store.takeRecoveredMessage(resumed)).toEqual({ text: 'queued body', turn: { ...turn, images: [image] } });
+      expect(store.takeRecoveredMessage(resumed)).toBeNull();
+    });
+
+    it('Recover text keeps a text-only message without a turn', async () => {
+      rpc.call.mockResolvedValueOnce(rpcSuccess({ text: 'plain' }));
+      await store.recoverIntoComposer(resumed, lane, 'message-1');
+      const message = store.takeRecoveredMessage(resumed);
+      expect(message).toEqual({ text: 'plain' });
+      expect(message && 'turn' in message).toBe(false);
+    });
+
+    it('keeps two recoveries as two messages, each with its own turn (T2)', async () => {
+      const image = { data: 'aGVsbG8=', mediaType: 'image/png' };
+      rpc.call
+        .mockResolvedValueOnce(rpcSuccess({ text: 'first', turn: { model: 'a', reasoningEffort: 'low', files: ['x.ts'], images: [image] } }))
+        .mockResolvedValueOnce(rpcSuccess({ text: 'second', turn: { model: 'b', files: ['x.ts', 'y.ts'], images: [image] } }));
+      await store.recoverIntoComposer(resumed, lane, 'message-1');
+      await store.recoverIntoComposer(resumed, lane, 'message-2');
+      expect(store.takeRecoveredMessage(resumed)).toEqual({
+        text: 'first', turn: { model: 'a', reasoningEffort: 'low', files: ['x.ts'], images: [image] },
+      });
+      expect(store.takeRecoveredMessage(resumed)).toEqual({
+        text: 'second', turn: { model: 'b', files: ['x.ts', 'y.ts'], images: [image] },
+      });
+      expect(store.recovered().has(resumed)).toBe(false);
+    });
+
+    it('returns text-only and turn recoveries in order, each as sent', async () => {
+      rpc.call
+        .mockResolvedValueOnce(rpcSuccess({ text: 'one' }))
+        .mockResolvedValueOnce(rpcSuccess({ text: 'two', turn }))
+        .mockResolvedValueOnce(rpcSuccess({ text: 'three' }));
+      await store.recoverIntoComposer(resumed, lane, 'message-1');
+      await store.recoverIntoComposer(resumed, lane, 'message-2');
+      await store.recoverIntoComposer(resumed, lane, 'message-3');
+      expect([1, 2, 3].map(() => store.takeRecoveredMessage(resumed))).toEqual([
+        { text: 'one' }, { text: 'two', turn }, { text: 'three' },
+      ]);
+    });
+
+    it('sends the turn with the message only when one is given', async () => {
+      rpc.call.mockResolvedValue(rpcSuccess({ mode: 'queue-next-turn', receipt: receipt() }));
+      await store.sendMessage(lane, 'hello', 'now', true, 'key-1', turn);
+      expect(rpc.call).toHaveBeenLastCalledWith('agent:sendMessage', {
+        agentId: lane, message: 'hello', delivery: 'now', allowPartialTurnLoss: true, idempotencyKey: 'key-1', turn,
+      });
+      await store.sendMessage(lane, 'hello', 'queue', undefined, 'key-2');
+      expect('turn' in (rpc.call.mock.calls[1][1] as object)).toBe(false);
+    });
+
+    it.each([
+      ['turn-options-refused', 'Not delivered: lane refused the model or effort · 5m'],
+      ['turn-input-unsupported', 'Not delivered: lane cannot take this attachment or command · 5m'],
+      ['attachments-unavailable', 'Not delivered: attachments no longer held · 5m'],
+      ['attachments-capacity', 'Not delivered: attachment storage full · 5m'],
+    ])('labels the %s reason', (reason, text) => {
+      expect(store.receiptStatus(receipt({ state: 'failed', reason })).text).toBe(text);
+    });
+
+    it.each(['turn-options-refused', 'turn-input-unsupported'])(
+      'offers no Retry for a %s failure, which would be refused again',
+      (reason) => {
+        const kinds = store.receiptStatus(receipt({ state: 'failed', reason })).actions.map((action) => action.kind);
+        expect(kinds).toEqual(['recover', 'cancel']);
+      },
+    );
+
+    it('keeps Retry for a transient failure', () => {
+      const kinds = store.receiptStatus(receipt({ state: 'failed', reason: 'delivery-failed' })).actions.map((a) => a.kind);
+      expect(kinds).toEqual(['retry', 'recover', 'cancel']);
+    });
+
+    it('stops offering Recover text once a composer restored the message (M4)', () => {
+      const failed = receipt({ state: 'failed', reason: 'agent_stopped' });
+      expect(store.receiptStatus(failed).actions.map((action) => action.kind)).toContain('recover');
+      store.markRestored(failed.id);
+      expect(store.receiptStatus(failed).actions.map((action) => action.kind)).toEqual(['retry', 'cancel']);
+    });
   });
 
   describe('actions', () => {
@@ -352,6 +486,12 @@ describe('AgentDeliveryStore', () => {
       expect(store.receiptStatus(item).ackLabel).toBe(expected);
     });
 
+    it('labels a raw /command delivery instead of a missing ack', () => {
+      const item = receipt({ state: 'settled', ackState: 'unavailable', rawDelivery: true });
+      expect(AgentDeliveryStore.ackLabel(item)).toBe('Delivered as a command');
+      expect(store.receiptStatus(item).ackLabel).toBe('Delivered as a command');
+    });
+
     it('distinguishes known vs unknown limit reset times and keeps transport, turn outcome, and ack separate', () => {
       const resetAt = NOW + 15 * 60_000;
       const knownLimit = store.receiptStatus(
@@ -390,6 +530,32 @@ describe('AgentDeliveryStore', () => {
     store.onMessageReceipt(receipt({ state: 'cancelled', updatedAt: NOW }));
     TestBed.tick();
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a preview response that arrives after a newer one for the same lane and delivery (M2)', async () => {
+    agentsById.set(new Map([[lane, {}]]));
+    const preview = (mode: string) => rpcSuccess({ agentId: lane, delivery: 'now', mode, supported: true, usesResume: false });
+    let answerOlder: (value: unknown) => void = () => undefined;
+    rpc.call
+      .mockImplementationOnce(() => new Promise((resolve) => { answerOlder = resolve; }))
+      .mockResolvedValueOnce(preview('steer'));
+    const older = store.previewMessage(lane, 'now');
+    await store.previewMessage(lane, 'now');
+    expect(store.composerState(lane).now?.mode).toBe('steer');
+    answerOlder(preview('interrupt-resume'));
+    await expect(older).resolves.toMatchObject({ mode: 'interrupt-resume' });
+    // The late, older answer is not stored over the newer one.
+    expect(store.composerState(lane).now?.mode).toBe('steer');
+  });
+
+  it('keeps previews of the other delivery independent of the sequence', async () => {
+    agentsById.set(new Map([[lane, {}]]));
+    rpc.call
+      .mockResolvedValueOnce(rpcSuccess({ agentId: lane, delivery: 'queue', mode: 'queue-next-turn', supported: true, usesResume: false }))
+      .mockResolvedValueOnce(rpcSuccess({ agentId: lane, delivery: 'now', mode: 'steer', supported: true, usesResume: false }));
+    await Promise.all([store.previewMessage(lane, 'queue'), store.previewMessage(lane, 'now')]);
+    expect(store.composerState(lane).queue?.mode).toBe('queue-next-turn');
+    expect(store.composerState(lane).now?.mode).toBe('steer');
   });
 
   it('prunes composer previews of agents the monitor no longer holds', async () => {

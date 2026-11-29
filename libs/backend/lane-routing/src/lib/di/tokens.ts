@@ -10,12 +10,19 @@ export const LANE_ROUTING_TOKENS = {
   /** Lib-owned route service. */
   ROUTE_DECIDE_SERVICE: Symbol.for('LaneRoutingRouteDecideService'),
   CHILD_SETTING_ROUTER: Symbol.for('LaneRoutingChildSettingRouter'),
+  /** Lib-owned decision-model caller and optional skill ranking service. */
+  DECISION_CALLER: Symbol.for('LaneRoutingDecisionCaller'),
+  SKILL_RANKING_CALLER: Symbol.for('LaneRoutingSkillRankingCaller'),
   /** Lib-owned decision-model configuration. */
   DECISION_MODEL_CONFIG: Symbol.for('LaneRoutingDecisionModelConfig'),
   /** Lib-owned decision-model catalog (picker listing only). */
   DECISION_MODEL_CATALOG: Symbol.for('LaneRoutingDecisionModelCatalog'),
   /** Optional port. Implemented outside this library. */
   LANE_MODEL_LISTING: Symbol.for('LaneRoutingLaneModelListing'),
+  /** Lib-owned snapshot of the models and efforts reported by lane providers. */
+  LANE_CATALOG_STORE: Symbol.for('LaneRoutingLaneCatalogStore'),
+  /** Lib-owned reader for the routing evidence view. */
+  ROUTING_EVIDENCE_SERVICE: Symbol.for('LaneRoutingRoutingEvidenceService'),
   /** Optional host reader for the active orchestration phase files. */
   PHASE_DEFINITION_READER: Symbol.for('LaneRoutingPhaseDefinitionReader'),
   /** Optional port. Implemented outside this library. */

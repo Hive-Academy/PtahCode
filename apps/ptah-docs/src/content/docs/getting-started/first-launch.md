@@ -3,11 +3,11 @@ title: First launch
 description: Open your first workspace and see what Ptah does on the first run.
 ---
 
-Ptah is free and open source. The first launch asks for no account, no sign-up, and no license key.
+Ptah is free and open source. The first launch asks for no account and no sign-up.
 
 ## Get ready
 
-On the first start, Ptah opens the **Get ready** step of Setup. It shows **Check Claude Code and Codex**. Ptah works with Claude Code or Codex as its main connection.
+On the first start, Ptah opens the **Get ready** step of Setup. It shows **Main connection**. Ptah works with Claude Code or Codex as its main connection. Each card shows whether that tool is installed and signed in; when it is not installed, **How to install** opens the install steps.
 
 1. Pick the one you use as your main connection.
 2. Make sure that it is installed and signed in. Ptah shows the status of each one, for example **Needs install** or **Needs sign-in**.
@@ -54,10 +54,6 @@ Ptah looks for installed agent CLIs and registers the ones that it finds. The CL
 ## Import of existing sessions
 
 When you open a workspace, Ptah reads your Claude Code session history in `~/.claude/projects/`. It imports up to 50 recent sessions for that workspace. There is no prompt. The session list is short at first and fills while the import runs. The import reads local files only and uploads nothing.
-
-## Optional: Ptah Builders membership
-
-Ptah Builders is an optional paid membership. It does not unlock local features. If you have a membership key, attach it in **Settings → Advanced**. See [Connect a provider](/getting-started/signing-in/#membership-key).
 
 ## Next step
 

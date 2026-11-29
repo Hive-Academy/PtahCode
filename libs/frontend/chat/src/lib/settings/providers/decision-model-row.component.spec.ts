@@ -1,19 +1,15 @@
-/**
- * DecisionModelRowComponent (TASK_2026_646 Batch 22, Req 1): the seventh Background Model Roles card.
- * Covers the kind switch, the five states with their detail text, the locality and no-confidence sentences, the
- * `agent:setConfig` payload per kind, the write-only Jev key (never echoed, explicit delete), a status read that
- * fails ("not reachable", saving still open) and the save error path through SettingsSaveFeedbackService.
- * Batch 40b (P4 fix round): an unread selection offers no Undo, logs carry only an error type, the structured list is
- * unfiltered with matching help text, Remove stored key follows the known key state, and the footer claims no false Undo.
- */
+/** Decision model kinds, status, persistence, validation, key handling, focus and shared field ownership. */
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
   NativePopoverComponent,
   PROVIDER_MODELS_LOADER,
+  PtahRichSelectComponent,
 } from '@ptah-extension/ui';
 import {
+  AppStateManager,
   ClaudeRpcService,
   LoggingService,
   ProvidersSettingsStateService,
@@ -47,14 +43,19 @@ describe('DecisionModelRowComponent', () => {
   let call: jest.Mock;
   let listModels: jest.Mock;
   let warn: jest.Mock;
+  const requestSettingsTab = jest.fn<AppStateManager['requestSettingsTab']>();
   let feedback: SettingsSaveFeedbackService;
   let current: DecisionModelStatusDto;
   let setConfigResult: { success: boolean; error?: string };
 
   const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
+  const overlay = (): HTMLElement => TestBed.inject(OverlayContainer).getContainerElement();
   const byTestId = <T extends HTMLElement = HTMLElement>(
     id: string,
-  ): T | null => host().querySelector<T>(`[data-testid="${id}"]`);
+  ): T | null => {
+    const selector = `[data-testid="${id}"]`;
+    return host().querySelector<T>(selector) ?? overlay().querySelector<T>(selector);
+  };
   const text = (id: string): string =>
     byTestId(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
   const setConfigCalls = (): unknown[] =>
@@ -63,6 +64,9 @@ describe('DecisionModelRowComponent', () => {
       .map(([, params]) => params);
 
   /** Microtasks only: a save starts the toast's dismiss timer, which `whenStable()` would wait out. */
+  const selectControl = (id: string): PtahRichSelectComponent<string> =>
+    fixture.debugElement.query(By.css(`ptah-select[data-testid="${id}"]`))
+      .componentInstance;
   async function flush(): Promise<void> {
     for (let i = 0; i < 4; i += 1) {
       fixture.detectChanges();
@@ -87,10 +91,9 @@ describe('DecisionModelRowComponent', () => {
   }
 
   async function pickKind(kind: string): Promise<void> {
-    const select = byTestId<HTMLSelectElement>('decision-kind');
+    const select = selectControl('decision-kind');
     if (!select) throw new Error('kind picker missing');
-    select.value = kind;
-    select.dispatchEvent(new Event('change'));
+    select.value.set(kind);
     await flush();
   }
 
@@ -108,6 +111,7 @@ describe('DecisionModelRowComponent', () => {
   }
 
   beforeEach(() => {
+    requestSettingsTab.mockClear();
     setConfigResult = { success: true };
     call = jest.fn(async (method: string) => {
       if (method === 'agent:getConfig')
@@ -139,6 +143,7 @@ describe('DecisionModelRowComponent', () => {
     TestBed.configureTestingModule({
       imports: [DecisionModelRowComponent],
       providers: [
+        { provide: AppStateManager, useValue: { requestSettingsTab } },
         { provide: ClaudeRpcService, useValue: { call } },
         { provide: PROVIDER_MODELS_LOADER, useValue: { listModels } },
         { provide: LoggingService, useValue: { warn } },
@@ -163,7 +168,44 @@ describe('DecisionModelRowComponent', () => {
     expect(text('consumer-name-decision')).toBe('Decision model');
     expect(text('consumer-tier-decision')).toBe('unset');
     expect(text('consumer-summary-decision')).toBe('Unset · code ranking');
-    expect(byTestId('consumer-row-decision')?.className).toContain('border-base-content/10');
+    expect(byTestId('consumer-row-decision')?.className).toContain(
+      'border-base-content/10',
+    );
+  });
+
+  it('keeps a disconnected saved provider selected with its saved model', async () => {
+    await create(status({
+      selection: { kind: 'structured', providerId: 'openrouter', model: 'saved-model' },
+      locality: 'remote',
+      state: 'no-credential',
+    }));
+    await open();
+
+    const provider = selectControl('decision-provider');
+    expect(provider.options()).toEqual([
+      { value: '', label: 'Choose a provider' },
+      { value: 'anthropic', label: 'Anthropic' },
+      { value: 'openrouter', label: 'OpenRouter (unavailable)' },
+    ]);
+    expect(provider.value()).toBe('openrouter');
+    expect(byTestId<HTMLInputElement>('decision-model')?.value).toBe('saved-model');
+    expect(byTestId('decision-connect-provider')).toBeNull();
+    expect(setConfigCalls()).toEqual([]);
+  });
+
+  it('opens the provider connection section from the empty structured provider list', async () => {
+    await create(status(), []);
+    await open();
+    await pickKind('structured');
+
+    expect(text('decision-no-providers')).toBe('No providers connected.');
+    const connect = byTestId<HTMLButtonElement>('decision-connect-provider');
+    expect(connect?.textContent?.trim()).toBe('Connect a provider');
+    connect?.click();
+    await flush();
+    expect(requestSettingsTab).toHaveBeenCalledWith({ tab: 'providers', section: 'more-providers' });
+    expect(byTestId('consumer-edit-decision')?.getAttribute('aria-expanded')).toBe('false');
+    expect(setConfigCalls()).toEqual([]);
   });
 
   describe('the five states (Req 1.5), with the host detail as plain text', () => {
@@ -292,9 +334,9 @@ describe('DecisionModelRowComponent', () => {
       await create();
       await open();
       const options = Array.from(
-        byTestId<HTMLSelectElement>('decision-kind')?.options ?? [],
+        selectControl('decision-kind').options() ?? [],
       );
-      expect(options.map((option) => option.textContent?.trim())).toEqual([
+      expect(options.map((option) => option.label)).toEqual([
         'Unset',
         'Ollama decision model',
         'Ollama Cloud',
@@ -302,11 +344,11 @@ describe('DecisionModelRowComponent', () => {
         'Custom endpoint (/v1/systemone)',
         'Structured-output model',
       ]);
-      expect(byTestId<HTMLSelectElement>('decision-kind')?.value).toBe('unset');
+      expect(selectControl('decision-kind').value()).toBe('unset');
       expect(byTestId('decision-model')).toBeNull();
       expect(byTestId('decision-save')).toBeNull();
       expect(
-        host().querySelector('label[for="decision-model-kind"]'),
+        overlay().querySelector('label[for="decision-model-kind"]'),
       ).not.toBeNull();
     });
 
@@ -321,7 +363,7 @@ describe('DecisionModelRowComponent', () => {
       );
       expect(listModels).not.toHaveBeenCalled();
       const suggestions = Array.from(
-        host().querySelectorAll('#decision-model-suggestions option'),
+        overlay().querySelectorAll('#decision-model-suggestions option'),
       ).map((o) => o.getAttribute('value'));
       expect(suggestions).toEqual(['tev1', 'laya']);
       expect(text('decision-footer')).toBe(
@@ -340,24 +382,62 @@ describe('DecisionModelRowComponent', () => {
       });
     });
 
+    it('Structured: a saved (persisted) catalogue shows a status notice whose Retry reloads; a live one shows none (S2)', async () => {
+      await create();
+      await open();
+      await pickKind('structured');
+      const live = {
+        models: [{ id: 'live-1', name: 'Live', supportsToolUse: true }],
+        totalCount: 1,
+        source: 'live' as const,
+      };
+      listModels
+        .mockResolvedValueOnce({
+          ...live,
+          models: [{ id: 'saved-1', name: 'Saved', supportsToolUse: true }],
+          source: 'persisted',
+          failureReason: 'network',
+          notice: 'Showing the list saved on 1 Nov.',
+        })
+        .mockResolvedValueOnce(live);
+      selectControl('decision-provider')?.value.set('anthropic');
+      await flush();
+      const notice = byTestId('decision-model-notice');
+      expect(notice?.getAttribute('role')).toBe('status');
+      expect(notice?.textContent).toContain('Showing the list saved on 1 Nov.');
+      expect(
+        Array.from(
+          overlay().querySelectorAll('#decision-model-suggestions option'),
+        ).map((o) => o.getAttribute('value')),
+      ).toEqual(['saved-1']);
+      byTestId<HTMLButtonElement>('decision-model-notice-retry')?.click();
+      await flush();
+      expect(listModels).toHaveBeenLastCalledWith('anthropic');
+      expect(byTestId('decision-model-notice')).toBeNull();
+      expect(
+        Array.from(
+          overlay().querySelectorAll('#decision-model-suggestions option'),
+        ).map((o) => o.getAttribute('value')),
+      ).toEqual(['live-1']);
+    });
+
     it('Structured: a configured provider, then any model of its catalogue, with help text that matches the list (P4 M-4)', async () => {
       await create();
       await open();
       await pickKind('structured');
-      const provider = byTestId<HTMLSelectElement>('decision-provider');
-      expect(Array.from(provider?.options ?? []).map((o) => o.value)).toEqual([
+      const provider = selectControl('decision-provider');
+      expect(Array.from(provider.options() ?? []).map((o) => o.value)).toEqual([
         '',
         'anthropic',
       ]);
       if (provider) {
-        provider.value = 'anthropic';
-        provider.dispatchEvent(new Event('change'));
+        provider.value.set('anthropic');
       }
       await flush();
       expect(listModels).toHaveBeenCalledWith('anthropic');
       expect(
         Array.from(
-          host().querySelectorAll('#decision-model-suggestions option'),
+          overlay().querySelectorAll('#decision-model-suggestions option'),
         ).map((o) => o.getAttribute('value')),
       ).toEqual(['with-tools', 'no-tools']);
       expect(text('decision-model-help')).toBe(
@@ -641,10 +721,9 @@ describe('DecisionModelRowComponent', () => {
       );
       listModels.mockImplementationOnce(() => Promise.reject(SECRET));
       await pickKind('structured');
-      const provider = byTestId<HTMLSelectElement>('decision-provider');
+      const provider = selectControl('decision-provider');
       if (!provider) throw new Error('provider picker missing');
-      provider.value = 'anthropic';
-      provider.dispatchEvent(new Event('change'));
+      provider.value.set('anthropic');
       await flush();
       expect(text('decision-model-help')).toBe(
         'Could not list models. Type a model name.',
@@ -658,16 +737,17 @@ describe('DecisionModelRowComponent', () => {
     });
   });
 
-  it('forces a readable control border and placeholder over the light-theme input rule (P4 visual S1, S2)', async () => {
+  it('uses shared fields with labels for model and key entry', async () => {
     await create();
     await open();
     await pickKind('jev');
-    for (const id of ['decision-kind', 'decision-model', 'decision-api-key'])
-      expect(byTestId(id)?.className).toContain('!border-base-content-muted');
-    for (const id of ['decision-model', 'decision-api-key'])
-      expect(byTestId(id)?.className).toContain(
-        'placeholder:!text-base-content-muted',
-      );
+    for (const id of ['decision-model', 'decision-api-key']) {
+      const control = byTestId(id);
+      expect(control?.hasAttribute('ptahInput')).toBe(true);
+      expect(
+        control?.closest('ptah-field')?.querySelector('label'),
+      ).not.toBeNull();
+    }
   });
 
   it('closes on Close and returns focus to the cell', async () => {
@@ -683,15 +763,24 @@ describe('DecisionModelRowComponent', () => {
   });
 
   describe('the editor popover (P4 visual 1, 2, 5)', () => {
-    const tab = (target: HTMLElement, shiftKey = false): KeyboardEvent => {
-      const event = new KeyboardEvent('keydown', {
-        key: 'Tab',
-        shiftKey,
-        bubbles: true,
-        cancelable: true,
-      });
-      target.dispatchEvent(event);
-      return event;
+    const focusBoundary = (direction: 'before' | 'after'): void => {
+      const popover = fixture.debugElement.query(
+        By.directive(NativePopoverComponent),
+      ).componentInstance as NativePopoverComponent;
+      const panel = popover.panel()?.nativeElement;
+      const anchor =
+        direction === 'before'
+          ? panel?.previousElementSibling
+          : panel?.nextElementSibling;
+      if (!(anchor instanceof HTMLElement)) throw new Error('focus trap anchor missing');
+      expect(anchor.classList.contains('cdk-focus-trap-anchor')).toBe(true);
+      expect(anchor.tabIndex).toBe(0);
+      // jsdom supplies no layout, which CDK uses to detect focusable controls.
+      for (const control of panel?.querySelectorAll<HTMLElement>('button, input') ?? []) {
+        Object.defineProperty(control, 'offsetWidth', { value: 1, configurable: true });
+      }
+      // The browser reaches these anchors when Tab leaves the panel.
+      anchor.focus();
     };
 
     it('repositions the popover when the kind changes, so a grown editor re-flips or re-shifts at once', async () => {
@@ -725,6 +814,22 @@ describe('DecisionModelRowComponent', () => {
       ).toBe(true);
       expect(body?.contains(byTestId('decision-kind'))).toBe(false);
       expect(body?.contains(byTestId('decision-footer'))).toBe(false);
+    });
+
+    it('keeps the kind and provider chevrons in the shared select grid cell', async () => {
+      await create();
+      await open();
+      await pickKind('structured');
+      for (const id of ['decision-kind', 'decision-provider']) {
+        const select = byTestId(id);
+        const trigger = select?.querySelector('[role="combobox"]');
+        const actions = select?.querySelector('.ptah-select__actions');
+        expect(select?.classList.contains('ptah-select')).toBe(true);
+        expect(select?.classList.contains('block')).toBe(false);
+        expect(trigger?.parentElement).toBe(select);
+        expect(actions?.parentElement).toBe(select);
+        expect(actions?.querySelector('.ptah-select__chevron')).not.toBeNull();
+      }
     });
 
     it('keeps Save and its footer text in a fixed footer after the scrolling body (P4 re-review 8)', async () => {
@@ -762,10 +867,9 @@ describe('DecisionModelRowComponent', () => {
       const close = byTestId<HTMLButtonElement>('consumer-close-decision');
       if (!save || !close) throw new Error('editor controls missing');
       expect(save.disabled).toBe(false);
-      expect(tab(model).defaultPrevented).toBe(false);
-      expect(tab(save).defaultPrevented).toBe(true);
+      focusBoundary('after');
       expect(document.activeElement).toBe(close);
-      expect(tab(close, true).defaultPrevented).toBe(true);
+      focusBoundary('before');
       expect(document.activeElement).toBe(save);
     });
 
@@ -775,16 +879,18 @@ describe('DecisionModelRowComponent', () => {
       await pickKind('ollama');
       const close = byTestId<HTMLButtonElement>('consumer-close-decision');
       const timeout = byTestId<HTMLInputElement>('decision-timeout');
-      if (!close || !timeout) throw new Error('editor controls missing');
-      // Save is disabled with an empty model, so the request timeout field (below the model) is the last stop.
-      const forward = tab(timeout);
-      expect(forward.defaultPrevented).toBe(true);
+      const timeoutInfo = timeout
+        ?.closest('ptah-field')
+        ?.querySelector<HTMLButtonElement>(
+          'button[aria-label="More about Request timeout (seconds)"]',
+        );
+      if (!close || !timeout || !timeoutInfo)
+        throw new Error('editor controls missing');
+      // Save is disabled with an empty model; the timeout info action follows its input.
+      focusBoundary('after');
       expect(document.activeElement).toBe(close);
-      const back = tab(close, true);
-      expect(back.defaultPrevented).toBe(true);
-      expect(document.activeElement).toBe(timeout);
-      const inside = tab(byTestId<HTMLSelectElement>('decision-kind') ?? close);
-      expect(inside.defaultPrevented).toBe(false);
+      focusBoundary('before');
+      expect(document.activeElement).toBe(timeoutInfo);
     });
 
     it('moves focus into the dialog once the popover opens, and Shift+Tab there wraps to the last control', async () => {
@@ -793,25 +899,18 @@ describe('DecisionModelRowComponent', () => {
       const editor = byTestId('consumer-editor-decision');
       if (!editor) throw new Error('editor missing');
       expect(editor.getAttribute('tabindex')).toBe('-1');
-      // The popover focuses its own panel, then reports `opened`; the row hands focus on to the dialog.
-      editor.parentElement?.focus();
-      fixture.debugElement
-        .query(By.directive(NativePopoverComponent))
-        .componentInstance.opened.emit();
       expect(document.activeElement).toBe(editor);
-      const back = tab(editor, true);
-      expect(back.defaultPrevented).toBe(true);
+      focusBoundary('before');
       // Unset: the kind picker is the last enabled control.
-      expect(document.activeElement).toBe(byTestId('decision-kind'));
+      expect(document.activeElement).toBe(
+        document.getElementById('decision-model-kind'),
+      );
     });
 
     it('closes on Escape from the focused dialog and returns focus to the cell', async () => {
       await create();
       await open();
       const editor = byTestId('consumer-editor-decision');
-      fixture.debugElement
-        .query(By.directive(NativePopoverComponent))
-        .componentInstance.opened.emit();
       editor?.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );

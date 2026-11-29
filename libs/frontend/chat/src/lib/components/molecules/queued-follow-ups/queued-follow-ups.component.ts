@@ -2,88 +2,46 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
-  effect,
   inject,
   input,
   signal,
-  untracked,
 } from '@angular/core';
-import { LucideAngularModule, Clock } from 'lucide-angular';
 import {
   QueuedFollowUpStore,
   type QueuedFollowUpEntry,
 } from '@ptah-extension/chat-state';
 import { FollowUpQueueService } from '../../../services/chat-store/follow-up-queue.service';
-
-import { PtahButtonDirective } from '@ptah-extension/ui';
-const PREVIEW_LENGTH = 100;
+import {
+  QueuedMessageListComponent,
+  type QueuedMessageView,
+  type QueuedSendNowAction,
+} from './queued-message-list.component';
 
 /**
- * The follow-ups waiting for this composer's tab and session (TASK_2026_884):
- * a short text preview each, Withdraw (the text goes back to the composer to
- * edit), and — for a Codex session only — "Send now", which moves the item
- * into the running turn. Reconciles with the backend list when the session
- * view opens. Text is rendered through interpolation only.
+ * The follow-ups waiting for this tab and session (TASK_2026_884), rendered
+ * at the end of the transcript as queued user cards. Every message sent while
+ * a turn may still run lands here first — one predictable flow. Each card
+ * shows the full text (interpolation only), its state, Withdraw (the text
+ * goes back to the composer to edit), and the immediate action:
+ * "Interrupt & send" for Claude (stops the turn, then sends this as the next
+ * one) or "Send now" for Codex (steers it into the running turn). The action
+ * stays disabled, with the reason, until the backend holds the item.
+ * The transcript mounts it only while the store holds an item for the view;
+ * `ChatViewComponent` reconciles the backend list when a session view opens.
+ * On delivery the card is replaced by the normal user bubble. The cards
+ * themselves are the shared `QueuedMessageListComponent` (TASK_2026_2320 F3).
  */
 @Component({
   selector: 'ptah-queued-follow-ups',
   standalone: true,
-  imports: [LucideAngularModule, PtahButtonDirective],
+  imports: [QueuedMessageListComponent],
   template: `
-    @if (items().length > 0) {
-      <section
-        class="px-4 pb-2 border-t border-primary/20 bg-primary/5"
-        data-glass-surface="plate"
-        aria-label="Queued messages"
-      >
-        <ul class="flex flex-col gap-1 py-2">
-          @for (item of items(); track item.clientMessageId) {
-            <li class="flex items-start gap-2 text-xs" data-testid="queued-follow-up-item">
-              <lucide-angular
-                [img]="ClockIcon"
-                class="w-3.5 h-3.5 mt-0.5 text-primary flex-shrink-0"
-                aria-hidden="true"
-              />
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-base-content" [title]="item.content">
-                  {{ preview(item.content) }}
-                </p>
-                <p class="text-base-content-muted">{{ statusLabel(item) }}</p>
-                @if (item.note) {
-                  <p class="text-warning" role="status">{{ item.note }}</p>
-                }
-              </div>
-              @if (sendNowAvailable() && item.phase === 'queued') {
-                <button
-                  type="button"
-                  ptahButton variant="ghost" size="xs"
-                  data-testid="queued-follow-up-send-now"
-                  [disabled]="pending().has(item.clientMessageId)"
-                  [attr.aria-label]="(isClaude() ? 'Interrupt and send: ' : 'Send now: ') + preview(item.content)"
-                  (click)="sendNow(item)"
-                >
-                  {{ isClaude() ? 'Interrupt & send' : 'Send now' }}
-                </button>
-              }
-              <button
-                type="button"
-                ptahButton variant="ghost" size="xs"
-                data-testid="queued-withdraw"
-                title="Withdraw and put the text back in the composer"
-                [disabled]="
-                  item.phase === 'submitting' ||
-                  pending().has(item.clientMessageId)
-                "
-                [attr.aria-label]="'Withdraw: ' + preview(item.content)"
-                (click)="withdraw(item)"
-              >
-                Withdraw
-              </button>
-            </li>
-          }
-        </ul>
-      </section>
-    }
+    <ptah-queued-message-list
+      [items]="views()"
+      [sendNowAction]="sendNowAction()"
+      (withdraw)="withdraw($event)"
+      (sendNow)="sendNow($event)"
+    />
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -96,42 +54,42 @@ export class QueuedFollowUpsComponent {
   /** The session the tab shows; items of an earlier session are not listed. */
   readonly sessionId = input<string | null>(null);
 
-  readonly ClockIcon = Clock;
-
   /** Items with an action in flight, so a double click sends nothing twice. */
-  protected readonly pending = signal<ReadonlySet<string>>(new Set());
+  private readonly pending = signal<ReadonlySet<string>>(new Set());
 
-  protected readonly items = computed<readonly QueuedFollowUpEntry[]>(() => {
+  private readonly items = computed<readonly QueuedFollowUpEntry[]>(() => {
     const tabId = this.tabId();
     return tabId ? this.store.forView(tabId, this.sessionId()) : [];
   });
 
-  protected readonly sendNowAvailable = computed(() => {
-    const tabId = this.tabId();
-    return tabId !== null && this.followUps.canSendNow(tabId);
+  protected readonly views = computed<readonly QueuedMessageView[]>(() => {
+    const pending = this.pending();
+    return this.items().map((item) => ({
+      id: item.clientMessageId,
+      content: item.content,
+      statusLabel: this.statusLabel(item),
+      note: item.note,
+      withdrawable: true,
+      busy: item.phase === 'submitting' || pending.has(item.clientMessageId),
+      sendable: item.phase === 'queued',
+    }));
   });
-  protected readonly isClaude = computed(() => {
+
+  /** Main chat hides Send now while the backend cannot act on it. */
+  protected readonly sendNowAction = computed<QueuedSendNowAction>(() => {
     const tabId = this.tabId();
-    return tabId !== null && this.followUps.isClaudeSession(tabId);
+    const available = tabId !== null && this.followUps.canSendNow(tabId);
+    const isClaude = tabId !== null && this.followUps.isClaudeSession(tabId);
+    return {
+      label: isClaude ? 'Interrupt & send' : 'Send now',
+      hint: isClaude
+        ? 'Stop the current turn and send this message now'
+        : 'Send this message into the running turn now',
+      state: available ? 'available' : 'hidden',
+    };
   });
 
-  constructor() {
-    effect(() => {
-      const tabId = this.tabId();
-      const sessionId = this.sessionId();
-      if (!tabId || !sessionId) return;
-      untracked(() => void this.followUps.reconcile(tabId, sessionId));
-    });
-  }
-
-  protected preview(content: string): string {
-    const flat = content.replace(/\s+/g, ' ').trim();
-    return flat.length > PREVIEW_LENGTH
-      ? `${flat.slice(0, PREVIEW_LENGTH)}…`
-      : flat;
-  }
-
-  protected statusLabel(item: QueuedFollowUpEntry): string {
+  private statusLabel(item: QueuedFollowUpEntry): string {
     switch (item.phase) {
       case 'held':
         return item.isCommand
@@ -144,14 +102,22 @@ export class QueuedFollowUpsComponent {
     }
   }
 
-  protected async withdraw(item: QueuedFollowUpEntry): Promise<void> {
+  protected async withdraw(id: string): Promise<void> {
+    const item = this.find(id);
+    if (!item) return;
     await this.track(item, () =>
       this.followUps.withdraw(item, { restore: true }),
     );
   }
 
-  protected async sendNow(item: QueuedFollowUpEntry): Promise<void> {
+  protected async sendNow(id: string): Promise<void> {
+    const item = this.find(id);
+    if (!item) return;
     await this.track(item, () => this.followUps.sendNow(item));
+  }
+
+  private find(id: string): QueuedFollowUpEntry | undefined {
+    return this.items().find((item) => item.clientMessageId === id);
   }
 
   private async track(

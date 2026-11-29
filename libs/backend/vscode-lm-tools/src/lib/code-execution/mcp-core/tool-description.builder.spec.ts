@@ -11,6 +11,9 @@ import {
   buildAgentStatusTool,
   buildAgentReportTool,
   buildAgentSpawnTool,
+  buildGrepTool,
+  buildInspectTool,
+  buildReadSymbolTool,
   buildAstAnalyzeTool,
   buildCodeReindexTool,
   buildCodeSearchSymbolsTool,
@@ -41,22 +44,45 @@ import {
 import type { MCPToolDefinition } from '../types';
 import { buildAgentWaitTool } from './agent-wait.tool';
 
+describe('clamped tool limits', () => {
+  it('omits schema maxima for limits that the handlers clamp', () => {
+    const readSchema = buildReadSymbolTool().inputSchema;
+    const grepSchema = buildGrepTool().inputSchema;
+    const inspectSchema = buildInspectTool().inputSchema;
+
+    expect(JSON.stringify(readSchema)).not.toContain('"maximum":400');
+    expect(grepSchema).toMatchObject({
+      properties: { maxMatches: { maximum: 200 } },
+    });
+    expect(JSON.stringify(inspectSchema)).not.toContain('"maximum":400');
+    expect(JSON.stringify(inspectSchema)).not.toContain('"maximum":100');
+    expect(JSON.stringify(inspectSchema)).not.toContain('"maximum":200');
+  });
+});
+
 describe('external completion wording', () => {
-  it('names the wait tool for each transport and explains the completion block', () => {
+  it('names the wait tool for each transport and directs readers to lane output', () => {
     const http = buildAgentSpawnTool({ transport: 'http' }).description;
     const stdio = buildAgentSpawnTool({ transport: 'stdio' }).description;
-    expect(http).toContain('call ptah_agent_wait to block');
-    expect(stdio).toContain('call agent_wait to block');
-    expect(http).toContain('Exclusive external owners receive queued Completion ID blocks on later tool results');
-    expect(stdio).not.toContain('turn is pushed into this session');
+    expect(http).toContain('ptah_agent_wait');
+    expect(stdio).toContain('agent_wait');
+    expect(http).toContain('ptah_agent_read');
+    expect(stdio).toContain('agent_read');
     expect(buildAgentWaitTool({ transport: 'http' }).description).toContain('Full output: ptah_agent_read.');
     expect(buildAgentWaitTool({ transport: 'stdio' }).description).toContain('Full output: agent_read.');
   });
 });
 
 describe('agent lane descriptions', () => {
-  it('explains starting and the delayed CLI session', () => {
-    expect(buildAgentSpawnTool().description).toContain('reply "starting"');
+  it('keeps the call-time lane contract concise and actionable', () => {
+    const description = buildAgentSpawnTool().description;
+    expect(description).toContain('ptah_agent_list first');
+    expect(description).toContain('deliverables');
+    expect(description).toContain('completion signal');
+    expect(description).toContain('resume_session_id');
+    expect(description).toContain('modelTier');
+    expect(description).toContain('agent-lanes skill');
+    expect(description.length).toBeLessThan(700);
     expect(buildAgentStatusTool().description).toContain('starting/running/completed');
     expect(buildAgentReadTool().description).toContain('starting or running');
   });
@@ -338,8 +364,7 @@ describe('buildAgentSpawnTool — role', () => {
     >;
     const description = properties['role']?.description ?? '';
     expect(description).toContain('ptah_agent_list');
-    expect(description).toContain('delivered');
-    expect(description).toMatch(/Do not paste a role template into task/);
+    expect(description).toContain('Generated workspace role name');
   });
 
   it('names no CLI vendor in the role description', () => {
@@ -370,7 +395,7 @@ describe('agent limit tool guidance', () => {
     >;
     expect(properties['force']).toMatchObject({ type: 'boolean' });
     expect(properties['force']?.description).toContain(
-      'Use only when the limit is known to be wrong',
+      'only when known to be wrong',
     );
     expect(tool.inputSchema.required).not.toContain('force');
   });
@@ -390,13 +415,12 @@ describe('buildAgentSpawnTool — effort', () => {
     expect(buildAgentSpawnTool().inputSchema.required).toEqual(['task']);
   });
 
-  it('lists the effort levels and says it wins over the setting', () => {
+  it('lists the effort levels and says it overrides the CLI setting', () => {
     const description = effortProperty().description ?? '';
     for (const level of ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
       expect(description).toMatch(new RegExp(`\\b${level}\\b`));
     }
-    expect(description).toMatch(/Wins over the per-CLI setting/);
-    expect(description).toMatch(/ignored/);
+    expect(description).toContain('overrides CLI setting');
   });
 
   it('keeps the effort description short and names no CLI vendor', () => {
@@ -783,7 +807,9 @@ describe('Batch 24c fix round — shortened code index descriptions keep their r
   ];
 
   // 702 + 12 (Batch 33): the registry publicSymbols list gained ", python, go".
-  it('ptah_code_search_symbols keeps every required item within 714 chars', () => {
+  // 714 + 56 (TASK_2026_2299): text hits, the header line and `includeCoverage`
+  // replaced `Hits: path/kind/name/score` and the index field list.
+  it('ptah_code_search_symbols keeps every required item within 770 chars', () => {
     const { description } = buildCodeSearchSymbolsTool();
     const required = [
       'SQLite code index', // which store it searches
@@ -794,15 +820,16 @@ describe('Batch 24c fix round — shortened code index descriptions keep their r
       'exported interfaces/types/enums/variables/namespaces/export-clause names (`export`): ' +
         `${describedLanguages('publicSymbols')}.`,
       'ptah_get_symbol_index (graph export index)', // the other store
-      'Hits: path/kind/name/score',
-      'index: symbolCount/indexAgeMs/reindexStarted/reindexInFlight',
+      'Hits: path:start-end kind name + signature/extract', // text form
+      'Header line only if index not clean/stale (size, age, coverage counts)',
+      '`includeCoverage`: JSON with full index+coverage', // the full block
       'Empty/>24h index: background reindex',
       'stale 0 hits inconclusive',
       '"index unavailable": ptah_search_files/Grep', // runtimes without SQLite
       ...LEGEND_ITEMS,
     ];
     expect(required.filter((item) => !description.includes(item))).toEqual([]);
-    expect(description.length).toBeLessThanOrEqual(714);
+    expect(description.length).toBeLessThanOrEqual(770);
   });
 
   it('ptah_code_reindex keeps every required item within 536 chars', () => {
@@ -847,7 +874,7 @@ describe('Batch 31 — compact language lists keep every pin', () => {
   // The planned end state (required keys, Decisions 18/19): every language
   // in the code index, every language but Kotlin with public symbols (no
   // `publicSymbols:kotlin` key).
-  it('with every planned language listed, search and reindex stay within 702 and 536', () => {
+  it('with every planned language listed, search and reindex stay within 790 and 536', () => {
     jest.isolateModules(() => {
       jest.doMock('@ptah-extension/workspace-intelligence', () => ({
         ...jest.requireActual<
@@ -868,7 +895,7 @@ describe('Batch 31 — compact language lists keep every pin', () => {
       expect(search).toContain(
         '(`export`): ts,js,tsx,py,go,cs,java,rs,php,rb,cpp.',
       );
-      expect(search.length).toBeLessThanOrEqual(702);
+      expect(search.length).toBeLessThanOrEqual(790);
       expect(reindex).toContain(`unsupported-language outside ${all}.`);
       expect(reindex.length).toBeLessThanOrEqual(536);
     });

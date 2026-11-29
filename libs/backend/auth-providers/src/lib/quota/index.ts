@@ -2,6 +2,7 @@
 export {
   ProviderOwnerResolver,
   accountOwnerKey,
+  claudeOwnerKeyFromIdentityReference,
   cliStoreOwnerKey,
   credentialFromHeaders,
   credentialOwnerKey,
@@ -41,6 +42,7 @@ export {
 export { snapshotWindowsForStatus } from './plan-snapshot-windows';
 // Reader contracts
 export type {
+  ClaudeUsageDirectory,
   PlanCredentialRef,
   PlanOwnerTarget,
   PlanSessionHandle,
@@ -56,3 +58,4 @@ export {
   createGrokSessionUsageReader,
   type GrokCommandRunner,
 } from './readers/grok-session-usage.reader';
+export { prewarmAntigravityCliUsage } from './readers/antigravity-cli-usage.source';

@@ -82,6 +82,7 @@ import {
   McpRegistryProvider,
   McpRegistrySourceRegistry,
   McpInstallService,
+  refreshBoundMcpGateway,
   SmitheryRegistrySource,
   SmitheryConnectionResolver,
   SmitheryKeyMissingError,
@@ -309,6 +310,8 @@ export class McpDirectoryRpcHandlers {
         oauth: this.oauthManifest,
         // Results carry fixed copy only; the raw cause lands here.
         warn: (message, detail) => this.logger.warn(message, detail),
+        // A running session hears an install or uninstall at once.
+        onIntentsChanged: () => refreshBoundMcpGateway(container),
       },
     );
 
@@ -694,7 +697,6 @@ export class McpDirectoryRpcHandlers {
         this.logger.info('RPC: mcpDirectory:uninstall', {
           serverKey: input.serverKey,
           targets: input.targets,
-          force: input.force,
         });
 
         const workspaceRoot = this.getWorkspaceRoot();
@@ -703,7 +705,6 @@ export class McpDirectoryRpcHandlers {
           input.serverKey,
           input.targets,
           workspaceRoot,
-          { force: input.force },
         );
 
         return { results };
@@ -902,7 +903,10 @@ export class McpDirectoryRpcHandlers {
           errorSource: 'McpDirectoryRpcHandlers.registerGetSmitheryKeyStatus',
         });
         this.logger.error('RPC: mcpDirectory:getSmitheryKeyStatus failed', err);
-        return { configured: false };
+        // Not { configured: false }: that would show the key form as if no key
+        // were saved. The renderer shows an error with Retry instead. A fixed
+        // message: the transport sends .message to the renderer as is.
+        throw new Error('Could not read the Smithery API key status');
       }
     });
   }

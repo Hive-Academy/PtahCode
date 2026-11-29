@@ -20,6 +20,11 @@
 import { CodexChatOptionError } from '../codex-host/codex-chat-profile-options';
 import { endCauseForAbortSource } from './abort-end-cause';
 import { ChatAdmissionTiming } from './chat-admission-timing';
+import {
+  isNativeChildModelProfile,
+  childModelIds,
+  resolveNativeTierAlias,
+} from './child-model-admission';
 import { injectable, inject } from 'tsyringe';
 import { isAbsolute, resolve } from 'node:path';
 import {
@@ -32,21 +37,11 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import {
-  SmitheryRegistrySource,
-  SmitheryConnectionResolver,
-  SmitheryInstalledManifestStore,
-  SmitheryOverrideResolver,
-  createSmitheryConfigSecretStore,
-  McpOAuthService,
-  McpOAuthInstalledManifestStore,
-  McpOAuthOverrideResolver,
-  createMcpOAuthTokenStore,
   safeErrorKind,
   withRestoredOutputLoss,
   type AgentProcessManager,
   SessionChildRegistry,
 } from '@ptah-extension/cli-agent-runtime';
-import { SMITHERY_API_KEY_SECRET_ID } from '../../handlers/mcp-directory-rpc.schema';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import type { ModelSettings } from '@ptah-extension/settings-core';
 import {
@@ -68,6 +63,7 @@ import {
   type SessionMcpStatusCallbackRegistry,
   type SessionBudgetService,
   type SessionIdResolvedCallbackRegistry,
+  SessionAdmissionRefusedError,
 } from '@ptah-extension/agent-sdk';
 import {
   CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
@@ -118,6 +114,7 @@ import {
   type ChatRuntimeProfileService,
   type ResolvedChatExecution,
 } from './chat-runtime-profile.service';
+import { providerSessionFailure } from './provider-session-failure';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatSdkContextService } from './chat-sdk-context.service';
 import type { ChatPtahCliService } from '../ptah-cli/chat-ptah-cli.service';
@@ -224,6 +221,7 @@ export interface HandoffSessionStartParams extends MainSessionAccountSelection {
   readonly prompt: string;
   readonly sessionName: string;
   readonly model?: string;
+  readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   /** The handing-off session's level; absent → the global default. */
   readonly permissionLevel?: PermissionLevel;
 }
@@ -238,7 +236,9 @@ interface AgentSessionPathLabels {
 
 /** What {@link ChatSessionService.launchSdkSession} needs from its callers. */
 interface SdkSessionLaunch {
+  readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   readonly admissionTiming?: ChatAdmissionTiming;
+  readonly mainChat?: true;
   readonly phase?: PhaseDispatchV1;
   /** Label in the launch log lines (`chat:start` keeps its existing text). */
   readonly logLabel: string;
@@ -307,7 +307,7 @@ class CarryOverProviderChangedError extends Error {
  * One host deadline for a whole renderer-awaited RPC that may run a named
  * account admission (`chat:start`, `chat:continue` auto-resume, `chat:resume`
  * activate), taken at handler entry so the preparation before admission (MCP
- * and OAuth overrides, profile, prompts) counts against it (D73). The
+ * overrides, profile, prompts) counts against it (D73). The
  * renderer's `CHAT_ADMISSION_RPC_TIMEOUT_MS` is this budget plus its margin.
  */
 function namedAdmissionDeadline(): number {
@@ -345,13 +345,72 @@ type ChatFollowUpQueue = Pick<
   | 'isAbandoned'
   | 'rejectAdmission'
   | 'stopGeneration'
+  | 'stoppedSince'
   | 'advanceStopGeneration'
   | 'trackSubmission'
   | 'withdrawAllForStop'
 >;
 
+/** Result of {@link ChatSessionService.ensureSessionActiveForRewind}. */
+type SessionActivation =
+  | { alreadyActive: true }
+  | { resumed: true }
+  | {
+      resumed: false;
+      error: string;
+      accountRefusal?: NonNullable<
+        ReturnType<typeof mainSessionAccountFailure>
+      >['accountRefusal'];
+    };
+
+/** Result of {@link ChatSessionService.recoverAfterWatchdogStop}. */
+type WatchdogRecoveryResult =
+  | { readonly recovered: true }
+  | {
+      readonly recovered: false;
+      readonly reason: 'already-active' | 'stopped' | 'resume-failed' | 'send-failed';
+      readonly detail?: string;
+    };
+
+/** A watchdog recovery in progress; a user activation of its session marks it. */
+interface RecoveryWatch {
+  userArrived: boolean;
+}
+
+/**
+ * An open user `chat:continue` / `chat:resume`, registered at RPC entry. A
+ * stop (`chat:abort`, tab close) of its session or tab sets `stopped`, so the
+ * call never activates the session afterwards. A flag, not a counter sample:
+ * nothing prunes or reuses it while the call is open.
+ */
+interface UserIntent {
+  stopped: boolean;
+  readonly end: () => void;
+}
+
 @injectable()
 export class ChatSessionService {
+  /** Activation gates by session or tab id (see `withActivationGate`). */
+  private activationGateMap?: Map<string, Promise<void>>;
+  /** Watchdog recoveries in progress by session or tab id. */
+  private recoveryWatchMap?: Map<string, Set<RecoveryWatch>>;
+
+  // Lazy so that receivers built without the constructor (prototype specs) still work.
+  private get activationGates(): Map<string, Promise<void>> {
+    return (this.activationGateMap ??= new Map());
+  }
+
+  private get recoveryWatches(): Map<string, Set<RecoveryWatch>> {
+    return (this.recoveryWatchMap ??= new Map());
+  }
+
+  /** Open user `chat:continue` / `chat:resume` calls by session or tab id. */
+  private userIntentMap?: Map<string, Set<UserIntent>>;
+
+  private get userIntents(): Map<string, Set<UserIntent>> {
+    return (this.userIntentMap ??= new Map());
+  }
+
   private readonly pendingLineage = new Map<
     string,
     {
@@ -359,6 +418,9 @@ export class ChatSessionService {
       readonly roots: readonly string[];
     }
   >();
+
+  /** Set once the native child catalog pass-through has been logged. */
+  private nativeChildPassThroughWarned = false;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -396,6 +458,12 @@ export class ChatSessionService {
     private readonly slashCommandRouter: ChatSlashCommandRouterService,
     @inject(SETTINGS_TOKENS.MODEL_SETTINGS)
     private readonly modelSettings: ModelSettings,
+    /**
+     * @deprecated Unused. Connectors are now served by the MCP gateway, so
+     * this service no longer reads connector secrets. The parameter stays
+     * only because 16 specs construct the service positionally; remove with
+     * its 16 positional specs (TASK_2026_979_9e1f follow-up).
+     */
     @inject(TOKENS.AUTH_SECRETS_SERVICE)
     private readonly authSecretsService: IAuthSecretsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER)
@@ -806,83 +874,7 @@ export class ChatSessionService {
   }
 
   /**
-   * Lazily-built resolver that rebuilds session-time Smithery MCP overrides
-   * from the encrypted install manifest. Built once and reused; reads the
-   * manifest on each `buildOverrides()` so installs/uninstalls take effect on
-   * the next session start without restarting.
-   */
-  private smitheryOverrideResolver?: SmitheryOverrideResolver;
-
-  private getSmitheryOverrideResolver(): SmitheryOverrideResolver {
-    if (!this.smitheryOverrideResolver) {
-      const getApiKey = async (): Promise<string | null> =>
-        (await this.authSecretsService.getProviderKey(
-          SMITHERY_API_KEY_SECRET_ID,
-        )) ?? null;
-
-      const registry = new SmitheryRegistrySource({
-        getApiKey,
-        logger: this.logger,
-      });
-      const connectionResolver = new SmitheryConnectionResolver(
-        getApiKey,
-        registry,
-      );
-      const manifest = new SmitheryInstalledManifestStore(
-        createSmitheryConfigSecretStore({
-          getProviderKey: (id) => this.authSecretsService.getProviderKey(id),
-          setProviderKey: (id, value) =>
-            this.authSecretsService.setProviderKey(id, value),
-          deleteProviderKey: (id) =>
-            this.authSecretsService.deleteProviderKey(id),
-        }),
-      );
-      this.smitheryOverrideResolver = new SmitheryOverrideResolver({
-        manifest,
-        resolver: connectionResolver,
-        logger: this.logger,
-      });
-    }
-    return this.smitheryOverrideResolver;
-  }
-
-  /**
-   * Lazily-built resolver that rebuilds session-time OAuth MCP overrides from
-   * the connected manifest, refreshing near-expiry tokens. Built once and
-   * reused; reads the manifest + token store on each `buildOverrides()` so new
-   * connections take effect on the next session start without restarting.
-   *
-   * Constructed WITHOUT the interactive `connect()` deps (loopback server /
-   * browser opener) — only the token paths are exercised here.
-   */
-  private oauthOverrideResolver?: McpOAuthOverrideResolver;
-
-  private getOAuthOverrideResolver(): McpOAuthOverrideResolver {
-    if (!this.oauthOverrideResolver) {
-      const tokenStore = createMcpOAuthTokenStore({
-        getProviderKey: (id) => this.authSecretsService.getProviderKey(id),
-        setProviderKey: (id, value) =>
-          this.authSecretsService.setProviderKey(id, value),
-        deleteProviderKey: (id) =>
-          this.authSecretsService.deleteProviderKey(id),
-      });
-      const manifest = new McpOAuthInstalledManifestStore();
-      const service = new McpOAuthService({
-        tokenStore,
-        manifest,
-        logger: this.logger,
-      });
-      this.oauthOverrideResolver = new McpOAuthOverrideResolver({
-        manifest,
-        service,
-        logger: this.logger,
-      });
-    }
-    return this.oauthOverrideResolver;
-  }
-
-  /**
-   * Bound a NAMED launch's pre-admission preparation (MCP/OAuth overrides,
+   * Bound a NAMED launch's pre-admission preparation (MCP overrides,
    * prompts, provider profile, output style) by the handler-entry deadline
    * (D76 item 3). Once the deadline passes the caller gets the admission's own
    * refusal instead of an answer after the renderer gave up. The abandoned
@@ -925,40 +917,15 @@ export class ChatSessionService {
   }
 
   /**
-   * Merge manifest-resolved Smithery overrides UNDER any caller-supplied
-   * overrides (caller wins on key collision, matching the builder's
-   * `mergeMcpOverride` contract). Never throws — Smithery contributes nothing on
-   * empty manifest / missing key / resolution failure.
+   * The `mcpServersOverride` a session starts with: only what the caller
+   * supplied. Installed connectors (Smithery, OAuth) no longer become
+   * per-server overrides here; every session reaches them through the MCP
+   * gateway behind the single `ptah` entry (D-U1).
    */
-  private async buildMcpServersOverride(
+  private buildMcpServersOverride(
     callerOverride: Record<string, McpHttpServerOverride> | undefined,
   ): Promise<Record<string, McpHttpServerOverride> | undefined> {
-    let smithery: Record<string, McpHttpServerOverride> = {};
-    try {
-      smithery = await this.getSmitheryOverrideResolver().buildOverrides();
-    } catch (error: unknown) {
-      this.logger.warn('[RPC] chat:start - Smithery override build failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    let oauth: Record<string, McpHttpServerOverride> = {};
-    try {
-      oauth = await this.getOAuthOverrideResolver().buildOverrides();
-    } catch (error: unknown) {
-      this.logger.warn('[RPC] chat:start - OAuth override build failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    const hasSmithery = Object.keys(smithery).length > 0;
-    const hasOAuth = Object.keys(oauth).length > 0;
-    const hasCaller =
-      !!callerOverride && Object.keys(callerOverride).length > 0;
-    if (!hasSmithery && !hasOAuth && !hasCaller) {
-      return callerOverride;
-    }
-    return { ...smithery, ...oauth, ...(callerOverride ?? {}) };
+    return Promise.resolve(callerOverride);
   }
 
   /**
@@ -1038,6 +1005,11 @@ export class ChatSessionService {
         `Codex chat does not support the "${optionError.key}" option.`,
         'CODEX_UNSUPPORTED_OPTION',
       );
+    } else if (adapterError?.code === 'unsupported-command') {
+      failure = new RpcUserError(
+        `Codex app-server does not support /${adapterError.command} in Ptah chat.`,
+        'CODEX_UNSUPPORTED_OPTION',
+      );
     } else if (adapterError?.code === 'busy') {
       failure = new RpcUserError(
         'Codex chat is busy. Try again when the current operation finishes.',
@@ -1061,6 +1033,14 @@ export class ChatSessionService {
       error: failure.message,
       errorCode: failure.errorCode,
     };
+  }
+
+  /**
+   * The coded failure of either native runtime, Codex first. `undefined`
+   * leaves the error to the caller's generic path.
+   */
+  private nativeFailure(error: unknown): ChatStartResult | undefined {
+    return this.codexFailure(error) ?? providerSessionFailure(error);
   }
 
   /**
@@ -1101,8 +1081,8 @@ export class ChatSessionService {
       });
       return { success: false, error: CARRY_OVER_PROVIDER_CHANGED };
     }
-    const codexFailure = this.codexFailure(error);
-    if (codexFailure) return codexFailure;
+    const nativeFailure = this.nativeFailure(error);
+    if (nativeFailure) return nativeFailure;
     const refusal = mainSessionAccountFailure(error);
     if (refusal) return refusal;
     const safeError = new Error(
@@ -1137,9 +1117,9 @@ export class ChatSessionService {
     }
     // An unset Claude profile means the shared env serves the active provider.
     const served =
-      execution.runtime === 'codex-app-server'
-        ? execution.seed.providerId
-        : (execution.providerProfile?.providerId ?? activeNow);
+      execution.runtime === 'claude-sdk'
+        ? (execution.providerProfile?.providerId ?? activeNow)
+        : execution.seed.providerId;
     if (served !== expectedProviderId) {
       throw new CarryOverProviderChangedError();
     }
@@ -1249,30 +1229,16 @@ export class ChatSessionService {
       });
 
       if (mcpServerRunning) {
-        // Awaited: subagents spawned by this session discover the server
-        // through `.mcp.json`, so the entry must be on disk before the session
-        // starts (TASK_2026_318).
-        //
-        // And the outcome is READ (TASK_2026_332). The call used to resolve
-        // with `undefined` whether or not it wrote anything, so a contended
-        // config lock started this session claiming MCP was available while the
-        // entry subagents look for was absent. `false` is the honest answer and
-        // the SDK path already supports it.
+        // A readiness answer, not a write (TASK_2026_979 B19): it is false
+        // only when the HTTP server is down or being torn down, and then the
+        // session starts without Ptah's server. Subagents reach `ptah`
+        // through the session's own spawn config; no `.mcp.json` is written.
         const registration = await timing.measure('mcpRegistration', () =>
           this.codeExecutionMcp.ensureRegisteredForSubagents());
-        if (!registration.registered && registration.reason === 'timeout') {
-          // The registration is still queued and lands in the background. The
-          // session's own Ptah MCP config is built per session and does not read
-          // `.mcp.json`, so only subagents started before the write miss the
-          // entry. Disabling MCP for the whole session would cost far more.
-          this.logger.warn(
-            '[ptah.main] chat:start - .mcp.json registration still pending; starting with session MCP',
-            { reason: registration.reason },
-          );
-        } else if (!registration.registered) {
+        if (!registration.registered) {
           mcpServerRunning = false;
           this.logger.warn(
-            '[ptah.main] chat:start - .mcp.json entry absent, starting session without MCP',
+            '[ptah.main] chat:start - Ptah MCP server not ready, starting session without MCP',
             { reason: registration.reason },
           );
         }
@@ -1280,6 +1246,9 @@ export class ChatSessionService {
 
       await this.launchSdkSession({
         logLabel: 'chat:start',
+        ...(params.surfaceMode || params.mcpToolProfile === 'apps'
+          ? {}
+          : { mainChat: true }),
         tabId,
         workspaceId: workspacePath,
         projectPath: workspacePath,
@@ -1321,8 +1290,8 @@ export class ChatSessionService {
           error: error.message,
           errorCode: error.errorCode,
         };
-      const codexFailure = this.codexFailure(error);
-      if (codexFailure) return codexFailure;
+      const nativeFailure = this.nativeFailure(error);
+      if (nativeFailure) return nativeFailure;
       const refusal = mainSessionAccountFailure(error);
       if (refusal) return refusal;
       this.logger.error(
@@ -1357,17 +1326,7 @@ export class ChatSessionService {
           input.workspaceRoot,
           '',
         );
-      const native =
-        profile &&
-        !profile.authEnv.ANTHROPIC_BASE_URL &&
-        !profile.authEnv.ANTHROPIC_API_KEY &&
-        !profile.authEnv.ANTHROPIC_AUTH_TOKEN;
-      const models = native
-        ? await this.childModelCatalog.getNativeClaudeModels()
-        : profile
-          ? await this.childModelCatalog.getModelsForProviderProfile(profile)
-          : await this.childModelCatalog.getSupportedModels();
-      return models.map((item) => item.value);
+      return await childModelIds(this.childModelCatalog, profile);
     } catch (error: unknown) {
       // degradation-audit: reported - routing is optional; an empty catalog keeps the host default model.
       this.logger.warn(
@@ -1397,6 +1356,8 @@ export class ChatSessionService {
     // Set once a workspace provider profile is in use: from then on, logs and
     // child-facing errors must not carry provider-supplied text.
     let profileProbe = false;
+    // Set once the profile is known to be the native Claude login.
+    let native = false;
     try {
       const account = await this.gateAccount({
         workspacePath: input.workspaceRoot,
@@ -1429,18 +1390,13 @@ export class ChatSessionService {
           input.workspaceRoot,
           input.model,
         );
-      const native =
-        profile &&
-        !profile.authEnv.ANTHROPIC_BASE_URL &&
-        !profile.authEnv.ANTHROPIC_API_KEY &&
-        !profile.authEnv.ANTHROPIC_AUTH_TOKEN;
+      native = isNativeChildModelProfile(profile);
       profileProbe = Boolean(profile) && !native;
-      const models = native
-        ? await this.childModelCatalog.getNativeClaudeModels()
-        : profile
-          ? await this.childModelCatalog.getModelsForProviderProfile(profile)
-          : await this.childModelCatalog.getSupportedModels();
-      if (models.length === 0) {
+      const acceptedModels = await childModelIds(this.childModelCatalog, profile);
+      if (acceptedModels.length === 0) {
+        // Revision 2 S-C: the native login validates its own models, so an
+        // empty catalog must not refuse every native child spawn.
+        if (native) return this.passNativeChildModelThrough(input.model);
         this.logger.warn(
           '[ChatSessionService] Provider returned an empty model catalog',
         );
@@ -1450,12 +1406,13 @@ export class ChatSessionService {
           message: 'the provider returned an empty model catalog',
         };
       }
-      const acceptedModels = models.map((item) => item.value);
-      const resolvedModel = this.childModelCatalog.resolveModelId(
-        input.model,
-        profile?.authEnv,
-        profileProbe,
-      );
+      const resolvedModel = native
+        ? resolveNativeTierAlias(input.model, acceptedModels, this.logger)
+        : this.childModelCatalog.resolveModelId(
+            input.model,
+            profile?.authEnv,
+            profileProbe,
+          );
       if (!acceptedModels.includes(resolvedModel)) {
         return {
           accepted: false,
@@ -1466,6 +1423,11 @@ export class ChatSessionService {
       }
       return { accepted: true, resolvedModel };
     } catch (error: unknown) {
+      if (native) {
+        // The native catalog read failed: the model passes through with a
+        // warn and the Claude runtime validates it.
+        return this.passNativeChildModelThrough(input.model);
+      }
       if (profileProbe) {
         this.logger.error(
           '[ChatSessionService] Child model catalog unavailable',
@@ -1487,6 +1449,31 @@ export class ChatSessionService {
         message: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /**
+   * Admit a native child model unchecked when the native Claude catalog is
+   * empty or unreadable (Revision 2 S-C): the requested model passes through
+   * unchanged and the Claude runtime validates it at launch. Warns once per
+   * service lifetime; later pass-throughs log at debug.
+   */
+  private passNativeChildModelThrough(model: string): {
+    readonly accepted: true;
+    readonly resolvedModel: string;
+  } {
+    if (!this.nativeChildPassThroughWarned) {
+      this.nativeChildPassThroughWarned = true;
+      this.logger.warn(
+        '[ChatSessionService] Native Claude model catalog is empty or unavailable; passing the requested child model through for the Claude runtime to validate',
+        { model },
+      );
+    } else {
+      this.logger.debug(
+        '[ChatSessionService] Native child model passed through without a catalog',
+        { model },
+      );
+    }
+    return { accepted: true, resolvedModel: model };
   }
 
   /**
@@ -1571,8 +1558,8 @@ export class ChatSessionService {
 
       return toolProfileApplied ? { success: true, toolProfileApplied } : { success: true };
     } catch (error) {
-      const codexFailure = this.codexFailure(error);
-      if (codexFailure) return codexFailure;
+      const nativeFailure = this.nativeFailure(error);
+      if (nativeFailure) return nativeFailure;
       const refusal = mainSessionAccountFailure(error);
       if (refusal) return refusal;
       this.logger.error(
@@ -1663,6 +1650,7 @@ export class ChatSessionService {
 
       await this.launchSdkSession({
         logLabel: 'handoff session',
+        expectedRuntime: params.expectedRuntime,
         tabId,
         workspaceId: workspaceRoot,
         projectPath: cwd,
@@ -1679,8 +1667,8 @@ export class ChatSessionService {
 
       return { success: true };
     } catch (error) {
-      const codexFailure = this.codexFailure(error);
-      if (codexFailure) return codexFailure;
+      const nativeFailure = this.nativeFailure(error);
+      if (nativeFailure) return nativeFailure;
       const refusal = mainSessionAccountFailure(error);
       if (refusal) return refusal;
       const kind = safeErrorKind(error);
@@ -1834,6 +1822,9 @@ export class ChatSessionService {
               currentModel,
               modelIsStored,
             );
+        if (input.expectedRuntime && input.expectedRuntime !== execution.runtime) {
+          throw new Error('The workspace runtime changed since the predecessor started');
+        }
         return { config, execution };
       },
     );
@@ -1868,6 +1859,9 @@ export class ChatSessionService {
           ? {
               model: execution.model,
               providerProfile: execution.providerProfile,
+              ...(input.mainChat && config.enhancedPromptsContent?.trim()
+                ? { preset: 'enhanced' as const }
+                : {}),
               // Named only; the ambient launch config keeps its existing fields.
               ...(input.accountSelection
                 ? {
@@ -1878,24 +1872,34 @@ export class ChatSessionService {
             }
           : { model: execution.seed.model }),
       };
-      // By design, Codex does not consume Claude plugin-config roots; persist
-      // them as session policy lineage through its native metadata write.
-      const codexStartConfig = {
+      // By design, native runtimes do not consume Claude plugin-config roots.
+      // Codex persists them as session policy lineage through its native
+      // metadata write; a provider session starts with the plain config.
+      const nativeStartConfig = {
         ...startConfig,
         pluginConfigAncestorRoots: undefined,
       };
-      const startAdapter = () =>
-        execution.runtime === 'codex-app-server'
-          ? this.sessionMetadataStore.withCodexStartLineage(
+      const startAdapter = () => {
+        switch (execution.runtime) {
+          case 'codex-app-server':
+            return this.sessionMetadataStore.withCodexStartLineage(
               input.pluginConfigAncestorRoots ?? [],
-              () => this.sdkAdapter.startChatSession(codexStartConfig),
-            )
-          : this.sdkAdapter.startChatSession(startConfig);
+              () => this.sdkAdapter.startChatSession(nativeStartConfig),
+            );
+          case 'provider-session':
+            return this.sdkAdapter.startChatSession(nativeStartConfig);
+          case 'claude-sdk':
+            return this.sdkAdapter.startChatSession(startConfig);
+        }
+      };
       const stream = input.admissionTiming
         ? await input.admissionTiming.measure('sdkStart', startAdapter)
         : await startAdapter();
+      // A native start wrote the session identity before it returned, so the
+      // pending lineage is no longer the source for child launches.
+      if (execution.runtime !== 'claude-sdk') this.pendingLineage.delete(tabId);
+      // Model-substitution notices are Codex-only.
       if (execution.runtime === 'codex-app-server') {
-        this.pendingLineage.delete(tabId);
         try {
           await this.runtimeProfile?.publishRuntimeNotices(execution, {
             tabId,
@@ -1925,6 +1929,20 @@ export class ChatSessionService {
    */
   async continueSession(
     params: ChatContinueParams & MainSessionAccountSelection,
+  ): Promise<ChatContinueResult> {
+    // Before any await, so a watchdog recovery sees the user's turn during
+    // its account, folder and MCP preflight (TASK_2026_2288 C).
+    const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    try {
+      return await this.continueSessionUnderIntent(params, intent);
+    } finally {
+      intent.end();
+    }
+  }
+
+  private async continueSessionUnderIntent(
+    params: ChatContinueParams & MainSessionAccountSelection,
+    intent: UserIntent,
   ): Promise<ChatContinueResult> {
     const admissionDeadline = namedAdmissionDeadline();
     const stopGeneration =
@@ -2016,6 +2034,10 @@ export class ChatSessionService {
         followUp.queue.assertTabOwnsSession(sessionId, tabId);
       }
       let followUpIdentity = followUp?.queue.liveIdentity(sessionId);
+      // Idle-only normal send: a running turn refuses it with TURN_IN_FLIGHT
+      // and the renderer queues it instead, so it neither waits unseen behind
+      // the turn nor interrupts it.
+      const requireIdle = !followUp && params.admission === 'require-idle';
       driveAttempt = await this.driverLock.beginDrive(sessionId, tabId);
       await this.gateAccount({
         sessionId,
@@ -2027,25 +2049,15 @@ export class ChatSessionService {
         await this.historyRead.resolveSessionFolder(sessionId);
       // Threaded into the resume below rather than dropped: `autoResumeIfInactive`
       // re-derives `mcpServerRunning` from `isMcpServerRunning()`, which only
-      // says the HTTP server is up — it cannot know whether the `.mcp.json`
-      // entry was actually written (TASK_2026_332).
+      // says the HTTP server is up, not whether it is being torn down.
       let mcpRegisteredForSubagents = true;
       if (this.sdkContext.isMcpServerRunning()) {
         const registration =
           await this.codeExecutionMcp.ensureRegisteredForSubagents();
-        // A deadline expiry means the write is still queued, not refused: the
-        // resumed session's own MCP config does not read `.mcp.json`.
-        const pending =
-          !registration.registered && registration.reason === 'timeout';
-        mcpRegisteredForSubagents = registration.registered || pending;
-        if (pending) {
+        mcpRegisteredForSubagents = registration.registered;
+        if (!registration.registered) {
           this.logger.warn(
-            '[ptah.main] chat:continue - .mcp.json registration still pending; resuming with session MCP',
-            { reason: registration.reason },
-          );
-        } else if (!registration.registered) {
-          this.logger.warn(
-            '[ptah.main] chat:continue - .mcp.json entry absent, resuming without MCP',
+            '[ptah.main] chat:continue - Ptah MCP server not ready, resuming without MCP',
             { reason: registration.reason },
           );
         }
@@ -2095,13 +2107,19 @@ export class ChatSessionService {
         await this.endDeadRecordBeforeSlashCommand(sessionId, tabId);
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
       } else {
-        const resumeOutcome = await this.autoResumeIfInactive(
+        const resumeOutcome = await this.withUserActivation(
+          intent,
           sessionId,
           tabId,
-          prompt,
-          { ...params, admissionDeadline },
-          mcpRegisteredForSubagents,
-          { deliversFollowUp: true },
+          () =>
+            this.autoResumeIfInactive(
+              sessionId,
+              tabId,
+              prompt,
+              { ...params, admissionDeadline },
+              mcpRegisteredForSubagents,
+              { deliversFollowUp: true },
+            ),
         );
         if ('error' in resumeOutcome) {
           await this.driverLock.abandonDrive(sessionId, driveAttempt);
@@ -2150,8 +2168,9 @@ export class ChatSessionService {
           sessionId,
           workspacePath,
         );
-      // Native Codex thread resume starts the turn (prompt and attachments).
-      // Claude resume ignores them, so only that Codex turn skips the second send.
+      // A native resume (Codex thread or provider session) starts the turn
+      // (prompt and attachments). Claude resume ignores them, so only a native
+      // turn skips the second send.
       if (promptDelivered) {
         if (followUp) {
           if (followUp.queue.isAbandoned(sessionId, followUp.clientMessageId)) {
@@ -2197,7 +2216,13 @@ export class ChatSessionService {
       try {
         // A queued follow-up never interrupts the running turn, even when its
         // text reads like a stop request: Stop is the explicit control.
-        if (!justResumed && !followUp && hasStopIntent(prompt)) {
+        // An idle-only send has no turn to stop: a busy session refuses it.
+        if (
+          !justResumed &&
+          !followUp &&
+          !requireIdle &&
+          hasStopIntent(prompt)
+        ) {
           const autopilotEnabled = this.configManager.getWithDefault<boolean>(
             'autopilot.enabled',
             false,
@@ -2287,6 +2312,7 @@ export class ChatSessionService {
             images,
             clientMessageId: params.clientMessageId,
             ...(followUp ? { queueIntent: 'next-turn' as const } : {}),
+            ...(requireIdle ? { admission: 'require-idle' as const } : {}),
           },
         );
         if (followUp) followUp.queue.trackSubmission(sessionId, submission);
@@ -2346,6 +2372,34 @@ export class ChatSessionService {
       await this.driverLock.abandonDrive(params.sessionId, driveAttempt);
       if (error instanceof RpcUserError) followUpRefusalCode = error.errorCode;
       if (
+        error instanceof SessionAdmissionRefusedError &&
+        error.reason === 'session-ended' &&
+        params.admission === 'require-idle'
+      ) {
+        return {
+          success: false,
+          sessionId: params.sessionId,
+          errorCode: 'SESSION_ENDED',
+          error: 'The session ended before the message was sent.',
+        };
+      }
+      if (
+        error instanceof SessionAdmissionRefusedError &&
+        error.reason === 'busy' &&
+        params.admission === 'require-idle'
+      ) {
+        this.logger.info('RPC: chat:continue - turn in flight, not admitted', {
+          sessionId: params.sessionId,
+          tabId: params.tabId,
+        });
+        return {
+          success: false,
+          sessionId: params.sessionId,
+          errorCode: 'TURN_IN_FLIGHT',
+          error: 'A turn is running. The message was not sent.',
+        };
+      }
+      if (
         error instanceof Error &&
         error.message.includes('FOLLOW_UP_ID_CONFLICT')
       ) {
@@ -2356,10 +2410,10 @@ export class ChatSessionService {
           errorCode: 'FOLLOW_UP_ID_CONFLICT',
         };
       }
-      const codexFailure = this.codexFailure(error);
-      if (codexFailure) {
-        followUpRefusalCode = codexFailure.errorCode;
-        return codexFailure;
+      const nativeFailure = this.nativeFailure(error);
+      if (nativeFailure) {
+        followUpRefusalCode = nativeFailure.errorCode;
+        return nativeFailure;
       }
       const refusal = mainSessionAccountFailure(error);
       if (refusal) {
@@ -2415,6 +2469,18 @@ export class ChatSessionService {
    */
   async resumeSession(
     params: ChatResumeParams & MainSessionAccountSelection,
+  ): Promise<ChatResumeResult> {
+    const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    try {
+      return await this.resumeSessionUnderIntent(params, intent);
+    } finally {
+      intent.end();
+    }
+  }
+
+  private async resumeSessionUnderIntent(
+    params: ChatResumeParams & MainSessionAccountSelection,
+    intent: UserIntent,
   ): Promise<ChatResumeResult> {
     const admissionDeadline = namedAdmissionDeadline();
     const timing = new ChatAdmissionTiming(this.logger, 'chat:resume');
@@ -2622,7 +2688,7 @@ export class ChatSessionService {
         if (!driveAttempt) {
           activated = false;
         } else if (!this.hasLiveSessionStream(sessionId, params.tabId)) {
-          const activateResult = await timing.measure('sdkActivation', () => this.autoResumeIfInactive(
+          const activateResult = await timing.measure('sdkActivation', () => this.withUserActivation(intent, sessionId, params.tabId, () => this.autoResumeIfInactive(
             sessionId,
             params.tabId,
             '',
@@ -2635,7 +2701,7 @@ export class ChatSessionService {
               accountSelection: params.accountSelection,
               admissionDeadline,
             },
-          ));
+          )));
           if ('justResumed' in activateResult) {
             activated =
               activateResult.justResumed ||
@@ -2706,8 +2772,8 @@ export class ChatSessionService {
       timingResult = 'error';
       if (driveAttempt)
         await this.driverLock.abandonDrive(params.sessionId, driveAttempt);
-      const codexFailure = this.codexFailure(error);
-      if (codexFailure) return codexFailure;
+      const nativeFailure = this.nativeFailure(error);
+      if (nativeFailure) return nativeFailure;
       const refusal = mainSessionAccountFailure(error);
       if (refusal) return refusal;
       if (error instanceof RpcUserError) {
@@ -2752,6 +2818,9 @@ export class ChatSessionService {
         cause,
       });
       this.followUpQueue?.advanceStopGeneration(sessionId);
+      // Before any await: an open continue or resume of this id never
+      // activates the session after this stop (TASK_2026_2288 C).
+      this.cancelUserIntents(sessionId);
       const customAbortResult = await this.ptahCli.handleAbort(params);
       if (customAbortResult.error !== '__NOT_PTAH_CLI__') {
         return customAbortResult;
@@ -2902,17 +2971,25 @@ export class ChatSessionService {
     tabId: string,
     workspacePath: string,
     systemPrompt?: string,
-  ): Promise<
-    | { alreadyActive: true }
-    | { resumed: true }
-    | {
-        resumed: false;
-        error: string;
-        accountRefusal?: NonNullable<
-          ReturnType<typeof mainSessionAccountFailure>
-        >['accountRefusal'];
-      }
-  > {
+  ): Promise<SessionActivation> {
+    return this.withActivationGate([sessionId, tabId], 'user', () =>
+      this.activateSession(sessionId, tabId, workspacePath, systemPrompt),
+    );
+  }
+
+  /**
+   * The activation body of {@link ensureSessionActiveForRewind}, without the
+   * activation gate: the watchdog recovery calls it while it holds the gate.
+   * `cancelled` is checked after the account gate and the driver lock; when it
+   * answers true the session is not launched.
+   */
+  private async activateSession(
+    sessionId: SessionId,
+    tabId: string,
+    workspacePath: string,
+    systemPrompt?: string,
+    cancelled: () => boolean = () => false,
+  ): Promise<SessionActivation> {
     try {
       await this.gateAccount({ sessionId });
     } catch (error: unknown) {
@@ -2924,10 +3001,15 @@ export class ChatSessionService {
         accountRefusal: refusal.accountRefusal,
       };
     }
+    if (cancelled()) return { resumed: false, error: 'stopped' };
     const driveAttempt = await this.driverLock.beginDrive(sessionId, tabId);
     try {
       if (this.hasLiveSessionStream(sessionId, tabId)) {
         return { alreadyActive: true };
+      }
+      if (cancelled()) {
+        await this.driverLock.abandonDrive(sessionId, driveAttempt);
+        return { resumed: false, error: 'stopped' };
       }
 
       const outcome = await this.autoResumeIfInactive(sessionId, tabId, '', {
@@ -2944,15 +3026,265 @@ export class ChatSessionService {
           error: outcome.error.error ?? 'Auto-resume failed',
         };
       }
-      // outcome.justResumed is `boolean`; when `autoResumeIfInactive` returned
-      // `{ justResumed: false }` it meant "already live", which we already
-      // short-circuited above via `hasLiveSessionStream`. Coerce to `true`.
-      return { resumed: true };
+      // `{ justResumed: false }` means another path made the session live
+      // after the check above, so this call did not resume it.
+      return outcome.justResumed ? { resumed: true } : { alreadyActive: true };
     } catch (error) {
       await this.driverLock.abandonDrive(sessionId, driveAttempt);
       throw error;
     } finally {
       await this.driverLock.settleDrive(sessionId, driveAttempt);
+    }
+  }
+
+  /**
+   * Resume a session the no-activity watchdog ended and send it one recovery
+   * prompt (TASK_2026_2288 C). The prompt has a `peer` origin, so the chat and
+   * the transcript show it as an automatic message, never as the user's words.
+   *
+   * Safe outcome on any doubt: no recovery.
+   * - It runs inside the session's activation gate, so it never races a
+   *   `chat:continue`, `chat:resume` or rewind activation. A user activation
+   *   that arrives while it runs makes it stand down before the prompt.
+   * - A stop of either id (`chat:abort`, for example a tab close) at or after
+   *   `endedAt` (the start of the watchdog teardown) cancels it. The check runs
+   *   on entry and after each await. A stop that lands while the resume
+   *   launches the session ends that relaunched session again.
+   * - The prompt is admitted with `require-idle`: if another turn started or a
+   *   message is queued, the prompt is dropped, never queued.
+   */
+  async recoverAfterWatchdogStop(input: {
+    readonly sessionId: string;
+    readonly tabId: string;
+    readonly prompt: string;
+    readonly senderName: string;
+    readonly endedAt: number;
+  }): Promise<WatchdogRecoveryResult> {
+    const stoppedSinceEnd = (): boolean =>
+      [input.sessionId, input.tabId].some(
+        (id) => this.followUpQueue?.stoppedSince(id, input.endedAt) === true,
+      );
+    if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
+    const keys = [...new Set([input.sessionId, input.tabId])];
+    // A user continue or resume is already in its preflight: the turn is theirs.
+    if (this.hasUserIntent(keys)) {
+      return { recovered: false, reason: 'already-active' };
+    }
+    const watch: RecoveryWatch = { userArrived: false };
+    for (const key of keys) {
+      const watches = this.recoveryWatches.get(key) ?? new Set<RecoveryWatch>();
+      watches.add(watch);
+      this.recoveryWatches.set(key, watches);
+    }
+    try {
+      return await this.withActivationGate(keys, 'recovery', () =>
+        this.runWatchdogRecovery(input, stoppedSinceEnd, watch),
+      );
+    } finally {
+      for (const key of keys) {
+        const watches = this.recoveryWatches.get(key);
+        watches?.delete(watch);
+        if (watches?.size === 0) this.recoveryWatches.delete(key);
+      }
+    }
+  }
+
+  /** The recovery steps; the caller holds the session's activation gate. */
+  private async runWatchdogRecovery(
+    input: {
+      readonly sessionId: string;
+      readonly tabId: string;
+      readonly prompt: string;
+      readonly senderName: string;
+    },
+    stoppedSinceEnd: () => boolean,
+    watch: RecoveryWatch,
+  ): Promise<WatchdogRecoveryResult> {
+    const sessionId = input.sessionId as SessionId;
+    const userOwned = (): boolean =>
+      watch.userArrived || this.hasLiveSessionStream(sessionId, input.tabId);
+    if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
+    if (userOwned()) return { recovered: false, reason: 'already-active' };
+    let resumed: SessionActivation;
+    try {
+      const workspacePath = await this.historyRead.resolveSessionFolder(sessionId);
+      if (stoppedSinceEnd()) return { recovered: false, reason: 'stopped' };
+      if (userOwned()) return { recovered: false, reason: 'already-active' };
+      resumed = await this.activateSession(
+        sessionId,
+        input.tabId,
+        workspacePath,
+        undefined,
+        () => stoppedSinceEnd() || watch.userArrived,
+      );
+    } catch (error: unknown) {
+      return {
+        recovered: false,
+        reason: 'resume-failed',
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if ('alreadyActive' in resumed) {
+      return { recovered: false, reason: 'already-active' };
+    }
+    if (stoppedSinceEnd()) {
+      // A stop during the launch found no record to end, so this call ends
+      // the session it launched: the tab is closed or the user stopped it.
+      if (resumed.resumed) await this.endRecoveredSession(sessionId);
+      return { recovered: false, reason: 'stopped' };
+    }
+    if (!resumed.resumed) {
+      return watch.userArrived
+        ? { recovered: false, reason: 'already-active' }
+        : { recovered: false, reason: 'resume-failed', detail: resumed.error };
+    }
+    // The user's own activation waits on the gate; the session is theirs now.
+    if (watch.userArrived) return { recovered: false, reason: 'already-active' };
+    try {
+      await this.sdkAdapter.sendMessageToSession(sessionId, input.prompt, {
+        origin: { kind: 'peer', from: 'ptah', name: input.senderName },
+        admission: 'require-idle',
+      });
+    } catch (error: unknown) {
+      if (error instanceof SessionAdmissionRefusedError) {
+        return {
+          recovered: false,
+          reason: 'already-active',
+          detail: error.message,
+        };
+      }
+      return {
+        recovered: false,
+        reason: 'send-failed',
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+    this.logger.info('[RPC] Session resumed after a no-activity watchdog stop', {
+      sessionId,
+      tabId: input.tabId,
+    });
+    return { recovered: true };
+  }
+
+  /** End a session the recovery launched after its tab was closed or stopped. */
+  private async endRecoveredSession(sessionId: SessionId): Promise<void> {
+    try {
+      await this.sdkAdapter.interruptSession(sessionId, 'user-stop');
+    } catch (error: unknown) {
+      this.logger.error(
+        '[RPC] Ending a recovered session after a stop failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  }
+
+  /**
+   * Record an open user `chat:continue` / `chat:resume` for the keys and mark
+   * any watchdog recovery of them, so the recovery stands down. Call it at RPC
+   * entry, before the first await: a stop of either key from then on cancels
+   * the call's activation (TASK_2026_2288 C).
+   */
+  private beginUserIntent(keys: readonly (string | undefined)[]): UserIntent {
+    const unique = [
+      ...new Set(keys.filter((key): key is string => !!key)),
+    ];
+    let ended = false;
+    const intent: UserIntent = {
+      stopped: false,
+      end: () => {
+        if (ended) return;
+        ended = true;
+        for (const key of unique) {
+          const intents = this.userIntents.get(key);
+          intents?.delete(intent);
+          if (intents?.size === 0) this.userIntents.delete(key);
+        }
+      },
+    };
+    for (const key of unique) {
+      const intents = this.userIntents.get(key) ?? new Set<UserIntent>();
+      intents.add(intent);
+      this.userIntents.set(key, intents);
+      for (const watch of this.recoveryWatches.get(key) ?? []) {
+        watch.userArrived = true;
+      }
+    }
+    return intent;
+  }
+
+  private hasUserIntent(keys: readonly string[]): boolean {
+    return keys.some((key) => (this.userIntents.get(key)?.size ?? 0) > 0);
+  }
+
+  /** A stop of `id` cancels the activation of every open user intent for it. */
+  private cancelUserIntents(id: string): void {
+    for (const intent of this.userIntents.get(id) ?? []) intent.stopped = true;
+  }
+
+  /**
+   * A user activation through the gate. A stop (`chat:abort`, tab close) of
+   * the session or tab at any time after the RPC registered `intent` cancels
+   * it, so a closed tab is not started again by a continue that was in its
+   * preflight or queued behind a recovery (TASK_2026_2288 C).
+   */
+  private async withUserActivation<T>(
+    intent: UserIntent,
+    sessionId: SessionId,
+    tabId: string,
+    run: () => Promise<T>,
+  ): Promise<T | { error: ChatContinueResult }> {
+    const keys = [sessionId, tabId].filter((key) => key.length > 0);
+    return this.withActivationGate(keys, 'user', async () => {
+      if (intent.stopped) {
+        this.logger.info('[RPC] Activation cancelled by a stop after the request', {
+          sessionId,
+          tabId,
+        });
+        return { error: { success: false, cancelled: true, sessionId } };
+      }
+      return run();
+    });
+  }
+
+  /**
+   * Run one session activation at a time per key (TASK_2026_2288 C). The
+   * user's `chat:continue`, `chat:resume` and rewind activations and the
+   * watchdog recovery all go through it with the session and tab ids. A user
+   * activation marks any recovery of the same keys on entry, before it waits,
+   * so the recovery stands down instead of sending its prompt.
+   */
+  private async withActivationGate<T>(
+    keys: readonly string[],
+    owner: 'user' | 'recovery',
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const unique = [...new Set(keys.filter((key) => key.length > 0))];
+    if (owner === 'user') {
+      for (const key of unique) {
+        for (const watch of this.recoveryWatches.get(key) ?? []) {
+          watch.userArrived = true;
+        }
+      }
+    }
+    for (;;) {
+      const held = unique.flatMap((key) => {
+        const gate = this.activationGates.get(key);
+        return gate ? [gate] : [];
+      });
+      if (held.length === 0) break;
+      await Promise.all(held);
+    }
+    // No await between the empty check above and these sets.
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    for (const key of unique) this.activationGates.set(key, gate);
+    try {
+      return await run();
+    } finally {
+      for (const key of unique) {
+        if (this.activationGates.get(key) === gate) this.activationGates.delete(key);
+      }
+      release();
     }
   }
 
@@ -3132,7 +3464,7 @@ export class ChatSessionService {
       // over from the original start: the provider or the style may have
       // changed since, and Req 5.6 forbids caching the decision across sessions.
       // Named resumes bound this preparation by the handler-entry deadline (D76).
-      const { config, execution } = await this.withinNamedAdmissionDeadline(
+      const { config, execution, knownSessionChild } = await this.withinNamedAdmissionDeadline(
         named,
         params.admissionDeadline,
         async () => {
@@ -3140,10 +3472,13 @@ export class ChatSessionService {
             await this.outputStyleActivation.resolveSessionFields({
               workspaceRoot: workspacePath,
             });
+          const metadata = await this.sessionMetadataStore.get(sessionId);
+          const knownSessionChild =
+            !!this.sessionChildren?.get(sessionId) || metadata?.isChildSession === true;
           const identity = this.runtimeProfile
             ? storedChatRuntimeIdentity(
                 sessionId,
-                await this.sessionMetadataStore.get(sessionId),
+                metadata,
                 workspacePath,
               )
             : undefined;
@@ -3183,18 +3518,21 @@ export class ChatSessionService {
                 currentModel,
                 modelIsStored,
               );
-          return { config, execution };
+          return { config, execution, knownSessionChild };
         },
       );
+      const mainChat = !knownSessionChild && !params.surfaceMode &&
+        params.mcpToolProfile !== 'apps';
       const resumeConfig: AgentSessionResumeConfig = {
         ...config,
-        ...(this.sessionChildren?.get(sessionId as string)
-          ? { knownSessionChild: true }
-          : {}),
+        ...(knownSessionChild ? { knownSessionChild: true } : {}),
         ...(execution.runtime === 'claude-sdk'
           ? {
               model: execution.model,
               providerProfile: execution.providerProfile,
+              ...(mainChat && enhancedPromptsContent?.trim()
+                ? { preset: 'enhanced' as const }
+                : {}),
               // Named only: the resume reuses the stored binding (no second lease).
               ...(accountSelection
                 ? {
@@ -3205,7 +3543,7 @@ export class ChatSessionService {
             }
           : {
               model: execution.seed.model,
-              // Codex thread/resume starts the turn; Claude resume ignores these.
+              // A native resume starts the turn; Claude resume ignores these.
               ...(params.files !== undefined ? { files: params.files } : {}),
               ...(params.images !== undefined ? { images: params.images } : {}),
             }),
@@ -3226,7 +3564,7 @@ export class ChatSessionService {
         };
       }
       const nativeId =
-        options.deliversFollowUp && execution.runtime === 'codex-app-server'
+        options.deliversFollowUp && execution.runtime !== 'claude-sdk'
           ? params.clientMessageId
           : undefined;
       if (nativeId) this.followUpQueue?.commitAdmission(sessionId, nativeId);
@@ -3236,7 +3574,7 @@ export class ChatSessionService {
       try {
         stream = await this.sdkAdapter.resumeSession(
           sessionId,
-          execution.runtime === 'codex-app-server'
+          execution.runtime !== 'claude-sdk'
             ? { ...resumeConfig, pluginConfigAncestorRoots: undefined }
             : resumeConfig,
         );
@@ -3283,13 +3621,13 @@ export class ChatSessionService {
       if (lineage.legacy)
         await this.upgradeLegacyLineage(sessionId, lineage.roots);
       this.logger.info(`[RPC] Session ${sessionId} resumed successfully`);
-      // Native Codex resume starts the follow-up turn even for an empty prompt.
+      // A native resume starts the follow-up turn even for an empty prompt.
       const promptDelivered =
-        options.deliversFollowUp && execution.runtime === 'codex-app-server';
+        options.deliversFollowUp && execution.runtime !== 'claude-sdk';
       return { justResumed: true, promptDelivered };
     } catch (resumeError) {
-      const codexFailure = this.codexFailure(resumeError);
-      if (codexFailure) return { error: codexFailure };
+      const nativeFailure = this.nativeFailure(resumeError);
+      if (nativeFailure) return { error: nativeFailure };
       // A named run's refusal keeps its typed code; the conversation is kept.
       const refusal = mainSessionAccountFailure(resumeError);
       if (refusal) {
@@ -3324,7 +3662,12 @@ export class ChatSessionService {
   ): Promise<void> {
     try {
       const metadata = await this.sessionMetadataStore.get(sessionId);
-      if (metadata?.codexExecution?.runtime === 'codex-app-server') return;
+      // Native sessions keep their lineage in their own runtime metadata.
+      if (
+        metadata?.codexExecution?.runtime === 'codex-app-server' ||
+        metadata?.providerSessionExecution?.runtime === 'provider-session'
+      )
+        return;
       const upgraded =
         await this.sessionMetadataStore.upgradeLegacyPluginConfigAncestorRoots(
           sessionId,
@@ -3387,6 +3730,10 @@ export class ChatSessionService {
     tabId: string,
   ): Promise<void> {
     if (!this.sdkAdapter.isSessionActive(sessionId)) return;
+    if (this.hasLiveSessionStream(sessionId, tabId)) return;
+    const metadata = await this.sessionMetadataStore.get(sessionId);
+    // Codex opens a stream per turn. Between turns the thread stays live.
+    if (metadata?.codexExecution?.runtime === 'codex-app-server') return;
     if (this.hasLiveSessionStream(sessionId, tabId)) return;
 
     this.logger.warn(

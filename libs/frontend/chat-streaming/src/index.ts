@@ -55,6 +55,7 @@ export {
 export { BackgroundTaskStore } from './lib/background-task.store';
 export {
   AgentMonitorStore,
+  LIVE_SUBAGENT_STATUSES,
   subagentUsageView,
   type AgentCacheState,
   type AgentUsageView,
@@ -70,7 +71,19 @@ export {
   type DeliveryStatus,
   type LaneMessageDirection,
   type ParentDeliveryItem,
+  type RecoveredLaneMessage,
 } from './lib/agent-delivery.store';
+export { messageOutcomeText } from './lib/agent-message-outcome-text';
+export {
+  LaneTurnSettingsStore,
+  LANE_OPTIONS_CHECKING_TEXT,
+  LANE_OPTIONS_ERROR_TEXT,
+  LANE_OPTIONS_STALE_TEXT,
+  LANE_OPTIONS_UNREPORTED_TEXT,
+  type LaneCatalogStatus,
+  type LaneComposerCatalog,
+  type LaneTurnInputState,
+} from './lib/lane-turn-settings.store';
 export { agentVisibleInSession, knownSessionId } from './lib/session-scope';
 /**
  * Retention markers. Exported so the agent card's stdout/segment renderers can

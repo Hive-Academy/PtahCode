@@ -56,10 +56,10 @@ describe('QueuedFollowUpsComponent', () => {
     store = TestBed.inject(QueuedFollowUpStore);
   });
 
-  it('renders nothing without items, and reconciles the session view on open', () => {
+  it('renders nothing without items, and leaves reconciling to the chat view', () => {
     const fixture = render();
     expect(fixture.nativeElement.querySelector('section')).toBeNull();
-    expect(followUps.reconcile).toHaveBeenCalledWith('tab-1', S1);
+    expect(followUps.reconcile).not.toHaveBeenCalled();
   });
 
   it('lists only this tab and session as text, with a status per item', () => {
@@ -88,7 +88,7 @@ describe('QueuedFollowUpsComponent', () => {
     );
   });
 
-  it('shows Send now only for a Codex session and only for a queued item', async () => {
+  it('shows the immediate action on every card, enabled only once the backend holds it', async () => {
     store.add(entry('a'));
     store.add(entry('b', { phase: 'held' }));
     let fixture = render();
@@ -101,13 +101,27 @@ describe('QueuedFollowUpsComponent', () => {
     fixture = render();
     const buttons = fixture.nativeElement.querySelectorAll(
       '[data-testid="queued-follow-up-send-now"]',
-    );
-    expect(buttons.length).toBe(1);
+    ) as NodeListOf<HTMLButtonElement>;
+    expect(buttons.length).toBe(2);
+    expect(buttons[0].disabled).toBe(false);
+    expect(buttons[0].textContent).toContain('Send now');
+    expect(buttons[1].disabled).toBe(true);
+    expect(buttons[1].title).toBe('Waiting to queue');
     buttons[0].click();
     await fixture.whenStable();
+    expect(followUps.sendNow).toHaveBeenCalledTimes(1);
     expect(followUps.sendNow).toHaveBeenCalledWith(
       expect.objectContaining({ clientMessageId: 'a' }),
     );
+  });
+
+  it('renders the full message text on the card, not a 100-character preview', () => {
+    const long = 'x'.repeat(240);
+    store.add(entry('a', { content: long }));
+    const fixture = render();
+    const card = fixture.nativeElement.querySelector('[data-testid="queued-follow-up-item"]');
+    expect(card.textContent).toContain(long);
+    expect(card.textContent).toContain('Queued');
   });
 
   it('labels Claude Send now as Interrupt & send with an accessible preview', () => {
@@ -126,8 +140,35 @@ describe('QueuedFollowUpsComponent', () => {
       entry('a', { note: 'The turn changed. It stays queued for the next turn.' }),
     );
     const fixture = render();
+    const note = fixture.nativeElement.querySelector('[role="status"]');
+    expect(note.textContent).toContain('The turn changed');
+    expect(note.classList).toContain('text-state-need');
+  });
+
+  it('disables both buttons while an action is in flight', async () => {
+    store.add(entry('a'));
+    followUps.canSendNow.mockReturnValue(true);
+    let resolve!: () => void;
+    followUps.withdraw.mockReturnValue(
+      new Promise<boolean>((done) => (resolve = () => done(true))),
+    );
+    const fixture = render();
+    const root = fixture.nativeElement as HTMLElement;
+    (root.querySelector('[data-testid="queued-withdraw"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
     expect(
-      fixture.nativeElement.querySelector('[role="status"]').textContent,
-    ).toContain('The turn changed');
+      (root.querySelector('[data-testid="queued-withdraw"]') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (root.querySelector('[data-testid="queued-follow-up-send-now"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    resolve();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(
+      (root.querySelector('[data-testid="queued-withdraw"]') as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(followUps.withdraw).toHaveBeenCalledTimes(1);
   });
 });

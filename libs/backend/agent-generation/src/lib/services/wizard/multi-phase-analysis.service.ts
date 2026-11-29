@@ -19,7 +19,7 @@
  */
 
 import { injectable, inject } from 'tsyringe';
-import { join, relative } from 'path';
+import { join, relative, resolve } from 'path';
 import { AnalysisClaudeMdLinker } from '../analysis-claude-md-linker';
 import {
   PLATFORM_TOKENS,
@@ -34,7 +34,9 @@ import { Result, MESSAGE_TYPES, WizardPhaseId } from '@ptah-extension/shared';
 import type {
   AnalysisPhase,
   AnalysisStreamPayload,
+  ModelPair,
   ScanProgressPayload,
+  SetupPairState,
   FlatStreamEventUnion,
   MessageStartEvent,
   TextDeltaEvent,
@@ -53,6 +55,7 @@ import type {
   InternalQueryService,
   IWorkspaceLlmResolver,
   OneShotAuthOverride,
+  ResolvedSetupSnapshot,
   SDKMessage,
   StreamEventEmitter,
   StreamEvent,
@@ -150,6 +153,29 @@ class PhaseSessionMissingError extends Error {
   }
 }
 
+/** Snapshot of an actively executing in-process multi-phase analysis run. */
+export interface ActiveMultiPhaseAnalysisInfo {
+  readonly workspacePath: string;
+  readonly runId: string | null;
+  readonly slug: string | null;
+  readonly startedAt: string;
+}
+
+interface ActiveRunRecord {
+  readonly workspacePath: string;
+  readonly normalizedWorkspacePath: string;
+  readonly startedAt: string;
+  readonly abortController: AbortController;
+  promise: Promise<Result<MultiPhaseManifest, Error>> | null;
+  runId: string | null;
+  slug: string | null;
+}
+
+function normalizeWorkspacePath(workspacePath: string): string {
+  const resolved = resolve(workspacePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 /**
  * MultiPhaseAnalysisService
  *
@@ -161,7 +187,8 @@ class PhaseSessionMissingError extends Error {
  */
 @injectable()
 export class MultiPhaseAnalysisService {
-  private activeAbortController: AbortController | null = null;
+  private activeRun: ActiveRunRecord | null = null;
+  private readonly settlingByWorkspace = new Map<string, Promise<unknown>>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -180,11 +207,46 @@ export class MultiPhaseAnalysisService {
   ) {}
 
   /**
+   * Return metadata for the currently active in-process analysis run,
+   * optionally filtered to a specific workspace path.
+   */
+  getActiveRun(workspacePath?: string): ActiveMultiPhaseAnalysisInfo | null {
+    const run = this.activeRun;
+    if (!run || run.abortController.signal.aborted) {
+      return null;
+    }
+    if (
+      workspacePath !== undefined &&
+      normalizeWorkspacePath(workspacePath) !== run.normalizedWorkspacePath
+    ) {
+      return null;
+    }
+    return {
+      workspacePath: run.workspacePath,
+      runId: run.runId,
+      slug: run.slug,
+      startedAt: run.startedAt,
+    };
+  }
+
+  /**
+   * Whether a non-aborted analysis run is currently active in-process for
+   * the given workspace path.
+   */
+  isRunningForWorkspace(workspacePath: string): boolean {
+    return this.getActiveRun(workspacePath) !== null;
+  }
+
+  /**
    * Execute the full multi-phase analysis pipeline.
    *
    * With `options.resume === true` a valid version-4 manifest is continued:
    * completed phases are skipped only after their inputs and output bytes
    * verify. A legacy v3 directory is archived before a fresh v4 run starts.
+   *
+   * When a non-aborted run is already active for the same workspace, callers
+   * join and receive the active run's promise rather than aborting and wiping
+   * its in-progress slug directory.
    *
    * @param workspacePath - Workspace root path to analyze
    * @param options - Pipeline configuration
@@ -199,20 +261,7 @@ export class MultiPhaseAnalysisService {
     const mcpPort = options?.mcpPort;
     const pluginPaths = options?.pluginPaths;
     const resume = options?.resume === true;
-    // Provider and model of ONE snapshot for the workspace being analyzed —
-    // never the active workspace's model or the process-wide auth env. A
-    // caller model is kept only when that provider offers it.
-    const { model, auth } = await this.workspaceLlm.resolveForPath(
-      workspacePath,
-      { requestedModel: options?.model },
-    );
 
-    this.logger.info(`${SERVICE_TAG} Starting multi-phase analysis`, {
-      workspace: workspacePath,
-      model,
-      mcpServerRunning,
-      resume,
-    });
     if (!mcpServerRunning) {
       return Result.err(
         new Error(
@@ -220,15 +269,174 @@ export class MultiPhaseAnalysisService {
         ),
       );
     }
-    if (this.activeAbortController) {
-      this.activeAbortController.abort('new_analysis_started');
-      this.activeAbortController = null;
+
+    const normalizedWorkspacePath = normalizeWorkspacePath(workspacePath);
+    const joinableBeforeSetup = this.findJoinableRun(normalizedWorkspacePath);
+    if (joinableBeforeSetup) {
+      this.logger.info(
+        `${SERVICE_TAG} Joining active multi-phase analysis for workspace`,
+        {
+          workspace: workspacePath,
+          runId: joinableBeforeSetup.runId,
+          slug: joinableBeforeSetup.slug,
+        },
+      );
+      return joinableBeforeSetup.promise;
+    }
+
+    // Use the launch-scoped Setup snapshot when provided by the handler;
+    // otherwise resolve Setup strictly once for this launch (never reading
+    // client `options.model`, chat picker, or tab override, and never falling
+    // back to process-wide auth).
+    let snapshot: ResolvedSetupSnapshot;
+    if (options?.setupSnapshot) {
+      snapshot = options.setupSnapshot;
+    } else {
+      const resolution = await this.workspaceLlm.resolveSetup(workspacePath);
+      if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
+        const message = formatSetupResolutionError(resolution);
+        this.logger.warn(
+          `${SERVICE_TAG} Multi-phase analysis blocked by Setup resolution`,
+          {
+            workspace: workspacePath,
+            source: resolution.source,
+            kind: resolution.kind,
+            cause: resolution.cause,
+            provider: resolution.provider,
+            model: resolution.model,
+          },
+        );
+        return Result.err(new Error(message));
+      }
+      snapshot = resolution.snapshot;
+    }
+
+    // Re-check after awaiting Setup resolution in case a concurrent call for
+    // the same workspace started a run while this caller was resolving Setup.
+    const joinableAfterSetup = this.findJoinableRun(normalizedWorkspacePath);
+    if (joinableAfterSetup) {
+      this.logger.info(
+        `${SERVICE_TAG} Joining active multi-phase analysis for workspace`,
+        {
+          workspace: workspacePath,
+          runId: joinableAfterSetup.runId,
+          slug: joinableAfterSetup.slug,
+        },
+      );
+      return joinableAfterSetup.promise;
+    }
+
+    const analysisPair: ModelPair = {
+      provider: snapshot.providerId,
+      model: snapshot.model,
+    };
+    const { auth } = snapshot;
+
+    this.logger.info(`${SERVICE_TAG} Starting multi-phase analysis`, {
+      workspace: workspacePath,
+      provider: analysisPair.provider,
+      model: analysisPair.model,
+      mcpServerRunning,
+      resume,
+    });
+    if (this.activeRun) {
+      const previous = this.activeRun;
+      this.activeRun = null;
+      this.trackAbortedRunSettlement(previous);
+      if (!previous.abortController.signal.aborted) {
+        previous.abortController.abort('new_analysis_started');
+      }
     }
     const masterAbortController = new AbortController();
-    this.activeAbortController = masterAbortController;
+    const resolvedWorkspacePath = resolve(workspacePath);
+    const folderName = workspacePath.split(/[\\/]/).pop() || 'project';
+    const initialSlug =
+      typeof this.storageService.getRunDir === 'function'
+        ? this.storageService.getRunDir(workspacePath, folderName).slug
+        : null;
+    const runRecord: ActiveRunRecord = {
+      workspacePath: resolvedWorkspacePath,
+      normalizedWorkspacePath,
+      startedAt: new Date().toISOString(),
+      abortController: masterAbortController,
+      promise: null,
+      runId: null,
+      slug: initialSlug,
+    };
+    this.activeRun = runRecord;
 
+    const runPromise = this.executeAnalysisRun(
+      workspacePath,
+      analysisPair,
+      auth,
+      mcpServerRunning,
+      mcpPort,
+      pluginPaths,
+      resume,
+      runRecord,
+    );
+    runRecord.promise = runPromise;
+    return runPromise;
+  }
+
+  private trackAbortedRunSettlement(aborted: ActiveRunRecord): void {
+    const { normalizedWorkspacePath, promise } = aborted;
+    if (!promise) return;
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.settlingByWorkspace.set(normalizedWorkspacePath, settled);
+    void settled.finally(() => {
+      if (this.settlingByWorkspace.get(normalizedWorkspacePath) === settled) {
+        this.settlingByWorkspace.delete(normalizedWorkspacePath);
+      }
+    });
+  }
+
+  private findJoinableRun(
+    normalizedWorkspacePath: string,
+  ):
+    | (ActiveRunRecord & {
+        promise: Promise<Result<MultiPhaseManifest, Error>>;
+      })
+    | null {
+    const run = this.activeRun;
+    if (
+      run &&
+      !run.abortController.signal.aborted &&
+      run.normalizedWorkspacePath === normalizedWorkspacePath &&
+      run.promise !== null
+    ) {
+      return run as ActiveRunRecord & {
+        promise: Promise<Result<MultiPhaseManifest, Error>>;
+      };
+    }
+    return null;
+  }
+
+  private async executeAnalysisRun(
+    workspacePath: string,
+    analysisPair: ModelPair,
+    auth: OneShotAuthOverride,
+    mcpServerRunning: boolean,
+    mcpPort: number | undefined,
+    pluginPaths: string[] | undefined,
+    resume: boolean,
+    runRecord: ActiveRunRecord,
+  ): Promise<Result<MultiPhaseManifest, Error>> {
+    const masterAbortController = runRecord.abortController;
     let checkpoint: AnalysisRunCheckpoint | null = null;
     try {
+      const priorSettling = this.settlingByWorkspace.get(
+        runRecord.normalizedWorkspacePath,
+      );
+      if (priorSettling) {
+        await priorSettling;
+      }
+      if (masterAbortController.signal.aborted) {
+        return Result.err(new Error('Analysis cancelled before start'));
+      }
       const folderName = workspacePath.split(/[\\/]/).pop() || 'project';
       checkpoint = await AnalysisRunCheckpoint.open(
         this.storageService,
@@ -236,10 +444,12 @@ export class MultiPhaseAnalysisService {
         this.logger,
         workspacePath,
         folderName,
-        model,
+        analysisPair,
         resume,
       );
       const { slugDir, manifest } = checkpoint;
+      runRecord.runId = manifest.runId;
+      runRecord.slug = manifest.slug;
 
       this.logger.info(`${SERVICE_TAG} Analysis run opened`, {
         runId: manifest.runId,
@@ -340,9 +550,10 @@ export class MultiPhaseAnalysisService {
             i,
             slugDir,
             workspacePath,
-            // The snapshot's model. A resumed manifest always records the same
-            // one: `AnalysisRunCheckpoint.open` starts fresh when it differs.
-            model,
+            // The launch snapshot's pair. A resumed manifest always records
+            // the same pair: `AnalysisRunCheckpoint.open` starts fresh when
+            // either provider or model differs.
+            analysisPair,
             auth,
             mcpServerRunning,
             mcpPort,
@@ -361,12 +572,14 @@ export class MultiPhaseAnalysisService {
             paused = true;
             break;
           }
+          const rawMessage =
+            error instanceof Error ? error.message : String(error);
           outcome = {
             resultReceived: false,
             timedOut: false,
             assistantText: null,
             sessionId: null,
-            error: error instanceof Error ? error.message : String(error),
+            error: `${rawMessage} (${analysisPair.provider}/${analysisPair.model})`,
           };
         }
         if (!outcome.resultReceived && masterAbortController.signal.aborted) {
@@ -466,8 +679,8 @@ export class MultiPhaseAnalysisService {
       this.logger.error(`${SERVICE_TAG} Multi-phase analysis failed`, errorObj);
       return Result.err(errorObj);
     } finally {
-      if (this.activeAbortController === masterAbortController) {
-        this.activeAbortController = null;
+      if (this.activeRun === runRecord) {
+        this.activeRun = null;
       }
     }
   }
@@ -477,10 +690,14 @@ export class MultiPhaseAnalysisService {
    * `pending` (its partial file is kept) and the manifest is left resumable.
    */
   cancelAnalysis(): void {
-    if (this.activeAbortController) {
+    if (this.activeRun) {
       this.logger.info(`${SERVICE_TAG} Pausing active multi-phase analysis`);
-      this.activeAbortController.abort('user_cancelled');
-      this.activeAbortController = null;
+      const aborted = this.activeRun;
+      this.activeRun = null;
+      this.trackAbortedRunSettlement(aborted);
+      if (!aborted.abortController.signal.aborted) {
+        aborted.abortController.abort('user_cancelled');
+      }
     } else {
       this.logger.debug(
         `${SERVICE_TAG} cancelAnalysis called but no active analysis`,
@@ -633,7 +850,14 @@ export class MultiPhaseAnalysisService {
     );
     this.logger.error(
       `${SERVICE_TAG} Phase ${phaseId} failed after ${durationMs}ms: ${error}`,
-      { phaseId, durationMs, timedOut: outcome.timedOut },
+      {
+        phaseId,
+        durationMs,
+        timedOut: outcome.timedOut,
+        ...(checkpoint.manifest.analysisPair
+          ? { analysisPair: checkpoint.manifest.analysisPair }
+          : {}),
+      },
     );
     await checkpoint.markFailed(phaseId, durationMs, error, outcome.sessionId);
   }
@@ -714,8 +938,8 @@ export class MultiPhaseAnalysisService {
     phaseIndex: number,
     slugDir: string,
     cwd: string,
-    model: string,
-    auth: OneShotAuthOverride | undefined,
+    analysisPair: ModelPair,
+    auth: OneShotAuthOverride,
     mcpServerRunning: boolean,
     mcpPort: number | undefined,
     masterAbortController: AbortController,
@@ -739,7 +963,8 @@ export class MultiPhaseAnalysisService {
       `${SERVICE_TAG} Executing phase ${phaseIndex + 1}/${LLM_PHASE_COUNT}: ${phaseConfig.id}`,
       {
         phaseId: phaseConfig.id,
-        model,
+        provider: analysisPair.provider,
+        model: analysisPair.model,
         cwd,
         mcpServerRunning,
         mcpPort,
@@ -771,14 +996,14 @@ export class MultiPhaseAnalysisService {
       const executeStartMs = Date.now();
       const handle = await this.internalQueryService.execute({
         cwd,
-        model,
+        model: analysisPair.model,
         prompt: userPrompt,
         systemPromptAppend: systemPrompt,
         mcpServerRunning,
         mcpPort,
         maxTurns,
         abortController: phaseAbortController,
-        ...(auth ? { auth } : {}),
+        auth,
       });
 
       this.logger.info(
@@ -824,9 +1049,12 @@ export class MultiPhaseAnalysisService {
       capture.assistantTexts.length > 0
         ? capture.assistantTexts.join('\n\n')
         : null;
+    const pairLabel = `${analysisPair.provider}/${analysisPair.model}`;
     const error = timedOut
-      ? `analysis_timeout: phase exceeded ${PER_PHASE_TIMEOUT_MS} ms`
-      : capture.resultError;
+      ? `analysis_timeout: phase exceeded ${PER_PHASE_TIMEOUT_MS} ms (${pairLabel})`
+      : capture.resultError
+        ? `${capture.resultError} (${pairLabel})`
+        : undefined;
 
     if (capture.resultReceived && !error) {
       this.logger.info(`${SERVICE_TAG} Phase ${phaseConfig.id} completed`, {
@@ -1158,6 +1386,39 @@ export class MultiPhaseAnalysisService {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+}
+
+/**
+ * Format a strict Setup resolution failure as a safe, actionable error
+ * message that distinguishes stored Setup overrides from unset workspace
+ * defaults without exposing credentials or raw provider errors.
+ */
+function formatSetupResolutionError(
+  failure: Extract<SetupPairState, { kind: 'invalid' | 'unavailable' }>,
+): string {
+  const scopeLabel =
+    failure.source === 'setup' ? 'Setup model' : 'Workspace model';
+  const target =
+    failure.provider && failure.model
+      ? `${failure.provider}/${failure.model}`
+      : (failure.provider ?? failure.model);
+
+  switch (failure.cause) {
+    case 'provider-missing':
+      return `${scopeLabel} is missing a provider (${failure.cause}). Choose a provider.`;
+    case 'provider-unknown':
+      return `${scopeLabel} provider "${failure.provider ?? 'unknown'}" is not recognized (${failure.cause}). Choose a provider.`;
+    case 'provider-unsupported':
+      return `${scopeLabel} provider "${failure.provider ?? 'unknown'}" is not supported for analysis (${failure.cause}). Choose a provider.`;
+    case 'model-missing':
+      return `${scopeLabel}${failure.provider ? ` (${failure.provider})` : ''} is missing a model (${failure.cause}). Choose a model.`;
+    case 'model-stale':
+      return `${scopeLabel}${target ? ` (${target})` : ''} is not a valid concrete model (${failure.cause}). Choose a model.`;
+    case 'not-signed-in':
+      return `${scopeLabel} provider "${failure.provider ?? 'unknown'}" is not signed in (${failure.cause}). Sign in and try again.`;
+    case 'provider-unavailable':
+      return `${scopeLabel} (${target}) is unavailable (${failure.cause}). Retry when the provider is reachable.`;
   }
 }
 

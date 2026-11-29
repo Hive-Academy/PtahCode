@@ -131,6 +131,24 @@ const requests: [string, unknown, unknown][] = [
   ['thread/compact/start', { threadId: 'thread' }, {}],
   ['model/list', { limit: 100 }, { data: [], nextCursor: null }],
   [
+    'skills/list',
+    { cwds: ['/workspace'] },
+    {
+      data: [{
+        cwd: '/workspace',
+        errors: [],
+        skills: [{
+          name: 'session-handoff',
+          description: 'Summarize the session for handoff',
+          path: '/workspace/.agents/skills/session-handoff/SKILL.md',
+          enabled: true,
+          scope: 'repo',
+          pluginId: null,
+        }],
+      }],
+    },
+  ],
+  [
     'account/rateLimits/read',
     undefined,
     {
@@ -138,6 +156,11 @@ const requests: [string, unknown, unknown][] = [
         primary: { usedPercent: 5, resetsAt: 1, windowDurationMins: 60 },
       },
     },
+  ],
+  [
+    'account/read',
+    { refreshToken: false },
+    { account: { type: 'chatgpt', email: null }, requiresOpenaiAuth: true },
   ],
   [
     'item/commandExecution/requestApproval',
@@ -1076,6 +1099,16 @@ describe('tolerant nested command actions', () => {
     expect(() => validateCodexParams(method, { misspelled: true })).toThrow(
       CodexProtocolError,
     );
+  });
+  it('accepts an account/read result from a server that omits optional fields', () => {
+    expect(
+      validateCodexResult('account/read', {
+        account: { type: 'chatgpt', email: null },
+      }),
+    ).toEqual({ account: { type: 'chatgpt', email: null } });
+    expect(validateCodexResult('account/read', { account: null })).toEqual({
+      account: null,
+    });
   });
   it('covers every modeled method in the fixtures', () => {
     expect(requests.map(([method]) => method).sort()).toEqual(

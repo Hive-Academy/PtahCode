@@ -98,6 +98,7 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'review:getRun',
   'review:getSettings',
   'review:listFindings',
+  'review:listLanes',
   'review:listRepositories',
   'review:listRuns',
   'review:refresh',
@@ -179,10 +180,12 @@ describe('CLI RPC surface', () => {
         'wizard:get-generation-run-state',
         'wizard:recommend-skills',
         'wizard:recommend-analysis-skills',
+        'wizard:get-skill-review',
         'wizard:search-skills',
         'wizard:get-project-guidance',
         'wizard:preview-skills-for-consent',
         'wizard:install-skills-with-consent',
+        'wizard:cancel-skill-install',
       ]),
     );
   });

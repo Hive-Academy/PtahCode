@@ -1,4 +1,10 @@
-import { parseCliAgents, parseDetectedClis, parseOrchestration } from './providers-orchestration-schema';
+import { laneDefaultOperations } from './providers-lane-default-operations';
+import { testSystemLane, testInstanceLane } from './providers-system-lane-test';
+import {
+  parseCliAgents,
+  parseDetectedClis,
+  parseOrchestration,
+} from './providers-orchestration-schema';
 import {
   Injectable,
   computed,
@@ -8,6 +14,7 @@ import {
   untracked,
 } from '@angular/core';
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   SCOPED_SETTING_KEYS,
   getAllAnthropicProviders,
   setCustomProviderEntries,
@@ -16,15 +23,19 @@ import {
   type AuthVerifyDraftConnectionParams,
   type ConfigGetScopesResult,
   type ConfigClearScopeOverrideResult,
+  type ModelPair,
   type RpcMethodName,
   type RpcMethodParams,
   type RpcMethodResult,
   type ScopedSettingEntry,
   type SettingScope,
+  type SetupPairState,
   type PtahCliConfig,
-  type CliLaneDefaults,
-  type CliType,
+  type SystemCliType,
+  type WizardSetSetupModelResult,
 } from '@ptah-extension/shared';
+import { ProviderAccountsStateService } from './provider-accounts-state.service';
+import { VSCodeService } from './vscode.service';
 import { ClaudeRpcService } from './claude-rpc.service';
 import { AuthStateService } from './auth-state.service';
 import { EffortSettingsChangeService } from './effort-settings-change.service';
@@ -55,11 +66,13 @@ import type {
   ProvidersEnhancementSettings,
   ProvidersExternalAuthAction,
   ProvidersMainSources,
-  ProvidersCliTest, ProvidersCliAgents,
+  ProvidersCliTest,
+  ProvidersCliAgents,
   ProvidersCustomEntry,
   ProvidersDetectedClis,
   ProvidersOrchestration,
   ProvidersSettingsPatch,
+  ProvidersSetupRowState,
   SaveOperation,
 } from './providers-settings.types';
 import { PROVIDERS_ENHANCEMENT_KEYS } from './providers-settings.types';
@@ -84,7 +97,10 @@ export type {
   ProvidersCliTest,
   ProvidersCustomEntry,
   ProvidersDetectedClis,
+  ProvidersSetupRowState,
+  ProvidersSetupUndoEntry,
 } from './providers-settings.types';
+export type { ProvidersSetupCommitState } from './providers-commit.service';
 // Account state is part of the Providers settings surface; this file is its public entry
 // point (re-exported by the package barrel), as for the types above.
 export {
@@ -100,6 +116,42 @@ export {
   type ClaudeAmbientStatusView,
 } from './claude-ambient-status.service';
 
+interface SetupModelData extends ProvidersSetupRowState {
+  readonly undoBaseline: ModelPair | null;
+}
+
+function setupModelData(
+  state: SetupPairState,
+  commitSeq: number,
+  storedPair: ModelPair | null | undefined,
+): SetupModelData {
+  let committed: ModelPair | null = null;
+  let fallbackBaseline: ModelPair | null = null;
+  if (state.kind === 'set') {
+    committed = state.pair;
+    fallbackBaseline = state.pair;
+  } else if (
+    (state.kind === 'invalid' || state.kind === 'unavailable') &&
+    state.source === 'setup'
+  ) {
+    const provider = state.provider ?? '';
+    const model = state.model ?? '';
+    fallbackBaseline = { provider, model };
+    committed = {
+      provider: provider === 'apiKey' || provider === 'claudeCli'
+        ? ANTHROPIC_DIRECT_PROVIDER_ID
+        : provider,
+      model,
+    };
+  }
+  return {
+    state,
+    committed,
+    undoBaseline: storedPair === undefined ? fallbackBaseline : storedPair,
+    commitSeq,
+  };
+}
+
 /** Route statuses that do not block a driver. `unknown`/`skipped` mean "not checkable", not "failed". */
 const ACTIVATABLE_STATUSES: ReadonlySet<string> = new Set([
   'connected',
@@ -108,20 +160,13 @@ const ACTIVATABLE_STATUSES: ReadonlySet<string> = new Set([
   'skipped',
 ]);
 
-/** Above the host's own 30 s abort of `ptahCli:testConnection` (`ptah-cli-registry.ts`). */
-const CLI_TEST_TIMEOUT_MS = 45_000;
-/** The registry's own FIXED test errors → fixed copy. Any other text (pattern-redacted host text) is dropped (M1). */
-const CLI_TEST_REASONS: Readonly<Record<string, string>> = {
-  'API key not configured': 'No API key is stored for this instance.',
-  'No response received from provider': 'The provider did not respond.',
-  'Agent configuration not found':
-    'This instance was not found. Refresh and try again.',
-};
-
 /** Page-owned lifecycle: call open() on entry. No constructor I/O or polling. */
 @Injectable({ providedIn: 'root' })
 export class ProvidersSettingsStateService {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly accounts = inject(VSCodeService).isElectron
+    ? inject(ProviderAccountsStateService)
+    : null;
   private readonly authState = inject(AuthStateService);
   private readonly commits = inject(ProvidersCommitService);
   private readonly setup = inject(ProvidersConnectionSetupService);
@@ -140,8 +185,8 @@ export class ProvidersSettingsStateService {
     createSectionStore<RpcMethodResult<'memory:getTriggers'>['triggers']>();
   private readonly enhancementStore =
     createSectionStore<ProvidersEnhancementSettings>();
-  private readonly cliStore =
-    createSectionStore<ProvidersCliAgents>();
+  private readonly setupModelStore = createSectionStore<SetupModelData>();
+  private readonly cliStore = createSectionStore<ProvidersCliAgents>();
   private readonly orchestrationStore =
     createSectionStore<ProvidersOrchestration>();
   private readonly customEntriesStore =
@@ -165,10 +210,21 @@ export class ProvidersSettingsStateService {
   readonly effort = this.freshEffortView(this.effortStore, this.effortRevision);
   readonly memory = this.view(this.memoryStore);
   readonly enhancement = this.view(this.enhancementStore);
+  readonly setupModel = this.view(this.setupModelStore);
+  readonly setupCommit = this.commits.setupCommit;
+  readonly setupUndoEntry = this.commits.setupUndoEntry;
   readonly cliAgents = this.view(this.cliStore);
   readonly orchestration = this.view(this.orchestrationStore);
   /** Last explicit CLI re-detection (`redetectClis`); `loading` while it runs. */
   readonly cliDetection = this.view(this.detectionStore);
+  /** Running `redetectClis()` calls, read-backs included. */
+  private readonly redetectRuns = signal(0);
+  /**
+   * `true` from the start of a `redetectClis()` call until its read-backs end. Every Re-detect entry
+   * (section button, install guides) binds its pending state to this, so none starts while another's
+   * reads still run. `cliDetection().status` settles earlier, when the detection call itself ends.
+   */
+  readonly cliRedetecting = computed(() => this.redetectRuns() > 0);
   private readonly customEntries = this.view(this.customEntriesStore);
   readonly tiers = this.view(this.tiersStore);
   readonly verification = this.setup.verification;
@@ -235,12 +291,67 @@ export class ProvidersSettingsStateService {
       this.refreshEffort(),
       this.refreshMemory(),
       this.refreshEnhancement(),
+      this.refreshSetupModel(),
       this.refreshCliAgents(),
       this.refreshCliModels(),
       this.refreshOrchestration(),
       this.refreshConnections(),
       ...(this.tierRequest ? [this.refreshTiers(this.tierRequest)] : []),
     ]);
+  }
+
+  async refreshSetupModel(): Promise<void> {
+    const store = this.setupModelStore;
+    const generation = store.generation + 1;
+    const scopeKey = this.workspace.scopeKey();
+    await readSection(store, this.workspace, async () => {
+      const { state, committed: storedPair } = await this.require(
+        'wizard:get-setup-model',
+        {},
+      );
+
+      return setupModelData(state, this.commits.setupCommitSeq, storedPair);
+    });
+    if (store.generation === generation && this.workspace.scopeKey() === scopeKey) {
+      const loaded = store.value();
+      if (loaded.status === 'ready' && loaded.data) {
+        this.commits.syncSetupBaseline(loaded.data.state, loaded.data.undoBaseline);
+      }
+    }
+  }
+
+  clearSetupDraftFeedback(): void {
+    this.commits.clearSetupDraftFeedback();
+  }
+
+  commitSetupPair(pair: ModelPair | null): Promise<boolean> {
+    return this.commits.commitSetupPair(
+      pair,
+      this.setupModel().data?.undoBaseline ?? null,
+      this.setupReceiptHandler(),
+    );
+  }
+
+  undoSetupPair(): Promise<boolean> {
+    return this.commits.undoSetupPair(this.setupReceiptHandler());
+  }
+
+  private setupReceiptHandler(): (receipt: WizardSetSetupModelResult) => void {
+    const scopeKey = this.workspace.scopeKey();
+    return ({ state, committed, commitSeq }) => {
+      if (this.workspace.scopeKey() !== scopeKey) {
+        void this.refreshSetupModel();
+        return;
+      }
+      const store = this.setupModelStore;
+      store.generation++;
+      store.scopeKey = scopeKey;
+      store.value.set({
+        status: 'ready',
+        data: setupModelData(state, commitSeq, committed),
+        error: null,
+      });
+    };
   }
 
   async refreshRoute(): Promise<void> {
@@ -255,7 +366,8 @@ export class ProvidersSettingsStateService {
         resolvedAuthModality: result.resolvedAuthModality,
         resolvedModel: result.resolvedModel,
         storedAuthMethodScope: result.storedAuthMethodScope,
-        authMethodIsUnset: result.storedAuthMethodDiagnostic === null ||
+        authMethodIsUnset:
+          result.storedAuthMethodDiagnostic === null ||
           result.storedAuthMethodDiagnostic.trim() === '',
         providers: result.providers,
         lastSuccessfulProbeAt: result.lastSuccessfulProbeAt,
@@ -328,42 +440,48 @@ export class ProvidersSettingsStateService {
 
   private readonly cliTestStore = createSectionStore<ProvidersCliTest>();
   readonly cliTest = this.view(this.cliTestStore);
-  /** The instance the current (or last) Test ran for. */
+  /** The row the current (or last) Test ran for. */
   private cliTestRunId: string | null = null;
-  /**
-   * One run's result only (Gate V 36 S1): the previous result is dropped before the call and never retained after a
-   * failure, so a failed or timed-out run can never show an earlier pass. The RPC timeout is above the host's own 30 s
-   * abort, so a slow host answer is still this run's. `reason` is fixed copy for the registry's own fixed strings and
-   * `null` otherwise (M1): `sanitizeErrorMessage` is pattern-based, so host text never enters state.
-   */
+  /** System lanes use detection and Claude's account probes, rather than the instance registry. */
+  async testSystemLane(
+    cli: SystemCliType,
+    account?: { profileId: string } | 'ambient',
+  ): Promise<void> {
+    const selection =
+      this.accounts?.state('claude')().snapshot?.selections.lane.selection;
+    const selected =
+      account ?? (selection?.kind === 'named' ? selection : 'ambient');
+    await this.runLaneTest(cli, () =>
+      testSystemLane(
+        (method, params) => this.require(method, params),
+        cli,
+        selected,
+      ),
+    );
+  }
+
+  /** One run only: clear stale results; the helper keeps the host timeout and fixed-copy allowlist (Gate V 36 S1, M1). */
   async testCliConnection(id: string): Promise<void> {
+    await this.runLaneTest(id, () =>
+      testInstanceLane(
+        (method, params, timeout) => this.require(method, params, timeout),
+        id,
+      ),
+    );
+  }
+  private async runLaneTest(
+    id: string,
+    request: () => Promise<ProvidersCliTest>,
+  ): Promise<void> {
     this.cliTestStore.value.set({
       status: 'unloaded',
       data: null,
       error: null,
     });
     this.cliTestRunId = id;
-    await readSection(
-      this.cliTestStore,
-      this.workspace,
-      async () => {
-        const result = await this.require(
-          'ptahCli:testConnection',
-          { id },
-          CLI_TEST_TIMEOUT_MS,
-        );
-        return {
-          id,
-          success: result.success,
-          latencyMs: result.latencyMs ?? null,
-          reason: result.success
-            ? null
-            : (CLI_TEST_REASONS[result.error ?? ''] ?? null),
-        };
-      },
-      false,
-    );
+    await readSection(this.cliTestStore, this.workspace, request, false);
   }
+
   /**
    * M8: the last Test describes the key, name and tiers it ran with; a write to any of them drops it (and discards an
    * in-flight run for that instance, which started before the change).
@@ -456,15 +574,25 @@ export class ProvidersSettingsStateService {
               }),
           ),
         );
-        const connections: ProvidersConnection[] = entries.map(
+        // A provider-session entry is offered only when this host reports its profile's status row.
+        const offered = entries.filter(
+          (entry) =>
+            !entry.providerSession ||
+            auth.providerSessionStatus?.[entry.providerSession] !== undefined,
+        );
+        const connections: ProvidersConnection[] = offered.map(
           (entry): ProvidersConnection => {
+            const sessionRow = entry.providerSession
+              ? auth.providerSessionStatus?.[entry.providerSession]
+              : undefined;
             const host = status.providers.find(
               (provider) => provider.provider === entry.id,
             );
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
             // Kimi Code counts as signed in only through its CLI login; its stored key is `hasKey`.
-            const authenticated =
-              entry.id === 'github-copilot'
+            const authenticated = sessionRow
+              ? sessionRow.installed && sessionRow.authenticated
+              : entry.id === 'github-copilot'
                 ? auth.copilotAuthenticated === true
                 : entry.id === 'openai-codex'
                   ? auth.codexAuthenticated === true && !auth.codexTokenStale
@@ -485,18 +613,20 @@ export class ProvidersSettingsStateService {
                 host?.keyUnreadable === true ||
                 customIds.has(entry.id) ||
                 savedSetupIds.has(entry.id) ||
+                sessionRow?.authenticationCheckedOnOpen === true ||
                 authenticated,
               custom: customIds.has(entry.id),
               defaultsResolvable: !!entry.defaultTiers,
-              authMode: entry.nativeAuth
-                ? 'cli'
-                : entry.authType === 'oauth'
-                  ? 'oauth'
-                  : entry.isLocal
-                    ? entry.requiresProxy
-                      ? 'local-proxy'
-                      : 'local-native'
-                    : 'apiKey',
+              authMode:
+                entry.nativeAuth || entry.providerSession
+                  ? 'cli'
+                  : entry.authType === 'oauth'
+                    ? 'oauth'
+                    : entry.isLocal
+                      ? entry.requiresProxy
+                        ? 'local-proxy'
+                        : 'local-native'
+                      : 'apiKey',
               accountLabel:
                 entry.id === 'github-copilot' &&
                 auth.copilotAuthenticated === true
@@ -563,7 +693,10 @@ export class ProvidersSettingsStateService {
     providerId: string,
     applyTo: SettingScope,
     context: ProvidersEditContext,
-  ): Promise<{ started: boolean; selectionReread: 'ok' | 'failed' | 'not-run' }> {
+  ): Promise<{
+    started: boolean;
+    selectionReread: 'ok' | 'failed' | 'not-run';
+  }> {
     return this.setup.activateConnection(
       providerId,
       applyTo,
@@ -699,7 +832,8 @@ export class ProvidersSettingsStateService {
           const result = await this.require('settings:get', {
             key: PROVIDERS_ENHANCEMENT_KEYS[field],
           });
-          if (!result.success) throw new Error('Enhancement settings unavailable');
+          if (!result.success)
+            throw new Error('Enhancement settings unavailable');
           return result.value;
         }),
       );
@@ -708,15 +842,20 @@ export class ProvidersSettingsStateService {
         typeof model !== 'string' ||
         typeof timeoutMs !== 'number' ||
         !Number.isFinite(timeoutMs)
-      ) throw new Error('Enhancement settings unavailable');
+      )
+        throw new Error('Enhancement settings unavailable');
       return { provider, model: model === 'inherit' ? '' : model, timeoutMs };
     });
   }
+  /** The newest lane reads (orchestration, CLI agents); `redetectClis()` waits for them. Never rejected. */
+  private orchestrationRead: Promise<void> = Promise.resolve();
+  private cliAgentsRead: Promise<void> = Promise.resolve();
   async refreshCliAgents(): Promise<void> {
-    await this.read(
-      this.cliStore,
-      async () => parseCliAgents((await this.require('ptahCli:list', {})).agents),
+    const read = this.read(this.cliStore, async () =>
+      parseCliAgents((await this.require('ptahCli:list', {})).agents),
     );
+    this.cliAgentsRead = read;
+    await read;
   }
   /** The CLI summary omits pinned models. Project only model fields from persisted non-secret configuration. */
   async refreshCliModels(): Promise<void> {
@@ -790,40 +929,66 @@ export class ProvidersSettingsStateService {
    * A failed read drops the previous value: a stale Cursor flag would read as a current "Set".
    * The section shows its error and Retry instead.
    */
-  async refreshOrchestration(missingFields: readonly string[] = []): Promise<void> {
-    await readSection(
+  async refreshOrchestration(
+    missingFields: readonly string[] = [],
+  ): Promise<void> {
+    const read = readSection(
       this.orchestrationStore,
       this.workspace,
       async (): Promise<ProvidersOrchestration> => {
-        const parsed = parseOrchestration(await this.require('agent:getConfig', undefined));
-        return { ...parsed, missingFields: [...new Set([...parsed.missingFields ?? [], ...missingFields])] };
+        const parsed = parseOrchestration(
+          await this.require('agent:getConfig', undefined),
+        );
+        return {
+          ...parsed,
+          missingFields: [
+            ...new Set([...(parsed.missingFields ?? []), ...missingFields]),
+          ],
+        };
       },
       false,
     );
+    this.orchestrationRead = read;
+    await read;
   }
   /**
    * Re-detects installed CLIs, then rereads everything derived from them. A failed detection
    * leaves `cliDetection()` in error and rereads nothing. Each call decides on its own detection
    * result, not the shared section, which an overlapping call may have replaced, and returns it
-   * so callers can do the same.
+   * so callers can do the same. A newer lane read (the table's Retry) that supersedes a read-back
+   * publishes nothing for it, so the call also waits for the newest orchestration and CLI-agent
+   * reads: when it resolves, those two sections are settled, not the snapshot from before it.
    */
   async redetectClis(): Promise<boolean> {
-    let detected = false;
-    let missingFields: readonly string[] = [];
-    await this.read(this.detectionStore, async () => {
-      const { clis } = await this.require('agent:detectClis', undefined);
-      detected = true;
-      const parsed = parseDetectedClis(clis);
-      missingFields = parsed.missingFields;
-      return parsed.clis;
-    });
-    if (!detected) return false;
-    await Promise.all([
-      this.refreshOrchestration(missingFields),
-      this.refreshCliAgents(),
-      this.refreshCliModels(),
-    ]);
-    return true;
+    this.redetectRuns.update((runs) => runs + 1);
+    try {
+      let detected = false;
+      let missingFields: readonly string[] = [];
+      await this.read(this.detectionStore, async () => {
+        const { clis } = await this.require('agent:detectClis', undefined);
+        detected = true;
+        const parsed = parseDetectedClis(clis);
+        missingFields = parsed.missingFields;
+        return parsed.clis;
+      });
+      if (!detected) return false;
+      await Promise.all([
+        this.refreshOrchestration(missingFields),
+        this.refreshCliAgents(),
+        this.refreshCliModels(),
+      ]);
+      let reads: readonly Promise<void>[];
+      do {
+        reads = [this.orchestrationRead, this.cliAgentsRead];
+        await Promise.all(reads);
+      } while (
+        reads[0] !== this.orchestrationRead ||
+        reads[1] !== this.cliAgentsRead
+      );
+      return true;
+    } finally {
+      this.redetectRuns.update((runs) => runs - 1);
+    }
   }
   async refreshTiers(
     params: RpcMethodParams<'provider:getModelTiers'>,
@@ -889,35 +1054,13 @@ export class ProvidersSettingsStateService {
   ): Promise<boolean> {
     if (patch.orchestration?.cliLaneDefaults) {
       const rows = patch.orchestration.cliLaneDefaults;
-      return this.runCommit(Object.entries(rows).map(([cli, choice]) => {
-        let expected: CliLaneDefaults[CliType] | undefined;
-        return {
-        fields: [`agentOrchestration.cliLaneDefaults.${cli}`],
-        write: async () => {
-          const before = (await this.require('agent:getConfig', undefined)).cliLaneDefaults;
-          const previous = Object.entries(before ?? {}).find(([name]) => name === cli)?.[1];
-          expected = choice === null ? undefined : {
-            ...previous,
-            ...(choice.permission === null ? { permission: undefined } :
-              choice.permission === undefined ? {} : { permission: choice.permission }),
-            ...(choice.network === null ? { network: undefined } :
-              choice.network === undefined ? {} : { network: choice.network }),
-          };
-          if (cli === 'codex' && expected?.permission === undefined && expected?.network === undefined)
-            expected = undefined;
-          return (await this.require('agent:setConfig', {
-            cliLaneDefaults: { [cli]: choice },
-          })).success;
-        },
-        readBack: async () => {
-          const saved = (await this.require('agent:getConfig', undefined)).cliLaneDefaults;
-          const row = Object.entries(saved ?? {}).find(([name]) => name === cli)?.[1];
-          return (row === undefined) === (expected === undefined) &&
-            row?.permission === expected?.permission &&
-            row?.network === expected?.network;
-        },
-      };
-      }), context);
+      return this.runCommit(
+        laneDefaultOperations(rows, (method, params) =>
+          this.require(method, params),
+        ),
+
+        context,
+      );
     }
     const operations = this.commits.operations(patch);
     return this.runCommit(operations, context, () => {
@@ -1011,6 +1154,7 @@ export class ProvidersSettingsStateService {
         this.effort(),
         this.memory(),
         this.enhancement(),
+        this.setupModel(),
         this.cliAgents(),
         this.cliModels(),
         this.orchestration(),

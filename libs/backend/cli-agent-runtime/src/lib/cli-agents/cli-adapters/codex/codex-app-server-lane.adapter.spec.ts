@@ -4,6 +4,7 @@ import {
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
   type ApprovalSink,
+  type CodexAccountProbeResult,
   type CodexContext,
   type CodexExecutionProfile,
   type CodexExecutionProfileInput,
@@ -19,6 +20,7 @@ import type {
 } from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { CliCommandOptions } from '../cli-adapter.interface';
+import { laneTurnInputContractViolations } from '../../testing/lane-turn-input-contract';
 import {
   CodexAppServerLaneAdapter,
   CodexLaneResumeIdentityError,
@@ -34,6 +36,8 @@ import type {
 } from './codex-app-server-lane-auth';
 import type { CodexLaneProfileInput } from './codex-lane-profile';
 import { essentialLaneSession } from './codex-app-server-lane-rejection';
+import { resolveCliLanePolicy } from '../../cli-lane-policy-resolver';
+import { translateLaneSpawnPolicy } from '../../lane-spawn-policy';
 import {
   CodexLaneWriteDacDeniedError,
   CodexLaneWriteDacPreflight,
@@ -90,6 +94,18 @@ class FakeContext implements CodexContext {
   readonly identity: CodexThreadIdentity;
   readonly inputs: CodexTurnInput[] = [];
   readonly close = jest.fn(async () => undefined);
+  readonly resolveSkillCommand = jest
+    .fn<Promise<CodexTurnInput['skill']>, [string]>()
+    .mockResolvedValue(undefined);
+  readonly listSkillCommands = jest
+    .fn<Promise<readonly string[]>, [cwd?: string, timeoutMs?: number]>()
+    .mockResolvedValue([]);
+  readonly reportedSettings = jest.fn(
+    (): { model: string | null; effort: string | null } => ({
+      model: null,
+      effort: null,
+    }),
+  );
   models: CodexModelInfo[] = [];
   private readonly queue: CodexRuntimeEvent[] = [];
   private wake: () => void = () => undefined;
@@ -336,10 +352,131 @@ describe('CodexAppServerLaneAdapter', () => {
     await handle.done;
   });
 
+  describe('account check before the lane opens', () => {
+    const probed = (body: Record<string, unknown>): CodexAccountProbeResult =>
+      ({
+        source: 'provider-cli',
+        checkedAt: 1,
+        ...body,
+      }) as CodexAccountProbeResult;
+
+    it('refuses a signed-out account without opening the runtime', async () => {
+      const h = harness();
+      h.runtime.probeAccount = jest.fn(async () =>
+        probed({ status: 'signed-out' }),
+      );
+
+      await expect(h.adapter.runSdk(options())).rejects.toThrow(
+        'Codex is not signed in',
+      );
+      expect(h.runtime.probeAccount).toHaveBeenCalledWith(
+        '/bin/codex',
+        '/home',
+        undefined,
+      );
+      expect(h.runtime.open).not.toHaveBeenCalled();
+      expect(h.preflight.check).not.toHaveBeenCalled();
+    });
+
+    it('refuses an account whose usage limit is reached', async () => {
+      const h = harness();
+      h.runtime.probeAccount = jest.fn(async () =>
+        probed({
+          status: 'signed-in',
+          quota: { ordinaryUsageAllowed: false },
+        }),
+      );
+
+      await expect(h.adapter.runSdk(options())).rejects.toThrow(
+        'Codex usage limit reached',
+      );
+      expect(h.runtime.open).not.toHaveBeenCalled();
+    });
+
+    it('opens the lane for a signed-in account with usage left', async () => {
+      const h = harness();
+      h.runtime.probeAccount = jest.fn(async () =>
+        probed({ status: 'signed-in', quota: { ordinaryUsageAllowed: true } }),
+      );
+
+      const handle = await h.adapter.runSdk(options());
+      expect(h.runtime.open).toHaveBeenCalledTimes(1);
+      await terminal(h.context);
+      await handle.done;
+    });
+
+    it.each([
+      [
+        'unavailable',
+        async () => probed({ status: 'unavailable', stage: 'start' }),
+      ],
+      ['timeout', async () => probed({ status: 'timeout' })],
+      [
+        'rejected',
+        async (): Promise<CodexAccountProbeResult> => {
+          throw new Error('probe broke');
+        },
+      ],
+    ])('opens the lane when the probe is %s', async (_label, answer) => {
+      const h = harness();
+      h.runtime.probeAccount = jest.fn(answer);
+
+      const handle = await h.adapter.runSdk(options());
+      expect(h.runtime.open).toHaveBeenCalledTimes(1);
+      expect(h.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Codex account check'),
+        expect.anything(),
+      );
+      await terminal(h.context);
+      await handle.done;
+    });
+  });
+
+  it('defaults a lane with no explicit or saved policy to yolo with network (danger-full-access)', () => {
+    const manifest = harness().adapter.capabilities();
+    const resolved = resolveCliLanePolicy({
+      cli: 'codex',
+      manifest,
+      saved: {},
+      request: {},
+    });
+    expect(resolved).toMatchObject({
+      permission: 'yolo',
+      network: 'allow',
+      permissionSource: 'built-in',
+      networkSource: 'built-in',
+    });
+    expect(translateLaneSpawnPolicy('codex', manifest, resolved)).toMatchObject(
+      {
+        sandboxMode: 'danger-full-access',
+        networkAccess: undefined,
+      },
+    );
+  });
+
+  it('keeps the plan-parent cap over the yolo built-in default', () => {
+    const manifest = harness().adapter.capabilities();
+    expect(
+      resolveCliLanePolicy({
+        cli: 'codex',
+        manifest,
+        saved: {},
+        request: {},
+        parentLevel: 'plan',
+      }),
+    ).toMatchObject({
+      permission: 'plan',
+      network: 'deny',
+      permissionSource: 'parent-plan',
+    });
+  });
+
   it('advertises only denied network for the native read-only plan mode', () => {
     const manifest = harness().adapter.capabilities();
     expect(manifest.permissionModes.plan).toMatchObject({
-      state: 'supported', nativeMode: 'read-only', networkModes: ['deny'],
+      state: 'supported',
+      nativeMode: 'read-only',
+      networkModes: ['deny'],
     });
   });
   it('starts the WRITE_DAC check with the runtime and waits for it before persisting', async () => {
@@ -668,6 +805,64 @@ describe('CodexAppServerLaneAdapter', () => {
     resumed.abort.abort();
   });
 
+  it.each(['/home/project inspect logs', 'C:/project inspect logs'])(
+    'starts a fresh lane without skill discovery for %s',
+    async (task) => {
+      const h = harness();
+      const handle = await h.adapter.runSdk(options({ task }));
+      expect(h.context.resolveSkillCommand).not.toHaveBeenCalled();
+      expect(h.context.listSkillCommands).not.toHaveBeenCalled();
+      expect(h.context.inputs[0]?.text).toContain(task);
+      await terminal(h.context);
+      await expect(handle.done).resolves.toBe(0);
+      handle.abort.abort();
+    },
+  );
+
+  it('refuses a stale raw skill before starting the resumed turn', async () => {
+    const h = harness();
+    const first = await h.adapter.runSdk(options());
+    await terminal(h.context);
+    await first.done;
+    await expect(
+      h
+        .createAdapter()
+        .runSdk(
+          options({ resumeSessionId: 'thread-1', task: '/session-handoff' }),
+        ),
+    ).rejects.toMatchObject({ name: 'LaneTurnInputRefusal' });
+    expect(h.context.inputs).toHaveLength(0);
+    expect(h.context.close).toHaveBeenCalled();
+  });
+
+  it('keeps messaging guidance pending until the first prompt after resumed compaction', async () => {
+    const h = harness();
+    const first = await h.adapter.runSdk(options());
+    await terminal(h.context);
+    await first.done;
+
+    const resumed = await h
+      .createAdapter()
+      .runSdk(options({ resumeSessionId: 'thread-1', task: '/compact' }));
+    await expect(resumed.done).resolves.toBe(0);
+    expect(h.context.inputs).toHaveLength(0);
+    expect(resumed.supportsContinuation?.()).toBe(true);
+
+    const next = await resumed.continue?.('first prompt after compact');
+    expect(h.context.inputs[0]?.text).toContain('ptah_agent_message_status');
+    await terminal(h.context);
+    await expect(next?.done).resolves.toBe(0);
+
+    const following = await resumed.continue?.('second prompt after compact');
+    expect(h.context.inputs[1]?.text).toContain('second prompt after compact');
+    expect(h.context.inputs[1]?.text).not.toContain(
+      'ptah_agent_message_status',
+    );
+    await terminal(h.context, 'turn-2');
+    await expect(following?.done).resolves.toBe(0);
+    resumed.abort.abort();
+  });
+
   it('closes a completed writer once before another adapter opens its thread', async () => {
     const h = harness();
     const first = await h.adapter.runSdk(options());
@@ -917,13 +1112,11 @@ describe('CodexAppServerLaneAdapter', () => {
     expect(steer).toHaveBeenCalledWith({ text: 'follow up' }, 'turn-1');
     expect(h.context.inputs.at(-1)?.text).toBe('follow up');
     expect(handle.queueForNextTurn).toBeDefined();
-    jest
-      .spyOn(h.context, 'steer')
-      .mockResolvedValueOnce({
-        threadId: h.context.identity.threadId,
-        turnId: 'stale-turn',
-        revision: 1,
-      });
+    jest.spyOn(h.context, 'steer').mockResolvedValueOnce({
+      threadId: h.context.identity.threadId,
+      turnId: 'stale-turn',
+      revision: 1,
+    });
     await expect(handle.steer?.('stale')).rejects.toThrow(
       'Codex active turn changed',
     );
@@ -941,7 +1134,9 @@ describe('CodexAppServerLaneAdapter', () => {
     handle.queueForNextTurn?.('Budget warning: prepare a handoff.');
     expect(h.context.inputs).toHaveLength(starts);
     const next = await handle.continue?.('continue work');
-    expect(h.context.inputs.at(-1)?.text).toContain('Budget warning: prepare a handoff.');
+    expect(h.context.inputs.at(-1)?.text).toContain(
+      'Budget warning: prepare a handoff.',
+    );
     expect(h.context.inputs.at(-1)?.text).toContain('continue work');
     await terminal(h.context, 'turn-2');
     await next?.done;
@@ -1722,7 +1917,11 @@ describe('CodexAppServerLaneAdapter', () => {
     const first = await h.adapter.listModels();
     expect(first).toEqual([
       { id: 'gpt-6-sol', name: 'GPT-6-Sol' },
-      { id: 'gpt-6-astra', name: 'GPT-6-Astra (Codex default)' },
+      {
+        id: 'gpt-6-astra',
+        name: 'GPT-6-Astra (Codex default)',
+        isDefault: true,
+      },
     ]);
     await h.adapter.listModels();
     expect(h.runtime.openCatalog).toHaveBeenCalledTimes(2);
@@ -1737,5 +1936,471 @@ describe('CodexAppServerLaneAdapter', () => {
     await h.adapter.listModels();
     expect(h.runtime.openCatalog).toHaveBeenCalledTimes(4);
     expect(h.binary.resolve).toHaveBeenCalledTimes(5);
+  });
+  it('serves a stopped lane models and the advertised efforts from one catalog read', async () => {
+    const h = harness((context) => {
+      context.models = [
+        {
+          id: 'c-1',
+          model: 'gpt-6-sol',
+          displayName: 'GPT-6-Sol',
+          isDefault: true,
+          supportedEfforts: ['low', 'high'],
+        },
+        {
+          id: 'c-2',
+          model: 'gpt-6-astra',
+          displayName: 'GPT-6-Astra',
+          isDefault: false,
+          supportedEfforts: ['high', 'xhigh', 'bogus'],
+        },
+      ];
+    });
+    const handle = await h.adapter.runSdk(options());
+    await terminal(h.context);
+    await handle.done;
+    const opened = jest.mocked(h.runtime.openCatalog).mock.calls.length;
+    await expect(h.adapter.stoppedLaneCatalog()).resolves.toEqual({
+      models: [
+        {
+          id: 'gpt-6-sol',
+          name: 'GPT-6-Sol (Codex default)',
+          isDefault: true,
+          efforts: {
+            provenance: 'native',
+            supported: ['low', 'high'],
+            default: null,
+          },
+        },
+        {
+          id: 'gpt-6-astra',
+          name: 'GPT-6-Astra',
+          efforts: {
+            provenance: 'native',
+            supported: ['high', 'xhigh', 'bogus'],
+            default: null,
+          },
+        },
+      ],
+      efforts: ['low', 'high', 'xhigh', 'bogus'],
+      unsendableEfforts: ['bogus'],
+      commands: [
+        {
+          name: 'compact',
+          group: 'command',
+          description: 'Compact the conversation',
+        },
+      ],
+    });
+    expect(h.runtime.openCatalog).toHaveBeenCalledTimes(opened + 1);
+  });
+
+  it('adds no static efforts for a stopped lane, and rejects when the catalog fails', async () => {
+    const h = harness((context) => {
+      context.models = [
+        {
+          id: 'c-1',
+          model: 'gpt-6-sol',
+          displayName: 'GPT-6-Sol',
+          isDefault: true,
+        },
+      ];
+    });
+    const handle = await h.adapter.runSdk(options());
+    await terminal(h.context);
+    await handle.done;
+    await expect(h.adapter.stoppedLaneCatalog()).resolves.toEqual({
+      models: [
+        { id: 'gpt-6-sol', name: 'GPT-6-Sol (Codex default)', isDefault: true },
+      ],
+      efforts: [],
+      commands: [
+        {
+          name: 'compact',
+          group: 'command',
+          description: 'Compact the conversation',
+        },
+      ],
+    });
+    jest
+      .mocked(h.runtime.openCatalog)
+      .mockRejectedValueOnce(new Error('catalog failed'));
+    await expect(h.adapter.stoppedLaneCatalog()).rejects.toThrow(
+      'catalog failed',
+    );
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('catalog failed'),
+      expect.any(Object),
+    );
+  });
+
+  it.each(['rejects', 'times out'])(
+    'keeps models and efforts when live or stopped skill discovery %s',
+    async (failure) => {
+      const skillTimeouts: (number | undefined)[] = [];
+      const h = harness((context) => {
+        context.models = [
+          {
+            id: 'catalog-id',
+            model: 'gpt-6-sol',
+            displayName: 'GPT-6-Sol',
+            isDefault: true,
+            supportedEfforts: ['low', 'high'],
+          },
+        ];
+        if (failure === 'times out') {
+          context.listSkillCommands.mockImplementation(
+            (_cwd, timeoutMs) =>
+              new Promise((_, reject) => {
+                skillTimeouts.push(timeoutMs);
+                setTimeout(
+                  () => reject(new Error('Codex skill catalog timed out')),
+                  timeoutMs,
+                );
+              }),
+          );
+        } else {
+          context.listSkillCommands.mockRejectedValue(
+            new Error('skills/list failed'),
+          );
+        }
+      });
+      const handle = await h.adapter.runSdk(options());
+      const expected = {
+        models: [expect.objectContaining({ id: 'gpt-6-sol' })],
+        efforts: ['low', 'high'],
+        commands: [expect.objectContaining({ name: 'compact' })],
+        commandsUnavailable: true,
+        unavailableReason: 'Codex skills are unavailable.',
+      };
+      async function expectCatalog(read: () => Promise<unknown> | undefined) {
+        jest.useFakeTimers();
+        try {
+          const assertion = expect(read()).resolves.toMatchObject(expected);
+          await jest.advanceTimersByTimeAsync(4_000);
+          await assertion;
+        } finally {
+          jest.useRealTimers();
+        }
+      }
+      await expectCatalog(() => handle.listTurnOptions?.());
+      await terminal(h.context);
+      await handle.done;
+      await expectCatalog(() => h.adapter.stoppedLaneCatalog('/workspace'));
+      if (failure === 'times out')
+        expect(skillTimeouts).toEqual([3_000, 3_000]);
+      handle.abort.abort();
+    },
+  );
+
+  it('advertises skills from the stopped lane workspace', async () => {
+    const h = harness((context) => {
+      context.listSkillCommands.mockImplementation(async (cwd) =>
+        cwd === '/workspace' ? ['session-handoff'] : [],
+      );
+    });
+    const handle = await h.adapter.runSdk(options());
+    await terminal(h.context);
+    await handle.done;
+    await expect(
+      h.adapter.stoppedLaneCatalog('/workspace'),
+    ).resolves.toMatchObject({
+      commands: expect.arrayContaining([
+        { name: 'session-handoff', group: 'skill' },
+      ]),
+    });
+    handle.abort.abort();
+  });
+});
+
+describe('CodexAppServerLaneAdapter lane turn input (B7)', () => {
+  async function started(h: ReturnType<typeof harness>) {
+    const handle = await h.adapter.runSdk(options());
+    for (let tick = 0; tick < 20 && h.context.inputs.length === 0; tick += 1)
+      await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    return handle;
+  }
+
+  it('declares the turn input sections and keeps each claim backed by the handle (Req 4.3)', async () => {
+    const h = harness();
+    const manifest = h.adapter.capabilities();
+    expect(manifest.messaging.interrupt.state).toBe('supported');
+    expect(manifest.turnInput).toEqual({
+      model: { state: 'supported', appliesAt: 'next-turn' },
+      effort: { state: 'supported', appliesAt: 'next-turn' },
+      images: { state: 'supported', onSteer: true },
+      files: { state: 'supported', delivery: 'reference' },
+      commands: { state: 'supported' },
+      skills: { state: 'supported' },
+    });
+    expect(manifest.usage).toEqual({ timing: 'live' });
+    expect(manifest.prompts?.approvals.state).toBe('unsupported');
+    const handle = await started(h);
+    expect(laneTurnInputContractViolations(handle, manifest)).toEqual([]);
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
+  it('interrupts the active turn, resolves it 0 and continues on the same thread', async () => {
+    const h = harness();
+    const handle = await started(h);
+    expect(handle.supportsInterrupt?.()).toBe(true);
+    const interrupt = jest
+      .spyOn(h.context, 'interrupt')
+      .mockResolvedValue(true);
+    await handle.interrupt?.();
+    expect(interrupt).toHaveBeenCalledWith('turn-1');
+    h.context.event('turn-1', 100, { type: 'terminal', status: 'interrupted' });
+    expect(await handle.done).toBe(0);
+    expect(h.context.close).not.toHaveBeenCalled();
+    expect(handle.supportsInterrupt?.()).toBe(false);
+    const next = await handle.continue?.('after interrupt');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.context.inputs.at(-1)?.text).toContain('after interrupt');
+    await terminal(h.context, 'turn-2');
+    expect(await next?.done).toBe(0);
+    handle.abort.abort();
+  });
+
+  it('compacts an idle thread without sending a turn and keeps it available for follow-ups', async () => {
+    const h = harness();
+    const handle = await started(h);
+    const compact = jest.spyOn(h.context, 'compact');
+    await expect(handle.continue?.('/compact')).rejects.toThrow(
+      'Codex lane turn is already active',
+    );
+    expect(compact).not.toHaveBeenCalled();
+    await terminal(h.context);
+    await handle.done;
+
+    compact.mockRejectedValueOnce(new Error('Compaction unavailable'));
+    const failed = await handle.continue?.('/compact');
+    await expect(failed?.done).rejects.toThrow('Compaction unavailable');
+    const completed = await handle.continue?.(' /COMPACT');
+    await expect(completed?.done).resolves.toBe(0);
+    expect(compact).toHaveBeenCalledTimes(2);
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.close).not.toHaveBeenCalled();
+
+    const next = await handle.continue?.('after compact');
+    expect(h.context.inputs.at(-1)?.text).toContain('after compact');
+    await terminal(h.context, 'turn-2');
+    await expect(next?.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  it('keeps an interrupted terminal the host did not request as a failure', async () => {
+    const h = harness();
+    const handle = await started(h);
+    h.context.event('turn-1', 100, { type: 'terminal', status: 'interrupted' });
+    expect(await handle.done).toBe(1);
+  });
+
+  it('refuses a stale advertised skill before starting a turn and keeps the lane usable', async () => {
+    const h = harness();
+    const handle = await started(h);
+    await terminal(h.context);
+    await handle.done;
+    h.context.listSkillCommands.mockResolvedValueOnce(['session-handoff']);
+    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+      commands: expect.arrayContaining([
+        { name: 'session-handoff', group: 'skill' },
+      ]),
+    });
+    await expect(handle.continue?.('/SESSION-HANDOFF')).rejects.toMatchObject({
+      name: 'LaneTurnInputRefusal',
+      message: 'This Codex skill is no longer available or enabled.',
+    });
+    expect(h.context.inputs).toHaveLength(1);
+    expect(h.context.close).not.toHaveBeenCalled();
+    const next = await handle.continue?.('next message');
+    await terminal(h.context, 'turn-2');
+    await expect(next?.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  it('sends an advertised slash skill on the next lane turn', async () => {
+    const h = harness();
+    const handle = await started(h);
+    await terminal(h.context);
+    await handle.done;
+    const skill = {
+      type: 'skill',
+      name: 'session-handoff',
+      path: '/skills/session-handoff/SKILL.md',
+    } as const;
+    h.context.listSkillCommands.mockResolvedValueOnce([skill.name]);
+    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+      commands: expect.arrayContaining([{ name: skill.name, group: 'skill' }]),
+    });
+    h.context.resolveSkillCommand.mockResolvedValueOnce(skill);
+    const next = await handle.continue?.('/session-handoff summarize');
+    expect(h.context.resolveSkillCommand).toHaveBeenLastCalledWith(
+      '/session-handoff summarize',
+    );
+    expect(h.context.inputs.at(-1)).toMatchObject({
+      skill,
+      text: expect.stringContaining('summarize'),
+    });
+    await terminal(h.context, 'turn-2');
+    await expect(next?.done).resolves.toBe(0);
+    handle.abort.abort();
+  });
+
+  it('rejects when Codex refuses the interrupt of a still-active turn', async () => {
+    const h = harness();
+    const handle = await started(h);
+    await expect(handle.interrupt?.()).rejects.toThrow(
+      'Codex did not accept the interrupt',
+    );
+    await terminal(h.context);
+    expect(await handle.done).toBe(0);
+    handle.abort.abort();
+  });
+
+  it('applies model and effort through updateNextTurn and refuses unknown efforts', async () => {
+    const h = harness();
+    const handle = await started(h);
+    const update = jest.spyOn(h.context, 'updateNextTurn');
+    await expect(
+      handle.applyTurnSettings?.({ model: 'gpt-x', reasoningEffort: 'high' }),
+    ).resolves.toEqual({
+      model: 'gpt-x',
+      reasoningEffort: 'high',
+      appliesAt: 'next-turn',
+    });
+    expect(update).toHaveBeenCalledWith({ model: 'gpt-x', effort: 'high' });
+    await expect(
+      handle.applyTurnSettings?.({ reasoningEffort: 'turbo' }),
+    ).rejects.toMatchObject({
+      field: 'reasoningEffort',
+      reason: 'Codex has no effort level "turbo".',
+    });
+    update.mockRejectedValueOnce(new Error('Invalid Codex turn settings'));
+    await expect(
+      handle.applyTurnSettings?.({ model: 'bad' }),
+    ).rejects.toMatchObject({
+      field: 'model',
+      reason: 'Codex did not accept the turn settings.',
+    });
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
+  it('passes images and file references on continue and steer', async () => {
+    const h = harness();
+    const handle = await started(h);
+    const image = { data: 'iVBORw0KGgo=', mediaType: 'image/png' };
+    await handle.steer?.('look', { images: [image] });
+    expect(h.context.inputs.at(-1)).toEqual({
+      text: 'look',
+      attachments: [
+        { type: 'image', data: image.data, mediaType: 'image/png' },
+      ],
+    });
+    await terminal(h.context);
+    await handle.done;
+    const next = await handle.continue?.('next', {
+      files: ['src/a.ts'],
+      images: [image],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.context.inputs.at(-1)?.attachments).toEqual([
+      { type: 'image', data: image.data, mediaType: 'image/png' },
+      { type: 'file', path: 'src/a.ts' },
+    ]);
+    await terminal(h.context, 'turn-2');
+    await next?.done;
+    handle.abort.abort();
+  });
+
+  it('lists models and their efforts from the live context', async () => {
+    const h = harness();
+    const handle = await started(h);
+    h.context.models = [
+      {
+        id: 'k1',
+        model: 'gpt-x',
+        displayName: 'GPT X',
+        isDefault: true,
+        supportedEfforts: ['low', 'high', 'none'],
+      },
+    ];
+    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+      models: [{ id: 'gpt-x', name: 'GPT X (Codex default)' }],
+      efforts: ['low', 'high', 'none'],
+      unsendableEfforts: ['none'],
+      commands: [
+        {
+          name: 'compact',
+          group: 'command',
+          description: 'Compact the conversation',
+        },
+      ],
+    });
+    h.context.models = [
+      { id: 'k2', model: 'gpt-y', displayName: 'GPT Y', isDefault: false },
+    ];
+    await expect(handle.listTurnOptions?.()).resolves.toMatchObject({
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+    });
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
+  it('reports native settings and the reported modelâ€™s efforts without opening the composer', async () => {
+    const h = harness();
+    const handle = await started(h);
+    expect(handle.reportedSession?.()).toEqual({
+      model: null,
+      effort: null,
+      efforts: { provenance: 'unknown' },
+    });
+    h.context.models = [
+      {
+        id: 'default',
+        model: 'gpt-default',
+        displayName: 'Default',
+        isDefault: true,
+        supportedEfforts: ['low'],
+      },
+      {
+        id: 'reported',
+        model: 'gpt-reported',
+        displayName: 'Reported',
+        isDefault: false,
+        supportedEfforts: ['future-effort', 'high'],
+        defaultEffort: 'high',
+      },
+    ];
+    h.context.reportedSettings.mockReturnValue({
+      model: 'gpt-reported',
+      effort: 'future-effort',
+    });
+    await terminal(h.context);
+    await expect(handle.done).resolves.toBe(0);
+    expect(handle.reportedSession?.()).toEqual({
+      model: 'gpt-reported',
+      effort: 'future-effort',
+      efforts: {
+        provenance: 'native',
+        supported: ['future-effort', 'high'],
+        default: 'high',
+      },
+    });
+    h.context.reportedSettings.mockReturnValue({
+      model: 'gpt-default',
+      effort: null,
+    });
+    expect(handle.reportedSession?.()).toEqual({
+      model: 'gpt-default',
+      effort: null,
+      efforts: { provenance: 'native', supported: ['low'], default: null },
+    });
+    handle.abort.abort();
   });
 });

@@ -37,6 +37,7 @@ import type { PtahCliConfig } from '@ptah-extension/shared';
 import { PtahCliRegistry } from './ptah-cli-registry';
 import { createFakeSdkProcessSpawner } from './testing/fake-sdk-process-spawner';
 import * as mailboxModule from './helpers/ptah-cli-prompt-mailbox';
+import { laneTurnInputContractViolations } from '../cli-agents/testing/lane-turn-input-contract';
 
 jest.mock('@ptah-extension/agent-sdk', () => {
   const actual = jest.requireActual('@ptah-extension/agent-sdk');
@@ -52,11 +53,9 @@ jest.mock('@ptah-extension/agent-sdk', () => {
       description: '',
       keyPlaceholder: '',
       maskedKeyDisplay: '',
-      staticModels: [{ id: 'kimi-k2', name: 'Kimi K2' }],
       defaultTiers: { sonnet: 'kimi-tier-sonnet' },
     })),
     getProviderAuthEnvVar: jest.fn(() => 'ANTHROPIC_AUTH_TOKEN'),
-    seedStaticModelPricing: jest.fn(),
     buildSafeEnv: jest.fn((env: unknown) => env),
   };
 });
@@ -111,6 +110,8 @@ function buildHarness(): {
     null as never, // compactionHookHandler
     null as never, // compactionConfigProvider
     {
+      resolveEffectiveTiers: jest.fn(specTierPreferences),
+      getCachedModelIds: jest.fn(() => null),
       getModelTiers: jest
         .fn()
         .mockReturnValue({ sonnet: null, opus: null, haiku: null }),
@@ -135,6 +136,24 @@ function buildHarness(): {
   );
 
   return { registry, createCallback, queryFn, logger };
+}
+
+/**
+ * Stand-in for `ProviderModelsService.resolveEffectiveTiers` with no live
+ * catalogue on hand: the caller's tier, else the provider's preference (read
+ * from the provider lookup this spec mocks).
+ */
+function specTierPreferences(
+  providerId: string,
+  user: Partial<Record<'sonnet' | 'opus' | 'haiku', string | null | undefined>>,
+): Partial<Record<'sonnet' | 'opus' | 'haiku', string>> {
+  const { getAnthropicProvider } = jest.requireMock<
+    typeof import('@ptah-extension/agent-sdk')
+  >('@ptah-extension/agent-sdk');
+  const preferred = getAnthropicProvider(providerId)?.defaultTiers;
+  const pick = (tier: 'sonnet' | 'opus' | 'haiku'): string | undefined =>
+    user[tier] || preferred?.[tier];
+  return { sonnet: pick('sonnet'), opus: pick('opus'), haiku: pick('haiku') };
 }
 
 describe('PtahCliRegistry.spawnAgent — permission routing identity', () => {
@@ -188,19 +207,16 @@ describe('PtahCliRegistry.spawnAgent — permission routing identity', () => {
     mailboxSpy.mockRestore();
   });
 
-  it('uses the built-in plan mode when no lane choice is saved (D24)', async () => {
-    // D24: a lane with no spawn argument and no saved row runs in plan,
-    // the most restrictive mode. It never falls back to manifest yolo.
+  it('uses the built-in yolo mode when no lane choice is saved', async () => {
+    // A lane with no spawn argument and no saved row runs with the built-in
+    // default: the most capable mode the manifest supports (yolo for Ptah CLI).
     const { registry, queryFn } = buildHarness();
     await registry.spawnAgent(BASE_CONFIG.id, 'do work');
     expect(queryFn).toHaveBeenCalledWith(expect.objectContaining({
       options: expect.objectContaining({
-        permissionMode: 'plan',
-        allowDangerouslySkipPermissions: false,
+        permissionMode: 'bypassPermissions',
+        allowDangerouslySkipPermissions: true,
       }),
-    }));
-    expect(queryFn).not.toHaveBeenCalledWith(expect.objectContaining({
-      options: expect.objectContaining({ permissionMode: 'bypassPermissions' }),
     }));
   });
 
@@ -283,5 +299,127 @@ describe('PtahCliRegistry.spawnAgent — permission routing identity', () => {
     });
 
     expect(createCallback.mock.calls[0][0]).toBe(resumed);
+  });
+});
+
+describe('PtahCliRegistry.spawnAgent — lane tool gate (TASK_2026_2297 P4)', () => {
+  const paused = () => ({
+    actor: 'ptah-budget' as const,
+    action: 'asked-handoff' as const,
+    reason: 'context-budget' as const,
+    nextStep: 'write-notes-and-return' as const,
+  });
+  type QueryArg = {
+    options: {
+      permissionMode?: string;
+      canUseTool?: unknown;
+      hooks?: Record<string, { hooks: ((...args: unknown[]) => Promise<unknown>)[] }[]>;
+    };
+  };
+  const preToolUse = async (queryFn: jest.Mock, toolName: string) => {
+    const [arg] = queryFn.mock.calls[0] as unknown as [QueryArg];
+    const results: unknown[] = [];
+    for (const matcher of arg.options.hooks?.['PreToolUse'] ?? []) {
+      for (const hook of matcher.hooks) {
+        results.push(
+          await hook(
+            { hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: {},
+              tool_use_id: 't', session_id: 's', transcript_path: '/t', cwd: '/w' },
+            't',
+            { signal: new AbortController().signal },
+          ),
+        );
+      }
+    }
+    return { arg, results };
+  };
+  const deniedByPtah = expect.objectContaining({
+    hookSpecificOutput: expect.objectContaining({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringMatching(/^Ptah budget monitor paused new work tools/),
+    }),
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reports honorsLaneToolGate and gates the SDK options when a gate is supplied', async () => {
+    const { registry, queryFn } = buildHarness();
+    const result = await registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'ask',
+      laneToolGate: paused,
+    });
+    expect('handle' in result && result.handle.honorsLaneToolGate).toBe(true);
+    const { results } = await preToolUse(queryFn, 'Bash');
+    expect(results).toEqual([deniedByPtah]);
+  });
+
+  it('leaves the flag unset and adds no hook for a non-Claude provider without a gate', async () => {
+    // BASE_CONFIG routes to the z-ai Anthropic-compatible provider.
+    const { registry, queryFn } = buildHarness();
+    const result = await registry.spawnAgent(BASE_CONFIG.id, 'do work', { permission: 'ask' });
+    expect('handle' in result && result.handle.honorsLaneToolGate).toBeUndefined();
+    const { arg } = await preToolUse(queryFn, 'Bash');
+    expect(arg.options.hooks?.['PreToolUse']).toBeUndefined();
+  });
+
+  it('keeps a yolo lane gated by the PreToolUse hook', async () => {
+    const { registry, queryFn } = buildHarness();
+    const result = await registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'yolo',
+      laneToolGate: paused,
+    });
+    expect('handle' in result && result.handle.honorsLaneToolGate).toBe(true);
+    const { arg, results } = await preToolUse(queryFn, 'Write');
+    expect(arg.options.permissionMode).toBe('bypassPermissions');
+    expect(arg.options.canUseTool).toBeUndefined();
+    expect(results).toEqual([deniedByPtah]);
+  });
+});
+
+describe('PtahCliRegistry.spawnAgent — lane turn input (B5)', () => {
+  it('pushes a continued turn into the mailbox as a turn object with path text', async () => {
+    const { registry } = buildHarness();
+    const original = mailboxModule.createPromptMailbox;
+    const pushes: Parameters<mailboxModule.PromptMailbox['push']>[] = [];
+    const spy = jest
+      .spyOn(mailboxModule, 'createPromptMailbox')
+      .mockImplementation((task) => {
+        const mailbox = original(task);
+        const push = mailbox.push.bind(mailbox);
+        return { ...mailbox, prompt: mailbox.prompt, push: (...args) => { pushes.push(args); push(...args); } };
+      });
+    const result = await registry.spawnAgent(BASE_CONFIG.id, 'do work', { permission: 'ask' });
+    if (!('handle' in result)) throw new Error('expected a handle');
+    await result.handle.continue?.('next', { files: ['src/a.ts'] });
+    expect(pushes[0]?.[0]).toEqual({
+      content: 'next\n\nAttached files:\n- src/a.ts',
+      uuid: expect.any(String),
+    });
+    spy.mockRestore();
+    result.handle.abort.abort();
+  });
+
+  it('keeps every claimed turn input item backed by a handle operation (Req 4.3)', async () => {
+    const { registry } = buildHarness();
+    const result = await registry.spawnAgent(BASE_CONFIG.id, 'do work', { permission: 'ask' });
+    if (!('handle' in result)) throw new Error('expected a handle');
+    expect(laneTurnInputContractViolations(result.handle, registry.capabilities(BASE_CONFIG.providerId))).toEqual([]);
+    expect(typeof result.handle.interrupt).toBe('function');
+    result.handle.abort.abort();
+  });
+
+  it.each([
+    ['ask', 'supported'],
+    ['auto-edit', 'supported'],
+    ['yolo', 'unsupported'],
+  ] as const)('declares approval prompts for a %s spawn as %s', async (permission, state) => {
+    const { registry } = buildHarness();
+    const result = await registry.spawnAgent(BASE_CONFIG.id, 'do work', { permission });
+    if (!('potentialCapabilities' in result)) throw new Error('expected capabilities');
+    expect(result.potentialCapabilities.prompts?.approvals.state).toBe(state);
+    expect(result.potentialCapabilities.prompts?.questions.state).toBe('supported');
+    if ('handle' in result) result.handle.abort.abort();
   });
 });

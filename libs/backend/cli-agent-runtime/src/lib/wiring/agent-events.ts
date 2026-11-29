@@ -21,12 +21,16 @@ import {
   MESSAGE_TYPES,
   attentionRequestKey,
   retryWithBackoff,
+  type AgentActionNotice,
+  type AgentMonitorActionNoticePayload,
   type AgentProcessInfo,
   type AgentOutputDelta,
   type AgentPermissionRequest,
   type CliOutputSegment,
   type CliSessionReference,
+  type CliType,
   type FlatStreamEventUnion,
+  type ToolCallSummary,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
@@ -115,6 +119,11 @@ interface SdkSessionMetadataStoreLike {
       stdout?: string;
       segments?: readonly CliOutputSegment[];
       streamEvents?: readonly FlatStreamEventUnion[];
+      cli?: CliType;
+      model?: string;
+      startedAt?: string;
+      segmentsTruncated?: boolean;
+      toolCallSummary?: ToolCallSummary;
     },
     sessionId?: string,
   ): Promise<void>;
@@ -357,6 +366,42 @@ function wireAgentMonitorListeners(
     },
   );
 
+  // A Ptah monitor asked a live lane for a handoff or paused its new work, or later released
+  // that notice. The lane stays alive, so the card needs these pushes: no spawn or exit event
+  // follows them (TASK_2026_2297_920a). A release carries the remaining notice or `null`.
+  for (const eventName of ['agent:action-notice', 'agent:action-notice-cleared'] as const) {
+    agentProcessManager.events.on(
+      eventName,
+      (event: {
+        info: AgentProcessInfo;
+        notice: AgentActionNotice | null;
+        text: string;
+      }) => {
+        // The card shows the lane's current notice. Another monitor can hold a higher phase than
+        // the notice that was just announced, and `info.actionNotice` already mirrors the
+        // highest one. The host text fits only the announced notice.
+        const notice = event.info.actionNotice ?? event.notice;
+        const announced = event.notice;
+        const payload: AgentMonitorActionNoticePayload = {
+          agentId: String(event.info.agentId),
+          notice,
+          text:
+            notice && announced && notice.action === announced.action && notice.reason === announced.reason
+              ? event.text
+              : '',
+        };
+        webviewManager
+          .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_ACTION_NOTICE, payload)
+          .catch((error: unknown) => {
+            logger.error(
+              `${tag} Failed to send agent-monitor:action-notice to webview`,
+              error instanceof Error ? error : new Error(String(error)),
+            );
+          });
+      },
+    );
+  }
+
   agentProcessManager.events.on('agent:output', (delta: AgentOutputDelta) => {
     webviewManager
       .broadcastMessage(MESSAGE_TYPES.AGENT_MONITOR_OUTPUT, delta)
@@ -396,7 +441,7 @@ function wireAgentMonitorListeners(
   });
 
   agentProcessManager.events.on('agent:turn-settled', (info: AgentProcessInfo) => {
-    if (persistCliSession && info.cliSessionId && info.agentBudget) {
+    if (persistCliSession && info.cliSessionId && (info.agentBudget || info.notice)) {
       persistCliSessionReference(container, logger, tag, info, getSdkSessionId);
     }
   });
@@ -479,7 +524,7 @@ function wireAgentMonitorListeners(
   // The TTL sweep that drops a completed agent from the manager's map. Not a
   // lifecycle transition — the agent already exited — but the webview's card is
   // still on screen offering a follow-up, and this is the only notice it gets
-  // that `agent:continue` will now fail.
+  // that an in-process follow-up will now fail.
   agentProcessManager.events.on(
     'agent:expired',
     (payload: { agentId: string }) => {
@@ -498,7 +543,7 @@ function wireAgentMonitorListeners(
   // that is not a shortcut. The message means exactly "in-process continuation
   // is no longer available for this agentId", which is precisely what a release
   // makes true — the record and its output survive, but the process behind
-  // `agent:continue` is gone. The card flips to its resume-by-session mode
+  // an in-process follow-up is gone. The card flips to its resume-by-session mode
   // either way, so a second message type would carry no information the first
   // does not (TASK_2026_323 B11).
   agentProcessManager.events.on(
@@ -697,6 +742,11 @@ export function persistCliSessionReference(
           stdout?: string;
           segments?: readonly CliOutputSegment[];
           streamEvents?: readonly FlatStreamEventUnion[];
+          cli?: CliType;
+          model?: string;
+          startedAt?: string;
+          segmentsTruncated?: boolean;
+          toolCallSummary?: ToolCallSummary;
         }
       | undefined;
 
@@ -763,6 +813,7 @@ export function persistCliSessionReference(
       ...(info.requestedPolicy ? { requestedPolicy: info.requestedPolicy } : {}),
       ...(info.stopReason ? { stopReason: info.stopReason } : {}),
       ...(info.agentBudget ? { agentBudget: info.agentBudget } : {}),
+      ...(info.notice ? { notice: info.notice } : {}),
       ...(typeof info.stopResetAt === 'number' &&
       Number.isFinite(info.stopResetAt) &&
       info.stopResetAt > 0
@@ -824,6 +875,10 @@ export function persistCliSessionReference(
         persistedOutput &&
         metadataStore.saveAgentOutput
       ) {
+        const cli = persistedOutput.cli ?? info.cli;
+        const model =
+          persistedOutput.model ?? info.observedModel ?? info.model;
+        const startedAt = persistedOutput.startedAt ?? info.startedAt;
         await metadataStore.saveAgentOutput(
           info.agentId,
           {
@@ -835,6 +890,15 @@ export function persistCliSessionReference(
               : {}),
             ...(persistedOutput.streamEvents?.length
               ? { streamEvents: persistedOutput.streamEvents }
+              : {}),
+            ...(cli ? { cli } : {}),
+            ...(model ? { model } : {}),
+            ...(startedAt ? { startedAt } : {}),
+            ...(persistedOutput.segmentsTruncated !== undefined
+              ? { segmentsTruncated: persistedOutput.segmentsTruncated }
+              : {}),
+            ...(persistedOutput.toolCallSummary !== undefined
+              ? { toolCallSummary: persistedOutput.toolCallSummary }
               : {}),
           },
           parentSessionId,

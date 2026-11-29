@@ -29,6 +29,10 @@
 import 'reflect-metadata';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { JobId, RunId } from '@ptah-extension/shared';
+import type {
+  IMcpGateway,
+  McpGatewayServerStatus,
+} from '@ptah-extension/platform-core';
 import { JobRunner } from './job-runner';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
@@ -56,6 +60,8 @@ function drainJob(): ScheduledJob {
     updatedAt: 0,
     lastRunAt: null,
     nextRunAt: null,
+    createdBy: { kind: 'user' },
+    lastRunStatus: null,
   };
 }
 
@@ -67,20 +73,25 @@ interface Harness {
     markSucceeded: jest.Mock;
     markFailed: jest.Mock;
     markSkipped: jest.Mock;
+    setSessionId: jest.Mock;
     list: jest.Mock;
     get: jest.Mock;
     latestForJob: jest.Mock;
   };
   jobs: { update: jest.Mock };
   internalQuery: { execute: jest.Mock };
-  workspaceLlm: { resolveForPath: jest.Mock };
+  workspaceLlm: { resolveForPath: jest.Mock; resolveSetup: jest.Mock };
+  logWithContext: jest.Mock;
 }
 
 /**
  * @param handler - what the registry resolves for `skills:drain:frequent`.
  *   Pass `null` to leave the registry empty.
  */
-function makeHarness(handler: JobHandler | null): Harness {
+function makeHarness(
+  handler: JobHandler | null,
+  mcpGateway?: IMcpGateway,
+): Harness {
   const runs = {
     tryClaim: jest.fn(() => ({
       id: RUN_ID,
@@ -91,11 +102,13 @@ function makeHarness(handler: JobHandler | null): Harness {
       status: 'pending' as const,
       resultSummary: null,
       errorMessage: null,
+      sessionId: null,
     })),
     markStarted: jest.fn(),
     markSucceeded: jest.fn(),
     markFailed: jest.fn(),
     markSkipped: jest.fn(),
+    setSessionId: jest.fn(),
     list: jest.fn(() => []),
     get: jest.fn(() => null),
     latestForJob: jest.fn(() => null),
@@ -108,6 +121,7 @@ function makeHarness(handler: JobHandler | null): Harness {
       model: 'glm-5.3',
       auth: { env: { ANTHROPIC_AUTH_TOKEN: 'ws-a-key' } },
     })),
+    resolveSetup: jest.fn(),
   };
   const handlers: IHandlerRegistry = {
     register: jest.fn(),
@@ -115,12 +129,13 @@ function makeHarness(handler: JobHandler | null): Harness {
     has: jest.fn(() => handler !== null),
     resolve: jest.fn(() => handler ?? undefined),
   };
+  const logWithContext = jest.fn();
   const logger = {
     debug: jest.fn(),
     info: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
-    logWithContext: jest.fn(),
+    logWithContext,
   } as unknown as Logger;
 
   const runner = new JobRunner(
@@ -131,8 +146,9 @@ function makeHarness(handler: JobHandler | null): Harness {
     logger,
     workspaceLlm,
     null,
+    mcpGateway,
   );
-  return { runner, runs, jobs, internalQuery, workspaceLlm };
+  return { runner, runs, jobs, internalQuery, workspaceLlm, logWithContext };
 }
 
 describe('JobRunner outcomes', () => {
@@ -319,5 +335,424 @@ describe('JobRunner prompt jobs — workspace provider and model', () => {
 
     expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith(undefined);
     expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('glm-5.3');
+  });
+});
+
+describe('JobRunner prompt jobs — run session id', () => {
+  const SESSION_ID = '5b2c1d4e-0000-4000-8000-0000000000aa';
+
+  function handleOf(messages: readonly unknown[]) {
+    return {
+      stream: (async function* () {
+        for (const message of messages) yield message;
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  function promptJob(): ScheduledJob {
+    return {
+      ...drainJob(),
+      prompt: 'Summarise the repo',
+      workspaceRoot: '/ws/a',
+    };
+  }
+
+  it('records the SDK session id once, from the first message that carries it', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'system', subtype: 'init', session_id: SESSION_ID },
+        { type: 'assistant', session_id: SESSION_ID },
+        // A later message naming another session must not replace the link.
+        { type: 'assistant', session_id: 'another-session' },
+        {
+          type: 'result',
+          subtype: 'success',
+          result: 'done',
+          session_id: SESSION_ID,
+        },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setSessionId).toHaveBeenCalledTimes(1);
+    expect(h.runs.setSessionId).toHaveBeenCalledWith(RUN_ID, SESSION_ID);
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('skips messages without a usable session id and records the first real one', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        null,
+        'not-an-object',
+        { type: 'system', subtype: 'init' },
+        { type: 'system', session_id: '' },
+        { type: 'system', session_id: 42 },
+        { type: 'assistant', session_id: SESSION_ID },
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setSessionId).toHaveBeenCalledTimes(1);
+    expect(h.runs.setSessionId).toHaveBeenCalledWith(RUN_ID, SESSION_ID);
+  });
+
+  it('does not write a session id when the stream never reports one', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: 'done' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setSessionId).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('a throwing setSessionId is logged and does not fail the run', async () => {
+    const h = makeHarness(null);
+    const storeError = new Error('database is locked');
+    h.runs.setSessionId.mockImplementation(() => {
+      throw storeError;
+    });
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'system', subtype: 'init', session_id: SESSION_ID },
+        { type: 'assistant', session_id: SESSION_ID },
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    // One attempt only: the failed write is not retried on later messages.
+    expect(h.runs.setSessionId).toHaveBeenCalledTimes(1);
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+    expect(h.jobs.update).toHaveBeenCalledTimes(1);
+    expect(h.logWithContext).toHaveBeenCalledWith(
+      'warn',
+      '[cron-scheduler] could not record the run session id',
+      { error: storeError, metadata: { jobId: JOB_ID, runId: RUN_ID } },
+    );
+  });
+
+  it('a handler run has no SDK stream and never writes a session id', async () => {
+    const h = makeHarness(async () => ({ summary: 'claimed 1, done 1' }));
+
+    await h.runner.run(drainJob(), 1_700_000_000_000);
+
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    expect(h.runs.setSessionId).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'claimed 1, done 1',
+    );
+  });
+});
+
+describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
+  function handleOf(messages: readonly unknown[]) {
+    return {
+      stream: (async function* () {
+        for (const message of messages) yield message;
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  function promptJob(): ScheduledJob {
+    return {
+      ...drainJob(),
+      prompt: 'Summarise the repo',
+      workspaceRoot: '/ws/a',
+    };
+  }
+
+  function gatewayOf(
+    statuses: McpGatewayServerStatus[] | (() => never),
+  ): IMcpGateway & { status: jest.Mock } {
+    return {
+      registerHostToolNames: jest.fn(),
+      isGatewayTool: jest.fn(() => false),
+      listTools: jest.fn(async () => []),
+      callTool: jest.fn(),
+      status: jest.fn(
+        typeof statuses === 'function' ? statuses : () => statuses,
+      ),
+      servedFileServerNames: jest.fn(async () => []),
+      onToolsChanged: jest.fn(() => ({ dispose: jest.fn() })),
+      refresh: jest.fn(async () => undefined),
+      dispose: jest.fn(),
+    };
+  }
+
+  const init = (servers: unknown[]) => ({
+    type: 'system',
+    subtype: 'init',
+    session_id: 'sess-1',
+    mcp_servers: servers,
+  });
+
+  it('opts the one-shot run in to connectors', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: 'done' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.internalQuery.execute.mock.calls[0][0].includeConnectors).toBe(
+      true,
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('names a needs-auth init server and a cold-start pending gateway server', async () => {
+    const gateway = gatewayOf([
+      {
+        key: 'https://ok.example/mcp',
+        display: 'ok-server',
+        status: 'connected',
+      },
+      {
+        key: 'https://slow.example/mcp',
+        display: 'slow-server',
+        status: 'pending',
+        detail: 'tools/list timed out after 12s',
+      },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([
+          { name: 'ptah', status: 'connected' },
+          { name: 'off-server', status: 'disabled' },
+          { name: 'linear', status: 'needs-auth' },
+        ]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(gateway.status).toHaveBeenCalledWith({
+      kind: 'internal-query',
+      capability: 'privileged',
+      includeConnectors: true,
+      workspaceRoot: '/ws/a',
+    });
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'done\n[warning] MCP unavailable: linear(needs-auth), ' +
+        'slow-server(pending: tools/list timed out after 12s)',
+    );
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+    expect(h.runs.markSkipped).not.toHaveBeenCalled();
+  });
+
+  it('carries the failed init server error as detail and dedups by name', async () => {
+    const gateway = gatewayOf([
+      { key: 'k', display: 'broken', status: 'failed', detail: 'gateway copy' },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([{ name: 'broken', status: 'failed', error: 'spawn ENOENT' }]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'done\n[warning] MCP unavailable: broken(failed: spawn ENOENT)',
+    );
+  });
+
+  it('caps the base at 500 and the warning at 300 characters', async () => {
+    const gateway = gatewayOf(
+      Array.from({ length: 40 }, (_, i) => ({
+        key: `k${i}`,
+        display: `server-${i}`,
+        status: 'failed' as const,
+        detail: 'connection refused',
+      })),
+    );
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        { type: 'result', subtype: 'success', result: 'x'.repeat(900) },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    const summary = h.runs.markSucceeded.mock.calls[0][1] as string;
+    expect(summary.slice(0, 500)).toBe('x'.repeat(500));
+    const warning = summary.slice(500);
+    expect(warning.startsWith('\n[warning] MCP unavailable: server-0(')).toBe(
+      true,
+    );
+    expect(warning).toHaveLength(300);
+    expect(summary).toHaveLength(800);
+  });
+
+  it('leaves the summary unchanged when every server is connected', async () => {
+    const gateway = gatewayOf([
+      { key: 'k', display: 'ok-server', status: 'connected' },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([{ name: 'ptah', status: 'connected' }]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('a throwing gateway status is logged and keeps the run succeeded', async () => {
+    const statusError = new Error('cache unavailable');
+    const gateway = gatewayOf(() => {
+      throw statusError;
+    });
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: 'done' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+    expect(h.logWithContext).toHaveBeenCalledWith(
+      'warn',
+      '[cron-scheduler] could not read MCP gateway status',
+      { error: statusError, metadata: { jobId: JOB_ID, runId: RUN_ID } },
+    );
+  });
+
+  it('M8: appends the MCP warning to a failed run and keeps it failed', async () => {
+    const gateway = gatewayOf([
+      {
+        key: 'https://slow.example/mcp',
+        display: 'slow-server',
+        status: 'pending',
+        detail: 'tools/list timed out after 12s',
+      },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([{ name: 'linear', status: 'needs-auth' }]),
+        { type: 'result', subtype: 'error_max_turns' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'SDK reported max-turns exceeded\n[warning] MCP unavailable: ' +
+        'linear(needs-auth), slow-server(pending: tools/list timed out after 12s)',
+    );
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+    expect(h.runs.markSkipped).not.toHaveBeenCalled();
+    const logged = h.logWithContext.mock.calls.find(
+      ([, message]) => message === '[cron-scheduler] run failed',
+    );
+    expect((logged?.[2] as { error: Error }).error.cause).toEqual(
+      new Error('SDK reported max-turns exceeded'),
+    );
+  });
+
+  it('M8: a failed run with every server connected keeps its own message', async () => {
+    const h = makeHarness(
+      null,
+      gatewayOf([{ key: 'k', display: 'ok-server', status: 'connected' }]),
+    );
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'error_during_execution' }]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'SDK reported execution error',
+    );
+  });
+
+  it('M8: an aborted run that throws stays skipped', async () => {
+    const h = makeHarness(
+      null,
+      gatewayOf([{ key: 'k', display: 'down', status: 'failed' }]),
+    );
+    const caller = new AbortController();
+    h.internalQuery.execute.mockResolvedValue({
+      stream: {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            caller.abort();
+            throw new Error('stream torn down');
+          },
+        }),
+      },
+      close: jest.fn(),
+      abort: jest.fn(),
+    });
+
+    await h.runner.run(promptJob(), 1_700_000_000_000, {
+      signal: caller.signal,
+    });
+
+    expect(h.runs.markSkipped).toHaveBeenCalledWith(RUN_ID, 'aborted');
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('M8: redacts URL queries, tokens and header values in the warning', async () => {
+    const gateway = gatewayOf([
+      {
+        key: 'k',
+        display: 'hosted',
+        status: 'failed',
+        detail: 'HTTP 401 from https://mcp.example/v1?api_key=GW-SECRET-1',
+      },
+    ]);
+    const h = makeHarness(null, gateway);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        init([
+          {
+            name: 'broken',
+            status: 'failed',
+            error:
+              'connect https://user:pw-SECRET-2@srv.example/mcp?token=SECRET-3 ' +
+              'failed; Authorization: Token SECRET-4',
+          },
+        ]),
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    const summary = h.runs.markSucceeded.mock.calls[0][1] as string;
+    for (const secret of ['GW-SECRET-1', 'SECRET-2', 'SECRET-3', 'SECRET-4']) {
+      expect(summary).not.toContain(secret);
+    }
+    expect(summary).toContain('https://srv.example/mcp?***redacted***');
+    expect(summary).toContain('https://mcp.example/v1?***redacted***');
   });
 });

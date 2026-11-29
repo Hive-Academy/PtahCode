@@ -21,11 +21,18 @@
 import { inject, injectable } from 'tsyringe';
 import { randomUUID } from 'node:crypto';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
-import type {
-  AgentMessageOutcome,
-  AgentProcessInfo,
+import {
+  formatBudgetPauseNotice,
+  type AgentMessageOutcome,
+  type AgentProcessInfo,
+  type CliAdapterManifest,
+  type CliOutputSegment,
+  type InlineImageAttachment,
+  type LaneTurnContent,
+  type LaneTurnRequest,
 } from '@ptah-extension/shared';
 import { CliDetectionService } from './cli-detection.service';
+import { currentLaneNotice, isLanePaused, type TrackedAgent } from './tracked-agent';
 import type {
   AgentMessagingCapabilities,
   SdkHandle,
@@ -36,7 +43,8 @@ import {
   AgentMessageDispatchWithdrawnError,
   type AgentMessageDispatchJournal,
 } from './messaging/agent-message-dispatch-journal.port';
-import { classifyContinuationFailure } from './messaging/continuation-failure.classifier';
+import { classifyContinuationFailureDetail } from './messaging/continuation-failure.classifier';
+import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-capabilities';
 
 /**
  * How many messages may wait for an agent's current turn to finish.
@@ -62,6 +70,14 @@ export class AgentMessageError extends Error {
   ) {
     super(message);
     this.name = 'AgentMessageError';
+  }
+}
+
+/** Admission changed before a continuation could start. */
+export class AgentLanePausedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgentLanePausedError';
   }
 }
 
@@ -93,6 +109,8 @@ export interface MessageRoutableAgent {
   currentTurnDone?: Promise<number>;
   /** Messages waiting for the current turn to end. Capped at {@link MAX_PENDING_MESSAGES}. */
   pendingMessages: PendingAgentMessage[];
+  /** Ptah ask/pause notices; while one is a pause, new work is held in the queue. */
+  laneAdmission?: TrackedAgent['laneAdmission'];
 }
 
 export interface PendingAgentMessage {
@@ -104,11 +122,23 @@ export interface PendingAgentMessage {
    * journals it before dispatch. A router-generated id has no envelope.
    */
   readonly journaled?: boolean;
+  /** A paused dispatch retains its existing durable dispatch reservation. */
+  readonly dispatchReserved?: boolean;
+  /** Settings and attachments of the turn this message starts. */
+  readonly turn?: LaneTurnRequest;
+  /**
+   * The message as the user wrote it, before any Ptah header. The manager's
+   * blocked-command pre-flight reads it, so a header never hides a `/command`.
+   */
+  readonly rawBody?: string;
+  /** The user's body to echo in the lane transcript once delivered ({@link RouteTurnInput.echo}). */
+  readonly echo?: string;
 }
 
 export type AgentMessageStatus =
   | { status: 'pending' | 'delivered' }
-  | { status: 'failed'; reason: string }
+  /** `lastError`: fixed refusal text a settings or turn-input refusal keeps (≤ 200 chars). */
+  | { status: 'failed'; reason: string; lastError?: string }
   | { status: 'unknown' };
 
 const MAX_TERMINAL_MESSAGES = 64;
@@ -121,8 +151,119 @@ type JournalResult = 'ok' | 'refused' | 'withdrawn';
  * with a fake and the module graph stays acyclic.
  */
 export interface ContinuationDispatcher {
-  continueConversation(agentId: string, message: string, messageId?: string): Promise<void>;
+  continueConversation(
+    agentId: string,
+    message: string,
+    messageId?: string,
+    turn?: LaneTurnRequest,
+    rawBody?: string,
+  ): Promise<void>;
+  /**
+   * Check and apply a turn's input before an interrupt-and-send interrupts
+   * the running turn; a throw leaves that turn running. Absent: no pre-flight.
+   */
+  prepareInterruptTurn?(
+    agentId: string,
+    message: string,
+    turn: LaneTurnRequest | undefined,
+    rawBody: string | undefined,
+  ): Promise<void>;
+  /**
+   * Write a host segment onto the lane's own output stream (the user echo).
+   * It bypasses the provider segment path, so it never counts as provider
+   * output or usage. Absent: no echo.
+   */
+  recordAgentNote?(agentId: string, segment: CliOutputSegment): void;
 }
+
+/** What a route call carries beside the text: the turn request and the raw body. */
+export interface RouteTurnInput {
+  readonly turn?: LaneTurnRequest;
+  readonly rawBody?: string;
+  /**
+   * Never steer (R3-2: a raw provider `/command` must start its own turn).
+   * `now` then interrupts and resumes when confirmed; `steer` is refused.
+   */
+  readonly noSteer?: boolean;
+  /**
+   * The body a user wrote, without the Ptah header (a raw `/command` as
+   * typed). Once delivered it is echoed in the lane transcript as a `user`
+   * segment. Absent for parent and lane senders: nothing is echoed.
+   */
+  readonly echo?: string;
+}
+
+/** The lane transcript's copy of what the user sent, stamped with the send time. */
+export function userEchoSegment(
+  body: string,
+  sentAt: number,
+  images?: readonly InlineImageAttachment[],
+): CliOutputSegment {
+  return { type: 'user', content: body, sentAt, ...(images?.length ? { images } : {}) };
+}
+
+/** Echo a delivered user message; a failing note never fails the delivery. */
+function echoDelivered(
+  dispatcher: ContinuationDispatcher,
+  agentId: string,
+  input: Pick<RouteTurnInput, 'echo' | 'turn'>,
+  sentAt: number,
+): void {
+  const { echo } = input;
+  // An image-only message has an empty body; its echo still carries the thumbnails.
+  const hasImages = (input.turn?.images?.length ?? 0) > 0;
+  if (echo === undefined || (echo.trim() === '' && !hasImages) || !dispatcher.recordAgentNote) return;
+  try {
+    dispatcher.recordAgentNote(agentId, userEchoSegment(echo, sentAt, input.turn?.images));
+  } catch {
+    // degradation-audit: reported - the message was delivered; only its
+    // transcript echo is missing, and the delivery receipt still shows it.
+  }
+}
+
+/**
+ * Call `continueConversation` with only the arguments that are set, so a
+ * text-only message keeps the call shape it had before turn input existed.
+ */
+function continueWith(
+  dispatcher: ContinuationDispatcher,
+  agentId: string,
+  message: string,
+  messageId: string | undefined,
+  input: RouteTurnInput,
+): Promise<void> {
+  if (input.turn === undefined && input.rawBody === undefined)
+    return messageId === undefined
+      ? dispatcher.continueConversation(agentId, message)
+      : dispatcher.continueConversation(agentId, message, messageId);
+  return dispatcher.continueConversation(agentId, message, messageId, input.turn, input.rawBody);
+}
+
+/** The images and files of a turn request, or undefined when it has none. */
+export function turnContentOf(turn: LaneTurnRequest | undefined): LaneTurnContent | undefined {
+  const images = turn?.images?.length ? turn.images : undefined;
+  const files = turn?.files?.length ? turn.files : undefined;
+  if (!images && !files) return undefined;
+  return { ...(images ? { images } : {}), ...(files ? { files } : {}) };
+}
+
+/** Stand-in manifest for a live handle whose adapter declares none: only the handle's own probes count. */
+const UNDECLARED_MANIFEST: CliAdapterManifest = {
+  messaging: {
+    steer: { state: 'unsupported', reason: 'No manifest.' },
+    interrupt: { state: 'unsupported', reason: 'No manifest.' },
+    continuation: { state: 'unsupported', reason: 'No manifest.' },
+    resume: { state: 'unsupported', reason: 'No manifest.' },
+  },
+  roleChannel: 'task-prompt',
+  permissionModes: {},
+  networkModes: {
+    allow: { state: 'unsupported', reason: 'No manifest.' },
+    deny: { state: 'unsupported', reason: 'No manifest.' },
+  },
+  limitReader: { state: 'no-reliable-source', reason: 'No manifest.' },
+  mcp: { state: 'unsupported', reason: 'No manifest.' },
+};
 
 /** Microtask ticks drained while waiting for an aborted turn's exit handling. */
 const TURN_SETTLE_TICKS = 20;
@@ -155,8 +296,9 @@ export class AgentMessageRouter {
     delivery: 'queue' | 'now' | 'steer' = 'queue',
     messageId?: string,
     allowPartialTurnLoss = false,
+    input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
-    const outcome = await this.select(agentId, tracked, message, dispatcher, delivery, messageId, allowPartialTurnLoss);
+    const outcome = await this.select(agentId, tracked, message, dispatcher, delivery, messageId, allowPartialTurnLoss, input);
     this.logger.info('[AgentMessageRouter] Message routed', {
       agentId,
       cli: tracked.info.cli,
@@ -174,6 +316,7 @@ export class AgentMessageRouter {
     delivery: 'queue' | 'now' | 'steer',
     messageId?: string,
     allowPartialTurnLoss = false,
+    input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
     if (tracked.info.status === 'starting') {
       return {
@@ -182,18 +325,27 @@ export class AgentMessageRouter {
         detail: 'The lane is starting; try again when its handle is ready.',
       };
     }
+    // Host-generated handoff asks use the manager's separate delivery path.
+    if (isLanePaused(tracked)) return this.hold(agentId, tracked, message, messageId, input);
+
     const handle = tracked.sdkHandle;
     const caps = this.resolveCapabilities(tracked);
     const turnInFlight = tracked.info.status === 'running';
+    const content = turnContentOf(input.turn);
+    // Called on the handle itself, so a class-based handle keeps its `this`.
+    const steer = (live: SdkHandle) =>
+      content ? live.steer?.(message, content) : live.steer?.(message);
 
     if (delivery === 'steer') {
-      if (!turnInFlight || !caps.steer || !handle?.steer)
+      if (input.noSteer || !turnInFlight || !caps.steer || !handle?.steer)
         return { mode: 'unsupported', reasonCode: 'steer-unavailable', detail: 'Explicit steer is unavailable for this active turn.' };
+      const sentAt = Date.now();
       try {
-        await handle.steer(message);
+        await steer(handle);
       } catch {
         return { mode: 'unsupported', reasonCode: 'steer-rejected', detail: 'The live handle rejected the steer request.' };
       }
+      echoDelivered(dispatcher, agentId, input, sentAt);
       return {
         mode: 'steer',
         detail:
@@ -203,9 +355,11 @@ export class AgentMessageRouter {
     }
 
     if (delivery === 'now') {
-      if (turnInFlight && caps.steer && handle?.steer) {
+      if (!input.noSteer && turnInFlight && caps.steer && handle?.steer) {
         try {
-          await handle.steer(message);
+          const sentAt = Date.now();
+          await steer(handle);
+          echoDelivered(dispatcher, agentId, input, sentAt);
           return { mode: 'steer', detail: 'Injected into the active turn.' };
         } catch (error: unknown) {
           return { mode: 'unsupported', reasonCode: 'steer-rejected', detail: `Steer rejected: ${describeError(error)}` };
@@ -214,15 +368,15 @@ export class AgentMessageRouter {
       if (turnInFlight && caps.interrupt && caps.continuation && handle?.interrupt) {
         if (!allowPartialTurnLoss)
           return { mode: 'unsupported', reasonCode: 'confirmation-required', detail: 'Confirm partial turn work loss before interrupting.' };
-        return this.interruptAndResume(agentId, tracked, message, dispatcher);
+        return this.interruptAndResume(agentId, tracked, message, dispatcher, messageId, input);
       }
       return { mode: 'unsupported', reasonCode: 'immediate-unavailable', detail: 'No immediate delivery mechanism is available.' };
     }
 
     if (caps.continuation) {
       return turnInFlight
-        ? this.park(tracked, message, messageId)
-        : this.startNewTurn(agentId, tracked, message, dispatcher);
+        ? this.park(tracked, message, messageId, input)
+        : this.startNewTurn(agentId, tracked, message, dispatcher, messageId, input);
     }
 
     return {
@@ -249,7 +403,26 @@ export class AgentMessageRouter {
     tracked: MessageRoutableAgent,
     message: string,
     dispatcher: ContinuationDispatcher,
+    messageId?: string,
+    input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
+    if (input.turn !== undefined && dispatcher.prepareInterruptTurn) {
+      try {
+        await dispatcher.prepareInterruptTurn(agentId, message, input.turn, input.rawBody);
+      } catch (error: unknown) {
+        // Refused before the interrupt: the running turn keeps going.
+        const refused = classifyContinuationFailureDetail(error);
+        if (refused.reasonCode && refused.lastError)
+          return { mode: 'unsupported', reasonCode: refused.reasonCode, detail: refused.lastError };
+        return {
+          mode: 'unsupported',
+          reasonCode: 'interrupt-failed',
+          detail:
+            `Preparing the new ${tracked.info.cli} turn failed: ${describeError(error)}. ` +
+            `Nothing was delivered and the turn was left running.`,
+        };
+      }
+    }
     this.interrupting.add(agentId);
     try {
       await tracked.sdkHandle?.interrupt?.();
@@ -268,9 +441,12 @@ export class AgentMessageRouter {
     let resubmitted = false;
     try {
       await this.awaitTurnSettled(tracked);
-      await dispatcher.continueConversation(agentId, message);
+      const sentAt = Date.now();
+      await continueWith(dispatcher, agentId, message, undefined, input);
       resubmitted = true;
+      echoDelivered(dispatcher, agentId, input, sentAt);
     } catch (error: unknown) {
+      if (error instanceof AgentLanePausedError) return this.hold(agentId, tracked, message, messageId, input);
       throw new AgentInterruptedDeliveryError(
         `The ${tracked.info.cli} turn was interrupted but the message could not be re-submitted: ${describeError(error)}.`,
       );
@@ -293,6 +469,7 @@ export class AgentMessageRouter {
     tracked: MessageRoutableAgent,
     message: string,
     receiptId?: string,
+    input: RouteTurnInput = {},
   ): AgentMessageOutcome {
     if (tracked.pendingMessages.length >= MAX_PENDING_MESSAGES) {
       return {
@@ -313,6 +490,9 @@ export class AgentMessageRouter {
     tracked.pendingMessages.push({
       messageId, cliSessionId, text: message,
       ...(receiptId !== undefined ? { journaled: true } : {}),
+      ...(input.turn !== undefined ? { turn: input.turn } : {}),
+      ...(input.rawBody !== undefined ? { rawBody: input.rawBody } : {}),
+      ...(input.echo !== undefined ? { echo: input.echo } : {}),
     });
     return {
       mode: 'queue-next-turn',
@@ -322,16 +502,47 @@ export class AgentMessageRouter {
     };
   }
 
+  /** Queue a message on a paused lane; the outcome carries the Ptah hold text. */
+  private hold(
+    agentId: string,
+    tracked: MessageRoutableAgent,
+    message: string,
+    messageId?: string,
+    input: RouteTurnInput = {},
+  ): AgentMessageOutcome {
+    const outcome = this.park(tracked, message, messageId, input);
+    if (outcome.mode !== 'queue-next-turn') return outcome;
+    const notice = currentLaneNotice(tracked);
+    const holdText = notice ? formatBudgetPauseNotice(notice, agentId) : '';
+    this.logger.info('[AgentMessageRouter] Message held by a lane pause', {
+      agentId,
+      messageId: outcome.messageId,
+      reason: notice?.reason,
+    });
+    return {
+      ...outcome,
+      detail: `${holdText} ${outcome.detail} It dispatches once the pause clears.`.trim(),
+    };
+  }
+
   /** The agent finished its turn but is still alive — start a new one now. */
   private async startNewTurn(
     agentId: string,
     tracked: MessageRoutableAgent,
     message: string,
     dispatcher: ContinuationDispatcher,
+    messageId?: string,
+    input: RouteTurnInput = {},
   ): Promise<AgentMessageOutcome> {
+    const sentAt = Date.now();
     try {
-      await dispatcher.continueConversation(agentId, message);
+      await continueWith(dispatcher, agentId, message, undefined, input);
     } catch (error: unknown) {
+      if (error instanceof AgentLanePausedError) return this.hold(agentId, tracked, message, messageId, input);
+      // A settings refusal carries fixed text from the adapter, safe to show.
+      const refused = classifyContinuationFailureDetail(error);
+      if (refused.reasonCode && refused.lastError)
+        return { mode: 'unsupported', reasonCode: refused.reasonCode, detail: refused.lastError };
       return {
         mode: 'unsupported',
         reasonCode: 'start-turn-failed',
@@ -339,6 +550,7 @@ export class AgentMessageRouter {
       };
     }
 
+    echoDelivered(dispatcher, agentId, input, sentAt);
     return {
       mode: 'start-turn',
       detail:
@@ -361,6 +573,8 @@ export class AgentMessageRouter {
     dispatcher: ContinuationDispatcher,
   ): Promise<void> {
     if (tracked.pendingMessages.length === 0 || this.flushing.has(agentId) || this.interrupting.has(agentId)) return;
+    // Held while paused; the manager releases the queue when the pause clears.
+    if (isLanePaused(tracked)) return;
 
     if (tracked.subprocessReleased) {
       const dropped = tracked.pendingMessages.length;
@@ -397,13 +611,20 @@ export class AgentMessageRouter {
     // put it back; this attempt starts from a clean status.
     this.terminal.delete(`${agentId}:${next.messageId}`);
     let journal: JournalResult = 'refused';
-    let rejected = false;
+    let offerNext = false;
     try {
       journal = await this.journalDispatch(agentId, tracked, next);
       if (journal === 'ok' && this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed') {
-        await dispatcher.continueConversation(agentId, next.text, next.messageId);
-        if (this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed')
+        if (isLanePaused(tracked)) {
+          tracked.pendingMessages.unshift({ ...next, dispatchReserved: true });
+          return;
+        }
+        const sentAt = Date.now();
+        await continueWith(dispatcher, agentId, next.text, next.messageId, next);
+        if (this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed') {
           this.setTerminal(agentId, next.messageId, { status: 'delivered' });
+          echoDelivered(dispatcher, agentId, next, sentAt);
+        }
         this.logger.info('[AgentMessageRouter] Delivered queued message', {
           agentId,
           cli: tracked.info.cli,
@@ -411,30 +632,35 @@ export class AgentMessageRouter {
         });
       }
     } catch (error: unknown) {
-      const reason = classifyContinuationFailure(error);
-      // Only this entry failed; the reconciler decides between a backoff retry
-      // and a permanent hold with the body kept. A transient refusal (busy) is
-      // followed by a settle, which offers the next entry; a permanent one
-      // started no turn, so the next entry is offered below.
-      rejected = reason === 'continuation_rejected';
-      this.setTerminal(agentId, next.messageId, { status: 'failed', reason });
-      this.logger.error(
-        '[AgentMessageRouter] Queued message could not be delivered',
-        {
+      if (error instanceof AgentLanePausedError) {
+        if (this.terminal.get(`${agentId}:${next.messageId}`)?.status !== 'failed') {
+          tracked.pendingMessages.unshift({ ...next, dispatchReserved: true });
+          // Settings can release the hold before the continuation's rejection reaches us.
+          offerNext = !isLanePaused(tracked);
+        }
+      } else {
+        const detail = classifyContinuationFailureDetail(error);
+        const reason = detail.reasonCode ?? detail.reason;
+        // The reconciler decides between a backoff retry and a permanent hold.
+        offerNext = detail.reason === 'continuation_rejected';
+        this.setTerminal(agentId, next.messageId, {
+          status: 'failed', reason, ...(detail.lastError ? { lastError: detail.lastError } : {}),
+        });
+        this.logger.error('[AgentMessageRouter] Queued message could not be delivered', {
           agentId,
           cli: tracked.info.cli,
           error: error instanceof Error ? error.name : 'unknown',
           reason,
           remaining: tracked.pendingMessages.length,
-        },
-      );
+        });
+      }
     } finally {
       this.inFlight.delete(agentId);
       this.flushing.delete(agentId);
     }
     // A withdrawn or permanently rejected entry ran nothing, so no settle will
     // follow: offer the next one now.
-    if (journal === 'withdrawn' || rejected) await this.flushPending(agentId, tracked, dispatcher);
+    if (journal === 'withdrawn' || offerNext) await this.flushPending(agentId, tracked, dispatcher);
   }
 
   /**
@@ -451,7 +677,7 @@ export class AgentMessageRouter {
     tracked: MessageRoutableAgent,
     entry: PendingAgentMessage,
   ): Promise<JournalResult> {
-    if (!this.journal || !entry.journaled) return 'ok';
+    if (!this.journal || !entry.journaled || entry.dispatchReserved) return 'ok';
     try {
       await this.journal.markDispatching(entry.messageId);
       return 'ok';
@@ -474,6 +700,10 @@ export class AgentMessageRouter {
       );
       return 'refused';
     }
+  }
+
+  hasPendingWork(agentId: string, tracked: MessageRoutableAgent): boolean {
+    return tracked.pendingMessages.length > 0 || this.inFlight.has(agentId);
   }
 
   /** Forget anything still queued for a record that can no longer receive it. */
@@ -528,22 +758,25 @@ export class AgentMessageRouter {
     tracked: MessageRoutableAgent,
   ): AgentMessagingCapabilities {
     const handle = tracked.sdkHandle;
-    if (handle) {
-      return {
-        steer: typeof handle.steer === 'function',
-        interrupt:
-          handle.supportsInterrupt?.() === true &&
-          typeof handle.interrupt === 'function',
-        continuation:
-          handle.supportsContinuation?.() === true &&
-          typeof handle.continue === 'function' &&
-          !tracked.subprocessReleased,
-      };
-    }
-
     const adapterCaps = this.cliDetection
       .getAdapter(tracked.info.cli)
       ?.capabilities();
+    if (handle) {
+      // One resolver for preview, the manager record and this router (E7).
+      const manifest = tracked.info.potentialCapabilities ?? adapterCaps;
+      const messaging = resolveEffectiveLaneCapabilities(
+        tracked.info,
+        manifest?.messaging ? manifest : UNDECLARED_MANIFEST,
+        handle,
+        tracked.subprocessReleased,
+      ).messaging;
+      return {
+        steer: messaging.steer.state === 'supported',
+        interrupt: messaging.interrupt.state === 'supported',
+        continuation: messaging.continuation.state === 'supported',
+      };
+    }
+
     return (
       adapterCaps ? legacyMessagingCapabilities(adapterCaps) : { steer: false, interrupt: false, continuation: false }
     );

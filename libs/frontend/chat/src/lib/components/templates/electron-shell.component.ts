@@ -9,8 +9,9 @@
  * stays in the navbar without one, and the welcome yields to it.
  *
  * 3-panel layout:
- *   - Global navbar: Logo, tabs (incl. Setup), Thoth/Marketplace/Settings
- *     icon buttons, theme toggle, notifications
+ *   - Global navbar: Logo, tabs (Chat, Voice, Tasks, Reviews, Apps,
+ *     Machines, Analytics), Thoth/Marketplace/Setup/Settings icon buttons,
+ *     theme toggle, notifications
  *   - Workspace sidebar (left) — folder list
  *   - Chat panel (center) — reuses AppShellComponent entirely
  *   - Git dock (right, toggleable) — git status, source control, diff view
@@ -33,7 +34,7 @@ import {
   Injector,
 } from '@angular/core';
 import { DOCUMENT, NgComponentOutlet } from '@angular/common';
-import { RouterOutlet } from '@angular/router';
+import { Router, RouterOutlet } from '@angular/router';
 import {
   LucideAngularModule,
   BarChart3,
@@ -43,7 +44,6 @@ import {
   Bot,
   GitPullRequest,
   AppWindow,
-  Wrench,
   Mic,
   RotateCw,
   Server,
@@ -52,6 +52,7 @@ import {
   ElectronLayoutService,
   VSCodeService,
   AppStateManager,
+  SETUP_RUN_ENTRY,
   SurfaceRouterService,
   NOTIFICATION_FOCUS_ROUTER,
 } from '@ptah-extension/core';
@@ -82,7 +83,11 @@ import { NotificationFocusCoordinator } from '../../services/notification-focus-
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 
-import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 @Component({
   selector: 'ptah-electron-shell',
   standalone: true,
@@ -282,18 +287,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'apps'"
-                [attr.aria-selected]="appState.currentView() === 'apps'"
-                title="Apps"
-                aria-label="Apps"
-                (click)="openApps()"
-              >
-                <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Apps</span>
-              </button>
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
                 [class.tab-active]="appState.currentView() === 'tasks'"
                 [attr.aria-selected]="appState.currentView() === 'tasks'"
                 title="Tasks"
@@ -302,6 +295,33 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               >
                 <lucide-angular [img]="ClipboardListIcon" class="w-3.5 h-3.5" />
                 <span class="tab-label whitespace-nowrap">Tasks</span>
+              </button>
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'review-runs'"
+                [attr.aria-selected]="appState.currentView() === 'review-runs'"
+                title="Reviews"
+                aria-label="Reviews"
+                (click)="openReviews()"
+              >
+                <lucide-angular
+                  [img]="GitPullRequestIcon"
+                  class="w-3.5 h-3.5"
+                />
+                <span class="tab-label whitespace-nowrap">Reviews</span>
+              </button>
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'apps'"
+                [attr.aria-selected]="appState.currentView() === 'apps'"
+                title="Apps"
+                aria-label="Apps"
+                (click)="openApps()"
+              >
+                <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Apps</span>
               </button>
             }
             <button
@@ -331,7 +351,10 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               <!-- A hint, not a button (D11); the tab's label says it. -->
               @if (pendingApprovals() > 0) {
                 <span
-                  ptahBadge tone="warn" size="xs" count
+                  ptahBadge
+                  tone="warn"
+                  size="xs"
+                  count
                   data-testid="machines-tab-approvals"
                   aria-hidden="true"
                   >{{ pendingApprovals() }}</span
@@ -339,21 +362,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               }
             </button>
             @if (layout.hasWorkspaceFolders()) {
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'review-runs'"
-                [attr.aria-selected]="appState.currentView() === 'review-runs'"
-                title="Reviews"
-                aria-label="Reviews"
-                (click)="openReviews()"
-              >
-                <lucide-angular
-                  [img]="GitPullRequestIcon"
-                  class="w-3.5 h-3.5"
-                />
-                <span class="tab-label whitespace-nowrap">Reviews</span>
-              </button>
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
@@ -365,29 +373,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               >
                 <lucide-angular [img]="BarChart3Icon" class="w-3.5 h-3.5" />
                 <span class="tab-label whitespace-nowrap">Analytics</span>
-              </button>
-              <!-- Keep the former config-menu hook for the Setup entry. -->
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                data-test="config-menu-item-setup-hub"
-                [class.tab-active]="
-                  appState.openConfigurationSurface() === 'onboarding'
-                "
-                [attr.aria-selected]="
-                  appState.openConfigurationSurface() === 'onboarding'
-                "
-                [attr.aria-current]="
-                  appState.openConfigurationSurface() === 'onboarding'
-                    ? 'true'
-                    : null
-                "
-                title="Setup"
-                aria-label="Setup"
-                (click)="openSetupHub()"
-              >
-                <lucide-angular [img]="WrenchIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Setup</span>
               </button>
             }
           </div>
@@ -422,9 +407,10 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
             ) {
               <button
                 type="button"
-                ptahIconButton label="Back to welcome"
+                ptahIconButton
+                label="Back to welcome"
                 data-test="config-back-to-welcome"
-                (click)="appState.setCurrentView('chat')"
+                (click)="backToWelcome()"
               >
                 <lucide-angular
                   [img]="ArrowLeftIcon"
@@ -435,7 +421,11 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
             }
           </span>
           <ptah-global-config-actions
-            [showSetupHub]="!layout.hasWorkspaceFolders()"
+            [delegateSetup]="true"
+            [setupAttentionCount]="setupAttentionCount()"
+            [setupRunningCount]="setupRunningCount()"
+            [setupLabel]="setupTabLabel()"
+            (setupOpen)="openSetupHub()"
           />
           <ptah-theme-toggle />
           <ptah-notification-center #notificationCenter />
@@ -492,7 +482,8 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
             </p>
             <button
               type="button"
-              ptahButton variant="primary"
+              ptahButton
+              variant="primary"
               data-testid="electron-welcome-reload"
               (click)="reloadWindow()"
             >
@@ -559,10 +550,17 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               [style.width.px]="layout.editorPanelWidth()"
             >
               @if (gitWindowSync.error()) {
-                <div class="text-xs text-error p-2" role="status">{{ gitWindowSync.error() }}</div>
+                <div class="text-xs text-error p-2" role="status">
+                  {{ gitWindowSync.error() }}
+                </div>
               }
               @if (dockComponent()) {
-                <ng-container *ngComponentOutlet="dockComponent()!; injector: dockInjector()" />
+                <ng-container
+                  *ngComponentOutlet="
+                    dockComponent()!;
+                    injector: dockInjector()
+                  "
+                />
               } @else if (dockLoadFailed()) {
                 <div
                   class="flex flex-col items-center justify-center gap-2 h-full p-4 text-center"
@@ -572,7 +570,8 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
                   >
                   <button
                     type="button"
-                    ptahButton size="xs"
+                    ptahButton
+                    size="xs"
                     (click)="retryDockLoad()"
                   >
                     Retry
@@ -587,11 +586,35 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
           }
 
           @if (gitWindowSync.detached()) {
-            <div class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2" data-glass-surface="chrome" data-testid="detached-git-rail">
+            <div
+              class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2"
+              data-glass-surface="chrome"
+              data-testid="detached-git-rail"
+            >
               <span class="text-xs text-base-content-muted">Git window</span>
-              <button type="button" ptahButton variant="ghost" size="xs" (click)="gitWindowSync.focus()">Focus</button>
-              <button type="button" ptahButton variant="ghost" size="xs" (click)="gitWindowSync.attach()">Attach</button>
-              @if (gitWindowSync.error()) { <span class="text-xs text-error" role="status">{{ gitWindowSync.error() }}</span> }
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="gitWindowSync.focus()"
+              >
+                Focus
+              </button>
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="gitWindowSync.attach()"
+              >
+                Attach
+              </button>
+              @if (gitWindowSync.error()) {
+                <span class="text-xs text-error" role="status">{{
+                  gitWindowSync.error()
+                }}</span>
+              }
             </div>
           }
 
@@ -621,7 +644,11 @@ export class ElectronShellComponent {
       bell.openPanel();
       return;
     }
+    // No panel yet: remember the request for the effect above. The fallback
+    // is a view switch, so it claims the navigation like every other shell
+    // entry point.
     this.pendingNotificationOpen.set(true);
+    this.beginShellNavigation();
     this.appState.setCurrentView('chat');
   }
 
@@ -630,6 +657,7 @@ export class ElectronShellComponent {
   private readonly vscodeService = inject(VSCodeService);
   protected readonly appState = inject(AppStateManager);
   private readonly surfaceRouter = inject(SurfaceRouterService);
+  private readonly router = inject(Router);
   private readonly injector = inject(Injector);
   private readonly electronTabs =
     viewChild<ElementRef<HTMLElement>>('electronTabs');
@@ -715,10 +743,20 @@ export class ElectronShellComponent {
         import('@ptah-extension/git-ui')
           .then((m) => {
             if (m.GIT_WINDOW_CONTEXT) {
-              this.dockInjector.set(Injector.create({
-                parent: this.injector,
-                providers: [{ provide: m.GIT_WINDOW_CONTEXT, useValue: { role: 'main', detach: () => void this.gitWindowSync.detach() } }],
-              }));
+              this.dockInjector.set(
+                Injector.create({
+                  parent: this.injector,
+                  providers: [
+                    {
+                      provide: m.GIT_WINDOW_CONTEXT,
+                      useValue: {
+                        role: 'main',
+                        detach: () => void this.gitWindowSync.detach(),
+                      },
+                    },
+                  ],
+                }),
+              );
             }
             this.dockComponent.set(m.ReviewShellComponent);
           })
@@ -738,7 +776,10 @@ export class ElectronShellComponent {
     this.dockLoadFailed.set(false);
   }
   protected toggleGitTab(): void {
-    if (this.gitWindowSync.detached()) { void this.gitWindowSync.focus(); return; }
+    if (this.gitWindowSync.detached()) {
+      void this.gitWindowSync.focus();
+      return;
+    }
     this.layout.toggleEditorPanel();
   }
   readonly BarChart3Icon = BarChart3;
@@ -748,7 +789,6 @@ export class ElectronShellComponent {
   readonly BotIcon = Bot;
   readonly GitPullRequestIcon = GitPullRequest;
   readonly AppWindowIcon = AppWindow;
-  readonly WrenchIcon = Wrench;
   readonly MicIcon = Mic;
   readonly RotateCwIcon = RotateCw;
   readonly ServerIcon = Server;
@@ -762,6 +802,39 @@ export class ElectronShellComponent {
     return `Machines, ${pending} ${pending === 1 ? 'approval' : 'approvals'} waiting`;
   });
 
+  /**
+   * The Setup entry port (TASK_2026_2330). Optional by design: a host that
+   * does not install it (a unit test, or a host without the provider) makes
+   * both counts read 0 and `openSetupHub` fall back to bare Home.
+   */
+  private readonly setupEntry = inject(SETUP_RUN_ENTRY, { optional: true });
+  /**
+   * Monotonic id of the newest shell navigation intent (a tab click, the back
+   * button, a Setup click). A Setup click whose port settles late compares its
+   * own token against this counter before the Home fallback, so a failure
+   * that arrives after a newer navigation started never replaces that
+   * destination. No timer and no polling: only shell entry points bump it.
+   */
+  private shellNavigationId = 0;
+
+  /** Claims the navigation: bumps {@link shellNavigationId} and returns it. */
+  private beginShellNavigation(): number {
+    return ++this.shellNavigationId;
+  }
+  /** Runs that need input plus terminal runs not opened yet; drives the badge. */
+  protected readonly setupAttentionCount = computed(
+    () => this.setupEntry?.attentionCount() ?? 0,
+  );
+  /** Setup runs still running; drives the Setup button's pulsing dot. */
+  protected readonly setupRunningCount = computed(
+    () => this.setupEntry?.runningCount() ?? 0,
+  );
+  protected readonly setupTabLabel = computed(() => {
+    const attention = this.setupAttentionCount();
+    if (attention === 0) return 'Setup';
+    return `Setup: ${attention} ${attention === 1 ? 'run needs' : 'runs need'} attention`;
+  });
+
   private readonly document = inject(DOCUMENT);
 
   /** Retry of the deferred welcome: restarts the renderer (see `@error`). */
@@ -772,33 +845,107 @@ export class ElectronShellComponent {
   readonly isMac = this.vscodeService.config().platform === 'darwin';
 
   onCanvasTab(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('chat');
   }
 
   openDashboard(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('analytics');
   }
 
   openTasks(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('tasks');
   }
 
   openReviews(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('review-runs');
   }
 
   openMachines(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('machines');
   }
   openApps(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('apps');
   }
 
   public openCommandCenter(): void {
+    this.beginShellNavigation();
     this.appState.setCurrentView('command-center');
   }
 
-  openSetupHub(): void {
-    this.appState.setCurrentView('onboarding');
+  /** Back to the welcome view: a shell navigation like every tab click. */
+  backToWelcome(): void {
+    this.beginShellNavigation();
+    this.appState.setCurrentView('chat');
+  }
+
+  /**
+   * Opens Setup on the active run's current step through the entry port.
+   *
+   * Outcome contract (`surface-router.service.ts`): `cancelled` belongs to the
+   * newer navigation that superseded this click, so this request must not act
+   * on it; `navigated` and `already-there` need nothing. Only `failed` — or a
+   * port call that throws or rejects, which the port is not required to
+   * convert — falls back to bare Home. Without the port, a click from
+   * another surface uses the app-state switch. From a Setup child page,
+   * the surface router opens Home directly.
+   *
+   * The fallback also carries an ownership token from
+   * {@link beginShellNavigation}: the port may settle long after the click,
+   * and by then a newer shell navigation (another tab, a second Setup click,
+   * the back button) may own the screen. A stale failure must not replace
+   * that destination with Setup Home, so it returns without acting.
+   */
+  async openSetupHub(): Promise<void> {
+    const intent = this.beginShellNavigation();
+    const entry = this.setupEntry;
+    if (!entry) {
+      if (this.appState.currentView() === 'onboarding') {
+        this.fallBackToSetupHome();
+      } else {
+        this.appState.setCurrentView('onboarding');
+      }
+      return;
+    }
+    const navigationAtClick = this.router.lastSuccessfulNavigation()?.id;
+    const viewAtClick = this.appState.currentView();
+    try {
+      if ((await entry.openSetup()) !== 'failed') return;
+    } catch {
+      // Not an unhandled rejection: the same failure fallback owns it.
+    }
+    if (intent !== this.shellNavigationId) return;
+    // A navigation that did not pass through a shell handler (the global
+    // config actions, a host SWITCH_VIEW, a direct router call) also owns
+    // the screen once it starts or lands. The failed Setup attempt changed
+    // nothing, so any difference means a newer navigation won. The id of the
+    // last successful navigation (not the URL) also catches a round trip
+    // such as Settings -> Marketplace -> Settings.
+    if (
+      this.router.getCurrentNavigation() !== null ||
+      this.router.lastSuccessfulNavigation()?.id !== navigationAtClick ||
+      this.appState.currentView() !== viewAtClick
+    ) {
+      return;
+    }
+    this.fallBackToSetupHome();
+  }
+
+  /**
+   * The port could not open Setup. `setCurrentView('onboarding')` alone is a
+   * no-op while the workspace already owns the onboarding surface
+   * (`app-state.service.ts` stay branch), so a failed run-step navigation
+   * from a Setup child page would leave that child on screen. Ask the surface
+   * router for the bare onboarding root instead, behind the same
+   * `canSwitchViews` gate every app-state navigation entry point uses.
+   */
+  private fallBackToSetupHome(): void {
+    if (!this.appState.canSwitchViews()) return;
+    void this.surfaceRouter.navigateToSurface('onboarding');
   }
 }

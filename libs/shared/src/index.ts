@@ -12,6 +12,7 @@ export * from './lib/types/messages';
 export * from './lib/types/content-block.types';
 export * from './lib/types/permission.types';
 export * from './lib/types/session-runtime.types';
+export * from './lib/types/provider-session-profile.types';
 export * from './lib/types/permission.parsers';
 export * from './lib/types/quality-assessment.types';
 export * from './lib/types/reliable-workflow.types';
@@ -29,6 +30,7 @@ export * from './lib/types/model-autopilot.types';
 export * from './lib/types/agent-process.types';
 export * from './lib/types/cli-lane-defaults.types';
 export * from './lib/types/lane-outcome.types';
+export * from './lib/types/lane-native-values.types';
 export * from './lib/types/plan-limit.types';
 export * from './lib/types/cli-skill-sync.types';
 export * from './lib/types/auth-env.types';
@@ -42,6 +44,8 @@ export * from './lib/types/provider-account.types';
 // `"strict": false` from `tsconfig.base.json`.
 export * from './mcp-apps-contracts/dashboard-spec.types';
 export type * from './mcp-apps-contracts/surface.types';
+export { SURFACE_ICON_TOKENS } from './mcp-apps-contracts/surface-catalog';
+export type { SurfaceIconToken } from './mcp-apps-contracts/surface-catalog';
 export type * from './mcp-apps-contracts/artifact.types';
 export * from './lib/types/ptah-cli.types';
 export * from './lib/types/agent-permission.types';
@@ -71,6 +75,7 @@ export * from './lib/types/user-layer-agents';
 export * from './lib/types/agent-models.types';
 export * from './lib/types/session-budget.types';
 export * from './lib/types/agent-turn-usage.types';
+export * from './lib/types/agent-action.types';
 export * from './lib/utils/agent-budget-policy';
 export * from './lib/types/advanced-settings.types';
 export * from './lib/type-guards/guards';
@@ -82,6 +87,7 @@ export * from './lib/utils/session-totals.utils';
 export * from './lib/utils/subagent-cost.utils';
 export * from './lib/utils/git.utils';
 export * from './lib/utils/auth-env.utils';
+export * from './lib/utils/skill-document';
 export * from './lib/types/wizard';
 export * from './lib/types/rpc/rpc-harness.types';
 export * from './lib/types/rpc/rpc-harness-proposal.types';
@@ -112,3 +118,12 @@ export type {
   ConfigClearScopeOverrideResult,
 } from './lib/types/rpc/rpc-auth.types';
 export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
+
+export type { ApiLaneSpend, LaneSpend, LaneSpendPeriod, PlanLaneUsage } from './lib/types/rpc-lane-spend.types';
+
+export type { AgentLaneSpendResult } from './lib/types/rpc/rpc-lane-plan-limits.types';
+
+export * from './lib/tool-guidance/tool-substitutions';
+export * from './lib/tool-guidance/tool-guidance.render';
+export * from './lib/tool-guidance/tool-call-classify';
+export * from './lib/tool-guidance/tool-call-summary';

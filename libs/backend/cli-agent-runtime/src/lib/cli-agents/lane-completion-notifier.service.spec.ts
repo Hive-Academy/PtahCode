@@ -403,7 +403,7 @@ describe('LaneCompletionNotifier.signal', () => {
         sessionId: 'native-thread',
         producer: 'cli-lane',
         providerId: 'codex',
-        workspaceKey: 'c:/workspace/root',
+        workspaceKey: 'C:/Workspace/Root',
         host: 'cli',
       }),
     );
@@ -538,7 +538,7 @@ describe('LaneCompletionNotifier.signal', () => {
       });
       expect(result.signal?.heldBudgetWarning).toBe(true);
       expect(h.envelope()).toContain(
-        'Budget warning: this lane passed its warning threshold',
+        'Budget warning: Ptah budget monitor asked this lane for a handoff',
       );
     });
 
@@ -785,13 +785,15 @@ describe('LaneCompletionNotifier.signal', () => {
       expect(h.envelope()).toContain('did not finish');
     });
 
-    it('reports `failed` for a lane the caller stopped', async () => {
+    it('reports `stopped`, not `failed`, for a lane the caller stopped', async () => {
       const h = createHarness();
 
       const result = await h.notifier.signal(createInfo({ status: 'stopped' }));
 
       expect(result.signal?.status).toBe('stopped');
-      expect(result.signal?.verdict).toBe('failed');
+      expect(result.signal?.verdict).toBe('stopped');
+      expect(h.envelope()).toContain('verdict="stopped"');
+      expect(h.envelope()).toContain('stopped on request');
     });
 
     it('omits the host-stop fields for a caller stop', async () => {
@@ -1267,11 +1269,24 @@ describe('terminal read reconciliation', () => {
     const result = await h.notifier.signal(createInfo({
       agentId: AgentId.from('123e4567-e89b-42d3-a456-426614174104'),
       deliverables: ['report.md'],
+      mcpAttachment: 'not-attached',
       mcpAttachmentWarning: 'connection timed out',
     }));
     expect(result.signal?.verdict).toBe('delivered');
-    expect(h.envelope()).toContain('MCP attachment: not attached (connection timed out)');
+    expect(result.signal?.mcpAttachment).toBe('not-attached');
+    expect(h.envelope()).toContain('MCP attachment: not attached (connection timed out).');
     expect(h.envelope()).toContain('Report delivery: 0 sent; 0 failed.');
+  });
+
+  it.each([
+    ['attached', 'attached'],
+    ['not-configured', 'not configured'],
+    [undefined, 'status unavailable'],
+  ] as const)('renders MCP attachment status %s', async (mcpAttachment, label) => {
+    const h = createHarness();
+    const result = await h.notifier.signal(createInfo({ mcpAttachment }));
+    expect(result.signal?.mcpAttachment).toBe(mcpAttachment);
+    expect(h.envelope()).toContain(`MCP attachment: ${label}.`);
   });
 
   it('exit 0 with a fresh deliverable makes failed reports explicit', async () => {
@@ -1794,6 +1809,18 @@ describe('LaneCompletionNotifier review capture', () => {
     expect(h.captureReview).not.toHaveBeenCalled();
   });
 
+  it('does not capture a review run the caller stopped (partial file)', async () => {
+    writeFileSync(
+      join(dir, 'review.md'),
+      'Reviewed-Run: agent-x\nVerdict: REVISE',
+    );
+    const h = captureHarness();
+    const delivery = await h.notifier.signal(reviewInfo({ status: 'stopped' }));
+    expect(delivery.signal?.verdict).toBe('stopped');
+    await flushCapture();
+    expect(h.captureReview).not.toHaveBeenCalled();
+  });
+
   it('does not capture a review file older than the run', async () => {
     writeFileSync(
       join(dir, 'review.md'),
@@ -1831,5 +1858,113 @@ describe('LaneCompletionNotifier review capture', () => {
     );
     await flushCapture();
     expect(h.captureReview).not.toHaveBeenCalled();
+  });
+});
+
+describe('LaneCompletionNotifier.notifyActionNotice', () => {
+  const PAUSE = {
+    actor: 'ptah-budget',
+    action: 'paused',
+    reason: 'weighted-budget',
+    nextStep: 'write-notes-and-return',
+  } as const;
+  const RUNNING = { status: 'running', completedAt: undefined, exitCode: undefined } as const;
+
+  function withDrainer(
+    h: Harness,
+    enqueue: jest.Mock = jest.fn().mockResolvedValue({ id: 'saved' }),
+  ): { notifier: LaneCompletionNotifier; enqueue: jest.Mock } {
+    const adapter = { isSessionActive: h.isSessionActive, sendMessageToSession: h.sendMessageToSession } as never;
+    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
+    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
+    jest.spyOn(drainer, 'enqueue').mockImplementation(enqueue);
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+    );
+    return { notifier, enqueue };
+  }
+
+  it('enqueues one report envelope through the drainer and dedupes by action and reason', async () => {
+    const h = createHarness();
+    const { notifier, enqueue } = withDrainer(h);
+    const info = createInfo(RUNNING);
+
+    await expect(notifier.notifyActionNotice(info, PAUSE, 'Paused text')).resolves.toBe('queued');
+    await expect(notifier.notifyActionNotice(info, PAUSE, 'Paused text')).resolves.toBe('duplicate');
+
+    const key = `${AGENT_ID}:notice:paused:weighted-budget`;
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue.mock.calls[0]?.[0]).toMatchObject({
+      id: `lane-delivery:${key}`,
+      dedupeKey: key,
+      agentId: AGENT_ID,
+      parentSessionId: PARENT,
+      kind: 'report',
+      body: 'Paused text',
+    });
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+
+    await expect(
+      notifier.notifyActionNotice(info, { ...PAUSE, reason: 'duration' }, 'Duration text'),
+    ).resolves.toBe('queued');
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs only and returns no-parent without a parent session', async () => {
+    const h = createHarness();
+    const { notifier, enqueue } = withDrainer(h);
+
+    const result = await notifier.notifyActionNotice(createInfo({ ...RUNNING, parentSessionId: undefined }), PAUSE, 'x');
+
+    expect(result).toBe('no-parent');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith(
+      '[LaneCompletionNotifier] Lane notice has no parent',
+      expect.objectContaining({ agentId: AGENT_ID, action: 'paused', reason: 'weighted-budget' }),
+    );
+  });
+
+  it('falls back to sendMessageToSession without a drainer', async () => {
+    const h = createHarness();
+
+    await expect(h.notifier.notifyActionNotice(createInfo(RUNNING), PAUSE, 'Direct text')).resolves.toBe('delivered');
+
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(h.sendMessageToSession.mock.calls[0]?.[0]).toBe(PARENT);
+    expect(h.sendMessageToSession.mock.calls[0]?.[1]).toBe('Direct text');
+    expect(h.sendMessageToSession.mock.calls[0]?.[2]).toMatchObject({
+      origin: { kind: 'peer', from: `ptah-agent:${AGENT_ID}` },
+    });
+  });
+
+  it('forgets the key after a failed direct send so a later notice retries', async () => {
+    const h = createHarness({ sendImpl: () => Promise.reject(new Error('offline')) });
+    const info = createInfo(RUNNING);
+
+    await expect(h.notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('failed');
+    expect(h.logger.error).toHaveBeenCalledWith('[LaneCompletionNotifier] Lane notice delivery failed', expect.any(Error));
+
+    h.sendMessageToSession.mockResolvedValueOnce(undefined);
+    await expect(h.notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('delivered');
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails and retries when the parent is inactive or the drainer refuses', async () => {
+    const inactive = createHarness({ sessionActive: false });
+    await expect(inactive.notifier.notifyActionNotice(createInfo(RUNNING), PAUSE, 'x')).resolves.toBe('failed');
+    expect(inactive.sendMessageToSession).not.toHaveBeenCalled();
+
+    const h = createHarness();
+    const enqueue = jest.fn().mockResolvedValueOnce({ refused: 'capacity' }).mockResolvedValueOnce({ id: 'saved' });
+    const { notifier } = withDrainer(h, enqueue);
+    const info = createInfo(RUNNING);
+    await expect(notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('failed');
+    await expect(notifier.notifyActionNotice(info, PAUSE, 'x')).resolves.toBe('queued');
+    expect(enqueue).toHaveBeenCalledTimes(2);
   });
 });

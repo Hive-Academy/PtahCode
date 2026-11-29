@@ -404,21 +404,44 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     },
   },
   ptah_agent_message_status: {
-    args: { agentId: 'agent-1', messageId: '11111111-1111-4111-8111-111111111111' },
+    args: {
+      agentId: 'agent-1',
+      messageId: '11111111-1111-4111-8111-111111111111',
+    },
     mock: (api, marker) => {
-      api.agent = { messageStatus: async () => ({ status: 'failed', reason: `${marker}-${filler(280000, 's')}` }) };
+      api.agent = {
+        messageStatus: async () => ({
+          status: 'failed',
+          reason: `${marker}-${filler(280000, 's')}`,
+        }),
+      };
     },
   },
   ptah_agent_message_control: {
-    args: { agentId: 'agent-1', messageId: '11111111-1111-4111-8111-111111111111', action: 'cancel' },
+    args: {
+      agentId: 'agent-1',
+      messageId: '11111111-1111-4111-8111-111111111111',
+      action: 'cancel',
+    },
     mock: (api, marker) => {
-      api.agent = { control: async () => ({ mode: 'unsupported', detail: `${marker}-${filler(280000, 'c')}` }) };
+      api.agent = {
+        control: async () => ({
+          mode: 'unsupported',
+          detail: `${marker}-${filler(280000, 'c')}`,
+        }),
+      };
     },
   },
   ptah_agent_message_ack: {
     args: { messageId: '11111111-1111-4111-8111-111111111111', state: 'read' },
     mock: (api, marker) => {
-      api.agent = { ack: async () => ({ ok: false, messageId: `${marker}-${filler(280000, 'k')}`, code: 'not_found' }) };
+      api.agent = {
+        ack: async () => ({
+          ok: false,
+          messageId: `${marker}-${filler(280000, 'k')}`,
+          code: 'not_found',
+        }),
+      };
     },
   },
   ptah_agent_message: {
@@ -805,7 +828,13 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
       api.ast = {
         analyze: async () => ({
           parseStatus: 'ok',
+          errorNodeCount: 0,
           coverage: CLEAN_COVERAGE,
+          file: '/fixture/a.ts',
+          language: 'typescript',
+          classes: [],
+          exports: [],
+          imports: [],
           functions: Array.from({ length: 800 }, (_, i) => ({
             name: i === 0 ? marker : `fn_${i}`,
             startLine: i,
@@ -935,15 +964,84 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
   },
   ptah_task_close_out: {
     args: { taskId: 'TASK_2026_898_c1a5', workspaceRoot: '/repo' },
-    mock: (api, marker) => { api.tasks = { closeOut: async () => bigJsonBlob(marker) }; },
+    mock: (api, marker) => {
+      api.tasks = { closeOut: async () => bigJsonBlob(marker) };
+    },
   },
   ptah_task_close_out_status: {
     args: { runId: 'run-1' },
-    mock: (api, marker) => { api.tasks = { closeOutStatus: async () => bigJsonBlob(marker) }; },
+    mock: (api, marker) => {
+      api.tasks = { closeOutStatus: async () => bigJsonBlob(marker) };
+    },
   },
   ptah_task_cleanup_completed: {
-    args: { runId: 'run-1', taskId: 'TASK_2026_898_c1a5', workspaceRoot: '/repo' },
-    mock: (api, marker) => { api.tasks = { cleanupCompleted: async () => bigJsonBlob(marker) }; },
+    args: {
+      runId: 'run-1',
+      taskId: 'TASK_2026_898_c1a5',
+      workspaceRoot: '/repo',
+    },
+    mock: (api, marker) => {
+      api.tasks = { cleanupCompleted: async () => bigJsonBlob(marker) };
+    },
+  },
+  // Cron scheduler tools (issue #1400 Part 1): nine tools over `ptah.cron`.
+  ptah_cron_list: {
+    args: {},
+    mock: (api, marker) => {
+      api.cron = { list: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_get: {
+    args: { id: 'job-1' },
+    mock: (api, marker) => {
+      api.cron = { get: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_create: {
+    args: {
+      name: 'Nightly',
+      cronExpression: '0 2 * * *',
+      prompt: 'Triage issues.',
+    },
+    mock: (api, marker) => {
+      api.cron = { create: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_update: {
+    args: { id: 'job-1', name: 'Renamed' },
+    mock: (api, marker) => {
+      api.cron = { update: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_toggle: {
+    args: { id: 'job-1', enabled: false },
+    mock: (api, marker) => {
+      api.cron = { toggle: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_delete: {
+    args: { id: 'job-1' },
+    mock: (api, marker) => {
+      api.cron = { delete: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_run_now: {
+    args: { id: 'job-1' },
+    mock: (api, marker) => {
+      api.cron = { runNow: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_runs: {
+    args: { id: 'job-1' },
+    mock: (api, marker) => {
+      api.cron = { runs: async () => bigJsonBlob(marker) };
+    },
+  },
+  ptah_cron_next_fire: {
+    args: { cronExpression: '0 2 * * *' },
+    mock: (api, marker) => {
+      api.cron = { nextFire: async () => bigJsonBlob(marker) };
+    },
   },
   ptah_session_link_task: {
     // The success text is one fixed line around the echoed ids; an oversized
@@ -1101,7 +1199,10 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
   // Handoff acknowledgement (TASK_2026_898): the oversized text rides in the
   // reason the reply echoes.
   ptah_session_handoff_ack: {
-    args: { predecessorSessionId: 'tab-old', handoffPath: '/fixture/HANDOFF.md' },
+    args: {
+      predecessorSessionId: 'tab-old',
+      handoffPath: '/fixture/HANDOFF.md',
+    },
     mock: (api, marker) => {
       api.session = sessionStub({
         acknowledge: async () => ({
@@ -1183,21 +1284,44 @@ const BELOW_OUTLINE_CAP_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     },
   },
   ptah_agent_message_status: {
-    args: { agentId: 'agent-1', messageId: '11111111-1111-4111-8111-111111111111' },
+    args: {
+      agentId: 'agent-1',
+      messageId: '11111111-1111-4111-8111-111111111111',
+    },
     mock: (api, marker) => {
-      api.agent = { messageStatus: async () => ({ status: 'failed', reason: proseParagraph(marker) }) };
+      api.agent = {
+        messageStatus: async () => ({
+          status: 'failed',
+          reason: proseParagraph(marker),
+        }),
+      };
     },
   },
   ptah_agent_message_control: {
-    args: { agentId: 'agent-1', messageId: '11111111-1111-4111-8111-111111111111', action: 'cancel' },
+    args: {
+      agentId: 'agent-1',
+      messageId: '11111111-1111-4111-8111-111111111111',
+      action: 'cancel',
+    },
     mock: (api, marker) => {
-      api.agent = { control: async () => ({ mode: 'unsupported', detail: proseParagraph(marker) }) };
+      api.agent = {
+        control: async () => ({
+          mode: 'unsupported',
+          detail: proseParagraph(marker),
+        }),
+      };
     },
   },
   ptah_agent_message_ack: {
     args: { messageId: '11111111-1111-4111-8111-111111111111', state: 'read' },
     mock: (api, marker) => {
-      api.agent = { ack: async () => ({ ok: false, messageId: proseParagraph(marker), code: 'not_found' }) };
+      api.agent = {
+        ack: async () => ({
+          ok: false,
+          messageId: proseParagraph(marker),
+          code: 'not_found',
+        }),
+      };
     },
   },
   ptah_agent_message: {
@@ -1448,6 +1572,12 @@ const CONTROL_TOOL_EXCEPTIONS: Readonly<Record<string, string>> = {
     'control/UI: answers the host permission prompt with an allow/deny decision; it never returns model-facing content to budget',
   ptah_run_check:
     'process launcher: it runs the workspace-local Nx in a child process, which this in-process sweep cannot fake through the PtahAPI stub. Its reply is self-bounded at WAIT_SUMMARY_MAX_CHARS (4,000), asserted in run-check.tool.spec.ts; both surfaces are pinned in agent-spawn-surface-parity.spec.ts',
+  ptah_read_symbol:
+    'file reader: it reads real workspace files, which the PtahAPI stub of this sweep cannot fake. Its reply is self-bounded at 15,000 chars on a line boundary; asserted in nav/read-symbol.spec.ts, and its pinned budget is checked here',
+  ptah_grep:
+    'file search: it walks real workspace files (rg or a Node walk), which the PtahAPI stub of this sweep cannot fake. Its reply is self-bounded at 15,000 chars on a line boundary; asserted in nav/grep.spec.ts, and its pinned budget is checked here',
+  ptah_inspect:
+    'batched reader: it inspects real workspace files and invokes fixed read-only git commands; asserted in nav/inspect.spec.ts, and its result is bounded at 24,000 chars',
   ptah_run_check_wait:
     'process-job collector: it only observes or cancels the in-memory run_check job. Its reply is self-bounded at WAIT_SUMMARY_MAX_CHARS (4,000), asserted in run-check job specs.',
 };
@@ -1461,6 +1591,9 @@ const CONTROL_TOOL_EXCEPTIONS: Readonly<Record<string, string>> = {
  */
 const OWN_WINDOWING_TOOLS = new Set<string>([
   'ptah_get_symbol_index',
+  // Cut at a record boundary inside `renderAstAnalyzeResult`; asserted in
+  // ast-analyze-result.spec.ts.
+  'ptah_ast_analyze',
   'ptah_agent_read',
   'ptah_browser_evaluate',
   // Bounded at WAIT_SUMMARY_MAX_CHARS; its size bound is asserted in
@@ -1578,6 +1711,11 @@ const PINNED_BUDGET_OVERRIDES: Readonly<
   ptah_route_decide: { chars: 64_000, tokens: 25_600 },
   // The surface catalog's `maxStateReadBytes` (548 KiB); tokens at 4 chars/token.
   ptah_surface_get_state: { chars: 561_152, tokens: 140_288 },
+  // TASK_2026_2299: own cap of ~15,000 chars under a 16,000-char ceiling; code is
+  // token-dense (about 2.7 chars/token), so the token ceiling is 6,000, not 4,000.
+  ptah_read_symbol: { chars: 16_000, tokens: 6_000 },
+  ptah_grep: { chars: 16_000, tokens: 6_000 },
+  ptah_inspect: { chars: 24_000, tokens: 9_000 },
 };
 
 function pinnedBudget(budgetName: string): { chars: number; tokens: number } {
@@ -1591,6 +1729,9 @@ function pinnedBudget(budgetName: string): { chars: number; tokens: number } {
  */
 const PINNED_PREFORMATTED_TOOLS: ReadonlySet<string> = new Set([
   'ptah_get_diagnostics',
+  'ptah_read_symbol',
+  'ptah_grep',
+  'ptah_inspect',
   'ptah_get_symbol_index',
   'ptah_agent_spawn',
   'ptah_agent_status',
@@ -1981,7 +2122,7 @@ describe('independently pinned budgets (TASK_2026_559 Batch 21 r1, defect 3)', (
 // ---------------------------------------------------------------------------
 
 describe('coverage matrix — served tools across host, caller and transport (defect 1)', () => {
-  it('HTTP coding with IDE capabilities serves 59 identically-named tools across every caller kind', async () => {
+  it('HTTP coding with IDE capabilities serves 80 identically-named tools across every caller kind', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: true });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2009,12 +2150,14 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // run_check and HTTP-only run_check_wait. +1: ptah_session_handoff,
     // always-on (TASK_2026_655). +1: ptah_agent_message_control
     // (TASK_2026_AGENT_MESSAGING P1-E). +1: ptah_agent_message_ack (P2-G).
-    // +1: ptah_session_clear_finished (TASK_2026_932).
-    expect(namesPerCaller[0]).toHaveLength(74);
+    // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_* read
+    // tools (issue #1400 Part 1); the 5 write tools need `cronWriteApproval`.
+    // +2: ptah_read_symbol and ptah_grep (TASK_2026_2299).
+    expect(namesPerCaller[0]).toHaveLength(81);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
-  it('HTTP coding without IDE capabilities serves 59 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
+  it('HTTP coding without IDE capabilities serves 77 tools, identically across caller kinds, minus exactly the 3 IDE-gated tools', async () => {
     const deps = buildDeps({}, { hasIDECapabilities: false });
     const callers: Array<Partial<MCPRequest>> = [
       {},
@@ -2038,8 +2181,9 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // 63 in total minus the 3 IDE-gated tools; see the note above
     // (TASK_2026_655: +1, ptah_session_handoff; P1-E: +1,
     // ptah_agent_message_control; P2-G: +1, ptah_agent_message_ack;
-    // TASK_2026_932: +1, ptah_session_clear_finished).
-    expect(namesPerCaller[0]).toHaveLength(71);
+    // TASK_2026_932: +1, ptah_session_clear_finished; TASK_2026_2299: +2,
+    // ptah_read_symbol and ptah_grep).
+    expect(namesPerCaller[0]).toHaveLength(78);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2081,7 +2225,9 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_655: +1, ptah_session_handoff (always-on). P1-E: +1,
         // ptah_agent_message_control. P2-G: +1, ptah_agent_message_ack.
         // TASK_2026_932: +1, ptah_session_clear_finished.
-        expect(apps).toHaveLength(hasIDECapabilities ? 77 : 74);
+        // Issue #1400 Part 1: +4, the ptah_cron_* read tools. The 5 write tools
+        // are hidden from a caller without `cronWriteApproval`.
+        expect(apps).toHaveLength(hasIDECapabilities ? 84 : 81);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
@@ -2495,7 +2641,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       // the Batch 24d kinds, the code-index / export-index distinction),
       // asserted item by item in tool-description.builder.spec.ts.
       // +12 (Batch 33): the registry publicSymbols list gained ", python, go".
-      ptah_code_search_symbols: 714,
+      // 714 + 56 (TASK_2026_2299): text hits, header line, `includeCoverage`.
+      ptah_code_search_symbols: 770,
       // +12 (Batch 33): the registry graphEdges list gained ", python, go".
       ptah_get_dependencies: 701,
       ptah_dashboard_propose_spec: 671,
@@ -2521,7 +2668,13 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_lsp_references: 529,
       ptah_web_search: 506,
       // +12 (Batch 33): the registry publicSymbols list gained ", python, go".
-      ptah_ast_analyze: 515,
+      ptah_ast_analyze: 626,
+      // TASK_2026_2299, measured: 476 and 394 chars; ceil(n * 1.1) + 10.
+      // Cue "Use instead of shell grep or rg." and the inline-body sentence: 651 chars; ceil(len * 1.1) + 10.
+      ptah_grep: 727,
+      // 183 chars; ceil(183 * 1.1) + 10.
+      ptah_inspect: 212,
+      ptah_read_symbol: 518,
       ptah_task_create: 498,
       ptah_agent_status: 445,
       ptah_memory_search: 438,
@@ -2545,7 +2698,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_search_files: 228,
       approval_prompt: 224,
       ptah_browser_content: 222,
-      ptah_workspace_analyze: 217,
+      // Reworded as an overview, not a first step (live test): 200 chars; ceil(len * 1.1) + 10.
+      ptah_workspace_analyze: 231,
       ptah_browser_click: 194,
       ptah_git_worktree_add: 178,
       ptah_get_dirty_files: 174,
@@ -2558,9 +2712,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       // TASK_2026_584 / TASK_2026_932: session tools description budgets.
       // TASK_2026_932 E2, measured 2026-11-11: 1023 chars (+ the start
       // timeout sentence); raised minimally to 1033.
-      // TASK_2026_1161 Phase 2, measured 2026-11-13: 1126 chars (+ the
-      // attachToSessionId, phase and skills sentence); raised minimally to 1136.
-      ptah_session_start: 1136,
+      // TASK_2026_2281: explicit workKind and phase effort floor, 1253 chars + 10.
+      ptah_session_start: 1263,
       ptah_session_send: 603,
       ptah_session_status: 643,
       ptah_session_read: 312,
@@ -2573,6 +2726,16 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_task_close_out: 201,
       ptah_task_close_out_status: 125,
       ptah_task_cleanup_completed: 209,
+      // Issue #1400 Part 1, measured 2026-11-18: ceil(length * 1.1) + 10.
+      ptah_cron_list: 258,
+      ptah_cron_get: 98,
+      ptah_cron_create: 454,
+      ptah_cron_update: 249,
+      ptah_cron_toggle: 212,
+      ptah_cron_delete: 218,
+      ptah_cron_run_now: 235,
+      ptah_cron_runs: 169,
+      ptah_cron_next_fire: 218,
       ptah_route_decide: 1_000,
       ptah_outcome_report: 1_000,
       // TASK_2026_597 Batch 34, measured 2026-10-04: 498 and 491 chars.
@@ -2605,8 +2768,7 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       'file:// URLs of files inside the workspace are allowed',
     );
     const url = tool.inputSchema.properties?.['url'] as
-      | { description?: string }
-      | undefined;
+      { description?: string } | undefined;
     expect(url?.description).toContain('file://');
     expect(url?.description).toContain('inside the workspace');
   });

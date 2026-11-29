@@ -7,9 +7,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { PtahDonutComponent } from './donut.component';
 import { PtahMeterComponent } from './meter.component';
 import { PtahRingComponent } from './ring.component';
 import { PtahSparklineComponent } from './sparkline.component';
+import { PtahStackedBarComponent } from './stacked-bar.component';
 import { PtahStatComponent } from './stat.component';
 
 function render<T>(type: Type<T>, inputs: Record<string, unknown>): HTMLElement {
@@ -20,6 +22,32 @@ function render<T>(type: Type<T>, inputs: Record<string, unknown>): HTMLElement 
 }
 
 const ARIA_VALUES = ['aria-valuemin', 'aria-valuemax', 'aria-valuenow'];
+
+describe.each([
+  ['stacked bar', PtahStackedBarComponent, 'Outcomes: Approved: 3, Failed: 0'],
+  ['donut', PtahDonutComponent, 'Outcomes: 3 reviews total. Approved: 3, Failed: 0'],
+])('%s accessibility', (_name, type: Type<unknown>, accessibleName) => {
+  it('names one image with the chart data and hides its visual details from assistive technology', () => {
+    const el = render(type, {
+      label: 'Outcomes',
+      ...(type === PtahDonutComponent ? { centerCaption: 'reviews' } : {}),
+      segments: [
+        { label: 'Approved', value: 3, color: 'var(--state-ink-done)' },
+        { label: 'Failed', value: 0, color: 'var(--state-ink-err)' },
+      ],
+    });
+    const images = el.querySelectorAll('[role="img"]');
+    expect(images).toHaveLength(1);
+    expect(images[0].getAttribute('aria-label')).toBe(accessibleName);
+    expect(images[0].querySelector('g[aria-hidden="true"]')).not.toBeNull();
+    expect(el.querySelector('[tabindex]')).toBeNull();
+  });
+
+  it('gives empty data an accessible name', () => {
+    const el = render(type, { label: 'Outcomes', segments: [] });
+    expect(el.querySelector('[role="img"]')?.getAttribute('aria-label')).toMatch(/^Outcomes: .*No data$/);
+  });
+});
 
 describe.each([
   ['ptah-meter', PtahMeterComponent],
@@ -167,4 +195,51 @@ describe('ptah-ring new inputs accessibility', () => {
     const meter = render(PtahRingComponent, { value: 4, max: 8, label: 'Used', size }).querySelector('[role="meter"]');
     expect(meter?.getAttribute('aria-label')).toBe('Used');
   });
+});
+
+it('exposes the supplied stat text once and hides the visible value and unit', () => {
+  const spoken = 'At least approximately 1,200 tokens';
+  const el = render(PtahStatComponent, {
+    label: 'Usage', value: '1.2k', unit: 'tokens', accuracy: 'lower-bound-approximate', accessibleValue: spoken,
+  });
+  expect(el.querySelector('.tabular-nums[aria-hidden="true"]')?.textContent).toBe('≥~1.2k');
+  expect(el.querySelector('[data-testid="stat-unit"]')?.getAttribute('aria-hidden')).toBe('true');
+  expect(Array.from(el.querySelectorAll('.sr-only'), (node) => node.textContent)).toEqual([spoken]);
+});
+
+it('opens the stat tooltip on hover and focus and dismisses it with Escape or blur', () => {
+  const fixture = TestBed.createComponent(PtahStatComponent);
+  fixture.componentRef.setInput('label', 'Usage');
+  fixture.componentRef.setInput('value', 42);
+  fixture.componentRef.setInput('layout', 'tile');
+  fixture.componentRef.setInput('detail', 'Known subtotal');
+  fixture.detectChanges();
+  const el = fixture.nativeElement as HTMLElement;
+  const tooltip = el.querySelector<HTMLElement>('[role="tooltip"]');
+  expect(el.getAttribute('tabindex')).toBe('0');
+  expect(tooltip?.id).toBe(el.getAttribute('aria-describedby'));
+  expect(tooltip?.hidden).toBe(true);
+
+  el.dispatchEvent(new MouseEvent('mouseenter'));
+  fixture.detectChanges();
+  expect(tooltip?.hidden).toBe(false);
+  el.dispatchEvent(new MouseEvent('mouseleave'));
+  fixture.detectChanges();
+  expect(tooltip?.hidden).toBe(true);
+
+  el.focus();
+  fixture.detectChanges();
+  expect(tooltip?.hidden).toBe(false);
+  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  fixture.detectChanges();
+  expect(el.ownerDocument.activeElement).toBe(el);
+  expect(tooltip?.hidden).toBe(true);
+
+  el.blur();
+  el.focus();
+  fixture.detectChanges();
+  expect(tooltip?.hidden).toBe(false);
+  el.blur();
+  fixture.detectChanges();
+  expect(tooltip?.hidden).toBe(true);
 });

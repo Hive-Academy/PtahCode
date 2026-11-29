@@ -20,6 +20,7 @@ const CATALOGUE: ProviderListModelsResult = {
     { id: 'glm-4.7', name: '', description: '', contextLength: 1, supportsToolUse: true },
   ],
   totalCount: 2,
+  source: 'live',
 };
 
 class StateStub {
@@ -57,7 +58,10 @@ describe('CliTierMappingModalComponent', () => {
   let state: StateStub;
   let loader: { listModels: jest.Mock };
   let feedback: SettingsSaveFeedbackService;
-  const el = () => fixture.nativeElement as HTMLElement;
+  const el = () =>
+    (document.querySelector('.cdk-dialog-container') as HTMLElement | null) ??
+    (fixture.nativeElement as HTMLElement);
+  const dialog = () => document.querySelector('.cdk-dialog-container');
   const q = <T extends HTMLElement = HTMLElement>(id: string) => el().querySelector(`[data-testid="${id}"]`) as T | null;
   const field = (tier: string) => fixture.debugElement.queryAll(By.directive(ProviderModelSearchFieldComponent))
     .find((node) => node.nativeElement.getAttribute('data-testid') === `cli-tier-picker-${tier}`)?.componentInstance as ProviderModelSearchFieldComponent | undefined;
@@ -88,7 +92,7 @@ describe('CliTierMappingModalComponent', () => {
   afterEach(() => { feedback.dismiss(); TestBed.resetTestingModule(); });
 
   it('is the titled tier dialog: one compact searchable field per tier over the instance provider\'s catalogue', () => {
-    expect(el().querySelector('dialog')?.hasAttribute('open')).toBe(true);
+    expect(dialog()).not.toBeNull();
     expect(q('cli-tier-mapping-modal')?.textContent).toContain('Glm Tier Model Mapping');
     expect(loader.listModels).toHaveBeenCalledWith('ollama-cloud');
     for (const tier of ['sonnet', 'opus', 'haiku']) {
@@ -180,7 +184,7 @@ describe('CliTierMappingModalComponent', () => {
   });
 
   it('offers Retry when the catalogue fails, and still accepts a model ID', async () => {
-    loader.listModels.mockResolvedValueOnce({ models: [], totalCount: 0, error: 'unreachable' });
+    loader.listModels.mockResolvedValueOnce({ models: [], totalCount: 0, source: 'unavailable', failureReason: 'network', error: 'unreachable' });
     fixture.componentInstance.target.set(null);
     fixture.detectChanges();
     fixture.componentInstance.target.set(GLM);
@@ -191,6 +195,26 @@ describe('CliTierMappingModalComponent', () => {
     await flush();
     expect(loader.listModels).toHaveBeenCalledTimes(3);
     expect(q('cli-tier-models-error')).toBeNull();
+  });
+
+  it('discloses a saved (persisted) list with a status row whose Retry reloads; a live list shows none (S2)', async () => {
+    expect(q('cli-tier-models-notice')).toBeNull();
+    loader.listModels.mockResolvedValueOnce({ ...CATALOGUE, source: 'persisted', failureReason: 'network', savedAt: 1, notice: 'Showing the list saved on 1 Nov.' });
+    fixture.componentInstance.target.set(null);
+    fixture.detectChanges();
+    fixture.componentInstance.target.set(GLM);
+    fixture.detectChanges();
+    await flush();
+    const notice = q('cli-tier-models-notice');
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent).toContain('Showing the list saved on 1 Nov.');
+    expect(notice?.classList).toContain('text-warning');
+    expect(q('cli-tier-models-error')).toBeNull();
+    expect(field('sonnet')?.options().map((o) => o.id)).toContain('glm-4.7');
+    q<HTMLButtonElement>('cli-tier-models-notice-retry')?.click();
+    await flush();
+    expect(loader.listModels).toHaveBeenCalledTimes(3);
+    expect(q('cli-tier-models-notice')).toBeNull();
   });
 
   it('waits for the instance mapping before offering fields, and says when the inherited tiers could not be read', () => {
@@ -277,6 +301,23 @@ describe('CliTierMappingModalComponent', () => {
     q<HTMLButtonElement>('cli-tier-mapping-done')?.click();
     fixture.detectChanges();
     expect(fixture.componentInstance.closed).toBe(1);
+  });
+
+  it('uses the modal shell: fixed header and footer, the tiers in the one scroll body, no negative-margin chrome (B3.1)', () => {
+    const part = (name: string) => el().querySelector<HTMLElement>(`[data-ptah-modal-part="${name}"]`);
+    expect(el().querySelector('.modal-box')?.className).toContain('max-h-[var(--ptah-modal-max-h)]');
+    expect(part('header')?.contains(q('cli-tier-mapping-modal'))).toBe(true);
+    expect(part('header')?.classList.contains('shrink-0')).toBe(true);
+    const icon = q('cli-tier-mapping-title-icon');
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+    expect(icon?.nextElementSibling?.id).toBe('cli-tier-mapping-title');
+    expect(part('body')?.classList.contains('overflow-y-auto')).toBe(true);
+    expect(part('body')?.contains(q('cli-tier-picker-opus'))).toBe(true);
+    expect(part('footer')?.classList.contains('shrink-0')).toBe(true);
+    expect(part('footer')?.contains(q('cli-tier-mapping-done'))).toBe(true);
+    expect(el().querySelector('.modal-box [class*="-mx-"]')).toBeNull();
+    expect(el().querySelector('.modal-box [class*="-mt-6"]')).toBeNull();
+    expect(el().querySelector('.modal-box [class*="-mb-6"]')).toBeNull();
   });
 
   it('keeps its footer toast only while open, so a closed modal leaves no second Undo in the page', () => {

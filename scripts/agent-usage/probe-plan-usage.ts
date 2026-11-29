@@ -50,8 +50,8 @@ const { CodexAccountUsageService } =
 const { createCodexPlanUsageReader } =
   require('../../libs/backend/auth-providers/src/lib/quota/readers/codex-plan-usage.reader') as typeof import('../../libs/backend/auth-providers/src/lib/quota/readers/codex-plan-usage.reader');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { createAntigravityPlanUsageReader } =
-  require('../../libs/backend/auth-providers/src/lib/quota/readers/antigravity-plan-usage.reader') as typeof import('../../libs/backend/auth-providers/src/lib/quota/readers/antigravity-plan-usage.reader');
+const { createAntigravityCliUsageReader } =
+  require('../../libs/backend/auth-providers/src/lib/quota/readers/antigravity-cli-usage.source') as typeof import('../../libs/backend/auth-providers/src/lib/quota/readers/antigravity-cli-usage.source');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { createClaudePlanUsageReader } =
   require('../../libs/backend/auth-providers/src/lib/quota/readers/claude-plan-usage.reader') as typeof import('../../libs/backend/auth-providers/src/lib/quota/readers/claude-plan-usage.reader');
@@ -479,19 +479,17 @@ async function codex(): Promise<ProbeResult & { delivery?: CodexDelivery }> {
 
 async function antigravity(): Promise<ProbeResult> {
   try {
-    const reading = await createAntigravityPlanUsageReader(logger)({
+    const reading = await createAntigravityCliUsageReader(logger)({
       target: target('antigravity'),
       refresh: true,
     });
     return toResult(
       'Antigravity',
       reading,
-      reading.status === 'available'
-        ? 'language-server-status'
-        : 'process/discovery',
+      'cli-command',
     );
   } catch (error) {
-    return failure('Antigravity', 'process/discovery', error);
+    return failure('Antigravity', 'cli-command', error);
   }
 }
 

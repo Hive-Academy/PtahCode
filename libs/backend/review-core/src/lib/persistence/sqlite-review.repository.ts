@@ -6,6 +6,13 @@ import { PERSISTENCE_TOKENS, SqliteConnectionService } from '@ptah-extension/per
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type { ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead } from '../review-queue.service';
 import type { IReviewRepository, ReviewAttemptRecord, ReviewStageRecord, ReviewStatusSyncRecord } from './review-repository.interface';
+import { NON_RETRYABLE_REVIEW_FAILURE_CODES } from '../review-failure-retry';
+import type { ReviewLaneUse } from '../lanes/review-lane.runner';
+import type { ReviewLaneRunUsage } from '../lanes/review-lane-usage';
+import { beginLaneRun, mergeLaneRun, parseStageLaneDocument, type ReviewStageLaneDocument } from './review-stage-lane-record';
+
+const UPSERT_CHECKPOINT = `INSERT INTO review_stages (attempt_id, stage, ordinal, state, outcome) VALUES (?, ?, ?, 'completed', ?)
+      ON CONFLICT(attempt_id, stage, ordinal) DO UPDATE SET state = 'completed', outcome = excluded.outcome`;
 
 const attemptRow = z.object({ attempt_id: z.string(), repo_id: z.string(), pr_number: z.number(), head_sha: z.string(),
   attempt_number: z.number(), trigger: z.enum(['automatic', 'manual']), state: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted']),
@@ -244,6 +251,14 @@ export class SqliteReviewRepository implements IReviewRepository {
           WHERE (repo_id, pr_number, head_sha) IN
             (SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ? AND trigger = 'automatic')`)
           .run(ms(now) + 600_000, ms(now) + 1_800_000, ms(now) + 7_200_000, attemptId);
+        // The orchestrator saves the failure before release. A failure that every attempt repeats stops automatic retries.
+        const failure = z.object({ failure_code: z.string().nullable() }).safeParse(
+          db.prepare(`SELECT failure_code FROM review_attempts WHERE attempt_id = ?`).get(attemptId));
+        if (failure.success && NON_RETRYABLE_REVIEW_FAILURE_CODES.some((code) => code === failure.data.failure_code)) {
+          db.prepare(`UPDATE review_heads SET failure_count = MAX(failure_count, 3), next_eligible_at = NULL
+            WHERE (repo_id, pr_number, head_sha) IN
+              (SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ? AND trigger = 'automatic')`).run(attemptId);
+        }
       }
       return updated;
     })();
@@ -302,9 +317,39 @@ export class SqliteReviewRepository implements IReviewRepository {
     const db = this.sqlite.db;
     const payload = JSON.stringify(data);
     if (payload === undefined) throw new Error('Checkpoint must be JSON serializable');
-    db.transaction(() => db.prepare(`INSERT INTO review_stages (attempt_id, stage, ordinal, state, outcome) VALUES (?, ?, ?, 'completed', ?)
-      ON CONFLICT(attempt_id, stage, ordinal) DO UPDATE SET state = 'completed', outcome = excluded.outcome`)
-      .run(attemptId, `checkpoint:${stage}`, ordinal, payload))();
+    db.transaction(() => db.prepare(UPSERT_CHECKPOINT).run(attemptId, `checkpoint:${stage}`, ordinal, payload))();
+  }
+
+  async beginStageLaneRun(attemptId: string, stage: string, ordinal: number): Promise<void> {
+    this.updateLaneDocument(attemptId, stage, ordinal, beginLaneRun);
+  }
+
+  async saveStageLane(attemptId: string, stage: string, ordinal: number, use: ReviewLaneUse | null, run?: ReviewLaneRunUsage): Promise<void> {
+    const db = this.sqlite.db;
+    db.transaction(() => {
+      if (use) db.prepare(`UPDATE review_stages SET family = ? WHERE attempt_id = ? AND stage = ? AND ordinal = ?`)
+        .run(use.family, attemptId, stage, ordinal);
+      this.updateLaneDocument(attemptId, stage, ordinal, (doc) => mergeLaneRun(doc, use, run));
+    })();
+  }
+
+  async closeRunningStage(attemptId: string, stage: string, ordinal: number, startedAt: string, endedAt: string): Promise<void> {
+    this.sqlite.db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?
+      WHERE attempt_id = ? AND stage = ? AND ordinal = ? AND state = 'running' AND started_at = ?`)
+      .run(ms(endedAt), attemptId, stage, ordinal, ms(startedAt));
+  }
+
+  /** One read-modify-write of the `checkpoint:lane:<stage>` document; nests inside a caller's transaction. */
+  private updateLaneDocument(attemptId: string, stage: string, ordinal: number,
+    update: (doc: ReviewStageLaneDocument | null) => ReviewStageLaneDocument): void {
+    const db = this.sqlite.db;
+    const key = `checkpoint:lane:${stage}`;
+    db.transaction(() => {
+      const row = z.object({ outcome: z.string().nullable() }).safeParse(
+        db.prepare(`SELECT outcome FROM review_stages WHERE attempt_id = ? AND stage = ? AND ordinal = ?`).get(attemptId, key, ordinal));
+      const doc = update(parseStageLaneDocument(row.success ? row.data.outcome : null));
+      db.prepare(UPSERT_CHECKPOINT).run(attemptId, key, ordinal, JSON.stringify(doc));
+    })();
   }
 
   async getCheckpoint(attemptId: string, stage: string, ordinal: number): Promise<unknown | null> {

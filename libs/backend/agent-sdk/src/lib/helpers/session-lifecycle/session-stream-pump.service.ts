@@ -47,6 +47,7 @@ import type {
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SdkMessageFactory } from '../sdk-message-factory';
 import type {
+  QueuedUserTurn,
   SessionRecord,
   SessionRegistry,
 } from './session-registry.service';
@@ -223,10 +224,13 @@ export class SessionStreamPump {
           }
           if (
             session.abortController.signal.aborted ||
+            session.ending ||
             session.token !== ownerToken
           )
             return;
-          while (session.messageQueue.length > 0 && !session.turnInFlight) {
+          while (
+            !session.ending && session.messageQueue.length > 0 && !session.turnInFlight
+          ) {
             const turn = session.messageQueue.shift();
             if (turn) {
               if (turn.recordToken && turn.recordToken !== session.token) {
@@ -239,10 +243,15 @@ export class SessionStreamPump {
                   });
                 continue;
               }
+              if (turn.automaticContinuation && !turn.automaticContinuation.admit()) continue;
               // Claim the turn BEFORE yielding: this both ends the drain loop
               // after one message and blocks any message that arrives while
               // the SDK is generating (TASK_2026_294).
               registry.markTurnStarted(session);
+              registry.falseCancellation.recordHostTurn(
+                session,
+                turn.automaticContinuation ? 'auto-continuation' : turn.message.origin?.kind ?? 'human',
+              );
               session.yieldSequence = (session.yieldSequence ?? 0) + 1;
               if (
                 session.interruptAwaitingResultYieldSequence !== null &&
@@ -278,10 +287,42 @@ export class SessionStreamPump {
               logger.debug(
                 `[SessionLifecycle] Yielding message (${session.messageQueue.length} held)`,
               );
-              yield turn.message;
+              const stopContext = registry.takeStopContext(session);
+              if (!stopContext) {
+                yield turn.message;
+              } else {
+                const { message } = turn.message;
+                const content = typeof message.content === 'string'
+                  ? [{ type: 'text' as const, text: message.content }]
+                  : message.content;
+                const firstText = content.find((block) => block.type === 'text');
+                if (firstText?.text.trimStart().startsWith('/')) {
+                  // Keep the slash command at the start of its own input so
+                  // the SDK can dispatch it. This context does not open a turn.
+                  yield {
+                    type: 'user',
+                    parent_tool_use_id: null,
+                    session_id: turn.message.session_id,
+                    isSynthetic: true,
+                    shouldQuery: false,
+                    message: { role: 'user', content: stopContext },
+                  };
+                  if (abortController.signal.aborted || session.ending) return;
+                  yield turn.message;
+                } else {
+                  yield {
+                    ...turn.message,
+                    message: {
+                      ...message,
+                      content: [{ type: 'text', text: stopContext }, ...content],
+                    },
+                  };
+                }
+              }
             }
             if (abortController.signal.aborted) return;
           }
+          if (session.ending) return;
           const waitResult = await new Promise<'message' | 'aborted'>(
             (resolve) => {
               const abortHandler = () => resolve('aborted');
@@ -399,6 +440,7 @@ export class SessionStreamPump {
       queueIntent?: AIMessageOptions['queueIntent'];
       beforeEnqueue?: () => void;
       background?: boolean;
+      automaticContinuation?: QueuedUserTurn['automaticContinuation'];
     },
   ): Promise<void> {
     const requireIdle = options?.admission === 'require-idle';
@@ -416,13 +458,6 @@ export class SessionStreamPump {
         );
       }
       throw new SdkError(`Session not found: ${sessionId}`);
-    }
-    if (requireIdle) {
-      // Fail fast before building the message. Not sufficient on its own: the
-      // await below yields, so the same check runs again before the push.
-      this.assertAdmissible(sessionId, session);
-    } else {
-      markActive();
     }
     const fingerprint = JSON.stringify([content, files ?? [], images ?? []]);
     const laneDeliveryId = options?.clientMessageId?.startsWith(
@@ -461,7 +496,22 @@ export class SessionStreamPump {
           );
         return;
       }
+    }
+    if (requireIdle) {
+      // Fail fast before building the message. Not sufficient on its own: the
+      // await below yields, so the same check runs again before the push.
+      this.assertAdmissible(sessionId, session);
+    } else {
+      markActive();
+    }
+    if (options?.queueIntent) {
       receipts.set(options.clientMessageId!, { fingerprint, state: 'queued' });
+    }
+    if (
+      !options?.background && !options?.automaticContinuation &&
+      (!options?.origin || options.origin.kind === 'human')
+    ) {
+      this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
     }
 
     this.logger.info(`[SessionLifecycle] Sending message to ${sessionId}`, {
@@ -508,8 +558,10 @@ export class SessionStreamPump {
           images: images ? images.map((image) => ({ ...image })) : undefined,
         }
       : undefined;
-    session.messageQueue.push({
+    const automaticContinuation = options?.automaticContinuation;
+    const queuedTurn: QueuedUserTurn = {
       message: sdkUserMessage,
+      automaticContinuation,
       heldPeer:
         options?.origin?.kind === 'peer' && !followUp
           ? {
@@ -525,7 +577,14 @@ export class SessionStreamPump {
       followUp,
       sessionId: followUp ? sessionId : undefined,
       recordToken: followUp ? session.token : undefined,
-    });
+    };
+    if (
+      automaticContinuation &&
+      (this.registry.find(sessionId as string) !== session ||
+        session.ending || session.abortController.signal.aborted ||
+        session.messageQueue.length > 0 || !automaticContinuation.isCurrent())
+    ) return;
+    session.messageQueue.push(queuedTurn);
     if (laneDeliveryId) {
       this.acceptedLaneDeliveries.set(laneDeliveryId, fingerprint);
       if (this.acceptedLaneDeliveries.size > 1024) {

@@ -1,0 +1,87 @@
+<div
+  class="policy-host [container-type:inline-size]"
+  role="group"
+  aria-label="Orchestration policy"
+  data-testid="settings-section-orchestration-policy"
+>
+  <!-- One read-only order line under the Lanes header (P-7); the strip measures whole chips in the row. -->
+  <div
+    class="policy-bar flex items-center text-xs text-base-content"
+    data-testid="orchestration-policy-bar"
+  >
+    <div class="policy-order-group relative flex min-w-0 flex-1 items-center">
+      <span
+        class="policy-order-label shrink-0 whitespace-nowrap text-sm font-medium text-base-content-muted"
+        aria-hidden="true"
+        >Order:</span
+      >
+      @if (chips().length) {
+        <!-- Read-only chips (the prototype's row). Only whole chips that fit are shown, then "+N" for the rest
+             (Batch 53.4, B38-4: never a chip cut mid-glyph). The sr-only line names the whole order for screen readers;
+             the order is edited in the table's Reorder mode (R-3). -->
+        <span class="sr-only" data-testid="policy-order-summary">{{
+          orderSummary()
+        }}</span>
+        <span
+          #orderStrip
+          class="policy-order-strip flex min-w-0 flex-1 items-center overflow-hidden text-xs"
+          aria-hidden="true"
+          data-testid="policy-order"
+        >
+          @for (
+            chip of shownChips();
+            track chip.id;
+            let i = $index, first = $first
+          ) {
+            @if (!first) {
+              <span class="shrink-0 text-xs text-base-content-muted">→</span>
+            }
+            <span
+              [class]="chipClass"
+              [class.text-base-content]="chip.enabled"
+              [class.text-base-content-muted]="!chip.enabled"
+              [attr.data-testid]="'policy-order-chip-' + chip.id"
+              >{{ i + 1 }}. {{ chip.name }}</span
+            >
+          }
+          @if (hiddenCount()) {
+            @if (shownChips().length) {
+              <span class="shrink-0 text-xs text-base-content-muted">→</span>
+            }
+            <span
+              [class]="chipClass + ' text-base-content'"
+              [title]="orderSummary()"
+              data-testid="policy-order-more"
+              >+{{ hiddenCount() }}</span
+            >
+          }
+        </span>
+        <!-- Measuring copy of every chip (invisible, out of the flow): the widths decide how many whole chips fit.
+             Clipped to the strip: an invisible box still counts as scrollable overflow, and the full chain is wider
+             than the glass shell's narrower Settings scroller at 1024 px (a page-wide horizontal scrollbar). -->
+        <span
+          #orderMeasure
+          class="policy-order-strip pointer-events-none invisible absolute left-0 top-0 flex max-w-full items-center overflow-hidden whitespace-nowrap text-xs"
+          aria-hidden="true"
+        >
+          <span data-measure="arrow" class="text-xs">→</span>
+          @for (chip of chips(); track chip.id; let i = $index) {
+            <span data-measure="chip" [class]="chipClass"
+              >{{ i + 1 }}. {{ chip.name }}</span
+            >
+          }
+          <span data-measure="more" [class]="chipClass"
+            >+{{ chips().length }}</span
+          >
+        </span>
+      } @else {
+        <span
+          class="text-xs text-base-content-muted"
+          data-testid="policy-order-empty"
+        >
+          {{ loaded() ? 'No CLI agent installed yet.' : 'Loading…' }}
+        </span>
+      }
+    </div>
+  </div>
+</div>

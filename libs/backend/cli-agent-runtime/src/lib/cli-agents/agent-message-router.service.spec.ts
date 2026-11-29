@@ -34,7 +34,12 @@ import type {
   SdkHandle,
 } from './cli-adapters/cli-adapter.interface';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { AgentProcessInfo, CliType } from '@ptah-extension/shared';
+import {
+  formatBudgetPauseNotice,
+  type AgentActionNotice,
+  type AgentProcessInfo,
+  type CliType,
+} from '@ptah-extension/shared';
 
 function createLogger(): jest.Mocked<Logger> {
   return {
@@ -671,5 +676,286 @@ describe('AgentMessageRouter durable flush (dispatch journal)', () => {
       .toEqual({ status: 'failed', reason: 'continuation_rejected' });
     expect(router.messageStatus(AGENT_ID, tracked, 'env-2')).toEqual({ status: 'delivered' });
     expect(tracked.pendingMessages).toEqual([]);
+  });
+});
+
+describe('AgentMessageRouter pause hold', () => {
+  const PAUSE: AgentActionNotice = {
+    actor: 'ptah-budget',
+    action: 'paused',
+    reason: 'weighted-budget',
+    nextStep: 'write-notes-and-return',
+    measured: 900,
+    limit: 800,
+    unit: 'tokens',
+  };
+
+  const pausedRecord = (status: AgentProcessInfo['status']): MessageRoutableAgent => {
+    const tracked = createRecord({ laneAdmission: { budget: PAUSE } });
+    tracked.info = { ...tracked.info, status };
+    tracked.sdkHandle = {
+      supportsContinuation: () => true,
+      supportsInterrupt: () => true,
+      interrupt: jest.fn(),
+      continue: jest.fn(),
+      steer: jest.fn().mockResolvedValue(undefined),
+    } as unknown as SdkHandle;
+    return tracked;
+  };
+
+  it('parks a queued message on an idle paused lane with the Ptah hold text', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const tracked = pausedRecord('completed');
+    const dispatcher = createDispatcher();
+
+    const outcome = await router.route(AGENT_ID, tracked, 'next task', dispatcher);
+
+    expect(outcome.mode).toBe('queue-next-turn');
+    expect(outcome.detail?.startsWith(formatBudgetPauseNotice(PAUSE, AGENT_ID))).toBe(true);
+    expect(outcome.detail).toContain('It dispatches once the pause clears.');
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['next task']);
+    expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+    expect(router.messageStatus(AGENT_ID, tracked, outcome.messageId ?? '')).toEqual({ status: 'pending' });
+  });
+
+  it('holds a now message that would interrupt a running paused lane', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: false, interrupt: true, continuation: true }));
+    const tracked = pausedRecord('running');
+    tracked.sdkHandle = { ...tracked.sdkHandle, steer: undefined } as unknown as SdkHandle;
+    const dispatcher = createDispatcher();
+
+    const outcome = await router.route(AGENT_ID, tracked, 'urgent', dispatcher, 'now', undefined, true);
+
+    expect(outcome.mode).toBe('queue-next-turn');
+    expect(tracked.sdkHandle?.interrupt).not.toHaveBeenCalled();
+    expect(tracked.pendingMessages).toHaveLength(1);
+  });
+
+  it.each(['steer', 'now'] as const)('parks caller %s on a steer-capable paused lane', async (delivery) => {
+    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const tracked = pausedRecord('running');
+
+    const outcome = await router.route(AGENT_ID, tracked, 'caller message', createDispatcher(), delivery, 'env-1');
+
+    expect(outcome).toEqual(expect.objectContaining({ mode: 'queue-next-turn', messageId: 'env-1' }));
+    expect(tracked.sdkHandle?.steer).not.toHaveBeenCalled();
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['caller message']);
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'pending' });
+  });
+
+  it('retains the same receipt and journal reservation when paused during the journal write', async () => {
+    let finishJournal!: () => void;
+    const journal = {
+      markDispatching: jest.fn(() => new Promise<void>((resolve) => { finishJournal = resolve; })),
+    };
+    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: false, interrupt: false, continuation: true }), journal);
+    const tracked = pausedRecord('running');
+    tracked.laneAdmission = {};
+    const dispatcher = createDispatcher();
+    await router.route(AGENT_ID, tracked, 'first', dispatcher, 'queue', 'env-1');
+    tracked.info = { ...tracked.info, status: 'completed' };
+
+    const flush = router.flushPending(AGENT_ID, tracked, dispatcher);
+    tracked.laneAdmission = { budget: PAUSE };
+    finishJournal();
+    await flush;
+
+    expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'pending' });
+
+    tracked.laneAdmission = {};
+    await router.flushPending(AGENT_ID, tracked, dispatcher);
+    expect(journal.markDispatching).toHaveBeenCalledTimes(1);
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'first', 'env-1');
+    expect(router.messageStatus(AGENT_ID, tracked, 'env-1')).toEqual({ status: 'delivered' });
+  });
+
+  it('holds flushPending while paused without dropping, then flushes after the pause clears', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const tracked = pausedRecord('completed');
+    const dispatcher = createDispatcher();
+    const first = await router.route(AGENT_ID, tracked, 'first', dispatcher);
+    const second = await router.route(AGENT_ID, tracked, 'second', dispatcher);
+
+    await router.flushPending(AGENT_ID, tracked, dispatcher);
+
+    expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['first', 'second']);
+    expect(router.messageStatus(AGENT_ID, tracked, first.messageId ?? '')).toEqual({ status: 'pending' });
+
+    tracked.laneAdmission = {};
+    await router.flushPending(AGENT_ID, tracked, dispatcher);
+
+    expect(dispatcher.continueConversation).toHaveBeenCalled();
+    expect(dispatcher.continueConversation.mock.calls[0]?.[1]).toContain('first');
+    expect(router.messageStatus(AGENT_ID, tracked, first.messageId ?? '')).toEqual({ status: 'delivered' });
+    expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['second']);
+
+    await router.flushPending(AGENT_ID, tracked, dispatcher);
+    expect(router.messageStatus(AGENT_ID, tracked, second.messageId ?? '')).toEqual({ status: 'delivered' });
+    expect(tracked.pendingMessages).toEqual([]);
+  });
+
+  it('does not hold on an ask notice', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection({ steer: true, interrupt: true, continuation: true }));
+    const tracked = pausedRecord('completed');
+    tracked.laneAdmission = { budget: { ...PAUSE, action: 'asked-handoff' } };
+    const outcome = await router.route(AGENT_ID, tracked, 'go on', createDispatcher());
+    expect(outcome.detail ?? '').not.toContain('paused new work');
+  });
+});
+
+describe('AgentMessageRouter turn input and raw body', () => {
+  const turn = { model: 'gpt-5', files: ['src/a.ts'] };
+  const rawBody = '/compact';
+  const continuable = (): MessageRoutableAgent => {
+    const tracked = createRecord();
+    tracked.sdkHandle = { supportsContinuation: () => true, continue: jest.fn() } as unknown as SdkHandle;
+    return tracked;
+  };
+
+  it('keeps turn and rawBody on a parked entry and passes both at flush', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    const dispatcher = createDispatcher();
+    const queued = await router.route(AGENT_ID, tracked, '[Ptah message] /compact', dispatcher, 'queue', 'env-1', false, { turn, rawBody });
+    expect(queued.mode).toBe('queue-next-turn');
+    expect(tracked.pendingMessages[0]).toMatchObject({ turn, rawBody, journaled: true });
+    tracked.info = { ...tracked.info, status: 'completed' };
+    await router.flushPending(AGENT_ID, tracked, dispatcher);
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, '[Ptah message] /compact', 'env-1', turn, rawBody);
+  });
+
+  it('passes turn and rawBody on interrupt-resume', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    tracked.sdkHandle = { ...tracked.sdkHandle, supportsInterrupt: () => true,
+      interrupt: async () => { tracked.info = { ...tracked.info, status: 'completed' }; },
+    } as SdkHandle;
+    const dispatcher = createDispatcher();
+    const outcome = await router.route(AGENT_ID, tracked, 'formatted', dispatcher, 'now', 'env-2', true, { turn, rawBody });
+    expect(outcome.mode).toBe('interrupt-resume');
+    expect(dispatcher.continueConversation).toHaveBeenCalledWith(AGENT_ID, 'formatted', undefined, turn, rawBody);
+  });
+
+  it('refuses a settings change before interrupting, leaving the running turn alone (M4)', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    const interrupt = jest.fn();
+    tracked.sdkHandle = { ...tracked.sdkHandle, supportsInterrupt: () => true, interrupt } as SdkHandle;
+    const refusal = Object.assign(new Error('Codex did not accept the model gpt-x.'), { code: 'turn-options-refused' });
+    refusal.name = 'AgentContinueError';
+    const dispatcher = {
+      ...createDispatcher(),
+      prepareInterruptTurn: jest.fn().mockRejectedValue(refusal),
+    };
+    const outcome = await router.route(AGENT_ID, tracked, 'formatted', dispatcher, 'now', 'env-3', true, { turn, rawBody });
+    expect(outcome).toMatchObject({
+      mode: 'unsupported', reasonCode: 'turn-options-refused', detail: 'Codex did not accept the model gpt-x.',
+    });
+    expect(dispatcher.prepareInterruptTurn).toHaveBeenCalledWith(AGENT_ID, 'formatted', turn, rawBody);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+  });
+
+  it('passes images and files as steer content, and text-only steers keep one argument', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    const steer = jest.fn().mockResolvedValue(undefined);
+    tracked.sdkHandle = { ...tracked.sdkHandle, steer } as SdkHandle;
+    const image = { data: 'aGk=', mediaType: 'image/png' };
+    await router.route(AGENT_ID, tracked, 'look', createDispatcher(), 'now', undefined, false, { turn: { images: [image] } });
+    expect(steer).toHaveBeenCalledWith('look', { images: [image] });
+    await router.route(AGENT_ID, tracked, 'plain', createDispatcher(), 'now');
+    expect(steer).toHaveBeenLastCalledWith('plain');
+  });
+
+  it('hides steer when the handle reports supportsSteer false (shared resolver)', async () => {
+    const router = new AgentMessageRouter(createLogger(), createDetection());
+    const tracked = continuable();
+    tracked.sdkHandle = { ...tracked.sdkHandle, steer: jest.fn(), supportsSteer: () => false } as SdkHandle;
+    const outcome = await router.route(AGENT_ID, tracked, 'now please', createDispatcher(), 'steer');
+    expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'steer-unavailable' });
+  });
+
+  describe('user echo (L2/M5)', () => {
+    const echoDispatcher = (impl?: () => Promise<void>) => {
+      const dispatcher = createDispatcher(impl) as jest.Mocked<ContinuationDispatcher> & { recordAgentNote: jest.Mock };
+      dispatcher.recordAgentNote = jest.fn();
+      return dispatcher;
+    };
+    const idleRecord = (): MessageRoutableAgent => createRecord({
+      info: { ...createRecord().info, status: 'completed' },
+      sdkHandle: { supportsContinuation: () => true, continue: jest.fn() } as unknown as SdkHandle,
+    });
+
+    it('echoes the body of a delivered new turn as a user segment', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const dispatcher = echoDispatcher();
+      await router.route(AGENT_ID, idleRecord(), '[Ptah message m1 from the user] hello', dispatcher,
+        'queue', undefined, false, { rawBody: 'hello', echo: 'hello' });
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
+        { type: 'user', content: 'hello', sentAt: expect.any(Number) });
+    });
+
+    it("carries the turn's images on the echo for the thumbnail (D5)", async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const dispatcher = echoDispatcher();
+      const images = [{ data: 'aGk=', mediaType: 'image/png' }];
+      await router.route(AGENT_ID, idleRecord(), 'what colour?', dispatcher,
+        'queue', undefined, false, { rawBody: 'what colour?', echo: 'what colour?', turn: { images } });
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
+        { type: 'user', content: 'what colour?', sentAt: expect.any(Number), images });
+    });
+
+    it('echoes an image-only message: an empty body with its images (CR)', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const dispatcher = echoDispatcher();
+      const images = [{ data: 'aGk=', mediaType: 'image/png' }];
+      await router.route(AGENT_ID, idleRecord(), '[Ptah message m1 from the user]', dispatcher,
+        'queue', undefined, false, { rawBody: '', echo: '', turn: { images } });
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
+        { type: 'user', content: '', sentAt: expect.any(Number), images });
+    });
+
+    it('echoes nothing without an echo body, or when the turn was not delivered', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const dispatcher = echoDispatcher();
+      await router.route(AGENT_ID, idleRecord(), 'from parent', dispatcher);
+      const failing = echoDispatcher(() => Promise.reject(new Error('busy')));
+      await router.route(AGENT_ID, idleRecord(), 'x', failing, 'queue', undefined, false, { echo: 'x' });
+      expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
+      expect(failing.recordAgentNote).not.toHaveBeenCalled();
+    });
+
+    it('echoes a queued message when the flush delivers it, not when it is parked', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = createRecord({
+        sdkHandle: { supportsContinuation: () => true, continue: jest.fn() } as unknown as SdkHandle,
+      });
+      const dispatcher = echoDispatcher();
+      await router.route(AGENT_ID, tracked, 'queued text', dispatcher, 'queue', undefined, false, { echo: 'queued' });
+      expect(dispatcher.recordAgentNote).not.toHaveBeenCalled();
+      tracked.info = { ...tracked.info, status: 'completed' };
+      await router.flushPending(AGENT_ID, tracked, dispatcher);
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
+        expect.objectContaining({ type: 'user', content: 'queued' }));
+    });
+
+    it('echoes an interrupt-and-send once the message is re-submitted', async () => {
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const tracked = createRecord();
+      tracked.sdkHandle = {
+        supportsInterrupt: () => true,
+        interrupt: jest.fn(async () => { tracked.info = { ...tracked.info, status: 'completed' }; }),
+        supportsContinuation: () => true,
+        continue: jest.fn(),
+      } as unknown as SdkHandle;
+      const dispatcher = echoDispatcher();
+      const outcome = await router.route(AGENT_ID, tracked, 'redirect', dispatcher, 'now', undefined, true, { echo: 'redirect' });
+      expect(outcome.mode).toBe('interrupt-resume');
+      expect(dispatcher.recordAgentNote).toHaveBeenCalledWith(AGENT_ID,
+        expect.objectContaining({ type: 'user', content: 'redirect' }));
+    });
   });
 });

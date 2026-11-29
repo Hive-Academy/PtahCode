@@ -28,9 +28,17 @@
  * for.
  */
 import { expect, type Page } from '@playwright/test';
+import type {
+  AgentGetRoutingEvidenceResult,
+  ModelPair,
+  SetupPairState,
+  WizardGetSetupModelResult,
+  WizardSetSetupModelResult,
+} from '@ptah-extension/shared';
 import {
   installHost,
   installRpcAutoResponder,
+  rpcError,
   waitForAnimationsSettled,
   type RpcFixtureResolver,
 } from '../marketplace/marketplace.fixtures';
@@ -56,6 +64,15 @@ export const AUTH_STATUS_FIXTURE = {
   codexAuthenticated: true,
   codexTokenStale: false,
   claudeCliInstalled: true,
+  // The host admits the Antigravity provider session, so its connection is listed (signed in).
+  providerSessionStatus: {
+    antigravity: {
+      installed: true,
+      authenticated: true,
+      version: '1.0.0',
+      signInHint: 'Run `agy` once in a terminal to sign in.',
+    },
+  },
 };
 
 /** The host's masked hint of Kimi Code's stored key (prototype "•••• 8f21"; four U+2022, a space, the last 4). */
@@ -131,7 +148,7 @@ export const PROVIDER_MODELS_FIXTURE = {
     },
   ],
   totalCount: 3,
-  isStatic: true,
+  source: 'live',
 };
 
 /** `agent:getConfig` — system CLIs + Ptah CLI instance policy (BRIEF:63-68). */
@@ -256,6 +273,18 @@ function settingsGetResolver(params: unknown): {
   if (key === 'skills.enhancement.timeoutMs') {
     return { success: true, value: 120000 };
   }
+  // The Setup pair keys (TASK_2026_2325_899d, registered with the default `''`
+  // in `file-settings-keys.ts`): an empty value is the Unset state, which the
+  // Background models Setup row renders as "workspace model applies".
+  if (key === 'setup.provider') {
+    return { success: true, value: '' };
+  }
+  if (key === 'setup.model') {
+    return { success: true, value: '' };
+  }
+  if (key === 'agentOrchestration.performanceRouting') {
+    return { success: true, value: true };
+  }
   if (
     typeof key === 'string' &&
     Object.hasOwn(SESSION_BUDGET_SETTINGS_FIXTURE, key)
@@ -318,6 +347,13 @@ export const EFFECTIVE_ROUTE_FIXTURE = {
       type: 'apiKey' as const,
       status: 'connected' as const,
     },
+    // The host lists an admitted provider session from its auth-status row
+    // (`effective-route-method.ts`); AUTH_STATUS_FIXTURE signs Antigravity in.
+    {
+      id: 'antigravity-cli',
+      type: 'cli' as const,
+      status: 'connected' as const,
+    },
   ],
   lastSuccessfulProbeAt: '2026-01-01T00:00:00.000Z',
   lastFailedProbeAt: null,
@@ -344,6 +380,7 @@ const CHECK_LATENCY_MS: Readonly<Record<string, number | null>> = {
   'claude-cli': null,
   'github-copilot': null,
   'openai-codex': null,
+  'antigravity-cli': null,
 };
 
 /**
@@ -371,8 +408,8 @@ function checkConnectionResolver(state: FixtureState): RpcFixtureResolver {
 
 /**
  * `llm:getProviderBaseUrl` resolver — most local/native providers have no
- * override; Ollama Cloud is the only BRIEF connection whose base URL is
- * queried for setup. Resolver, not a static map, because
+ * override. The fixture has a configured, keyless Ollama endpoint for instance creation.
+ * Use a resolver because
  * `ProvidersSettingsStateService.refreshConnections` calls it once per LOCAL
  * registry entry with a different `params.provider` each time.
  */
@@ -380,7 +417,7 @@ export function llmProviderBaseUrlResolver(): RpcFixtureResolver {
   return (params) => {
     const provider = (params as { provider?: string } | null)?.provider ?? '';
     return {
-      baseUrl: null,
+      baseUrl: provider === 'ollama' ? 'http://localhost:11434' : null,
       defaultBaseUrl: provider ? `https://${provider}.example` : null,
     };
   };
@@ -435,20 +472,6 @@ export function verifyDraftConnectionResolver(): RpcFixtureResolver {
 }
 
 /**
- * `license:getStatus` — the Advanced tab's `LicenseStatusCardComponent`
- * (`license-status-card.component.ts:264-266`) never leaves its loading
- * branch without this: `isLoadingLicenseStatus()` is `chatStore.licenseStatus()
- * === null` and nothing else in the app's boot path calls this method.
- */
-export const LICENSE_STATUS_FIXTURE = {
-  valid: true,
-  tier: 'community' as const,
-  isPremium: false,
-  isCommunity: true,
-  daysRemaining: null,
-};
-
-/**
  * `llm:getProviderStatus` — the Advanced tab's `VscodeLmConfigComponent`
  * (`vscode-lm-config.component.ts:149-151`) renders nothing until its
  * `vscodeLmProvider` computed finds a `provider: 'vscode-lm'` row here.
@@ -469,6 +492,15 @@ export const LLM_PROVIDER_STATUS_FIXTURE = {
 /** `llm:listProviderModels` — the model `<select>` options for the card above. */
 export const VSCODE_LM_MODELS_FIXTURE = {
   models: [{ id: 'copilot-gpt-4o', displayName: 'GitHub Copilot GPT-4o' }],
+};
+
+/** `agent:getRoutingEvidence` — fresh-profile empty state for the decision matrix page (FA6). */
+export const ROUTING_EVIDENCE_FIXTURE: AgentGetRoutingEvidenceResult = {
+  windowDays: 30,
+  performanceRouting: true,
+  lanes: [],
+  laneFunnels: [],
+  decisionModels: [],
 };
 
 /** `agent:listCliModels` — delegated-model pickers' option lists. */
@@ -538,6 +570,10 @@ export interface FixtureState {
   readonly connectionChecks: Map<string, FixtureCheckRecord>;
   /** Third-party provider ids whose stored key was deleted via `auth:deleteStoredKey` (read back by `auth:getApiKeyStatus`). */
   readonly deletedKeys: Set<string>;
+  /** Committed Setup model pair (`wizard:set-setup-model`); `null` means unset (follows workspace model). */
+  setupPair: ModelPair | null;
+  /** Monotonic receipt sequence returned by `wizard:set-setup-model`. */
+  setupCommitSeq: number;
 }
 
 function createFixtureState(): FixtureState {
@@ -555,6 +591,8 @@ function createFixtureState(): FixtureState {
     modelTiers: new Map(),
     clearedOverrides: new Set(),
     deletedKeys: new Set(),
+    setupPair: null,
+    setupCommitSeq: 0,
     customEntries: CUSTOM_ENTRIES_FIXTURE.entries.map((entry) => ({
       ...entry,
     })),
@@ -579,6 +617,56 @@ function record(state: FixtureState, method: string, params: unknown): void {
 
 function tierKey(providerId: string, scope: string): string {
   return `${providerId}:${scope}`;
+}
+
+/** The fixture's effective workspace pair for Setup when no Setup-specific pair is stored. */
+function effectiveSetupWorkspacePair(state: FixtureState): ModelPair {
+  return {
+    provider:
+      state.authStatus.anthropicProviderId ||
+      EFFECTIVE_ROUTE_FIXTURE.driverProviderId,
+    model: state.model || 'claude-sonnet-4-5',
+  };
+}
+
+function setupPairStateFor(state: FixtureState): SetupPairState {
+  return state.setupPair
+    ? { kind: 'set', pair: { ...state.setupPair } }
+    : { kind: 'unset', effective: effectiveSetupWorkspacePair(state) };
+}
+
+function parseSetupModelParams(
+  params: unknown,
+): { ok: true; pair: ModelPair | null } | { ok: false; error: string } {
+  if (params === null || typeof params !== 'object' || Array.isArray(params)) {
+    return {
+      ok: false,
+      error: 'Setup pair must supply string provider and model values.',
+    };
+  }
+  const raw = params as Record<string, unknown>;
+  if (Object.keys(raw).some((k) => k !== 'provider' && k !== 'model')) {
+    return {
+      ok: false,
+      error: 'Setup pair accepts only provider and model fields.',
+    };
+  }
+  if (typeof raw['provider'] !== 'string' || typeof raw['model'] !== 'string') {
+    return {
+      ok: false,
+      error: 'Setup pair must supply string provider and model values.',
+    };
+  }
+  const provider = raw['provider'].trim();
+  const model = raw['model'].trim();
+  if (Boolean(provider) !== Boolean(model)) {
+    return {
+      ok: false,
+      error:
+        'Setup pair must specify both provider and model, or both empty strings to clear.',
+    };
+  }
+  return { ok: true, pair: provider && model ? { provider, model } : null };
 }
 
 /** `config:getScopes` resolver, state-aware version of the plain one above. */
@@ -787,6 +875,23 @@ function statefulSettingsFixtures(
     'config:getScopes': statefulConfigGetScopesResolver(state),
     'config:model-get': () => ({ model: state.model }),
     'config:effort-get': () => ({ effort: state.effort }),
+    'wizard:get-setup-model': (): WizardGetSetupModelResult => ({
+      state: setupPairStateFor(state),
+    }),
+    'wizard:set-setup-model': (
+      params: unknown,
+    ): WizardSetSetupModelResult | ReturnType<typeof rpcError> => {
+      record(state, 'wizard:set-setup-model', params);
+      const parsed = parseSetupModelParams(params);
+      if (!parsed.ok) return rpcError(parsed.error);
+      state.setupPair = parsed.pair;
+      state.setupCommitSeq += 1;
+      return {
+        committed: state.setupPair ? { ...state.setupPair } : null,
+        state: setupPairStateFor(state),
+        commitSeq: state.setupCommitSeq,
+      };
+    },
     'memory:getTriggers': MEMORY_TRIGGERS_FIXTURE,
     'ptahCli:list': () => ({ agents: state.ptahCliAgents }),
     'ptahCli:testConnection': (params: unknown) => {
@@ -806,6 +911,7 @@ function statefulSettingsFixtures(
     // Electron mounts the capability matrix. Without an answer it stays in its `aria-busy` loading state for the
     // 5 s RPC timeout, and `waitForSettled` fails. No ratings is the fresh-profile state ("empty").
     'agent:getCapabilityMatrix': { profiles: [] },
+    'agent:getRoutingEvidence': ROUTING_EVIDENCE_FIXTURE,
     'auth:saveSettings': (params: unknown) => {
       record(state, 'auth:saveSettings', params);
       Object.assign(state.authStatus, params as Partial<MutableAuthStatus>);
@@ -886,7 +992,6 @@ function statefulSettingsFixtures(
       record(state, 'settings:import', params);
       return { success: true };
     },
-    'license:getStatus': LICENSE_STATUS_FIXTURE,
     'llm:getProviderStatus': LLM_PROVIDER_STATUS_FIXTURE,
     'llm:listProviderModels': VSCODE_LM_MODELS_FIXTURE,
   };
