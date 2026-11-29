@@ -59,6 +59,7 @@ function fixture(file = ':memory:', migrate = false) {
       resolved_effort TEXT, resolved_effort_provenance TEXT, routed_model TEXT,
       routed_effort TEXT, decision_model TEXT, proposal_confidence REAL,
       calibration_task_type TEXT, calibration_depth TEXT,
+      calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
@@ -106,6 +107,7 @@ function freezeDate(nowMs: number): void {
 describe('SqliteLaneOutcomeStore', () => {
   const nullCalibration = {
     calibrationTaskType: null,
+    calibrationProposalConfidence: null,
     calibrationDepth: null,
     proposalTaskType: null,
     proposalDepth: null,
@@ -117,6 +119,8 @@ describe('SqliteLaneOutcomeStore', () => {
       const fields = {
         calibrationTaskType: 'implementation',
         calibrationDepth: 'deep',
+        calibrationProposalConfidence: 0.25,
+        proposalConfidence: 0.75,
         proposalTaskType: 'review',
         proposalDepth: 'shallow',
       };
@@ -326,6 +330,8 @@ describe('SqliteLaneOutcomeStore', () => {
       { decisionModel: 'd'.repeat(129) },
       { proposalConfidence: -0.01 },
       { proposalConfidence: 1.01 },
+      { calibrationProposalConfidence: -0.01 },
+      { calibrationProposalConfidence: 1.01 },
     ];
     for (const bad of invalidCases) {
       expect(LaneOutcomeRowSchema.safeParse({ ...base, ...bad }).success).toBe(

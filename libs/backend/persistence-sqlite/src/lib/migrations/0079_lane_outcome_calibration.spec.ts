@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sql } from './0079_lane_outcome_calibration';
 import { MIGRATIONS } from './index';
 
-it('adds four nullable TEXT columns and preserves the pre-0079 row', () => {
+it('adds nullable calibration columns and preserves the pre-0079 row', () => {
   const db = new DatabaseSync(':memory:');
   try {
     for (const migration of MIGRATIONS.filter((entry) => entry.version <= 78)) {
@@ -29,8 +29,9 @@ it('adds four nullable TEXT columns and preserves the pre-0079 row', () => {
       ...initialColumns,
       ...Object.keys(added).map((name) =>
         expect.objectContaining({ name, type: 'TEXT', notnull: 0, dflt_value: null })),
+      expect.objectContaining({ name: 'calibration_proposal_confidence', type: 'REAL', notnull: 0, dflt_value: null }),
     ]);
-    expect(select.get()).toEqual({ ...previous, ...added });
+    expect(select.get()).toEqual({ ...previous, ...added, calibration_proposal_confidence: null });
   } finally {
     db.close();
   }

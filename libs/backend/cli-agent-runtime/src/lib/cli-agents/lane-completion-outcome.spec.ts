@@ -78,7 +78,14 @@ describe('enqueueLaneCompletionOutcome routing facts', () => {
     });
   });
 
-  it('preserves explicit null calibration fields and falls back to calibration confidence', async () => {
+  it('records unequal gate and pre-flight proposal confidences independently', async () => {
+    expect(await writeOutcome({ routeFacts })).toMatchObject({
+      proposalConfidence: 0.75,
+      calibrationProposalConfidence: 0.5,
+    });
+  });
+
+  it('preserves explicit null calibration fields and zero pre-flight confidence', async () => {
     expect(await writeOutcome({
       routeFacts: {
         ...routeFacts,
@@ -90,7 +97,8 @@ describe('enqueueLaneCompletionOutcome routing facts', () => {
       calibrationDepth: null,
       proposalTaskType: null,
       proposalDepth: null,
-      proposalConfidence: 0,
+      proposalConfidence: null,
+      calibrationProposalConfidence: 0,
     });
   });
 

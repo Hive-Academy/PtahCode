@@ -152,6 +152,7 @@ export function sqliteFixture(file: string): {
       resolved_effort TEXT, resolved_effort_provenance TEXT, routed_model TEXT,
       routed_effort TEXT, decision_model TEXT, proposal_confidence REAL,
       calibration_task_type TEXT, calibration_depth TEXT,
+      calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );

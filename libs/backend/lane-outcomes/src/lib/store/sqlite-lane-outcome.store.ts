@@ -71,6 +71,7 @@ const columns = [
   ['calibrationDepth', 'calibration_depth'],
   ['proposalTaskType', 'proposal_task_type'],
   ['proposalDepth', 'proposal_depth'],
+  ['calibrationProposalConfidence', 'calibration_proposal_confidence'],
 ] as const;
 const names = columns.map(([, column]) => column);
 const INSERT = `INSERT OR IGNORE INTO lane_outcome_records (${names.join(', ')}, created_at, updated_at) VALUES (${names.map(() => '?').join(', ')}, ?, ?)`;

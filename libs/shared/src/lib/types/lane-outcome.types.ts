@@ -173,6 +173,8 @@ export interface LaneOutcomeRecord {
   readonly proposalTaskType?: string | null;
   /** Depth the decision model proposed. Null: none proposed, or old row. */
   readonly proposalDepth?: string | null;
+  /** Confidence of the pre-flight calibration proposal. */
+  readonly calibrationProposalConfidence?: number | null;
 }
 
 /** What routing reads. Holds no text. */

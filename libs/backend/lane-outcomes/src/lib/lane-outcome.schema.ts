@@ -112,6 +112,7 @@ export const LaneOutcomeRowSchema = z.object({
   calibrationDepth: z.string().max(128).nullable().default(null),
   proposalTaskType: z.string().max(128).nullable().default(null),
   proposalDepth: z.string().max(128).nullable().default(null),
+  calibrationProposalConfidence: z.number().finite().min(0).max(1).nullable().default(null),
   // Older rows can contain a blank model. Keep them readable as unattributed.
   decisionModel: z.string().max(128).nullable().default(null)
     .transform((model) => model?.trim() || null),

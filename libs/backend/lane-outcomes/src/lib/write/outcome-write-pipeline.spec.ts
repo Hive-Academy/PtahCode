@@ -85,6 +85,7 @@ const NULL_CHOICE_KEYS = {
   decisionModel: null,
   proposalConfidence: null,
   calibrationTaskType: null,
+  calibrationProposalConfidence: null,
   calibrationDepth: null,
   proposalTaskType: null,
   proposalDepth: null,
