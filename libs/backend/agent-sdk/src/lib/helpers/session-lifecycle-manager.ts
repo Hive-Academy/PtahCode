@@ -66,6 +66,10 @@ import {
   type SessionRealSessionIdBoundListener,
   type SessionRealSessionIdReboundListener,
 } from './session-lifecycle/session-registry.service';
+import {
+  classifyInterruptedResult,
+  type ResultUserMessageIdentity,
+} from './session-lifecycle/interrupted-result';
 import { SessionStreamPump } from './session-lifecycle/session-stream-pump.service';
 import {
   SessionQueryExecutor,
@@ -498,33 +502,14 @@ export class SessionLifecycleManager {
   /** Capture synchronously before releasing the pump or awaiting result work. */
   takeResultClientMessageId(
     sessionId: SessionId,
-    result?: {
-      readonly user_message_uuid?: string;
-      readonly user_message_uuids?: readonly string[];
-    },
+    result?: ResultUserMessageIdentity,
   ): string | null {
     const rec = this._registry.find(sessionId as string);
     if (!rec) return null;
     rec.resultCount = (rec.resultCount ?? 0) + 1;
     rec.lastResultWasInterruptedLate = false;
     const interruptedYield = rec.interruptAwaitingResultYieldSequence;
-    const interruptedUuid = rec.interruptedTurnUserMessageUuid;
-    const resultUuids = [
-      ...(result?.user_message_uuids ?? []),
-      ...(result?.user_message_uuid ? [result.user_message_uuid] : []),
-    ];
-    const qYielded = interruptedYield !== (rec.yieldSequence ?? 0);
-    // A result that names the turn yielded after the interrupt is that turn's,
-    // even when its batch also lists the interrupted prompt.
-    const namesCurrent =
-      qYielded &&
-      rec.currentTurnUserMessageUuid != null &&
-      resultUuids.includes(rec.currentTurnUserMessageUuid);
-    const isInterruptedResult =
-      interruptedYield !== null &&
-      !namesCurrent &&
-      (!qYielded ||
-        (interruptedUuid != null && resultUuids.includes(interruptedUuid)));
+    const { isInterruptedResult, namesCurrent } = classifyInterruptedResult(rec, result);
     if (isInterruptedResult) {
       rec.interruptAwaitingResultYieldSequence = null;
       rec.interruptedTurnUserMessageUuid = null;
@@ -536,11 +521,7 @@ export class SessionLifecycleManager {
       rec.interruptedTurnUserMessageUuid = null;
       // A result without identity after Q was yielded could belong to either
       // turn. Release the pump, but leave Q's id for later echo or teardown.
-      if (
-        rec.currentTurnUserMessageUuid == null ||
-        !resultUuids.includes(rec.currentTurnUserMessageUuid)
-      )
-        return null;
+      if (!namesCurrent) return null;
     }
     // An expected echo may lag its result. Retire through the out-of-stream
     // channel if the pump will idle; otherwise the next yield displaces it.
@@ -700,6 +681,10 @@ export class SessionLifecycleManager {
 
   find(idOrTabId: string): SessionRecord | undefined {
     return this._registry.find(idOrTabId);
+  }
+
+  recordSubagentStop(record: SessionRecord): void {
+    this._registry.recordAbort(record, 'subagent.stop-task');
   }
 
   /**

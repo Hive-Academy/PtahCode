@@ -103,6 +103,10 @@ import type {
   Query,
 } from '../session-lifecycle-manager';
 import type { SessionRecord, SessionRegistry } from './session-registry.service';
+import {
+  classifyInterruptedResult,
+  type ResultUserMessageIdentity,
+} from './interrupted-result';
 import type { SessionStreamPump } from './session-stream-pump.service';
 import { PERMISSION_MODE_MAP } from './permission-mode-map';
 import type { SdkQueryRunner } from '../sdk-query-runner.service';
@@ -116,6 +120,7 @@ import {
   sdkFirstByteTimeoutMs,
 } from '../build-safe-env';
 import type { HarnessPolicySync } from '../../harness/harness-policy-sync';
+import { FALSE_CANCELLATION_CONTINUATION, recordAbortSafely } from './false-cancellation-guard';
 
 /**
  * Classify who is authoritative for a query's dollars from its effective
@@ -864,12 +869,13 @@ export class NamedAccountQueryAdmission {
       SessionRegistry,
       'bindAccountRoute' | 'invalidateAccountRoute'
     >,
-    private readonly logger: Pick<Logger, 'warn'>,
+    private readonly logger: Pick<Logger, 'warn' | 'debug'>,
     private readonly abortController: AbortController,
     private readonly deadlineMs = 15_000,
     admissionBudgetMs = NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
     /** Absolute end (epoch ms) of the whole RPC operation, set at handler entry. */
-    operationDeadline?: number,
+    operationDeadline: number | undefined,
+    private readonly recordAbort: (origin: string) => void,
   ) {
     // The renderer's admission RPC timeout is derived from this same budget,
     // so the host always answers before the renderer gives up (D72). The
@@ -892,6 +898,7 @@ export class NamedAccountQueryAdmission {
    */
   private refuseIfExpired(): void {
     if (this.admitted || Date.now() < this.admissionEndsAt) return;
+    recordAbortSafely(this.logger, () => this.recordAbort('query.named-admission-expired'));
     this.abortController.abort();
     throw namedAccountRefusal('identity-unproved', 'expired');
   }
@@ -948,6 +955,7 @@ export class NamedAccountQueryAdmission {
                 expired ? 'expired' : 'step-timeout',
               ),
             );
+            recordAbortSafely(this.logger, () => this.recordAbort('query.named-admission-timeout'));
             this.abortController.abort();
           }, limitMs);
         }),
@@ -1048,6 +1056,7 @@ export class NamedAccountQueryAdmission {
           changed.routeFingerprint === this.route.routeFingerprint &&
           changed.authEpoch > this.route.authEpoch
         ) {
+          recordAbortSafely(this.logger, () => this.recordAbort('query.named-auth-epoch-changed'));
           this.abortController.abort();
           void this.dispose().catch(() =>
             this.logger.warn(
@@ -1344,7 +1353,10 @@ export class NamedAccountQueryAdmission {
     this.closeChild();
     this.stopEpoch?.();
     this.abortController.signal.removeEventListener('abort', this.onAbort);
-    if (!this.childEnded) this.abortController.abort();
+    if (!this.childEnded) {
+      recordAbortSafely(this.logger, () => this.recordAbort('query.named-dispose'));
+      this.abortController.abort();
+    }
     if (!this.reservation) {
       // An admission call still in flight may return a reservation; its handler disposes again.
       if (!this.admitting) this.resolveTerminal();
@@ -1588,6 +1600,7 @@ export class SessionQueryExecutor {
           undefined,
           undefined,
           admissionDeadline,
+          (origin) => this.registry.recordAbort(rec, origin),
         );
         // Host shutdown has closed admission: refuse before any reservation is asked for.
         if (!this.namedSettlements.track(named))
@@ -1603,6 +1616,7 @@ export class SessionQueryExecutor {
       } catch (error) {
         await named?.dispose();
         this.registry.remove(rec);
+        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.named-bootstrap-failed'));
         abortController.abort();
         // Fixed fields only: the reason literal and the step, never ids, paths or messages.
         this.logger.warn('[SessionLifecycle] Named admission refused', {
@@ -1634,6 +1648,7 @@ export class SessionQueryExecutor {
         if (named) {
           await named.dispose();
           this.registry.remove(rec);
+          recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.named-initial-message-failed'));
           abortController.abort();
         }
         throw error;
@@ -1809,6 +1824,23 @@ export class SessionQueryExecutor {
         ...(queryOptions.options as Options),
         includeHookEvents: true,
       };
+      const cancellationGuard = this.registry.falseCancellation;
+      // Claude Code emits the cancellation text locally for every API route.
+      const canUseTool = sdkOptions.canUseTool;
+      if (canUseTool) {
+        sdkOptions.canUseTool = async (toolName, input, options) => {
+          let allowed = false;
+          try {
+            const decision = await canUseTool(toolName, input, options);
+            allowed = decision?.behavior === 'allow';
+            return decision;
+          } finally {
+            if (!allowed || options.signal.aborted) {
+              cancellationGuard.recordDeny(rec, options.toolUseID);
+            }
+          }
+        };
+      }
       const isResume = !!resumeSessionId;
       // Never a raw string. A string prompt is what sets the SDK's
       // `isSingleUserTurn`, and that flag closes the transport input on the
@@ -1882,7 +1914,31 @@ export class SessionQueryExecutor {
         // The stream feeds the tap explicitly (TASK_2026_614 D.11). The abort
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
-        onMessage: (message: SDKMessage) => compactionTap.observe(message, rec.capacityRoute),
+        onMessage: (message: SDKMessage) => {
+          const lateInterruptResult = message.type === 'result' &&
+            rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
+            classifyInterruptedResult(rec, message as typeof message & ResultUserMessageIdentity).isInterruptedResult;
+          const automaticContinuation = !lateInterruptResult
+            ? cancellationGuard.observe(rec, message)
+            : undefined;
+          const compaction = compactionTap.observe(message, rec.capacityRoute);
+          if (
+            !automaticContinuation || rec.ending || !rec.query ||
+            this.registry.find(registerKey) !== rec || abortController.signal.aborted
+          ) {
+            return compaction;
+          }
+          return Promise.all([
+            compaction,
+            this.streamPump.sendMessage(
+              sessionId,
+              FALSE_CANCELLATION_CONTINUATION,
+              undefined,
+              undefined,
+              { automaticContinuation },
+            ),
+          ]).then(() => undefined);
+        },
         beforeLiveStatsDispose: () => compactionTap.release('stream-end'),
         onStreamEnd: () => compactionTap.release('stream-end'),
         sessionToken: rec.token,
@@ -1900,6 +1956,7 @@ export class SessionQueryExecutor {
       // never started on this init-failure path, but stop() defensively
       // guarantees the timer can never fire after rollback.
       activityWatchdog.stop();
+      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.initialization-failed'));
       abortController.abort();
       this.logger.error(
         `[SessionLifecycle] Query init failed for session ${sessionId}; rolling back pre-registration`,
@@ -1925,6 +1982,7 @@ export class SessionQueryExecutor {
         cleanupErr instanceof Error ? cleanupErr : new Error(String(cleanupErr)),
       );
     }
+    recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'query.provider-turn-failed'));
     rec.abortController.abort(error);
   }
 
