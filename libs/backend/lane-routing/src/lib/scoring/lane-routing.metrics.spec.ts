@@ -2,6 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import {
+  createMockSecretStorage, createMockStateStorage, createMockWorkspaceProvider,
+} from '@ptah-extension/platform-core/testing';
+import { DecisionCaller } from '../decision-model/decision-caller';
+import { DecisionGuard } from '../decision-model/decision-guard';
+import { DecisionModelConfig } from '../decision-model/decision-model.config';
+import { SystemOneClient, type SystemOneFetch } from '../decision-model/system-one.client';
 import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
 import { matchSeedToCatalog } from '../matrix/seed-catalog-match';
 import { parseSeedDocument } from '../matrix/seed-document';
@@ -97,4 +104,36 @@ describe('metric output', () => {
     rows.shift();
     expect(render).toThrow();
   });
+});
+
+it('counts System One POSTs for cold local and remote models under a short budget', async () => {
+  const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const calls: { url: string; method: string }[] = [];
+  const fetch: SystemOneFetch = async (url, init) => {
+    calls.push({ url, method: init?.method ?? 'GET' });
+    const models = new URL(url).pathname === '/api/tags' ? [{ name: 'nimble:latest', size: 6e9 }] : [];
+    return { ok: true, status: 200, text: async () => JSON.stringify({ models }) };
+  };
+  const caller = new DecisionCaller({
+    config: new DecisionModelConfig(createMockWorkspaceProvider(), createMockSecretStorage(), createMockStateStorage(), logger),
+    guard: new DecisionGuard(logger, { fetch, now: () => 1000, freeMemoryBytes: () => 16e9 }),
+    logger,
+    seams: { systemOne: options => new SystemOneClient(options, { fetch }) },
+  });
+  for (const locality of ['local', 'remote'] as const) {
+    const baseUrl = locality === 'local' ? 'http://localhost:11434' : 'http://192.168.1.20:11434';
+    const dispatch = caller.dispatchFor({
+      kind: 'system-one', provider: 'ollama', selection: { kind: 'ollama', model: 'nimble' },
+      target: { baseUrl, locality, model: 'nimble', probe: 'daemon', timeoutMs: 3000, timeoutExplicit: false },
+    }, { signal: new AbortController().signal, remainingMs: () => 3000 });
+    if (dispatch.kind !== 'system-one') throw new Error('Expected System One dispatch');
+    const result = await dispatch.caller.decide({
+      state: { request: 'classify', availableExecutors: {}, pastOutcomes: {} }, questions: {},
+    });
+    expect(calls).toContainEqual({ url: baseUrl + '/api/ps', method: 'GET' });
+    expect(result).toMatchObject({ ok: false, cause: 'model-cold', skipped: 'model-cold' });
+  }
+  const value = calls.filter(call => call.method === 'POST' && new URL(call.url).pathname === '/v1/systemone').length;
+  expect(value).toBe(0);
+  recordMetric({ id: 10, ...SCORING_BASELINES[10], value, pass: value === 0 });
 });
