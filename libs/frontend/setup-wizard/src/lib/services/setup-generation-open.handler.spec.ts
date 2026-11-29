@@ -95,11 +95,17 @@ describe('SetupGenerationOpenHandler', () => {
     expect(openWorkflow).toHaveBeenCalledWith('setup-agent-generation', 'host');
   });
 
-  it('only falls back to Setup Home for guidance without an entry provider', () => {
+  it('opens the AI team builder for a legacy agent request without an entry provider', () => {
     const handler = setup({ hasEntry: false });
     push(handler);
-    expect(navigateToSurface).not.toHaveBeenCalled();
+    expect(navigateToSurface).toHaveBeenCalledWith('onboarding', [
+      'team-builder',
+    ]);
+    expect(createWorkflowTabForWorkspace).not.toHaveBeenCalled();
+  });
 
+  it('falls back to Setup Home for guidance without an entry provider', () => {
+    const handler = setup({ hasEntry: false });
     push(handler, { ...payload, workflow: 'setup-project-prompt' });
     expect(navigateToSurface).toHaveBeenCalledWith('onboarding');
     expect(createWorkflowTabForWorkspace).not.toHaveBeenCalled();
@@ -118,12 +124,14 @@ describe('SetupGenerationOpenHandler', () => {
     },
   );
 
-  it('points declined agent generation opens to Setup', async () => {
+  it('points failed agent setup requests to the team builder and saved runs', async () => {
     openWorkflow.mockResolvedValue('failed');
     const handler = setup();
     push(handler);
     await Promise.resolve();
-    expect(handler.launchNotice()).toContain('Open Setup to find saved runs.');
+    expect(handler.launchNotice()).toContain(
+      'Try the AI team builder or open a saved run from Setup.',
+    );
   });
 
   it.each(['cancelled', 'already-there'])(

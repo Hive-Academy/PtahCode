@@ -19,11 +19,7 @@ import {
 } from './setup-run/setup-run-binding';
 import { SetupRunStore } from './setup-run.store';
 import type { SetupRunRecord } from './setup-run.types';
-import {
-  WizardRpcError,
-  WizardRpcService,
-  type BoundAgentDecisions,
-} from './wizard-rpc.service';
+import { WizardRpcError, WizardRpcService } from './wizard-rpc.service';
 
 const LOOKUP_FAILED = Symbol('lookup-failed');
 
@@ -44,8 +40,8 @@ export type GenerationViewState =
 
 /**
  * The view state of one agent-generation or guidance run, bound to a Setup
- * run record (`binding.tabId` is the record id). Initial starts with user
- * input happen here; retry, re-run and cancel belong to `SetupRunStore`,
+ * run record (`binding.tabId` is the record id). Guidance starts here.
+ * Retry, re-run and cancel belong to `SetupRunStore`,
  * and every verified run state is reported to it.
  */
 @Injectable({ providedIn: 'root' })
@@ -147,57 +143,6 @@ export class GenerationWorkflowStore {
     this.bindingValue.set(null);
     this.runValue.set(null);
     this.stateValue.set('idle');
-  }
-
-  /**
-   * Start generation for the bound tab. `decisions` carries a confirmed
-   * preview's token, replace entries and target; without it the server keeps
-   * every existing file and writes to the harness root.
-   */
-  public async startAgents(
-    selectedAgentIds: string[],
-    decisions?: BoundAgentDecisions,
-  ): Promise<void> {
-    const binding = this.bindingValue();
-    const revision = this.bindingRevision;
-    if (
-      !binding ||
-      binding.workflow !== 'setup-agent-generation' ||
-      this.isBound()
-    )
-      return;
-    this.stateValue.set('starting');
-    this.rejectionValue.set(null);
-    this.startError.set(null);
-    try {
-      const response = await this.runs.startInitial(binding, () =>
-        decisions
-          ? this.rpc.startBoundAgents(
-              binding,
-              selectedAgentIds,
-              false,
-              decisions,
-            )
-          : this.rpc.startBoundAgents(binding, selectedAgentIds),
-      );
-      if (!this.sameBinding(binding) || revision !== this.bindingRevision)
-        return;
-      if (response.accepted) await this.accept(binding, response.accepted);
-      else if (response.rejection)
-        await this.reject(binding, response.rejection);
-      else if (response.success === false) this.failStart(response.error);
-      else await this.refresh();
-    } catch (error: unknown) {
-      if (this.sameBinding(binding) && revision === this.bindingRevision) {
-        if (
-          error instanceof Error &&
-          error.message ===
-            'The selected model is not available for this provider.'
-        )
-          this.startError.set(error.message);
-        await this.refresh();
-      }
-    }
   }
 
   public async startGuidance(): Promise<void> {

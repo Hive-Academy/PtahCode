@@ -26,7 +26,6 @@ describe('empty chat', () => {
   const bind = jest.fn<void, [ChatVitalsHost]>();
   const retry = jest.fn();
   const launchWizard = jest.fn();
-  const launchGeneration = jest.fn();
   const openMarketplace = jest.fn();
   const nextAction = signal<'open-library' | 'run-setup' | null>('run-setup');
   const setupError = signal<string | null>(null);
@@ -65,7 +64,6 @@ describe('empty chat', () => {
             allReady: ready,
             skillsReady: signal(true),
             scanReady: signal(false),
-            agentsReady: signal(false),
             nextAction,
             error: setupError,
             scanError,
@@ -73,7 +71,6 @@ describe('empty chat', () => {
             launchError: signal(null),
             retry,
             launchWizard,
-            launchGeneration,
           },
         },
       ],
@@ -166,12 +163,9 @@ describe('empty chat', () => {
     fixture.detectChanges();
     const ring = fixture.debugElement.query(By.css('ptah-readiness-ring'));
     ring.triggerEventHandler('actionRequested', 'run-setup');
-    ring.triggerEventHandler('actionRequested', 'generate-agents');
     ring.triggerEventHandler('actionRequested', 'open-library');
     expect(launchWizard).toHaveBeenCalledTimes(1);
-    expect(launchGeneration).not.toHaveBeenCalled();
     expect(ring.nativeElement.textContent).toContain('1/2');
-    expect(ring.nativeElement.textContent).not.toContain('Generate agents');
     expect(openMarketplace).toHaveBeenCalledWith({
       page: 'skills',
       source: 'ptah-plugins',

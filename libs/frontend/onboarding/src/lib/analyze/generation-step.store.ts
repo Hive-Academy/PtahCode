@@ -71,34 +71,18 @@ export class GenerationStepStore {
     });
   }
 
-  bindAgents(
+  public bindGuidance(
     binding: SetupGenerationTabBinding,
     runId?: string,
   ): 'bound' | 'invalid-tab' | 'workspace-mismatch' {
-    return this.bind(binding, 'setup-agent-generation', runId);
-  }
-
-  bindGuidance(
-    binding: SetupGenerationTabBinding,
-    runId?: string,
-  ): 'bound' | 'invalid-tab' | 'workspace-mismatch' {
-    const result = this.bind(binding, 'setup-project-prompt', runId);
-    if (result === 'bound') this.guidance.bind(binding);
-    return result;
-  }
-
-  private bind(
-    binding: SetupGenerationTabBinding,
-    workflow: SetupGenerationTabBinding['workflow'],
-    runId?: string,
-  ): 'bound' | 'invalid-tab' | 'workspace-mismatch' {
-    if (binding.workflow !== workflow) return 'invalid-tab';
+    if (binding.workflow !== 'setup-project-prompt') return 'invalid-tab';
     const record = this.runs.get(binding.tabId);
     const expected = record && this.runs.bindingFor(record);
-    if (!expected || expected.workflow !== workflow) return 'invalid-tab';
+    if (expected?.workflow !== 'setup-project-prompt') return 'invalid-tab';
     if (!sameSetupWorkspacePath(expected.workspacePath, binding.workspacePath))
       return 'workspace-mismatch';
     this.workflow.bind(expected, runId);
+    this.guidance.bind(binding);
     return 'bound';
   }
 
@@ -129,7 +113,10 @@ export class GenerationStepStore {
       const run = await this.rpc.getBoundRunState(binding);
       return (
         run?.binding.tabId === binding.tabId &&
-        sameSetupWorkspacePath(run.binding.workspacePath, binding.workspacePath) &&
+        sameSetupWorkspacePath(
+          run.binding.workspacePath,
+          binding.workspacePath,
+        ) &&
         run.binding.workflow === binding.workflow &&
         run.binding.runId === runId &&
         run.status === 'completed' &&
@@ -167,7 +154,10 @@ export class GenerationStepStore {
       if (
         !localBinding ||
         localBinding.tabId !== binding.tabId ||
-        !sameSetupWorkspacePath(localBinding.workspacePath, binding.workspacePath) ||
+        !sameSetupWorkspacePath(
+          localBinding.workspacePath,
+          binding.workspacePath,
+        ) ||
         localBinding.workflow !== binding.workflow ||
         this.guidance.run()?.binding.runId !== runId ||
         this.guidance.status() !== 'completed'

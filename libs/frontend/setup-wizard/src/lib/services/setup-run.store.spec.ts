@@ -15,6 +15,7 @@ import {
   type SetupGenerationTabBinding,
 } from '@ptah-extension/shared';
 
+import { SetupRunEntryService } from './setup-run-entry.service';
 import {
   MAX_SETUP_RUNS_PER_WORKSPACE,
   SETUP_RUNS_STORAGE_KEY,
@@ -215,6 +216,31 @@ describe('SetupRunStore', () => {
     localStorage.clear();
   });
 
+  it('opens Team Builder when only another workspace has running agent generation', async () => {
+    workspace.set('/ws');
+    seed(
+      record({
+        id: 'setup-other',
+        workspacePath: '/other',
+        backendRunId: 'run-other',
+      }),
+    );
+    const store = await create();
+    expect(store.workspacePath()).toBe('/ws');
+    expect(store.get('setup-other')?.status).toBe('running');
+    expect(store.runs()).toHaveLength(0);
+
+    const router = TestBed.inject(SurfaceRouterService);
+    await TestBed.inject(SetupRunEntryService).openWorkflow(
+      'setup-agent-generation',
+      'host',
+    );
+
+    expect(router.navigateToSurface).toHaveBeenCalledWith('onboarding', [
+      'team-builder',
+    ]);
+  });
+
   it('restores and reconciles a running Windows guidance route without chat tabs', async () => {
     workspace.set('c:/ptah-e2e-ws-a/');
     const guidanceBinding = binding(
@@ -388,11 +414,32 @@ describe('SetupRunStore', () => {
       expect(store.get('setup-g1')?.status).toBe('interrupted');
     });
 
-    it('leaves a generation waiting at its preview alone', async () => {
+    it('retires a restored unstarted preview even when the backend is unavailable', async () => {
       seed(record({ id: 'setup-g1', status: 'needs-input', step: 'preview' }));
+      rpc['getResumableRun'].mockRejectedValue(new Error('offline'));
       const store = await create();
-      expect(store.get('setup-g1')?.status).toBe('needs-input');
+      expect(store.get('setup-g1')).toMatchObject({
+        status: 'cancelled',
+        unseen: false,
+      });
+      expect(stored()?.[WS]).toEqual([
+        expect.objectContaining({ id: 'setup-g1', status: 'cancelled' }),
+      ]);
+      expect(store.attentionCount()).toBe(0);
+      expect(store.activeRun()).toBeNull();
       expect(rpc['getBoundRunState']).not.toHaveBeenCalled();
+      expect(rpc['cancelBoundRun']).not.toHaveBeenCalled();
+
+      const entry = TestBed.inject(SetupRunEntryService);
+      const router = TestBed.inject(SurfaceRouterService);
+      await entry.openSetup();
+      await entry.openWorkflow('setup-agent-generation', 'host');
+      expect(router.navigateToSurface).toHaveBeenNthCalledWith(1, 'onboarding');
+      expect(router.navigateToSurface).toHaveBeenNthCalledWith(
+        2,
+        'onboarding',
+        ['team-builder'],
+      );
     });
 
     it('keeps the last known status when the run state is unavailable', async () => {
@@ -1687,6 +1734,23 @@ describe('SetupRunStore', () => {
   });
 
   describe('cancel', () => {
+    it('cancels an unstarted agent preview locally and clears its attention badge', async () => {
+      const store = await create();
+      const preview = store.start('agent-generation', WS, {
+        status: 'needs-input',
+        step: 'preview',
+      });
+      if (!preview) throw new Error('Expected an unstarted preview');
+      expect(store.attentionCount()).toBe(1);
+
+      expect(await store.cancel(preview.id)).toBe(true);
+      expect(store.get(preview.id)?.status).toBe('cancelled');
+      expect(store.attentionCount()).toBe(0);
+      expect(store.activeRun()).toBeNull();
+      expect(rpc['getBoundRunState']).not.toHaveBeenCalled();
+      expect(rpc['cancelBoundRun']).not.toHaveBeenCalled();
+    });
+
     it('waits for the backend confirmation before cancelling a bound run', async () => {
       seed(record({ id: 'setup-g1', backendRunId: 'run-1' }));
       mockBoundStatus('running');
@@ -1923,13 +1987,16 @@ describe('SetupRunStore', () => {
       expect(store.get(next!.id)?.status).toBe('needs-input');
     });
 
-    it('waits at needs-input for a generation rerun without starting backend work', async () => {
-      seed(record({ id: 'setup-g1', status: 'cancelled' }));
-      const store = await create();
-      const next = store.rerun('setup-g1');
-      expect(next?.status).toBe('needs-input');
-      expect(rpc['startBoundAgents']).not.toHaveBeenCalled();
-    });
+    it.each(['cancelled', 'completed'] as const)(
+      'refuses to rerun %s agent generation',
+      async (status) => {
+        seed(record({ id: 'setup-g1', status }));
+        const store = await create();
+        expect(store.rerun('setup-g1')).toBeNull();
+        expect(store.runs()).toHaveLength(1);
+        expect(rpc['startBoundAgents']).not.toHaveBeenCalled();
+      },
+    );
 
     it('regenerates guidance for a guidance rerun', async () => {
       seed(
@@ -1953,11 +2020,18 @@ describe('SetupRunStore', () => {
 
     it('attaches to a live run of the workflow instead of creating another', async () => {
       seed(
-        record({ id: 'setup-old', status: 'completed', createdAt: 1 }),
+        record({
+          id: 'setup-old',
+          workflow: 'team-builder',
+          step: 'intent',
+          status: 'completed',
+          createdAt: 1,
+        }),
         record({
           id: 'setup-live',
+          workflow: 'team-builder',
           status: 'needs-input',
-          step: 'preview',
+          step: 'intent',
           createdAt: 2,
         }),
       );
@@ -2503,17 +2577,24 @@ describe('SetupRunStore', () => {
     });
 
     it('maps a verified run state onto the record and records its run id', async () => {
-      seed(record({ id: 'setup-g1', step: 'preview', status: 'needs-input' }));
       const store = await create();
-      const result = store.reportRun('setup-g1', boundRun('running'));
+      const preview = store.start('agent-generation', WS, {
+        step: 'preview',
+        status: 'needs-input',
+      });
+      if (!preview) throw new Error('Expected an unstarted preview');
+      const result = store.reportRun(
+        preview.id,
+        boundRun('running', preview.id),
+      );
       expect(result).toMatchObject({
         status: 'running',
         step: 'generating',
         backendRunId: 'run-1',
       });
-      store.reportRun('setup-g1', boundRun('completed'));
-      expect(store.get('setup-g1')?.status).toBe('completed');
-      expect(store.get('setup-g1')?.unseen).toBe(true);
+      store.reportRun(preview.id, boundRun('completed', preview.id));
+      expect(store.get(preview.id)?.status).toBe('completed');
+      expect(store.get(preview.id)?.unseen).toBe(true);
     });
 
     it('maps failed and interrupted states with fixed copy', async () => {
@@ -2607,62 +2688,55 @@ describe('SetupRunStore', () => {
       });
     });
 
-    it.each([
-      ['agents', 'agent-generation', 'startBoundAgents'],
-      ['guidance', 'project-guidance', 'startBoundGuidance'],
-    ] as const)(
-      'keeps an initial %s start running across null polls and records the accepted run',
-      async (kind, workflow, startMethod) => {
-        rpc['getBoundRunState'].mockResolvedValue(null);
-        const store = await create();
-        const record = store.start(workflow, WS, { step: 'generating' });
-        const tabBinding = record && store.bindingFor(record);
-        if (!record || !tabBinding) throw new Error('Expected a bound run');
-        const view = TestBed.inject(GenerationWorkflowStore);
-        view.bindRecord(record);
-        await flush();
-        rpc['getBoundRunState'].mockClear();
+    it('keeps an initial guidance start running across null polls and records the accepted run', async () => {
+      rpc['getBoundRunState'].mockResolvedValue(null);
+      const store = await create();
+      const record = store.start('project-guidance', WS, {
+        step: 'generating',
+      });
+      const tabBinding = record && store.bindingFor(record);
+      if (!record || !tabBinding) throw new Error('Expected a bound run');
+      const view = TestBed.inject(GenerationWorkflowStore);
+      view.bindRecord(record);
+      await flush();
+      rpc['getBoundRunState'].mockClear();
 
-        const running = runState('running', {
-          binding: { ...tabBinding, runId: 'accepted-run' },
-        });
-        const accepted = {
-          runId: running.binding.runId,
-          status: 'starting' as const,
-          source: running.source,
-          effectiveProvider: running.effectiveProvider,
-          effectiveModel: running.effectiveModel,
-        };
-        let resolveStart!: (response: { accepted: typeof accepted }) => void;
-        rpc[startMethod].mockReturnValue(
-          new Promise((resolve) => {
-            resolveStart = resolve;
-          }),
-        );
-        const start =
-          kind === 'agents'
-            ? view.startAgents(['agent'])
-            : view.startGuidance();
+      const running = runState('running', {
+        binding: { ...tabBinding, runId: 'accepted-run' },
+      });
+      const accepted = {
+        runId: running.binding.runId,
+        status: 'starting' as const,
+        source: running.source,
+        effectiveProvider: running.effectiveProvider,
+        effectiveModel: running.effectiveModel,
+      };
+      let resolveStart!: (response: { accepted: typeof accepted }) => void;
+      rpc['startBoundGuidance'].mockReturnValue(
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+      );
+      const start = view.startGuidance();
 
-        for (let poll = 1; poll <= 4; poll++) {
-          await jest.advanceTimersByTimeAsync(SETUP_RUN_POLL_INTERVAL_MS);
-          expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(poll);
-          expect(store.get(record.id)).toMatchObject({
-            status: 'running',
-            backendRunId: null,
-          });
-        }
-
-        rpc['getBoundRunState'].mockResolvedValue(running);
-        resolveStart({ accepted });
-        await start;
-        expect(view.state()).toBe('running');
+      for (let poll = 1; poll <= 4; poll++) {
+        await jest.advanceTimersByTimeAsync(SETUP_RUN_POLL_INTERVAL_MS);
+        expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(poll);
         expect(store.get(record.id)).toMatchObject({
           status: 'running',
-          backendRunId: accepted.runId,
+          backendRunId: null,
         });
-      },
-    );
+      }
+
+      rpc['getBoundRunState'].mockResolvedValue(running);
+      resolveStart({ accepted });
+      await start;
+      expect(view.state()).toBe('running');
+      expect(store.get(record.id)).toMatchObject({
+        status: 'running',
+        backendRunId: accepted.runId,
+      });
+    });
 
     it('interrupts only after a fresh grace when an initial start resolves without run evidence', async () => {
       rpc['getBoundRunState'].mockResolvedValue(null);
@@ -2694,53 +2768,43 @@ describe('SetupRunStore', () => {
       });
     });
 
-    it.each(['agents', 'guidance'] as const)(
-      'attaches the same-ID owner after an initial %s start is blocked',
-      async (workflow) => {
-        const isAgent = workflow === 'agents';
-        const owner = binding(
-          'setup-owned',
-          isAgent ? 'setup-agent-generation' : 'setup-project-prompt',
-        );
-        const store = await create();
-        const view = TestBed.inject(GenerationWorkflowStore);
-        rpc['getBoundRunState'].mockResolvedValue(null);
-        view.bind(owner);
-        await flush();
-        const startRpc =
-          rpc[isAgent ? 'startBoundAgents' : 'startBoundGuidance'];
-        startRpc.mockResolvedValue({
-          rejection: { reason: 'blocked', ownerTabId: owner.tabId },
-        });
-        mockBoundStatus('running');
-        rpc['getBoundRunState'].mockClear();
+    it('attaches the same-ID owner after an initial guidance start is blocked', async () => {
+      const owner = binding('setup-owned', 'setup-project-prompt');
+      const store = await create();
+      const view = TestBed.inject(GenerationWorkflowStore);
+      rpc['getBoundRunState'].mockResolvedValue(null);
+      view.bind(owner);
+      await flush();
+      rpc['startBoundGuidance'].mockResolvedValue({
+        rejection: { reason: 'blocked', ownerTabId: owner.tabId },
+      });
+      mockBoundStatus('running');
+      rpc['getBoundRunState'].mockClear();
 
-        if (isAgent) await view.startAgents(['agent']);
-        else await view.startGuidance();
+      await view.startGuidance();
 
-        expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(1);
-        expect(rpc['getBoundRunState']).toHaveBeenCalledWith(owner, undefined);
-        expect(view.state()).toBe('running');
-        expect(view.rejection()).toBeNull();
-        expect(store.get(owner.tabId)).toMatchObject({
-          status: 'running',
-          backendRunId: 'run-1',
-        });
-        expect(store.runs()).toHaveLength(1);
-      },
-    );
+      expect(rpc['getBoundRunState']).toHaveBeenCalledTimes(1);
+      expect(rpc['getBoundRunState']).toHaveBeenCalledWith(owner, undefined);
+      expect(view.state()).toBe('running');
+      expect(view.rejection()).toBeNull();
+      expect(store.get(owner.tabId)).toMatchObject({
+        status: 'running',
+        backendRunId: 'run-1',
+      });
+      expect(store.runs()).toHaveLength(1);
+    });
 
     it('interrupts an initial same-ID blocked owner after two poll intervals of null lookups', async () => {
       rpc['getBoundRunState'].mockResolvedValue(null);
       const store = await create();
-      const owner = binding('setup-owned');
+      const owner = binding('setup-owned', 'setup-project-prompt');
       const view = TestBed.inject(GenerationWorkflowStore);
       view.bind(owner);
       await flush();
-      rpc['startBoundAgents'].mockResolvedValue({
+      rpc['startBoundGuidance'].mockResolvedValue({
         rejection: { reason: 'blocked', ownerTabId: owner.tabId },
       });
-      await view.startAgents(['agent']);
+      await view.startGuidance();
       expect(view.state()).toBe('idle');
       view.unbind();
 

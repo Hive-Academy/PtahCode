@@ -126,7 +126,17 @@ describe('AnalyzeDonePage', () => {
     expect(call).toHaveBeenCalledWith('harness:get-skill-selection', {});
     expect(fixture.nativeElement.textContent).toContain('Angular');
     expect(fixture.nativeElement.textContent).toContain('On');
-    expect(fixture.nativeElement.textContent).not.toContain('Generate agents');
+  });
+
+  it('offers the AI team builder from the Setup summary', async () => {
+    const fixture = TestBed.createComponent(AnalyzeDonePage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.nativeElement as HTMLElement;
+    [...page.querySelectorAll<HTMLButtonElement>('nav button')]
+      .find((button) => button.textContent?.trim() === 'Build a team')
+      ?.click();
+    expect(navigate).toHaveBeenCalledWith(['/onboarding', 'team-builder']);
   });
 
   it('keeps the originating Setup record and analysis ID when returning to Review skills', async () => {

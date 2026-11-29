@@ -128,9 +128,8 @@ export function onboardingHarnessTarget(
  * `segments` is the primary segment path (without matrix parameters) and
  * `queryParams` the parsed query, both as the Router parsed them.
  *
- * - Retired `/onboarding/analyze/agents` and `/onboarding/analyze/generate`
- *   URLs still identify their original tab before the onboarding redirect;
- * - `/onboarding/analyze/skills` binds an agent-generation tab for restore;
+ * - `/onboarding/analyze/skills` and `/onboarding/analyze/generate` bind an
+ *   agent-generation tab for restore;
  * - `/onboarding/analyze/guidance` and `/onboarding/guidance` bind a project
  *   guidance tab.
  */
@@ -153,7 +152,7 @@ export function generationWorkflowForPath(
     return 'setup-project-prompt';
   }
   if (segments.length !== 3 || first !== 'analyze') return null;
-  if (second === 'skills' || second === 'agents' || second === 'generate') {
+  if (second === 'skills' || second === 'generate') {
     return 'setup-agent-generation';
   }
   return second === 'guidance' ? 'setup-project-prompt' : null;

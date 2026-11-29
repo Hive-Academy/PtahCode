@@ -1,14 +1,13 @@
 /**
  * The Setup entry port (TASK_2026_2330).
  *
- * Code that must not import `setup-wizard` (the chat shell, chat-ui launchers,
- * host open messages) opens Setup on the right run and reads its badge counts
- * through this token. `setup-wizard` provides the implementation; `core` only
+ * The chat shell and host open messages use this token to open Setup and
+ * read its badge counts. `setup-wizard` provides the implementation; `core` only
  * declares the contract, so the library direction stays core <- setup-wizard
  * and core <- chat / chat-ui.
  *
  * The token is optional by design: a host that does not install it (the VS
- * Code webview, a unit test) falls back to the bare `/onboarding` surface.
+ * Code webview, a unit test) can open onboarding directly.
  */
 
 import { InjectionToken, type Signal } from '@angular/core';
@@ -25,10 +24,10 @@ export interface SetupRunEntry {
   openSetup(): Promise<SurfaceNavigationResult>;
   /**
    * Opens the run of `workflow`: attaches to an existing non-terminal run, or
-   * opens its entry step when available. Agent generation currently supports
-   * existing run re-entry only.
+   * opens its entry step. Requests for agent generation without a live run
+   * open the AI team builder.
    *
-   * `origin` names the caller that asked (for example a chat-side launcher).
+   * `origin` names the caller that asked (for example a host open message).
    */
   openWorkflow(
     workflow: SetupGenerationWorkflow,

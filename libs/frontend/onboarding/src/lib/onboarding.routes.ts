@@ -25,11 +25,6 @@ import { TeamBuilderStartPage } from './proposal/team-builder-start.page';
 const onboardingHomeRedirect: RedirectFunction = () =>
   inject(Router).createUrlTree(['/onboarding']);
 
-const retiredAgentRedirect: RedirectFunction = (route) =>
-  inject(Router).createUrlTree(['/onboarding', 'analyze', 'skills'], {
-    queryParams: route.queryParams,
-  });
-
 /**
  * The onboarding surface's route tree, loaded by the webview's `onboarding`
  * route through `loadChildren`. Every page renders inside the shell and ships
@@ -75,7 +70,8 @@ export const ONBOARDING_ROUTES: Routes = [
       },
       {
         path: 'analyze/agents',
-        redirectTo: retiredAgentRedirect,
+        pathMatch: 'full',
+        redirectTo: '/onboarding/team-builder',
       },
       {
         path: 'analyze/generate',

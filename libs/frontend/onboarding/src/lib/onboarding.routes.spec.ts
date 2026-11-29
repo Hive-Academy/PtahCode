@@ -63,10 +63,17 @@ describe('ONBOARDING_ROUTES', () => {
     return TestBed.inject(Router);
   }
   afterEach(() => TestBed.resetTestingModule());
-  it('redirects the retired agent selection page to Review skills and keeps tab', async () => {
+  it('redirects a legacy agent selection link to the AI team builder without the old run identity', async () => {
     const router = configure();
-    await router.navigateByUrl('/onboarding/analyze/agents?tab=t');
-    expect(router.url).toBe('/onboarding/analyze/skills?tab=t');
+    await router.navigateByUrl(
+      '/onboarding/analyze/agents?tab=deleted-run&analysis=old-scan#preview',
+    );
+    expect(router.url).toBe('/onboarding/team-builder');
+    expect(
+      router.routerState.snapshot.root.firstChild?.firstChild?.firstChild?.data[
+        'crumb'
+      ],
+    ).toBe('AI team builder');
   });
   it('opens the agent generation page and keeps the run identity', async () => {
     const router = configure();

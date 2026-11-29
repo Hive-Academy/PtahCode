@@ -178,7 +178,7 @@ describe('GenerationWorkflowStore', () => {
     };
     rpc = {
       getBoundRunState: jest.fn().mockResolvedValue(null),
-      startBoundAgents: jest.fn().mockResolvedValue({}),
+      startBoundAgents: jest.fn(),
       startBoundGuidance: jest.fn().mockResolvedValue({}),
       regenerateBoundGuidance: jest.fn(),
       cancelBoundRun: jest.fn().mockResolvedValue(true),
@@ -296,16 +296,20 @@ describe('GenerationWorkflowStore', () => {
   });
 
   it('adopts a started run B after binding run A without a mismatch on refresh', async () => {
-    const settledA = { ...active, status: 'completed' as const };
-    const startedB = { ...active, binding: { ...binding, runId: 'B' } };
+    const settledA = {
+      ...active,
+      binding: { ...guidanceBinding, runId: 'run' },
+      status: 'completed' as const,
+    };
+    const startedB = { ...active, binding: { ...guidanceBinding, runId: 'B' } };
     rpc.getBoundRunState.mockImplementation(async (_binding, runId?: string) =>
       runId === 'B' ? startedB : settledA,
     );
-    rpc.startBoundAgents.mockResolvedValue({ accepted: { runId: 'B' } });
-    store.bind(binding, 'run');
+    rpc.startBoundGuidance.mockResolvedValue({ accepted: { runId: 'B' } });
+    store.bind(guidanceBinding, 'run');
     await store.refresh();
     expect(store.run()?.binding.runId).toBe('run');
-    await store.startAgents(['agent']);
+    await store.startGuidance();
     expect(store.run()?.binding.runId).toBe('B');
     rpc.getBoundRunState.mockResolvedValue(startedB);
     await store.refresh();
@@ -444,9 +448,12 @@ describe('GenerationWorkflowStore', () => {
   it('restores the lookup watchdog for a newly accepted binding after exhaustion', async () => {
     jest.useFakeTimers();
     rpc.getBoundRunState
-      .mockResolvedValueOnce(active)
+      .mockResolvedValueOnce({
+        ...active,
+        binding: { ...guidanceBinding, runId: 'run' },
+      })
       .mockRejectedValue(new Error('offline'));
-    rpc.startBoundAgents.mockResolvedValue({
+    rpc.startBoundGuidance.mockResolvedValue({
       accepted: {
         runId: 'second-run',
         source: active.source,
@@ -454,13 +461,13 @@ describe('GenerationWorkflowStore', () => {
         effectiveModel: 'unknown',
       },
     });
-    store.bind(binding);
+    store.bind(guidanceBinding);
     await Promise.resolve();
     await store.refresh();
     await jest.advanceTimersByTimeAsync(7000);
-    store.bind({ ...binding, tabId: 'second-tab' });
+    store.bind({ ...guidanceBinding, tabId: 'second-tab' });
     await Promise.resolve();
-    await store.startAgents(['a']);
+    await store.startGuidance();
     await store.refresh();
     expect(jest.getTimerCount()).toBe(1);
   });
@@ -500,8 +507,8 @@ describe('GenerationWorkflowStore', () => {
   });
 
   it('clears a previous rejection on a new start and on acceptance', async () => {
-    rpc.startBoundAgents
-      .mockResolvedValueOnce({ rejection: { reason: 'preview-required' } })
+    rpc.startBoundGuidance
+      .mockResolvedValueOnce({ rejection: { reason: 'invalid-binding' } })
       .mockResolvedValueOnce({
         success: true,
         accepted: {
@@ -511,31 +518,29 @@ describe('GenerationWorkflowStore', () => {
           effectiveModel: 'unknown',
         },
       });
-    store.bind(binding);
-    await store.startAgents(['agent']);
-    expect(store.rejection()?.reason).toBe('preview-required');
-    const second = store.startAgents(['agent']);
+    store.bind(guidanceBinding);
+    await store.startGuidance();
+    expect(store.rejection()?.reason).toBe('invalid-binding');
+    const second = store.startGuidance();
     expect(store.rejection()).toBeNull();
     await second;
     expect(store.run()?.binding.runId).toBe('run');
     expect(store.rejection()).toBeNull();
   });
 
-  it.each(['agents', 'guidance', 'retry'] as const)(
+  it.each(['guidance', 'retry'] as const)(
     'releases the binding immediately for an explicit %s start failure',
     async (kind) => {
       const selectedBinding = kind === 'guidance' ? guidanceBinding : binding;
       const error = 'Agent generation could not start. Please retry.';
       const response = { success: false, error };
-      rpc.startBoundAgents.mockResolvedValue(response);
       rpc.startBoundGuidance.mockResolvedValue(response);
       if (kind === 'retry') {
         const failed = seed(record({ id: 'tab', status: 'failed', error }));
         runs.retry.mockResolvedValue(failed);
       }
       store.bind(selectedBinding);
-      if (kind === 'agents') await store.startAgents(['agent']);
-      else if (kind === 'guidance') await store.startGuidance();
+      if (kind === 'guidance') await store.startGuidance();
       else await store.retry();
       expect(store.state()).toBe('idle');
       expect(store.isBound()).toBe(false);
@@ -573,9 +578,9 @@ describe('GenerationWorkflowStore', () => {
 
   it('releases a runless binding after unconfirmed start lookups are exhausted', async () => {
     jest.useFakeTimers();
-    rpc.startBoundAgents.mockRejectedValue(new Error('Start unconfirmed'));
-    store.bind(binding);
-    await store.startAgents(['agent']);
+    rpc.startBoundGuidance.mockRejectedValue(new Error('Start unconfirmed'));
+    store.bind(guidanceBinding);
+    await store.startGuidance();
     await jest.advanceTimersByTimeAsync(7000);
     expect(store.state()).toBe('idle');
     expect(store.isBound()).toBe(false);
@@ -586,8 +591,11 @@ describe('GenerationWorkflowStore', () => {
   });
 
   it('queues Stop until the exact accepted run ID and cancels its record', async () => {
-    rpc.getBoundRunState.mockResolvedValueOnce(null).mockResolvedValue(active);
-    rpc.startBoundAgents.mockResolvedValue({
+    rpc.getBoundRunState.mockResolvedValueOnce(null).mockResolvedValue({
+      ...active,
+      binding: { ...guidanceBinding, runId: 'run' },
+    });
+    rpc.startBoundGuidance.mockResolvedValue({
       success: true,
       accepted: {
         runId: 'run',
@@ -597,9 +605,9 @@ describe('GenerationWorkflowStore', () => {
         effectiveModel: 'unknown',
       },
     });
-    store.bind(binding);
+    store.bind(guidanceBinding);
     await Promise.resolve();
-    const starting = store.startAgents(['agent']);
+    const starting = store.startGuidance();
     store.stop();
     await starting;
     expect(runs.get('tab')?.backendRunId).toBe('run');
@@ -620,36 +628,13 @@ describe('GenerationWorkflowStore', () => {
     expect(store.state()).toBe('timed-out');
   });
 
-  it('passes confirmed preview decisions to the bound submit and exposes preview-required', async () => {
-    rpc.startBoundAgents.mockResolvedValue({
-      rejection: { reason: 'preview-required' },
-    });
-    store.bind(binding);
-    const decisions = {
-      previewToken: 'token-1',
-      fileDecisions: {
-        tester: { decision: 'replace' as const, revision: 'rev-1' },
-      },
-      target: 'harness-root' as const,
-    };
-    await store.startAgents(['tester'], decisions);
-    expect(rpc.startBoundAgents).toHaveBeenCalledWith(
-      binding,
-      ['tester'],
-      false,
-      decisions,
-    );
-    expect(store.rejection()).toEqual({ reason: 'preview-required' });
-    expect(store.state()).toBe('idle');
-  });
-
   it.each(['invalid-binding', 'workspace-mismatch'] as const)(
     'marks the record failed after a %s rejection',
     async (reason) => {
-      seed(record({ id: 'tab' }));
-      rpc.startBoundAgents.mockResolvedValue({ rejection: { reason } });
-      store.bind(binding);
-      await store.startAgents(['agent']);
+      seed(record({ id: 'tab', workflow: 'project-guidance' }));
+      rpc.startBoundGuidance.mockResolvedValue({ rejection: { reason } });
+      store.bind(guidanceBinding);
+      await store.startGuidance();
       expect(runs.report).toHaveBeenCalledWith('tab', {
         status: 'failed',
         error: 'This run belongs to another workspace.',
@@ -688,13 +673,13 @@ describe('GenerationWorkflowStore', () => {
     let resolveStart!: (value: {
       rejection: { reason: 'blocked'; ownerTabId: string };
     }) => void;
-    rpc.startBoundAgents.mockReturnValue(
+    rpc.startBoundGuidance.mockReturnValue(
       new Promise((resolve) => {
         resolveStart = resolve;
       }),
     );
-    store.bind(binding);
-    const starting = store.startAgents(['agent']);
+    store.bind(guidanceBinding);
+    const starting = store.startGuidance();
     expect(store.state()).toBe('starting');
     store.stop();
     expect(store.state()).toBe('cancelling');
@@ -797,7 +782,7 @@ describe('GenerationWorkflowStore', () => {
   });
 
   it('adopts an unknown accepted record and reports its placeholder', async () => {
-    rpc.startBoundAgents.mockResolvedValue({
+    rpc.startBoundGuidance.mockResolvedValue({
       accepted: {
         runId: 'run',
         source: active.source,
@@ -805,12 +790,12 @@ describe('GenerationWorkflowStore', () => {
         effectiveModel: 'unknown',
       },
     });
-    store.bind(binding);
-    await store.startAgents(['agent']);
-    expect(runs.adopt).toHaveBeenCalledWith(binding);
+    store.bind(guidanceBinding);
+    await store.startGuidance();
+    expect(runs.adopt).toHaveBeenCalledWith(guidanceBinding);
     expect(runs.reportRun).toHaveBeenCalledTimes(1);
     expect(runs.reportRun).toHaveBeenCalledWith('tab', {
-      binding: { ...binding, runId: 'run' },
+      binding: { ...guidanceBinding, runId: 'run' },
       status: 'starting',
       source: active.source,
       effectiveProvider: 'unknown',

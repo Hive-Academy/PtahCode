@@ -30,12 +30,17 @@ describe('webview Setup run entry wiring', () => {
         provideRouter([
           { path: 'onboarding', component: SetupRouteComponent },
           { path: 'onboarding/analyze/skills', component: SetupRouteComponent },
-          { path: 'onboarding/analyze/generate', component: SetupRouteComponent },
+          {
+            path: 'onboarding/analyze/generate',
+            component: SetupRouteComponent,
+          },
+          { path: 'onboarding/team-builder', component: SetupRouteComponent },
         ]),
         {
           provide: SetupRunStore,
           useValue: {
             activeRun,
+            runs: () => [],
             targetOf,
             attentionCount: signal(0),
             runningCount,
@@ -50,6 +55,18 @@ describe('webview Setup run entry wiring', () => {
     expect(entry).toBe(TestBed.inject(SetupRunEntryService));
     runningCount.set(1);
     expect(entry.runningCount()).toBe(1);
+  });
+
+  it('opens the AI team builder for a legacy agent request with no saved run', async () => {
+    const entry = TestBed.inject(SETUP_RUN_ENTRY);
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/onboarding/analyze/skills');
+
+    expect(await entry.openWorkflow('setup-agent-generation', 'host')).toBe(
+      'navigated',
+    );
+    expect(router.url).toBe('/onboarding/team-builder');
+    expect(targetOf).not.toHaveBeenCalled();
   });
 
   it('reopens the active run step from a different Setup child route', async () => {

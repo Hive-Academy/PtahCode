@@ -695,7 +695,9 @@ describe('SurfaceRouterService', () => {
       expect(router.url).toBe('/');
 
       const savedRoute = skills + '?tab=saved-agent-run';
-      await expect(service.navigateToUrl(savedRoute)).resolves.toBe('navigated');
+      await expect(service.navigateToUrl(savedRoute)).resolves.toBe(
+        'navigated',
+      );
       expect(validateRun).toHaveBeenLastCalledWith(
         'saved-agent-run',
         'setup-agent-generation',
@@ -707,6 +709,31 @@ describe('SurfaceRouterService', () => {
         service.navigateToUrl(savedRoute + '&tab=duplicate'),
       ).resolves.toBe('failed');
       await expect(service.navigateToUrl(skills)).resolves.toBe('navigated');
+      expect(validateRun).not.toHaveBeenCalled();
+    });
+
+    it('restores the retired agent start without validating a stale run identity', async () => {
+      const validateRun = jest.fn(() => false);
+      TestBed.configureTestingModule({
+        providers: [
+          ...provideSurfaceRouterTesting(),
+          { provide: GENERATION_ROUTE_TAB_VALIDATOR, useValue: validateRun },
+        ],
+      });
+      const service = TestBed.inject(SurfaceRouterService);
+      const router = TestBed.inject(Router);
+      router.resetConfig([
+        {
+          path: 'onboarding/analyze/agents',
+          redirectTo: '/onboarding/team-builder',
+        },
+        { path: 'onboarding/team-builder', children: [] },
+      ]);
+
+      await expect(
+        service.navigateToUrl('/onboarding/analyze/agents?tab=stale-run'),
+      ).resolves.toBe('navigated');
+      expect(router.url).toBe('/onboarding/team-builder');
       expect(validateRun).not.toHaveBeenCalled();
     });
 

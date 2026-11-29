@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import {
   SurfaceRouterService,
+  onboardingHarnessTarget,
   type SetupRunEntry,
   type SurfaceNavigationResult,
 } from '@ptah-extension/core';
@@ -10,6 +11,7 @@ import { entrySubPathFor } from './setup-run-steps';
 import { SetupRunStore } from './setup-run.store';
 import {
   isTerminalSetupRunStatus,
+  isUnstartedAgentGenerationPreview,
   type SetupRunRecord,
 } from './setup-run.types';
 
@@ -38,17 +40,16 @@ export class SetupRunEntryService implements SetupRunEntry {
       .find(
         (record) =>
           record.workflow === requested &&
-          !isTerminalSetupRunStatus(record.status),
+          !isTerminalSetupRunStatus(record.status) &&
+          !isUnstartedAgentGenerationPreview(record),
       );
     if (active) return this.openRun(active);
 
-    // New agent runs need a template selection and a confirmed preview.
-    if (requested === 'agent-generation') return Promise.resolve('failed');
-
-    return this.router.navigateToSurface(
-      'onboarding',
-      entrySubPathFor(requested),
-    );
+    const subPath =
+      requested === 'agent-generation'
+        ? onboardingHarnessTarget('configure-harness').subPath
+        : entrySubPathFor(requested);
+    return this.router.navigateToSurface('onboarding', subPath);
   }
 
   private openRun(record: SetupRunRecord): Promise<SurfaceNavigationResult> {

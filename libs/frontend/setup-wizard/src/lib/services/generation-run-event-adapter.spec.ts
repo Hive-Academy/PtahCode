@@ -344,11 +344,12 @@ describe('GenerationRunEventAdapter', () => {
   );
 
   describe('stream pushes', () => {
+    // Agent generation has no new start (TASK_2026_2337): an unstarted
+    // agent preview record is cancelled on load and a guidance preview
+    // without a run is not kept. These pushes therefore name a record that
+    // first appears with its run, beside a settled record that must not move.
     it('updates the record named by the binding id', async () => {
-      seed(
-        record({ id: 'setup-g1', status: 'needs-input', step: 'preview' }),
-        record({ id: 'setup-g2', status: 'needs-input', step: 'preview' }),
-      );
+      seed(record({ id: 'setup-g2', status: 'failed', backendRunId: 'run-a' }));
       const { adapter, runs } = await create();
       stream(adapter, pushed('setup-g1'));
       expect(runs.get('setup-g1')).toMatchObject({
@@ -356,7 +357,10 @@ describe('GenerationRunEventAdapter', () => {
         step: 'generating',
         backendRunId: 'run-1',
       });
-      expect(runs.get('setup-g2')?.status).toBe('needs-input');
+      expect(runs.get('setup-g2')).toMatchObject({
+        status: 'failed',
+        backendRunId: 'run-a',
+      });
     });
 
     it('routes a guidance enhance-stream to its guidance record', async () => {
@@ -461,14 +465,30 @@ describe('GenerationRunEventAdapter', () => {
     });
 
     it('ignores a push whose workflow or workspace differs from the record', async () => {
-      seed(record({ id: 'setup-g1', status: 'needs-input', step: 'preview' }));
+      seed(record({ id: 'setup-g1', backendRunId: 'run-1' }));
       const { adapter, runs } = await create();
-      stream(adapter, pushed('setup-g1', 'run-1', 'setup-project-prompt'));
+      // A matching push would bind this shown, unbound view (see below).
+      shownBinding.set({
+        tabId: 'setup-g1',
+        workflow: 'setup-agent-generation',
+        workspacePath: WS,
+      });
+      stream(
+        adapter,
+        pushed('setup-g1', 'run-1', 'setup-project-prompt'),
+        {},
+        'setup-wizard:enhance-stream',
+      );
       stream(
         adapter,
         pushed('setup-g1', 'run-1', 'setup-agent-generation', OTHER_WS),
       );
-      expect(runs.get('setup-g1')?.status).toBe('needs-input');
+      expect(workflow.bind).not.toHaveBeenCalled();
+      expect(runs.get('setup-g1')).toMatchObject({
+        workflow: 'agent-generation',
+        workspacePath: WS,
+        backendRunId: 'run-1',
+      });
     });
 
     it('ignores a push without a valid binding', async () => {
@@ -490,7 +510,6 @@ describe('GenerationRunEventAdapter', () => {
     });
 
     it('binds an idle workflow view when its record first observes a run', async () => {
-      seed(record({ id: 'setup-g1', status: 'needs-input', step: 'preview' }));
       const { adapter } = await create();
       shownBinding.set({
         tabId: 'setup-g1',

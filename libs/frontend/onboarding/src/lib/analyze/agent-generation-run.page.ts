@@ -9,7 +9,12 @@ import {
   untracked,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import {
+  ActivatedRoute,
+  Router,
+  RouterLink,
+  type Params,
+} from '@angular/router';
 import { ExecutionNodeComponent } from '@ptah-extension/chat';
 import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import {
@@ -164,15 +169,51 @@ import { LiveRunLayoutComponent } from '../shared/live-run-layout.component';
               </button>
             }
             @case ('needs-input') {
-              <section aria-labelledby="agent-preview-title">
-                <h2 id="agent-preview-title" class="text-lg font-semibold">
-                  Preview required
+              <section aria-labelledby="agent-start-title">
+                <h2 id="agent-start-title" class="text-lg font-semibold">
+                  Build a team
                 </h2>
                 <p>
-                  Review and confirm the agent file changes before generation
-                  can start.
+                  Use the AI team builder to design agents for your workspace.
                 </p>
-                @if (previewTarget(); as target) {
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <button
+                    ptahButton
+                    variant="primary"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="closePreview(['team-builder'])"
+                  >
+                    Open AI team builder
+                  </button>
+                  <button
+                    ptahButton
+                    variant="ghost"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="closePreview([])"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </section>
+            }
+            @case ('cancelled') {
+              <div class="flex flex-wrap gap-2">
+                @if (
+                  !busy() &&
+                  current.step === 'preview' &&
+                  current.backendRunId === null
+                ) {
+                  <a
+                    ptahButton
+                    variant="primary"
+                    routerLink="/onboarding/team-builder"
+                    [replaceUrl]="true"
+                    >Open AI team builder</a
+                  >
+                }
+                @if (skillsTarget(); as target) {
                   <a
                     ptahButton
                     [routerLink]="['/onboarding', ...target.subPath]"
@@ -180,17 +221,7 @@ import { LiveRunLayoutComponent } from '../shared/live-run-layout.component';
                     >Return to Review skills</a
                   >
                 }
-              </section>
-            }
-            @case ('cancelled') {
-              @if (previewTarget(); as target) {
-                <a
-                  ptahButton
-                  [routerLink]="['/onboarding', ...target.subPath]"
-                  [queryParams]="target.queryParams"
-                  >Return to Review skills</a
-                >
-              }
+              </div>
             }
           }
         </ptah-live-run-layout>
@@ -226,9 +257,9 @@ export class AgentGenerationRunPage {
   });
 
   private readonly shownId = computed(() => this.record()?.id);
-  protected readonly previewTarget = computed(() => {
+  protected readonly skillsTarget = computed(() => {
     const record = this.record();
-    return record?.status === 'needs-input' || record?.status === 'cancelled'
+    return record?.status === 'cancelled'
       ? this.runs.targetOf(record, 'entry')
       : null;
   });
@@ -254,7 +285,7 @@ export class AgentGenerationRunPage {
       case 'interrupted':
         return 'Agent generation was interrupted.';
       case 'needs-input':
-        return 'Agent generation is waiting for your confirmation.';
+        return 'Agent generation did not start.';
       case 'completed':
         return 'Agent generation complete.';
       case 'cancelled':
@@ -383,6 +414,27 @@ export class AgentGenerationRunPage {
     }
   }
 
+  protected async closePreview(subPath: string[]): Promise<void> {
+    const id = this.shownId();
+    if (!id || this.busy()) return;
+    this.busy.set(true);
+    this.actionError.set('');
+    try {
+      const cancelled = await this.runs.cancel(id);
+      if (this.destroyRef.destroyed || this.shownId() !== id) return;
+      if (cancelled || this.status() === 'cancelled') {
+        await this.navigateWithinSetup(
+          subPath,
+          'Could not open the Setup page.',
+        );
+      } else {
+        this.actionError.set('Could not dismiss the saved agent generation.');
+      }
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
   protected async resume(): Promise<void> {
     const id = this.shownId();
     if (!id || this.busy()) return;
@@ -473,6 +525,14 @@ export class AgentGenerationRunPage {
     failure: string,
   ): Promise<void> {
     const { subPath, queryParams } = this.runs.targetOf(record);
+    await this.navigateWithinSetup(subPath, failure, queryParams);
+  }
+
+  private async navigateWithinSetup(
+    subPath: readonly string[],
+    failure: string,
+    queryParams?: Params,
+  ): Promise<void> {
     try {
       if (
         await this.router.navigate(['/onboarding', ...subPath], {

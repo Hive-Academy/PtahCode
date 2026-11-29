@@ -9,6 +9,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   isTerminalSetupRunStatus,
+  isUnstartedAgentGenerationPreview,
   type SetupRunRecord,
   type SetupRunStatus,
 } from '../setup-run.types';
@@ -370,6 +371,7 @@ export class SetupRunBoundCoordinator {
     record: SetupRunRecord,
     ownerAttempt?: SetupRunAttempt,
   ): Promise<SetupGenerationRunState | null> {
+    if (this.cancelUnstartedPreview(record)) return null;
     const binding = bindingOf(record);
     const attempt = this.attempts.get(record.id);
     if (
@@ -422,6 +424,7 @@ export class SetupRunBoundCoordinator {
   }
 
   public async cancel(record: SetupRunRecord): Promise<boolean> {
+    if (this.cancelUnstartedPreview(record)) return true;
     const binding = bindingOf(record);
     const attempt = this.attempts.get(record.id);
     if (!binding || this.attempts.isPending(record.id)) return false;
@@ -465,6 +468,17 @@ export class SetupRunBoundCoordinator {
       await this.reconcile(this.host.get(record.id) ?? record);
     }
     return this.host.get(record.id)?.status === 'cancelled';
+  }
+
+  private cancelUnstartedPreview(record: SetupRunRecord): boolean {
+    if (!isUnstartedAgentGenerationPreview(record)) return false;
+
+    this.host.apply(record.id, { status: 'cancelled' });
+    // Retiring an unstarted preview should also clear its Setup attention badge.
+    this.host.patch(record.id, (current) =>
+      current.unseen ? { ...current, unseen: false } : current,
+    );
+    return true;
   }
 
   public start(

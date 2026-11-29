@@ -100,7 +100,7 @@ describe('AgentGenerationRunPage', () => {
   const params = new BehaviorSubject(convertToParamMap({ tab: binding.tabId }));
   const runs = {
     get: jest.fn((id: string) => (id === record()?.id ? record() : null)),
-    workspacePath: signal(binding.workspacePath),
+    workspacePath: signal<string>(binding.workspacePath),
     attach: jest.fn(),
     release: jest.fn(),
     bindingFor: jest.fn(() => ({
@@ -300,20 +300,80 @@ describe('AgentGenerationRunPage', () => {
     expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
   });
 
-  it('links the preview-required state to the run entry with its analysis identity', async () => {
+  it.each([
+    ['Open AI team builder', ['/onboarding', 'team-builder']],
+    ['Dismiss', ['/onboarding']],
+  ])(
+    'cancels the saved preview before navigating via %s',
+    async (label, destination) => {
+      record.set({
+        ...initialRecord,
+        status: 'needs-input',
+        step: 'preview',
+        backendRunId: null,
+      });
+      let confirm!: (value: boolean) => void;
+      runs.cancel.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => (confirm = resolve)),
+      );
+      const router = TestBed.inject(Router);
+      const { fixture, page } = await render();
+      expect(page.textContent).toContain('Agent generation did not start.');
+      expect(rpc.getBoundRunState).not.toHaveBeenCalled();
+
+      click(page, label);
+      expect(runs.cancel).toHaveBeenCalledWith(binding.tabId);
+      expect(router.navigate).not.toHaveBeenCalled();
+
+      confirm(true);
+      await fixture.whenStable();
+      expect(router.navigate).toHaveBeenCalledWith(destination, {
+        queryParams: undefined,
+        replaceUrl: true,
+      });
+    },
+  );
+
+  it('offers the team builder after navigation fails and keeps the preview cancelled', async () => {
     record.set({
       ...initialRecord,
       status: 'needs-input',
       step: 'preview',
       backendRunId: null,
     });
-    const { page } = await render();
-    expect(page.querySelector('h2')?.textContent).toContain('Preview required');
-    expect(runs.targetOf).toHaveBeenCalledWith(record(), 'entry');
-    expect(page.querySelector('a')?.getAttribute('href')).toBe(
-      '/onboarding/analyze/skills?tab=setup-agent-1&analysis=analysis-1',
+    runs.cancel.mockImplementationOnce(async () => {
+      record.update(
+        (current) => current && { ...current, status: 'cancelled' },
+      );
+      return true;
+    });
+    const router = TestBed.inject(Router);
+    jest.mocked(router.navigate).mockResolvedValueOnce(false);
+    const navigateByUrl = jest
+      .spyOn(router, 'navigateByUrl')
+      .mockResolvedValue(true);
+    const { fixture, page } = await render();
+
+    click(page, 'Open AI team builder');
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not open the Setup page.',
     );
-    expect(rpc.getBoundRunState).not.toHaveBeenCalled();
+    const teamBuilder = page.querySelector<HTMLAnchorElement>(
+      'a[href="/onboarding/team-builder"]',
+    );
+    expect(teamBuilder?.textContent).toContain('Open AI team builder');
+    teamBuilder?.click();
+
+    expect(navigateByUrl).toHaveBeenCalledTimes(1);
+    expect(String(navigateByUrl.mock.calls[0]?.[0])).toBe(
+      '/onboarding/team-builder',
+    );
+    expect(record()).toMatchObject({ status: 'cancelled', backendRunId: null });
+    expect(runs.cancel).toHaveBeenCalledTimes(1);
+    expect(runs.retry).not.toHaveBeenCalled();
   });
 
   it('keeps the originating generation binding on the cancelled Review skills link', async () => {

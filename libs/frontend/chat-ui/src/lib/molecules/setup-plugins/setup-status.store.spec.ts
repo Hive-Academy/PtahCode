@@ -5,8 +5,6 @@ import {
   ClaudeRpcService,
   ElectronLayoutService,
   PluginCatalogService,
-  SETUP_RUN_ENTRY,
-  SurfaceRouterService,
   VSCodeService,
   WorkspaceScopeService,
 } from '@ptah-extension/core';
@@ -52,14 +50,9 @@ describe('SetupStatusStore', () => {
   const rpc = {
     call: jest.fn<Promise<unknown>, [string, ...unknown[]]>(reply),
   };
-  const entry = { openWorkflow: jest.fn().mockResolvedValue('navigated') };
-  const surfaceRouter = {
-    navigateToSurface: jest.fn().mockResolvedValue('navigated'),
-  };
   const navigate = jest.fn().mockResolvedValue(true);
   let store: SetupStatusStore;
   let electron = false;
-  let withEntry = true;
   const addFolder = jest.fn().mockResolvedValue('cancelled');
 
   function mount(): void {
@@ -80,10 +73,6 @@ describe('SetupStatusStore', () => {
             }),
           },
         },
-        ...(withEntry
-          ? [{ provide: SETUP_RUN_ENTRY, useValue: entry }]
-          : []),
-        { provide: SurfaceRouterService, useValue: surfaceRouter },
         { provide: Router, useValue: { navigate } },
       ],
     });
@@ -92,7 +81,6 @@ describe('SetupStatusStore', () => {
 
   beforeEach(() => {
     electron = false;
-    withEntry = true;
     jest.clearAllMocks();
     scopeKey.set('first');
     loaded.set(false);
@@ -101,7 +89,6 @@ describe('SetupStatusStore', () => {
     analyses = [analysis];
     statusData = status;
     rpc.call.mockImplementation(reply);
-    entry.openWorkflow.mockResolvedValue('navigated');
     navigate.mockResolvedValue(true);
     mount();
   });
@@ -114,11 +101,9 @@ describe('SetupStatusStore', () => {
     enabled.set(true);
     expect(store.readyCount()).toBe(2);
     expect(store.allReady()).toBe(true);
-    expect(store.agentsReady()).toBe(false);
     expect(store.nextAction()).toBeNull();
     statusData = { ...status, isConfigured: true, agentCount: 2 };
     await store.refresh();
-    expect(store.agentsReady()).toBe(true);
     expect(store.readyCount()).toBe(2);
     expect(store.allReady()).toBe(true);
     expect(store.nextAction()).toBeNull();
@@ -282,9 +267,7 @@ describe('SetupStatusStore', () => {
         agents,
         expected,
       ]);
-      expect(store.readyCount()).toBe(
-        [skills, scan].filter(Boolean).length,
-      );
+      expect(store.readyCount()).toBe([skills, scan].filter(Boolean).length);
     }
   });
 
@@ -334,7 +317,7 @@ describe('SetupStatusStore', () => {
     expect(catalog.refresh).toHaveBeenCalled();
   });
 
-  it('preserves wizard, folder, and independent generation actions', async () => {
+  it('opens the Setup wizard and the VS Code folder picker', async () => {
     TestBed.flushEffects();
     await store.openFolder();
     expect(rpc.call).toHaveBeenCalledWith(
@@ -344,71 +327,6 @@ describe('SetupStatusStore', () => {
     );
     await store.launchWizard();
     expect(navigate).toHaveBeenCalledWith(['/onboarding']);
-    await store.launchGeneration('setup-agent-generation');
-    expect(entry.openWorkflow).toHaveBeenCalledWith(
-      'setup-agent-generation',
-      'independent-start',
-    );
-    entry.openWorkflow.mockResolvedValueOnce('failed');
-    await store.launchGeneration('setup-project-prompt');
-    expect(store.launchError()).toContain('Could not open generation');
-  });
-
-  it('falls back to the bare onboarding surface without the entry token', async () => {
-    TestBed.resetTestingModule();
-    withEntry = false;
-    mount();
-    TestBed.flushEffects();
-    await store.launchGeneration('setup-agent-generation');
-    expect(surfaceRouter.navigateToSurface).not.toHaveBeenCalled();
-    await store.launchGeneration('setup-project-prompt');
-    expect(entry.openWorkflow).not.toHaveBeenCalled();
-    expect(surfaceRouter.navigateToSurface).toHaveBeenCalledWith('onboarding');
-    expect(store.launchError()).toBeNull();
-  });
-
-  it('reports no error and releases the busy flag when a newer navigation supersedes the launch', async () => {
-    let resolveLaunch: (outcome: 'navigated' | 'cancelled') => void =
-      () => undefined;
-    entry.openWorkflow.mockReturnValueOnce(
-      new Promise<'navigated' | 'cancelled'>((done) => {
-        resolveLaunch = done;
-      }),
-    );
-    const launch = store.launchGeneration('setup-agent-generation');
-    expect(store.launching()).toBe(true);
-    resolveLaunch('cancelled');
-    await launch;
-    expect(store.launching()).toBe(false);
-    expect(store.launchError()).toBeNull();
-  });
-
-  it('reports the exact failure copy when the port fails and releases the busy flag', async () => {
-    let resolveLaunch: (outcome: 'navigated' | 'failed') => void =
-      () => undefined;
-    entry.openWorkflow.mockReturnValueOnce(
-      new Promise<'navigated' | 'failed'>((done) => {
-        resolveLaunch = done;
-      }),
-    );
-    const launch = store.launchGeneration('setup-agent-generation');
-    expect(store.launching()).toBe(true);
-    resolveLaunch('failed');
-    await launch;
-    expect(store.launching()).toBe(false);
-    expect(store.launchError()).toBe(
-      'Could not open generation. Please try again.',
-    );
-  });
-
-  it('reports the failure copy when the port rejects', async () => {
-    entry.openWorkflow.mockRejectedValueOnce(new Error('secret'));
-    await store.launchGeneration('setup-agent-generation');
-    expect(store.launchError()).toBe(
-      'Could not open generation. Please try again.',
-    );
-    expect(store.launchError()).not.toContain('secret');
-    expect(store.launching()).toBe(false);
   });
 
   it('uses the Electron folder picker instead of a VS Code command', async () => {
@@ -475,14 +393,12 @@ describe('SetupStatusStore', () => {
     );
     const pending = store.refresh();
     expect(store.isLoading()).toBe(true);
-    expect(store.agentsReady()).toBe(false);
     expect(store.readyCount()).toBe(2);
     resolve({
       isSuccess: () => true,
       data: { ...status, isConfigured: true, agentCount: 1 },
     });
     await pending;
-    expect(store.agentsReady()).toBe(true);
     expect(store.readyCount()).toBe(2);
   });
 
@@ -540,7 +456,8 @@ describe('SetupStatusStore', () => {
     });
     await store.refresh();
     expect(store.workspaceNotOpen()).toBe(true);
-    expect(store.agentsReady()).toBeNull();
+    expect(store.scanReady()).toBeNull();
+    expect(store.status()).toBeNull();
   });
 
   it('does not let an old failure clear the new scope request', async () => {

@@ -495,9 +495,8 @@ export class SetupRunStore {
   }
 
   /**
-   * Cancel a live run (rule 2). The record becomes `cancelled` only once the
-   * backend confirms or reconcile shows the run is not active; until then
-   * `isCancelling(id)` is true. Resolves `true` when the run is cancelled.
+   * Cancel a live run (rule 2). Backend work must be confirmed stopped before
+   * the record becomes `cancelled`. Resolves `true` when the run is cancelled.
    */
   public async cancel(id: string): Promise<boolean> {
     const record = this.get(id);
@@ -565,6 +564,7 @@ export class SetupRunStore {
     const previous = this.get(id);
     if (
       !previous ||
+      previous.workflow === 'agent-generation' ||
       (previous.status !== 'completed' && previous.status !== 'cancelled')
     ) {
       return null;
@@ -574,15 +574,12 @@ export class SetupRunStore {
     );
     if (live) return live;
     if (previous.workflow === 'analysis' && this.runner.isBusy()) return null;
-    const userStart =
-      previous.workflow === 'agent-generation' ||
-      previous.workflow === 'team-builder';
     const record = this.start(previous.workflow, previous.workspacePath, {
       parentId: previous.parentId,
       analysisRunId:
         previous.workflow === 'analysis' ? null : previous.analysisRunId,
       ...(previous.origin ? { origin: previous.origin } : {}),
-      status: userStart ? 'needs-input' : 'running',
+      status: previous.workflow === 'team-builder' ? 'needs-input' : 'running',
     });
     if (!record) return null;
     switch (record.workflow) {
