@@ -185,6 +185,12 @@ export class HostRoutingCoordinator {
     if (sessionEnds) {
       this.releases.push(sessionEnds.register(({ sessionId }) => {
         const tabId = this.aliases.get(sessionId) ?? sessionId;
+        const state = this.tabs.get(tabId);
+        if (state?.latestSessionKey !== sessionId) {
+          this.routeDecide.clearRouteRecords(sessionId);
+          this.aliases.delete(sessionId);
+          return;
+        }
         this.routeDecide.clearRouteRecords(tabId);
         for (const [alias, owner] of this.aliases) {
           if (owner !== tabId) continue;
@@ -192,12 +198,9 @@ export class HostRoutingCoordinator {
           this.queue.discard(alias, REMINDER_OWNER);
           this.aliases.delete(alias);
         }
-        const state = this.tabs.get(tabId);
-        if (state) {
-          this.discardQueued(tabId, state);
-          this.cache?.markUnknown(tabId);
-          this.tabs.delete(tabId);
-        }
+        this.discardQueued(tabId, state);
+        this.cache?.markUnknown(tabId);
+        this.tabs.delete(tabId);
       }));
     }
     if (sessionIds) {
@@ -409,7 +412,7 @@ export class HostRoutingCoordinator {
     const request = buildPreflightScopeSummary(conversation);
     const fingerprint = JSON.stringify(this.decisionConfig.getSelection());
     const source = this.routeCandidateSource();
-    const settle = (outcome: PreflightOutcome, own: Promise<void>): void =>
+    const settle = (outcome: PreflightOutcome, own: Promise<void>): Promise<void> =>
       this.settlePreflight(
         tabId,
         state,
@@ -441,7 +444,7 @@ export class HostRoutingCoordinator {
     return decided.stage === 'pre-flight' ? decided : null;
   }
 
-  private settlePreflight(
+  private async settlePreflight(
     tabId: string,
     state: TabRoutingState,
     epoch: number,
@@ -449,7 +452,7 @@ export class HostRoutingCoordinator {
     revision: number,
     own: Promise<void>,
     outcome: SettledPreflight,
-  ): void {
+  ): Promise<void> {
     try {
       // Gate 2 carry-forward: a request started before a Disable reset (or
       // for an evicted tab) changes nothing at all.
@@ -483,6 +486,12 @@ export class HostRoutingCoordinator {
         });
         return;
       }
+      const delivered = await this.queueReminder(tabId, state, epoch, configGeneration, outcome.request, outcome.result);
+      if (this.tabs.get(tabId) !== state || state.epoch !== epoch || state.revision !== revision) return;
+      if (!delivered) {
+        state.attemptedRevision = null;
+        return;
+      }
       state.routedRevision = revision;
       state.routedScope = outcome.request.slice(0, ROUTED_SCOPE_CAP);
       this.cache?.put(tabId, {
@@ -490,7 +499,6 @@ export class HostRoutingCoordinator {
         modelFingerprint: outcome.fingerprint,
         result: outcome.result,
       });
-      void this.queueReminder(tabId, state, epoch, configGeneration, outcome.request, outcome.result);
     } catch (error: unknown) {
       this.reportFailure(tabId, 'pre-flight', error);
     }
@@ -503,44 +511,50 @@ export class HostRoutingCoordinator {
     configGeneration: number,
     request: string,
     result: PreflightResult | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const generation = state.generation;
-    if (state.reminderGeneration === generation) return;
+    if (state.reminderGeneration === generation) return false;
     const labels = reminderLabels(result, classifyByRules(request));
-    if (!labels) return;
+    if (!labels) return false;
     state.reminderGeneration = generation;
-    const rosterSessionKey = state.latestSessionKey;
-    let route: RouteRef | null = null;
-    try {
-      route = await this.routeDecide.rankReminderRoster({
-        sessionId: rosterSessionKey,
-        request,
+    const confidences = [result?.taskType.modelProposal?.confidence, result?.depth.modelProposal?.confidence]
+      .filter((value): value is number => typeof value === 'number');
+    const rank = (sessionId: string): Promise<RouteRef | null> => this.routeDecide.rankReminderRoster({
+      sessionId,
+      request,
+      taskType: labels.taskType.value,
+      depth: labels.depth.value,
+      calibration: {
         taskType: labels.taskType.value,
         depth: labels.depth.value,
-        calibration: {
-          taskType: labels.taskType.value,
-          depth: labels.depth.value,
-          proposalTaskType: result?.taskType.modelProposal?.option ?? null,
-          proposalDepth: result?.depth.modelProposal?.option ?? null,
-          proposalConfidence: result?.overallConfidence ?? null,
-        },
-      }, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE);
-    } catch (error: unknown) {
-      this.reportFailure(tabId, 'candidates', error);
-    }
+        proposalTaskType: result?.taskType.modelProposal?.option ?? null,
+        proposalDepth: result?.depth.modelProposal?.option ?? null,
+        proposalConfidence: confidences.length ? Math.min(...confidences) : null,
+      },
+    }, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE);
     try {
-      if (state.latestSessionKey !== rosterSessionKey) {
-        this.routeDecide.clearRouteRecords(rosterSessionKey);
-        return;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const sessionId = state.latestSessionKey;
+        let route: RouteRef | null = null;
+        try {
+          route = await rank(sessionId);
+        } catch (error: unknown) {
+          this.reportFailure(tabId, 'candidates', error);
+        }
+        const displaced = state.latestSessionKey !== sessionId;
+        if (displaced) this.routeDecide.clearRouteRecords(sessionId);
+        this.syncConfig();
+        if (this.tabs.get(tabId) !== state || state.epoch !== epoch ||
+            state.generation !== generation || !this.setting.isEnabled() ||
+            this.setting.getConfigurationGeneration() !== configGeneration) return false;
+        if (displaced) continue;
+        this.queue.put(sessionId, formatRoutingReminder(labels, route), REMINDER_OWNER, configGeneration);
+        return true;
       }
-      this.syncConfig();
-      if (this.tabs.get(tabId) !== state || state.epoch !== epoch ||
-          state.generation !== generation || !this.setting.isEnabled() ||
-          this.setting.getConfigurationGeneration() !== configGeneration) return;
-      this.queue.put(rosterSessionKey, formatRoutingReminder(labels, route), REMINDER_OWNER, configGeneration);
     } catch (error: unknown) {
       this.reportFailure(tabId, 'pre-flight', error);
     }
+    return false;
   }
 
   /** Built once; a failed build is not kept, so the next pre-flight retries. */

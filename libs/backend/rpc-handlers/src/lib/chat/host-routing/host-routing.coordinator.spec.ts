@@ -390,7 +390,7 @@ describe('HostRoutingCoordinator', () => {
       ...result,
       taskType: { ...fallback, modelProposal: cold ? null : { option: 'FEATURE', confidence: 0.4 } },
       depth: { ...fallback, modelProposal: cold ? null : { option: 'Full', confidence: 0.3 } },
-      overallConfidence: cold ? null : 0.3,
+      overallConfidence: null,
     });
     h.turn('fix the bug');
     await flush();
@@ -425,7 +425,7 @@ describe('HostRoutingCoordinator', () => {
     expect(h.queue.take(SDK)).toBeNull();
   });
 
-  it('drops a roster ranked across alias resolution and clears all tab keys at session end', async () => {
+  it('reranks under the resolved alias and clears all tab keys at session end', async () => {
     const h = harness();
     const finish = deferred<void>();
     h.rankReminderRoster.mockImplementationOnce(async (input) => {
@@ -433,6 +433,7 @@ describe('HostRoutingCoordinator', () => {
       h.records.set(input.sessionId, input.calibration);
       return { routeId: 'rt_old', phases: [], lanes: [] };
     });
+    h.nextAnswer({ e: 'yes', s: 'yes' });
     h.turn('fix the bug', null);
     await flush();
     expect(h.rankReminderRoster.mock.calls[0][0].sessionId).toBe(TAB);
@@ -440,12 +441,56 @@ describe('HostRoutingCoordinator', () => {
     finish.resolve();
     await flush();
     expect(h.records.has(TAB)).toBe(false);
-    expect(h.queue.take(SDK)).toBeNull();
+    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
+    expect(h.records.has(SDK)).toBe(true);
+    expect(h.queue.take(SDK)).toContain('rt_test');
 
     h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
     h.clearRouteRecords.mockClear();
     h.endSession('final');
     expect(h.clearRouteRecords.mock.calls.flat().sort()).toEqual([TAB, SDK, 'final'].sort());
+  });
+
+  it('leaves the revision available for the next turn after a second key change', async () => {
+    const h = harness();
+    const first = deferred<RouteRef | null>();
+    const second = deferred<RouteRef | null>();
+    h.rankReminderRoster.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('fix the bug', null);
+    await flush();
+    h.registry.fire({ tabId: TAB, realSessionId: SDK, timestamp: 1 });
+    first.resolve(null);
+    await flush();
+    h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
+    second.resolve(null);
+    await flush();
+    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
+    for (const key of [TAB, SDK, 'final']) expect(h.queue.take(key)).toBeNull();
+    expect(h.clearRouteRecords).toHaveBeenCalledWith(SDK);
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
+    h.turn('continue', 'final');
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+    expect(h.queue.take('final')).toContain('rt_test');
+  });
+
+  it('preserves the replacement session when the displaced alias ends', async () => {
+    const h = harness();
+    h.turn('fix the bug');
+    await flush();
+    h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 1 });
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('implement retries', 'final');
+    await flush();
+    h.endSession(SDK);
+    expect(h.records.has(SDK)).toBe(false);
+    expect(h.records.has('final')).toBe(true);
+    expect(h.queue.take('final')).toContain('rt_test');
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
+    h.turn('continue', 'final');
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(1);
   });
 
   it.each(['Disable', 'epoch change', 'model change'])('clears route records and discards pending ranking on %s', async (reset) => {
