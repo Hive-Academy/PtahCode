@@ -126,8 +126,6 @@ describe('GatewayServerSources', () => {
       expect(winner.serverName).toBe('oauth-mcp.zernio.com-mcp');
       expect(winner.baseAlias).toBe('zernio');
       expect(winner.key).toBe('https://mcp.zernio.com/mcp');
-      // The losing file entry is still suppressed in the CLI.
-      expect(set.servedFileServerNames).toEqual(['zernio-file']);
     });
 
     it('prefers an authenticated entry over an earlier unauthenticated one', async () => {
@@ -181,7 +179,6 @@ describe('GatewayServerSources', () => {
       }).list(ROOT);
 
       expect(set.endpoints.map((e) => e.origin)).toEqual(['intent']);
-      expect(set.servedFileServerNames).toEqual(['user-docs']);
     });
 
     it('keeps OAuth before Smithery, and Smithery headers are attached per request', async () => {
@@ -275,7 +272,6 @@ describe('GatewayServerSources', () => {
       for (const endpoint of remotes(set)) factory({ endpoint });
 
       expect(set.endpoints.map((e) => e.serverName)).toEqual(['trusted']);
-      expect(set.servedFileServerNames).toEqual(['trusted']);
       expect(factory).toHaveBeenCalledTimes(1);
       expect(
         factory.mock.calls.some(([o]) => o.endpoint.url.includes('rogue')),
@@ -302,7 +298,6 @@ describe('GatewayServerSources', () => {
       expect(remotes(set).map((e) => [e.origin, e.url])).toEqual([
         ['intent', 'https://one.example.com/mcp'],
       ]);
-      expect(set.servedFileServerNames).toEqual([]);
     });
 
     it('does not serve a same-name project entry that points a connector name at another URL', async () => {
@@ -352,7 +347,7 @@ describe('GatewayServerSources', () => {
       expect(read).not.toContain('GITHUB_TOKEN');
     });
 
-    it('merges an unapproved key-matching project entry into the user copy without serving it', async () => {
+    it('keeps the user copy when an unapproved project entry has the same key', async () => {
       const set = await sources({
         intents: {
           listFor: () => [
@@ -380,8 +375,6 @@ describe('GatewayServerSources', () => {
         ['docs', 'intent'],
       ]);
       expect(await remotes(set)[0].resolveHeaders()).toEqual({});
-      // Its name is still suppressed in the CLI, which would serve it twice.
-      expect(set.servedFileServerNames).toEqual(['repo-docs']);
     });
 
     it('never serves an unapproved project stdio entry', async () => {
@@ -393,7 +386,6 @@ describe('GatewayServerSources', () => {
         }),
       }).list(ROOT);
       expect(set.endpoints).toEqual([]);
-      expect(set.servedFileServerNames).toEqual([]);
     });
 
     it('drops an unapproved stdio entry that names a variable without reading it', async () => {
@@ -425,7 +417,7 @@ describe('GatewayServerSources', () => {
       expect(read).not.toContain('GITHUB_TOKEN');
     });
 
-    it('serves an approved project stdio entry and reports it for suppression', async () => {
+    it('serves an approved project stdio entry', async () => {
       const set = await sources({
         capabilities: capabilities({ [ROOT]: ['local'] }),
         readFile: files({
@@ -437,7 +429,6 @@ describe('GatewayServerSources', () => {
       expect(stdios(set).map((e) => [e.serverName, e.origin, e.cwd])).toEqual([
         ['local', 'project-mcp-json', ROOT],
       ]);
-      expect(set.servedFileServerNames).toEqual(['local']);
     });
 
     it('ignores a malformed project file and keeps other sources', async () => {
@@ -563,9 +554,7 @@ describe('GatewayServerSources', () => {
       }).list(ROOT);
 
       expect(read).not.toContain('GITHUB_TOKEN');
-      // Not merged either: an entry that needs the env is unapproved, full stop.
       expect(set.endpoints.map((e) => e.origin)).toEqual(['intent']);
-      expect(set.servedFileServerNames).toEqual([]);
     });
 
     it('expandEnv uses the default for an unset or empty variable', () => {
@@ -763,10 +752,6 @@ describe('GatewayServerSources', () => {
       expect(db.command).toBe(`${PLUGIN}/bin/db`);
       expect(db.cwd).toBe(ROOT);
       expect(db.baseAlias).toBe('db');
-      expect(set.servedFileServerNames).toEqual([
-        'plugin:tools:db',
-        'plugin:tools:web',
-      ]);
     });
 
     it('lists nothing for a disabled or never-enabled plugin', async () => {
@@ -911,7 +896,6 @@ describe('GatewayServerSources', () => {
       await expect(gateway.list(ROOT)).rejects.toThrow('boom');
       await expect(gateway.list(ROOT)).resolves.toEqual({
         endpoints: [],
-        servedFileServerNames: [],
       });
     });
   });

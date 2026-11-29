@@ -49,12 +49,7 @@
  * A `.mcp.json` / `.vscode/mcp.json` entry is a repository file, so it is
  * served only when `approvedProjectMcpServers` names it. A repository picks
  * its own entry names, so a name equal to a connector's or an intent's grants
- * nothing. An unapproved entry whose key matches a connector or an intent is
- * kept only as a merge-only member of that server's dedup group: it never
- * wins the key, so the user's own copy (and its URL and headers) is the one
- * served, and the entry's name is still reported for CLI suppression. Every
- * other unapproved entry is dropped before dedup, so no upstream connect is
- * ever made for it, and an unapproved stdio entry is never spawned.
+ * nothing. Unapproved entries are excluded from the served set.
  *
  * ## Env expansion
  *
@@ -143,12 +138,6 @@ export type GatewayEndpoint = GatewayRemoteEndpoint | GatewayStdioEndpoint;
 export interface GatewayServerSet {
   /** Served servers, one per key, in source order. */
   readonly endpoints: readonly GatewayEndpoint[];
-  /**
-   * File-declared names (`~/.claude.json`, `.mcp.json`, `.vscode/mcp.json`)
-   * the gateway serves or that lost dedup to a served server, sorted. The CLI
-   * suppresses its own copy of each (Hub 9).
-   */
-  readonly servedFileServerNames: readonly string[];
 }
 
 export interface GatewaySourcesLogger {
@@ -184,21 +173,7 @@ export interface GatewayServerSourcesDeps {
   readonly now?: () => number;
 }
 
-/**
- * One declaration before dedup. `mergeOnly` marks an unapproved project entry
- * kept only because its key matches a user-created server: it joins that
- * dedup group but never wins it.
- */
-type Candidate = GatewayEndpoint & { mergeOnly?: true };
-
 type Env = Readonly<Record<string, string | undefined>>;
-
-const FILE_ORIGINS: ReadonlySet<GatewayServerOrigin> = new Set([
-  'claude-user',
-  'claude-plugin',
-  'project-mcp-json',
-  'project-vscode-mcp-json',
-]);
 
 const PROJECT_FILES: ReadonlyArray<{
   readonly origin: GatewayServerOrigin;
@@ -274,7 +249,7 @@ export class GatewayServerSources {
       approvedByRoot.set(root, new Set(set.approvedProjectMcpServers));
     }
 
-    const projectFiles: Candidate[] = [];
+    const projectFiles: GatewayEndpoint[] = [];
     for (const file of PROJECT_FILES) {
       for (const root of roots) {
         const approved = approvedByRoot.get(root) ?? new Set<string>();
@@ -286,9 +261,7 @@ export class GatewayServerSources {
         )) {
           if (approved.has(candidate.serverName)) {
             projectFiles.push(candidate);
-          } else if (userKeys.has(candidate.key)) {
-            projectFiles.push({ ...candidate, mergeOnly: true });
-          } else {
+          } else if (!userKeys.has(candidate.key)) {
             this.skippedUnapproved(candidate.serverName, candidate.origin);
           }
         }
@@ -314,8 +287,8 @@ export class GatewayServerSources {
 
   // ---- connectors ----------------------------------------------------------
 
-  private async connectorCandidates(): Promise<Candidate[]> {
-    const candidates: Candidate[] = [];
+  private async connectorCandidates(): Promise<GatewayEndpoint[]> {
+    const candidates: GatewayEndpoint[] = [];
     const { oauth, smithery } = this.deps;
     if (oauth !== undefined) {
       for (const record of oauth.manifest.list()) {
@@ -372,7 +345,7 @@ export class GatewayServerSources {
 
   // ---- config-declared -------------------------------------------------------
 
-  private intentCandidates(root: string, cwd: string): Candidate[] {
+  private intentCandidates(root: string, cwd: string): GatewayEndpoint[] {
     const { intents } = this.deps;
     if (intents === undefined) return [];
     let list: HarnessMcpIntent[];
@@ -391,7 +364,7 @@ export class GatewayServerSources {
     );
   }
 
-  private claudeUserCandidates(root: string, cwd: string): Candidate[] {
+  private claudeUserCandidates(root: string, cwd: string): GatewayEndpoint[] {
     const options =
       this.deps.homeDir === undefined ? {} : { homeDir: this.deps.homeDir };
     return readClaudeUserMcpServers(root, options).flatMap((entry) =>
@@ -401,7 +374,7 @@ export class GatewayServerSources {
 
   // ---- Claude Code plugins (D-U4) --------------------------------------------
 
-  private pluginCandidates(workspaceRoot: string): Candidate[] {
+  private pluginCandidates(workspaceRoot: string): GatewayEndpoint[] {
     if (workspaceRoot.trim() === '') return [];
     const read = this.deps.readFile ?? readTextFile;
     const configDir =
@@ -475,7 +448,7 @@ export class GatewayServerSources {
     file: (typeof PROJECT_FILES)[number],
     approved: ReadonlySet<string>,
     cwd: string,
-  ): Candidate[] {
+  ): GatewayEndpoint[] {
     if (root.trim() === '') return [];
     const text = (this.deps.readFile ?? readTextFile)(
       join(root, ...file.segments),
@@ -508,7 +481,7 @@ export class GatewayServerSources {
     cwd: string,
     env: Env = this.deps.env ?? process.env,
     baseAlias: string = configAliasBase(serverName),
-  ): Candidate[] {
+  ): GatewayEndpoint[] {
     if (config.type === 'stdio') {
       return this.stdioCandidate(
         serverName,
@@ -562,7 +535,7 @@ export class GatewayServerSources {
     cwd: string,
     env: Env,
     baseAlias: string,
-  ): Candidate[] {
+  ): GatewayEndpoint[] {
     if (cwd.trim() === '') return [];
     const missing = new Set<string>();
     const expand = (text: string): string => {
@@ -643,38 +616,20 @@ export class GatewayServerSources {
 
 /**
  * One endpoint per key: the first authenticated candidate, else the first.
- * A merge-only candidate never wins; a group of merge-only candidates alone
- * serves nothing.
  */
-function dedupe(candidates: readonly Candidate[]): GatewayServerSet {
-  const byKey = new Map<string, Candidate[]>();
+function dedupe(candidates: readonly GatewayEndpoint[]): GatewayServerSet {
+  const byKey = new Map<string, GatewayEndpoint[]>();
   for (const candidate of candidates) {
     const group = byKey.get(candidate.key) ?? [];
     group.push(candidate);
     byKey.set(candidate.key, group);
   }
   const endpoints: GatewayEndpoint[] = [];
-  const fileNames = new Set<string>();
   for (const group of byKey.values()) {
-    const eligible = group.filter((c) => c.mergeOnly !== true);
-    const winner = eligible.find((c) => c.authenticated) ?? eligible[0];
-    if (winner === undefined) continue;
-    endpoints.push(toEndpoint(winner));
-    for (const candidate of group) {
-      if (FILE_ORIGINS.has(candidate.origin))
-        fileNames.add(candidate.serverName);
-    }
+    const winner = group.find((candidate) => candidate.authenticated) ?? group[0];
+    endpoints.push(winner);
   }
-  return {
-    endpoints,
-    servedFileServerNames: [...fileNames].sort(),
-  };
-}
-
-function toEndpoint(candidate: Candidate): GatewayEndpoint {
-  const endpoint: Candidate = { ...candidate };
-  delete endpoint.mergeOnly;
-  return endpoint;
+  return { endpoints };
 }
 
 /** `stdio:` and a hash of the root, the command, the args and the env. */

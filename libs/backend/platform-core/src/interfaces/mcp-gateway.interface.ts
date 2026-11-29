@@ -116,12 +116,6 @@ export interface IMcpGateway {
    */
   status(scope: McpGatewayScope): McpGatewayServerStatus[];
 
-  /**
-   * File-declared server names under `root` that the gateway serves, plus
-   * same-key losers, so the CLI's own copies can be switched off.
-   */
-  servedFileServerNames(root: string): Promise<string[]>;
-
   /** Fires when any scope's tool list may have changed. */
   onToolsChanged(listener: () => void): IDisposable;
 
