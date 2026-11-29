@@ -33,12 +33,15 @@ import {
   type NextTurnReminderQueue,
   type SdkAdapterEvents,
   type SdkAdapterTurnEndedEvent,
+  type SessionEndCallbackRegistry,
   type SessionIdResolvedCallbackRegistry,
   type SessionIdResolvedPayload,
 } from '@ptah-extension/agent-sdk';
 import {
   LANE_ROUTING_TOKENS,
   buildPreflightScopeSummary,
+  classifyByRules,
+  type RouteRef,
   type DecisionModelConfig,
   type HostRoutingSetting,
   type PreflightResult,
@@ -50,12 +53,11 @@ import {
   type ScopeConversation,
 } from '@ptah-extension/lane-routing';
 import { buildRouteCandidateSource, IDE_CAPABILITIES_TOKEN } from '@ptah-extension/vscode-lm-tools';
-import type { CliDetectionResult } from '@ptah-extension/shared';
 import { loggableErrorName } from '@ptah-extension/shared';
 import {
   ROUTING_NUDGE_TEXT,
   formatRoutingReminder,
-  type RoutingCandidates,
+  reminderLabels,
 } from './routing-reminder.format';
 
 const MAX_TABS = 200;
@@ -64,9 +66,6 @@ const TURN_TEXT_CAP = 2000;
 const PREVIOUS_TURN_CAP = 800;
 const ASSISTANT_REPLY_CAP = 1500;
 const ROUTED_SCOPE_CAP = 1200;
-const MAX_CANDIDATE_LABELS = 4;
-/** Same budget as lane-routing's `MODEL_LISTING_BUDGET_MS` (not on its barrel). */
-const CANDIDATE_LISTING_BUDGET_MS = 2_000;
 /** Owner tag of this coordinator's entries in the next-turn reminder queue. */
 const REMINDER_OWNER = 'host-routing';
 
@@ -92,6 +91,7 @@ interface InFlightPreflight {
 }
 
 interface TabRoutingState {
+  reminderGeneration: number;
   generation: number;
   /** Gate 2 carry-forward: bumped by every Disable reset. */
   epoch: number;
@@ -109,7 +109,7 @@ interface TabRoutingState {
 }
 
 type ScopeCheck = Pick<ScopeCheckService, 'assess'>;
-type RouteDecide = Pick<RouteDecideService, 'decide'>;
+type RouteDecide = Pick<RouteDecideService, 'decide' | 'rankReminderRoster' | 'clearRouteRecords'>;
 type ReuseCache = Pick<
   PreflightReuseCache,
   'beginTurn' | 'confirmRevision' | 'markUnknown' | 'put' | 'clear'
@@ -132,7 +132,7 @@ export class HostRoutingCoordinator {
   private readonly aliases = new Map<string, string>();
   private readonly releases: Array<() => void> = [];
   private candidateSource: RouteCandidateSource | null = null;
-  private lastConfigGeneration: number | null = null;
+  private lastConfigGeneration: number;
 
   constructor(
     @inject(TOKENS.LOGGER)
@@ -162,7 +162,10 @@ export class HostRoutingCoordinator {
     sessionIds?: SessionIdRegistry,
     @inject(IDE_CAPABILITIES_TOKEN, { isOptional: true })
     private readonly ideCapabilities?: object,
+    @inject(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, { isOptional: true })
+    sessionEnds?: Pick<SessionEndCallbackRegistry, 'register'>,
   ) {
+    this.lastConfigGeneration = setting.getConfigurationGeneration();
     const settingChanges = setting.onDidChange(() => this.onSettingChanged());
     this.releases.push(() => settingChanges.dispose());
     this.releases.push(
@@ -178,6 +181,19 @@ export class HostRoutingCoordinator {
       this.releases.push(
         events.onTurnEnded((event) => this.onTurnEnded(event)),
       );
+    }
+    if (sessionEnds) {
+      this.releases.push(sessionEnds.register(({ sessionId }) => {
+        this.routeDecide.clearRouteRecords(sessionId);
+        const tabId = this.aliases.get(sessionId) ?? sessionId;
+        this.aliases.delete(sessionId);
+        const state = this.tabs.get(tabId);
+        if (state?.latestSessionKey === sessionId) {
+          this.discardQueued(tabId, state);
+          this.cache?.markUnknown(tabId);
+          this.tabs.delete(tabId);
+        }
+      }));
     }
     if (sessionIds) {
       this.releases.push(
@@ -304,6 +320,7 @@ export class HostRoutingCoordinator {
           code: 'unavailable',
         });
       }
+      void this.queueReminder(tabId, state, epoch, configGeneration, snapshot.turnText, null);
       return;
     }
     // Rule 2: a non-engineering turn leaves the scope as it is.
@@ -401,11 +418,8 @@ export class HostRoutingCoordinator {
           fingerprint,
         },
       );
-    const promise: Promise<void> = Promise.all([
-      this.requestPreflight(request, source),
-      this.listCandidates(tabId, source),
-    ]).then(
-      ([result, candidates]) => settle({ result, candidates }, promise),
+    const promise: Promise<void> = this.requestPreflight(request, source).then(
+      (result) => settle({ result }, promise),
       (error: unknown) => settle({ error }, promise),
     );
     state.inFlight = { revision, promise };
@@ -464,14 +478,6 @@ export class HostRoutingCoordinator {
         });
         return;
       }
-      const reminder = formatRoutingReminder(
-        outcome.result,
-        outcome.candidates,
-      );
-      if (reminder === null) {
-        this.discarded(tabId, 'pre-flight', 'fallback-only');
-        return;
-      }
       state.routedRevision = revision;
       state.routedScope = outcome.request.slice(0, ROUTED_SCOPE_CAP);
       this.cache?.put(tabId, {
@@ -479,49 +485,45 @@ export class HostRoutingCoordinator {
         modelFingerprint: outcome.fingerprint,
         result: outcome.result,
       });
-      this.queue.put(
-        state.latestSessionKey,
-        reminder,
-        REMINDER_OWNER,
-        configGeneration,
-      );
+      void this.queueReminder(tabId, state, epoch, configGeneration, outcome.request, outcome.result);
     } catch (error: unknown) {
       this.reportFailure(tabId, 'pre-flight', error);
     }
   }
 
-  /**
-   * Lanes and subagent roles available right now. Each part has its own
-   * budget; a timeout or failure drops only that part.
-   */
-  private async listCandidates(
+  private async queueReminder(
     tabId: string,
-    source: RouteCandidateSource | null,
-  ): Promise<RoutingCandidates> {
-    if (source === null) return { lanes: null, subagents: null };
-    const [lanes, subagents] = await Promise.all([
-      this.withinBudget(tabId, () => availableLanes(source)),
-      this.withinBudget(tabId, () => availableSubagents(source)),
-    ]);
-    return { lanes, subagents };
-  }
-
-  private async withinBudget<T>(
-    tabId: string,
-    read: () => Promise<T>,
-  ): Promise<T | null> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), CANDIDATE_LISTING_BUDGET_MS);
-    });
+    state: TabRoutingState,
+    epoch: number,
+    configGeneration: number,
+    request: string,
+    result: PreflightResult | null,
+  ): Promise<void> {
+    const generation = state.generation;
+    if (state.reminderGeneration === generation) return;
+    const labels = reminderLabels(result, classifyByRules(request));
+    if (!labels) return;
+    state.reminderGeneration = generation;
+    let route: RouteRef | null = null;
     try {
-      return await Promise.race([read(), timeout]);
+      route = await this.routeDecide.rankReminderRoster({
+        sessionId: state.latestSessionKey,
+        request,
+        taskType: labels.taskType.value,
+        depth: labels.depth.value,
+        calibration: null,
+      }, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE);
     } catch (error: unknown) {
-      // degradation-audit: reported - advisory candidate list; the part is omitted from the reminder.
       this.reportFailure(tabId, 'candidates', error);
-      return null;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
+    }
+    try {
+      this.syncConfig();
+      if (this.tabs.get(tabId) !== state || state.epoch !== epoch ||
+          state.generation !== generation || !this.setting.isEnabled() ||
+          this.setting.getConfigurationGeneration() !== configGeneration) return;
+      this.queue.put(state.latestSessionKey, formatRoutingReminder(labels, route), REMINDER_OWNER, configGeneration);
+    } catch (error: unknown) {
+      this.reportFailure(tabId, 'pre-flight', error);
     }
   }
 
@@ -570,10 +572,11 @@ export class HostRoutingCoordinator {
     const live = this.setting.getConfigurationGeneration();
     const previous = this.lastConfigGeneration;
     this.lastConfigGeneration = live;
-    if (previous !== null && previous !== live) this.resetAll();
+    if (previous !== live) this.resetAll();
   }
 
   private resetAll(): void {
+    this.routeDecide.clearRouteRecords();
     this.cache?.clear();
     for (const [tabId, state] of this.tabs) this.disableReset(tabId, state);
     this.queue.discardOwned(REMINDER_OWNER);
@@ -594,7 +597,13 @@ export class HostRoutingCoordinator {
         (payload.previousSessionId === undefined
           ? undefined
           : this.aliases.get(payload.previousSessionId));
-      if (tabId !== undefined) this.setAlias(payload.realSessionId, tabId);
+      if (tabId !== undefined) {
+        this.setAlias(payload.realSessionId, tabId);
+        const state = this.tabs.get(tabId);
+        if (state && (state.latestSessionKey === tabId || state.latestSessionKey === payload.previousSessionId)) {
+          state.latestSessionKey = payload.realSessionId;
+        }
+      }
     } catch (error: unknown) {
       this.reportFailure(null, 'session-alias', error);
     }
@@ -603,6 +612,7 @@ export class HostRoutingCoordinator {
   private stateFor(tabId: string): TabRoutingState {
     const state = this.tabs.get(tabId) ?? {
       generation: 0,
+      reminderGeneration: -1,
       epoch: 0,
       revision: 0,
       pendingScope: null,
@@ -652,7 +662,6 @@ export class HostRoutingCoordinator {
 type PreflightOutcome =
   | {
       readonly result: PreflightResult | null;
-      readonly candidates: RoutingCandidates;
     }
   | { readonly error: unknown };
 
@@ -667,42 +676,6 @@ const EMPTY_CANDIDATE_SOURCE: RouteCandidateSource = {
   limits: async () => null,
   roles: async () => [],
 };
-
-async function availableLanes(
-  source: RouteCandidateSource,
-): Promise<readonly string[]> {
-  const rows = await source.rows();
-  const limits = await source.limits(rows);
-  return rows
-    .filter(
-      (row) =>
-        row.installed &&
-        row.disabled !== true &&
-        limits?.get(laneId(row)) !== 'at-limit',
-    )
-    .sort((a, b) => rankOf(a) - rankOf(b) || laneId(a).localeCompare(laneId(b)))
-    .map(laneId)
-    .slice(0, MAX_CANDIDATE_LABELS);
-}
-
-async function availableSubagents(
-  source: RouteCandidateSource,
-): Promise<readonly string[]> {
-  const roles = await source.roles();
-  return [...new Set(roles)]
-    .slice(0, MAX_CANDIDATE_LABELS);
-}
-
-/** Same id rule as the route namespace's limit key. */
-function laneId(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
-  if (row.cli === 'ptah-cli' && row.ptahCliId) return row.ptahCliId;
-  return row.cli;
-}
-
-function rankOf(row: Pick<CliDetectionResult, 'preferredRank'>): number {
-  const rank = row.preferredRank;
-  return rank !== undefined && rank > 0 ? rank : Number.MAX_SAFE_INTEGER;
-}
 
 function touch<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
   map.delete(key);
