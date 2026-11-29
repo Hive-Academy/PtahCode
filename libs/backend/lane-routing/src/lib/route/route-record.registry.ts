@@ -1,5 +1,5 @@
-import type { RouteSpawnFacts } from '@ptah-extension/shared';
-import type { GateResult } from '../contracts/route-decide-result.schema';
+import type { RouteCalibration, RouteSpawnFacts } from '@ptah-extension/shared';
+import type { ChosenEntry, GateResult } from '../contracts/route-decide-result.schema';
 import { ROUTE_RECORD_CAP } from '../routing-constants';
 
 const MAX_DECISION_MODEL_ID_LENGTH = 128;
@@ -11,13 +11,20 @@ export interface RouteRecordReader {
 export class RouteRecordRegistry implements RouteRecordReader {
   private readonly routes = new Map<string, ReadonlyMap<string, RouteSpawnFacts>>();
 
-  store(routeId: string, roster: Readonly<GateResult['roster']>, decisionModel: string | null): void {
+  store(
+    routeId: string,
+    roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
+      'status' | 'phaseId' | 'executor' | 'model' | 'effort' | 'source' | 'modelProposal'>)[],
+    decisionModel: string | null,
+    options?: { readonly calibration: RouteCalibration | null },
+  ): void {
     const phases = new Map<string, RouteSpawnFacts>();
     const modelId = decisionModel?.slice(0, MAX_DECISION_MODEL_ID_LENGTH) ?? null;
     for (const entry of roster) {
       if (entry.status !== 'chosen') continue;
       phases.set(entry.phaseId, {
         routeId,
+        calibration: options?.calibration ?? null,
         phaseId: entry.phaseId,
         laneId: entry.executor.id,
         model: entry.model,

@@ -2152,6 +2152,7 @@ describe('performance-backed gate routing', () => {
       source: 'ranking',
       decisionModel: 'ollama:nimble',
       proposalConfidence: 0.2,
+      calibration: null,
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
       routeId: 'route-facts-1',
@@ -2162,6 +2163,7 @@ describe('performance-backed gate routing', () => {
       source: 'pin',
       decisionModel: null,
       proposalConfidence: null,
+      calibration: null,
     });
     expect(service.spawnFacts('route-facts-1', 'missing')).toBeNull();
     expect(service.spawnFacts('route-unknown', 'build')).toBeNull();

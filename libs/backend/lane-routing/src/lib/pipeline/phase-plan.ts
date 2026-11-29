@@ -184,6 +184,7 @@ export function planRoutePhases(
     ReadonlyMap<string, readonly string[] | null>
   >,
   routingRules?: RoutingRulesInput,
+  laneOnly = false,
 ): { readonly plans: PhasePlan[]; readonly cursor: GatheredCall['rotation'] } {
   const plans: PhasePlan[] = [];
   let cursor = rotation;
@@ -199,7 +200,7 @@ export function planRoutePhases(
       ruleId: applied.ruleId,
       condition: applied.condition ?? basePolicy.condition,
     };
-    const inventory = candidatesFor(phase, gathered);
+    const inventory = candidatesFor(phase, gathered, laneOnly);
     remember(inventory);
     const { userExclusions, diagnostics: excludeDiagnostics } = resolveRuleExclusions(matchedRule, inventory);
     const ruleDiagnostics = [...settingsDiagnostics, ...excludeDiagnostics];
@@ -515,8 +516,8 @@ export function implementersOf(
   return known;
 }
 
-export function candidatesFor(phase: GatePhase, gathered: GatheredCall): RoutingCandidate[] {
-  return candidatesForPhase(phase, gathered);
+export function candidatesFor(phase: GatePhase, gathered: GatheredCall, laneOnly = false): RoutingCandidate[] {
+  return laneOnly ? [...gathered.lanes].filter((candidate) => candidate.kind === 'lane') : candidatesForPhase(phase, gathered);
 }
 
 function resolveRuleExclusions(

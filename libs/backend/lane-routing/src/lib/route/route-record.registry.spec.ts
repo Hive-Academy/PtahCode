@@ -29,6 +29,7 @@ describe('RouteRecordRegistry', () => {
       routeId: 'route-1',
       phaseId: 'implement',
       laneId: 'codex',
+      calibration: null,
       model: 'gpt-5',
       effort: 'high',
       source: 'model',
@@ -39,6 +40,15 @@ describe('RouteRecordRegistry', () => {
     expect(registry.spawnFacts('route-2', 'implement')?.model).toBe('gpt-5-mini');
     expect(registry.spawnFacts('route-2', 'review')).toBeNull();
     expect(registry.spawnFacts('unknown', 'implement')).toBeNull();
+  });
+
+  it('stores supplied calibration including null fields', () => {
+    const registry = new RouteRecordRegistry();
+    const calibration = {
+      taskType: null, depth: 'Partial' as const, proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
+    };
+    registry.store('route', [chosen], null, { calibration });
+    expect(registry.spawnFacts('route', chosen.phaseId)?.calibration).toEqual(calibration);
   });
 
   it('records a decision model only for a proposal and truncates the id to 128 characters', () => {
