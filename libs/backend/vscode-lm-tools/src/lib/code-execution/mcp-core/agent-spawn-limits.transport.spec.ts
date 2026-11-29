@@ -257,12 +257,14 @@ async function overHttp(
   args: Record<string, unknown>,
   callerSessionId: string | null = 'caller-B',
   logger = quietLogger(),
+  getSessionTabId?: ProtocolHandlerDependencies['getSessionTabId'],
 ): Promise<{ text: string; isError: boolean }> {
   const deps: ProtocolHandlerDependencies = {
     ptahAPI: h.ptahAPI,
     permissionPromptService:
       {} as ProtocolHandlerDependencies['permissionPromptService'],
     logger,
+    getSessionTabId,
   };
   const request: MCPRequest = {
     jsonrpc: '2.0',
@@ -301,6 +303,16 @@ const TOO_LONG = new CliCommandLineTooLongError(
   8_500,
   'UTF-16 units',
 );
+
+describe('HTTP spawn routing', () => {
+  it.each([{}, { cli: 'codex' }])('ranks with the caller tab ID for %j', async (args) => {
+    const h = harness(SPAWNED);
+    const rank = jest.spyOn(h.ptahAPI.route, 'rankForSpawn');
+    await overHttp(h, { task: 'rank lane', ...args }, 'sdk-a', quietLogger(),
+      (id) => id === 'sdk-a' ? 'tab-a' : undefined);
+    expect(rank).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'tab-a' }));
+  });
+});
 
 describe('spawn reply deadline', () => {
   afterEach(() => jest.useRealTimers());

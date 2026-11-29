@@ -1428,7 +1428,9 @@ async function handleIndividualTool(
                 const { spawnArgs, routing } = await resolveSpawnRoute(parsed.data, {
                   route: ptahAPI.route ?? {},
                   resumeRecord: ptahAPI.agent.resumeRecord,
-                  callerSessionId,
+                  callerSessionId: callerSessionId
+                    ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
+                    : undefined,
                 });
                 target = spawnRequestTarget(spawnArgs);
                 spawnCli = spawnArgs.cli ?? (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
