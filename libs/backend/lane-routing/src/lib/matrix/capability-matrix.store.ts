@@ -33,6 +33,7 @@ import {
 } from './outcome-figures';
 import { isStale } from './seed-source';
 import { isMissingFile, readSeed } from './seed-layer';
+import { matchSeedToCatalog, type SeedCatalogLane } from './seed-catalog-match';
 
 /**
  * Capability matrix store (part A §3, Requirements 6.4-6.8).
@@ -94,7 +95,7 @@ export interface MatrixOutcomeQuery {
 }
 
 export interface MatrixLoadInput {
-  readonly catalogLanes?: readonly { family: string; modelIds: readonly string[] }[];
+  readonly catalogLanes?: readonly SeedCatalogLane[];
   readonly nowMs: number;
   readonly outcomeQueries: readonly MatrixOutcomeQuery[];
   readonly choice?: boolean;
@@ -243,6 +244,17 @@ export class CapabilityMatrixStore {
     const userLoad = await this.readUserMatrix();
     const { summaries, reasons } = await this.readLaneOutcomes(nowMs, outcomeQueries);
     const seed = await this.loadSeed(nowMs);
+    // R17: report each seeded profile that no installed lane offers. A
+    // diagnostic only: it goes to the debug log, never into the gate result.
+    if (input.catalogLanes !== undefined) {
+      const unmatched = matchSeedToCatalog(seed.matrix, input.catalogLanes, nowMs).unmatchedProfiles;
+      if (unmatched.length > 0) {
+        this.deps.logger?.debug('[lane-routing] seed profiles with no installed lane', {
+          unmatched: unmatched.map(({ family, model, effort }) =>
+            `${family}/${model}${effort === undefined ? '' : `/${effort}`}`),
+        });
+      }
+    }
     const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, seed.matrix.profiles);
     const outcomeFigures = summaries === undefined
       ? EMPTY_OUTCOME_FIGURES
