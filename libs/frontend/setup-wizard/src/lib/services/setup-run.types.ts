@@ -106,3 +106,15 @@ export interface SetupRunRecord {
   createdAt: number;
   updatedAt: number;
 }
+
+/** Whether the saved record is an unstarted agent-generation preview. */
+export function isUnstartedAgentGenerationPreview(
+  record: SetupRunRecord,
+): boolean {
+  return (
+    record.workflow === 'agent-generation' &&
+    record.status === 'needs-input' &&
+    record.step === 'preview' &&
+    record.backendRunId === null
+  );
+}

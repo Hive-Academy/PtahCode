@@ -9,6 +9,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   isTerminalSetupRunStatus,
+  isUnstartedAgentGenerationPreview,
   type SetupRunRecord,
   type SetupRunStatus,
 } from '../setup-run.types';
@@ -470,13 +471,7 @@ export class SetupRunBoundCoordinator {
   }
 
   private cancelUnstartedPreview(record: SetupRunRecord): boolean {
-    if (
-      record.workflow !== 'agent-generation' ||
-      record.status !== 'needs-input' ||
-      record.step !== 'preview' ||
-      record.backendRunId !== null
-    )
-      return false;
+    if (!isUnstartedAgentGenerationPreview(record)) return false;
 
     this.host.apply(record.id, { status: 'cancelled' });
     // Retiring an unstarted preview should also clear its Setup attention badge.

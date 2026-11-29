@@ -11,6 +11,7 @@ import { entrySubPathFor } from './setup-run-steps';
 import { SetupRunStore } from './setup-run.store';
 import {
   isTerminalSetupRunStatus,
+  isUnstartedAgentGenerationPreview,
   type SetupRunRecord,
 } from './setup-run.types';
 
@@ -39,7 +40,8 @@ export class SetupRunEntryService implements SetupRunEntry {
       .find(
         (record) =>
           record.workflow === requested &&
-          !isTerminalSetupRunStatus(record.status),
+          !isTerminalSetupRunStatus(record.status) &&
+          !isUnstartedAgentGenerationPreview(record),
       );
     if (active) return this.openRun(active);
 

@@ -120,7 +120,7 @@ describe('SetupRunEntryService', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it.each([null, 'cancelled'] as const)(
+  it.each([null, 'cancelled', 'needs-input'] as const)(
     'opens the AI team builder for an agent setup request with no live run (%s)',
     async (status) => {
       records.set(status === null ? [] : [{ ...agent, status }]);
@@ -133,12 +133,20 @@ describe('SetupRunEntryService', () => {
       expect(navigateToSurface).toHaveBeenCalledWith('onboarding', [
         'team-builder',
       ]);
+      expect(targetOf).not.toHaveBeenCalled();
       expect(start).not.toHaveBeenCalled();
     },
   );
 
-  it('opens an existing agent-generation run on the live route', async () => {
-    records.set([{ ...agent, status: 'running', step: 'generating' }]);
+  it('opens a live agent-generation run after skipping an unstarted preview', async () => {
+    const live = {
+      ...agent,
+      id: 'setup-agent-live',
+      status: 'running',
+      step: 'generating',
+      backendRunId: 'generation-1',
+    } satisfies SetupRunRecord;
+    records.set([agent, live]);
 
     await TestBed.inject(SETUP_RUN_ENTRY).openWorkflow(
       'setup-agent-generation',
@@ -148,7 +156,7 @@ describe('SetupRunEntryService', () => {
     expect(navigateToSurface).toHaveBeenCalledWith(
       'onboarding',
       ['analyze', 'generate'],
-      { queryParams: { tab: agent.id, analysis: 'analysis-1' } },
+      { queryParams: { tab: live.id, analysis: 'analysis-1' } },
     );
     expect(start).not.toHaveBeenCalled();
   });

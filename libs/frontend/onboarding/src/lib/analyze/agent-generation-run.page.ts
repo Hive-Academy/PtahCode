@@ -199,14 +199,29 @@ import { LiveRunLayoutComponent } from '../shared/live-run-layout.component';
               </section>
             }
             @case ('cancelled') {
-              @if (skillsTarget(); as target) {
-                <a
-                  ptahButton
-                  [routerLink]="['/onboarding', ...target.subPath]"
-                  [queryParams]="target.queryParams"
-                  >Return to Review skills</a
-                >
-              }
+              <div class="flex flex-wrap gap-2">
+                @if (
+                  !busy() &&
+                  current.step === 'preview' &&
+                  current.backendRunId === null
+                ) {
+                  <a
+                    ptahButton
+                    variant="primary"
+                    routerLink="/onboarding/team-builder"
+                    [replaceUrl]="true"
+                    >Open AI team builder</a
+                  >
+                }
+                @if (skillsTarget(); as target) {
+                  <a
+                    ptahButton
+                    [routerLink]="['/onboarding', ...target.subPath]"
+                    [queryParams]="target.queryParams"
+                    >Return to Review skills</a
+                  >
+                }
+              </div>
             }
           }
         </ptah-live-run-layout>
