@@ -64,6 +64,17 @@ describe('buildCodexLaneConfig', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('uses the token-bound workspace root in the Ptah URL when supplied', () => {
+    const mcpWorkspaceRoot = 'D:/x/y';
+    const { entries } = buildCodexLaneConfig(
+      input({ workingDirectory: 'D:\\x\\y', mcpWorkspaceRoot }),
+    );
+
+    expect(entries).toContain(
+      `mcp_servers.ptah.url="http://localhost:51820/agent/agent-1/workspace/${encodeURIComponent(mcpWorkspaceRoot)}"`,
+    );
+  });
+
   it('never emits the dead defer flag, enabled_tools or agents.max_depth', () => {
     const joined = buildCodexLaneConfig(input()).entries.join('\n');
     expect(joined).not.toContain('tool_search_always_defer_mcp_tools');
