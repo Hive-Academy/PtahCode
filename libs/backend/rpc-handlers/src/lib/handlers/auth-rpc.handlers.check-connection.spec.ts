@@ -427,12 +427,14 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
 describe('auth:getEffectiveRoute - provider-session entries', () => {
   // Live test of PR #1462: Antigravity is not in the API-key catalogue, so
   // the route never listed it and the main-agent picker could not offer it.
-  const probe = (row: { installed: boolean; authenticated: boolean }) =>
+  const probe = (row: {
+    installed: boolean; authenticated: boolean; authenticationCheckedOnOpen?: true;
+  }): ProviderSessionAuthStatusProbe =>
     ({
       probe: jest.fn(async () => ({
         antigravity: { ...row, signInHint: 'Run agy once.' },
       })),
-    }) as unknown as ProviderSessionAuthStatusProbe;
+    });
 
   it('lists an installed, signed-in profile as a connected cli route', async () => {
     const h = makeHarness({}, probe({ installed: true, authenticated: true }));
@@ -448,6 +450,13 @@ describe('auth:getEffectiveRoute - provider-session entries', () => {
     expect((await routeProvider(h, 'antigravity-cli'))?.status).toBe(
       'unauthenticated',
     );
+  });
+
+  it('reports a ready CLI with sign-in deferred to ACP as unknown', async () => {
+    const h = makeHarness({}, probe({
+      installed: true, authenticated: false, authenticationCheckedOnOpen: true,
+    }));
+    expect((await routeProvider(h, 'antigravity-cli'))?.status).toBe('unknown');
   });
 
   it('omits the entry when the host admits no provider-session profile', async () => {

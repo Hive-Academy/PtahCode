@@ -1136,6 +1136,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
         clearProviderOwnerEvidence: jest.fn(),
         clearOwnerEvidenceByPattern: jest.fn(),
         removeProviderWindowEvidence: jest.fn(),
+        removeAntigravityCliWindowEvidence: jest.fn(),
       };
       const service = new PlanUsageService(
         createMockLogger() as unknown as Logger,
