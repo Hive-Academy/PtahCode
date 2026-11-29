@@ -13,7 +13,6 @@ import type {
 } from '@ptah-extension/shared';
 import { ClaudeRpcService, RpcResult } from './claude-rpc.service';
 import { ModelStateService } from './model-state.service';
-import { ProvidersConnectionSetupService } from './providers-connection-setup.service';
 import {
   ProvidersSettingsStateService,
   type ProvidersConnectionDraft,
@@ -470,28 +469,6 @@ describe('ProvidersSettingsStateService', () => {
       expect(readIndex).toBeGreaterThan(writeIndex);
       expect(call.mock.calls[writeIndex][1]).toEqual({ key, value });
     }
-  });
-
-  it('re-reads once when a Kimi Code sign-in ends after a reload, with no local start', async () => {
-    await service.open();
-    handlers.set('auth:getAuthStatus', async () =>
-      success({ kimiCodeAuthenticated: true, kimiCodeTokenStale: false }),
-    );
-    call.mockClear();
-    refreshAuthStatus.mockClear();
-    const setup = TestBed.inject(ProvidersConnectionSetupService);
-    setup.handleMessage({
-      type: 'auth:kimiCodeLoginStatus',
-      payload: { status: 'succeeded' },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const count = (method: RpcMethodName) =>
-      call.mock.calls.filter(([name]) => name === method).length;
-    expect(count('auth:kimiCodeLogin')).toBe(0);
-    expect(refreshAuthStatus).toHaveBeenCalledTimes(1);
-    expect(count('provider:listCustomEntries')).toBe(1);
-    expect(count('auth:getEffectiveRoute')).toBe(1);
-    expect(service.externalAuth().data?.signInState).toBe('signed-in');
   });
 
   it('rereads effective effort on open and refresh without exposing the cached value during loading', async () => {
@@ -1085,14 +1062,14 @@ describe('ProvidersSettingsStateService', () => {
     const reviewed = await verifiedConnection();
     await service.verifyDraft({
       probeId: 'draft-check',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
     });
     const store = tierStore({ sonnet: null, opus: null, haiku: null });
     call.mockClear();
     await service.connectProvider(
       connectionDraft({
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         tiers: { everyday: 'one', complex: '', fast: 'three' },
         tierSnapshot: { everyday: null, complex: null, fast: null },
         editedTiers: ['everyday', 'fast'],
@@ -1116,7 +1093,7 @@ describe('ProvidersSettingsStateService', () => {
     const reviewed = await verifiedConnection();
     await service.verifyDraft({
       probeId: 'draft-check',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
     });
     const store = tierStore({
@@ -1127,7 +1104,7 @@ describe('ProvidersSettingsStateService', () => {
     call.mockClear();
     await service.connectProvider(
       connectionDraft({
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         tiers: { everyday: '', complex: 'user-opus', fast: 'user-haiku' },
         tierSnapshot: {
           everyday: 'user-sonnet',
@@ -1522,7 +1499,7 @@ describe('ProvidersSettingsStateService', () => {
   });
 
   it('tolerates a stale persisted provider id that the providers list no longer contains', async () => {
-    // A settings file written before the moonshot -> kimi-code replacement still names
+    // A settings file written before the moonshot provider was removed still names
     // the removed id; the route carries it but the provider list does not.
     handlers.set('auth:getEffectiveRoute', async () =>
       success(route({ driverProviderId: 'moonshot' })),
@@ -3006,109 +2983,14 @@ describe('ProvidersSettingsStateService', () => {
       );
     });
 
-    it.each([
-      {
-        name: 'CLI login only',
-        auth: {
-          kimiCodeAuthenticated: true,
-          kimiCodeCredentialSource: 'cli-login',
-        },
-        hasKey: false,
-        expected: {
-          credentialSource: 'cli-login',
-          configured: true,
-          tokenStale: false,
-        },
-      },
-      {
-        name: 'key only',
-        auth: {
-          kimiCodeAuthenticated: false,
-          kimiCodeCredentialSource: 'api-key',
-        },
-        hasKey: true,
-        expected: {
-          credentialSource: 'api-key',
-          configured: true,
-          tokenStale: false,
-        },
-      },
-      {
-        name: 'neither',
-        auth: { kimiCodeCredentialSource: 'none' },
-        hasKey: false,
-        expected: {
-          credentialSource: 'none',
-          configured: false,
-          tokenStale: false,
-        },
-      },
-      {
-        name: 'stale CLI login with a fallback key',
-        auth: {
-          kimiCodeAuthenticated: false,
-          kimiCodeTokenStale: true,
-          kimiCodeCredentialSource: 'api-key',
-        },
-        hasKey: true,
-        expected: {
-          credentialSource: 'api-key',
-          configured: true,
-          tokenStale: true,
-        },
-      },
-      {
-        name: 'an unknown source from the host',
-        auth: { kimiCodeCredentialSource: 'browser-cookie' },
-        hasKey: false,
-        expected: {
-          credentialSource: 'none',
-          configured: false,
-          tokenStale: false,
-        },
-      },
-    ])(
-      'maps the Kimi Code credential source: $name',
-      async ({ auth, hasKey, expected }) => {
-        handlers.set('auth:getAuthStatus', async () =>
-          success({ authMethod: 'apiKey', hasApiKey: false, ...auth }),
-        );
-        handlers.set('auth:getApiKeyStatus', async () =>
-          success({
-            providers: [
-              {
-                provider: 'kimi-code',
-                displayName: 'Kimi Code',
-                hasApiKey: hasKey,
-                isDefault: false,
-              },
-            ],
-          }),
-        );
-        await service.refreshConnections();
-        const connections = service.connections().data ?? [];
-        expect(
-          connections.find((entry) => entry.id === 'kimi-code'),
-        ).toMatchObject({
-          authMode: 'oauth',
-          hasKey,
-          ...expected,
-        });
-        // Only a sign-in connection with a fallback key carries a credential source.
-        expect(
-          connections.find((entry) => entry.id === 'openai-codex'),
-        ).not.toHaveProperty('credentialSource');
-      },
-    );
-
     it("maps the host's masked key hints onto stored-key connections and drops any other shape (Batch 28d)", async () => {
       const hint = '•••• 8f21';
       handlers.set('auth:getApiKeyStatus', async () =>
         success({
           providers: [
             {
-              provider: 'kimi-code',
-              displayName: 'Kimi Code',
+              provider: 'requesty',
+              displayName: 'Requesty',
               hasApiKey: true,
               isDefault: false,
               keyHint: hint,
@@ -3148,7 +3030,7 @@ describe('ProvidersSettingsStateService', () => {
       await service.refreshConnections();
       const byId = (id: string) =>
         service.connections().data?.find((entry) => entry.id === id);
-      expect(byId('kimi-code')?.keyHint).toBe(hint);
+      expect(byId('requesty')?.keyHint).toBe(hint);
       expect(byId('anthropic')?.keyHint).toBe('•••• wxyz');
       for (const id of ['openrouter', 'z-ai', 'sakana']) {
         expect(byId(id)).toBeDefined();
@@ -3162,8 +3044,8 @@ describe('ProvidersSettingsStateService', () => {
         success({
           providers: [
             {
-              provider: 'kimi-code',
-              displayName: 'Kimi Code',
+              provider: 'requesty',
+              displayName: 'Requesty',
               hasApiKey: false,
               isDefault: false,
               keyUnreadable: true,
@@ -3181,12 +3063,12 @@ describe('ProvidersSettingsStateService', () => {
       await service.refreshConnections();
       const byId = (id: string) =>
         service.connections().data?.find((entry) => entry.id === id);
-      expect(byId('kimi-code')).toMatchObject({
+      expect(byId('requesty')).toMatchObject({
         keyUnreadable: true,
         hasKey: false,
         configured: true,
       });
-      expect(Object.hasOwn(byId('kimi-code') ?? {}, 'keyHint')).toBe(false);
+      expect(Object.hasOwn(byId('requesty') ?? {}, 'keyHint')).toBe(false);
       // A readable row carries no flag at all.
       expect(Object.hasOwn(byId('openrouter') ?? {}, 'keyUnreadable')).toBe(
         false,

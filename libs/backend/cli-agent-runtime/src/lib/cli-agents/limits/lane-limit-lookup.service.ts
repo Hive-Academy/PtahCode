@@ -140,7 +140,7 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok', 'kimi']);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
@@ -220,15 +220,18 @@ export class LaneLimitLookupService {
     allowCliFallback: boolean,
   ): Promise<LaneOutcome> {
     try {
-      // Grok still has a real quota owner for rate-limit evidence and local usage.
-      const grokOwner = row.cli === 'grok' ? row.quotaOwner ?? (await this.ownerOf(row)) : undefined;
-      if (NO_USAGE_SOURCE_CLIS.has(row.cli) && !grokOwner) {
+      // Preserve Grok session usage and ledger evidence for both CLI-store owners.
+      const cliStoreOwner =
+        row.cli === 'grok' || row.cli === 'kimi'
+          ? row.quotaOwner ?? (await this.ownerOf(row))
+          : undefined;
+      if (NO_USAGE_SOURCE_CLIS.has(row.cli) && !cliStoreOwner) {
         const owner: QuotaOwnerRef = { key: `${row.cli}#unknown:no-usage-source`,
           providerId: row.cli, identityKind: 'unknown', label: `${row.cli} account` };
         return { kind: 'read', read: { owner, snapshot: { owner, status: 'no-usage-source',
           windowSetEstablished: false, windows: [], ownerEvidence: [] } } };
       }
-      const owner = grokOwner ?? row.quotaOwner ?? (await this.ownerOf(row));
+      const owner = cliStoreOwner ?? row.quotaOwner ?? (await this.ownerOf(row));
       if (!owner) return { kind: 'read', read: {} };
       const plan = planOwnerRead(owner, {
         ptahCliId: row.ptahCliId,
@@ -267,7 +270,7 @@ export class LaneLimitLookupService {
     if (row.cli !== 'ptah-cli') {
       return this.owners.resolveOwnerForLane(row.cli, row.model);
     }
-    if ((row.providerId === 'ollama-cloud' || row.providerId === 'kimi-code') && row.ptahCliId) {
+    if (row.providerId === 'ollama-cloud' && row.ptahCliId) {
       return this.owners.ownerForPtahCliKey(row.ptahCliId, row.providerId);
     }
     // An account-bound lane reads only the owner remembered under its own

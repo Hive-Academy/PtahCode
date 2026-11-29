@@ -11,7 +11,7 @@ CLI agents are external command-line assistants that PtahCode runs as lanes. The
 
 ## Supported CLIs
 
-PtahCode detects these system CLIs when they are installed: **Codex**, **Copilot**, **Cursor**, **Antigravity**, **OpenCode**, **Pi**, **Grok**, and **Claude**.
+PtahCode detects these system CLIs when they are installed: **Codex**, **Copilot**, **Cursor**, **Antigravity**, **OpenCode**, **Pi**, **Grok**, **Kimi**, and **Claude**.
 
 A **Ptah CLI** agent is not a binary. It is an Anthropic-compatible provider that you configure.
 

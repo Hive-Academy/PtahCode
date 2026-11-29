@@ -1210,9 +1210,9 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     // invented rows, and the cache stays cold so the next call retries live.
     const { service, config } = makeService({});
     const fetcher = jest.fn().mockResolvedValue([]);
-    service.registerDynamicFetcher('kimi-code', fetcher);
+    service.registerDynamicFetcher('z-ai', fetcher);
 
-    const result = await service.fetchModels('kimi-code', null);
+    const result = await service.fetchModels('z-ai', null);
     await Promise.resolve();
 
     expect(result).toMatchObject({
@@ -1224,7 +1224,7 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
 
     // No cache entry was written for the failure: the second call goes back
     // to the live fetcher instead of serving the failure for the TTL.
-    await service.fetchModels('kimi-code', null);
+    await service.fetchModels('z-ai', null);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
@@ -1662,32 +1662,6 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
     await settle();
   });
 
-  it('declares the provider live-model capabilities while no catalogue is on hand', async () => {
-    // Kimi Code declares one capability allowlist for every live model
-    // (`liveModelCapabilities`). A cold catalogue must not drop effort.
-    const { service, authEnv } = makeService({});
-    const capabilities =
-      'thinking,interleaved_thinking,effort,xhigh_effort,max_effort';
-
-    service.applyPersistedTiers('kimi-code');
-
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('k3.1-pro');
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES).toBe(
-      capabilities,
-    );
-    expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES).toBe(
-      capabilities,
-    );
-    expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES).toBe(
-      capabilities,
-    );
-    // Only the capability env falls back to the provider declaration;
-    // labels stay catalogue-only (see the z-ai case below).
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME).toBeUndefined();
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION).toBeUndefined();
-    await settle();
-  });
-
   it('writes no capability var for a provider that declares none', async () => {
     const { service, authEnv } = makeService({});
 
@@ -2071,51 +2045,51 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
     // keeps the static default (no catalogue is known), so activation wrote
     // it into all three tier env vars — and the old guard then returned early
     // for exactly that state, so the default survived the pick that proved it
-    // absent. Kimi Code's opus default (`k3.1-pro`) is retired from the
-    // warmed catalogue; the derivation names a replacement from that same
-    // catalogue, and the re-apply must write it.
+    // absent. Z.AI's opus default (`glm-5.3`) is retired from the
+    // warmed catalogue. The surviving same-family model takes precedence
+    // over the explicitly named Opus candidate.
     const { service, authEnv } = makeService({
       configValues: {
         authMethod: 'thirdParty',
-        anthropicProviderId: 'kimi-code',
+        anthropicProviderId: 'z-ai',
       },
     });
-    service.switchActiveProvider('kimi-code');
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('k3.1-pro');
-    expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('k3');
-    expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('kimi-for-coding');
+    service.switchActiveProvider('z-ai');
+    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('glm-5.3');
+    expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('glm-5.2');
+    expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('glm-5.3-flash');
 
-    service.registerDynamicFetcher('kimi-code', async () => [
+    service.registerDynamicFetcher('z-ai', async () => [
       {
-        id: 'k3',
-        name: 'K3',
+        id: 'glm-5.2',
+        name: 'GLM 5.2',
         description: '',
         contextLength: 262144,
         supportsToolUse: true,
       },
       {
-        id: 'kimi-for-coding',
-        name: 'Kimi for Coding',
+        id: 'glm-5.3-flash',
+        name: 'GLM 5.3 Flash',
         description: '',
         contextLength: 1048576,
         supportsToolUse: true,
       },
       {
-        id: 'k-opus-next',
-        name: 'K Opus Next',
+        id: 'glm-opus-next',
+        name: 'GLM Opus Next',
         description: '',
         contextLength: 524288,
         supportsToolUse: true,
       },
     ]);
-    await service.fetchModels('kimi-code', null);
-    service.reapplyTiersForWarmedCatalog('kimi-code');
+    await service.fetchModels('z-ai', null);
+    service.reapplyTiersForWarmedCatalog('z-ai');
 
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('k-opus-next');
+    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('glm-5.2');
     // Defaults the catalog still contains are left exactly as they were.
-    expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('k3');
-    expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('kimi-for-coding');
-    expect(process.env[ENV_OPUS]).toBe('k-opus-next');
+    expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('glm-5.2');
+    expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('glm-5.3-flash');
+    expect(process.env[ENV_OPUS]).toBe('glm-5.2');
     await settle();
   });
 });

@@ -47,7 +47,6 @@ export class InspectorLimitsLanesComponent {
     return [...session, ...vm.providerLimits.filter(provider => !repeatsSession(provider)).map(provider => ({
       ...provider,
       label: provider.id === 'provider:codex' ? 'Codex'
-        : provider.id === 'provider:kimi-code' || provider.id === 'provider:kimi' ? 'Kimi Code'
         : provider.label,
     }))];
   });

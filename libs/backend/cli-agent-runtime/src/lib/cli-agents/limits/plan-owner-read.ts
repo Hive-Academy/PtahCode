@@ -132,6 +132,8 @@ export function planOwnerRead(
   context: PlanOwnerReadContext = {},
 ): PlanOwnerReadPlan | null {
   switch (owner.providerId) {
+    case 'kimi':
+      return { kind: 'known', status: 'no-usage-source' };
     case 'anthropic':
       if (owner.identityKind === 'credential') {
         return { kind: 'known', status: 'unsupported-auth' };
@@ -174,17 +176,6 @@ export function planOwnerRead(
           credentialRef: context.ptahCliId
             ? { kind: 'ollama-cloud-agent-key', ptahCliId: context.ptahCliId }
             : { kind: 'provider-key', providerId: 'ollama-cloud' },
-        },
-      };
-    case 'kimi-code':
-      return {
-        kind: 'read',
-        target: {
-          providerId: 'kimi-code',
-          ownerRef: owner,
-          ...(context.ptahCliId && {
-            credentialRef: { kind: 'ptah-cli-key' as const, ptahCliId: context.ptahCliId },
-          }),
         },
       };
     case 'grok':

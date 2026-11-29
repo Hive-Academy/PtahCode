@@ -634,7 +634,7 @@ describe('MainAgentReassignPopoverComponent', () => {
       state.connections.set(
         ready([
           connection('first', 'First'),
-          connection('kimi-code', 'Kimi Code', 'oauth'),
+          connection('z-ai', 'Kimi Code', 'oauth'),
         ]),
       );
       state.route.set(
@@ -642,7 +642,7 @@ describe('MainAgentReassignPopoverComponent', () => {
           ...ROUTE,
           providers: [
             ...ROUTE.providers,
-            { id: 'kimi-code', type: 'oauth', status: 'connected' },
+            { id: 'z-ai', type: 'oauth', status: 'connected' },
           ],
         } as ProvidersEffectiveRoute),
       );

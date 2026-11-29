@@ -301,30 +301,6 @@ describe('ProviderSetupWizardComponent', () => {
       expect(query(fixture, 'wizard-step-provider')).not.toBeNull();
     });
 
-    it('skips the nested enter on credential step entry and enables it for a directional mode switch', () => {
-      const fixture = createComponent();
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      const modeStage = query(fixture, 'wizard-step-credential')?.querySelector<HTMLElement>('.ptah-motion-stage');
-      expect(fixture.componentInstance['credentialModeSwitch']()).toBe(false);
-      expect(fixture.componentInstance['credentialModeEnterClass']()).toBe('');
-      expect(modeStage?.getAttribute('data-motion-dir')).toBe('forward');
-      expect(modeStage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
-
-      click(fixture, 'wizard-use-api-key');
-      expect(fixture.componentInstance['credentialModeSwitch']()).toBe(true);
-      expect(fixture.componentInstance['credentialModeEnterClass']()).toBe('ptah-motion-enter');
-      expect(modeStage?.getAttribute('data-motion-dir')).toBe('back');
-      click(fixture, 'wizard-use-sign-in');
-      expect(modeStage?.getAttribute('data-motion-dir')).toBe('forward');
-      expect(modeStage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
-
-      click(fixture, 'wizard-back');
-      click(fixture, 'wizard-continue');
-      expect(fixture.componentInstance['credentialModeSwitch']()).toBe(false);
-      expect(fixture.componentInstance['credentialModeEnterClass']()).toBe('');
-    });
-
     it('has no function-valued leave callbacks in the Credential subtree', () => {
       const fixture = createComponent();
       // This fails with the callback-based mode leaves that retained the outer step in Electron.
@@ -354,59 +330,6 @@ describe('ProviderSetupWizardComponent', () => {
       expect(stage?.querySelectorAll(':scope > .ptah-motion-panel')).toHaveLength(1);
       expect(query(fixture, 'wizard-step-provider')).toBeNull();
       expect(query(fixture, 'wizard-step-credential')).not.toBe(oldCredential);
-    });
-
-    it('marks the outgoing mode inert and lets Angular remove its class-based leave', () => {
-      const fixture = createComponent();
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      const credential = query(fixture, 'wizard-step-credential');
-      const oldMode = credential?.querySelector<HTMLElement>('.ptah-motion-stage > .ptah-motion-panel');
-      if (!oldMode) throw new Error('missing credential mode panel');
-
-      click(fixture, 'wizard-use-api-key');
-      expect(oldMode.hasAttribute('inert')).toBe(true);
-      expect(oldMode.getAttribute('aria-hidden')).toBe('true');
-      expect(credential?.querySelectorAll('.ptah-motion-stage > .ptah-motion-panel')).toHaveLength(1);
-      expect(query(fixture, 'wizard-use-sign-in')).not.toBeNull();
-
-      click(fixture, 'wizard-use-sign-in');
-      expect(query(fixture, 'wizard-use-api-key')).not.toBeNull();
-      expect(credential?.querySelectorAll('.ptah-motion-stage > .ptah-motion-panel')).toHaveLength(1);
-    });
-
-    it('clears the mode-switch gate on close and reopens with one Credential panel', () => {
-      const fixture = createComponent();
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      click(fixture, 'wizard-use-api-key');
-      expect(fixture.componentInstance['credentialModeSwitch']()).toBe(true);
-
-      fixture.componentRef.setInput('open', false);
-      fixture.detectChanges();
-      expect(fixture.componentInstance['credentialModeSwitch']()).toBe(false);
-      fixture.componentRef.setInput('open', true);
-      fixture.detectChanges();
-      selectProvider(fixture, 'requesty');
-      click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-step-credential')).not.toBeNull();
-      expect(root(fixture).querySelectorAll('[data-testid="wizard-step-credential"]')).toHaveLength(1);
-      expect(fixture.componentInstance['credentialModeSwitch']()).toBe(false);
-    });
-
-    it('moves focus to the matching control after a credential mode switch', async () => {
-      const fixture = createComponent();
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      await Promise.resolve();
-      button(fixture, 'wizard-use-api-key')?.focus();
-      click(fixture, 'wizard-use-api-key');
-      await Promise.resolve();
-      expect(document.activeElement).toBe(button(fixture, 'wizard-use-sign-in'));
-
-      click(fixture, 'wizard-use-sign-in');
-      await Promise.resolve();
-      expect(document.activeElement).toBe(button(fixture, 'wizard-use-api-key'));
     });
 
     it('opens on the Provider step with five steps and a disabled Continue', () => {
@@ -685,71 +608,6 @@ describe('ProviderSetupWizardComponent', () => {
       });
       click(fixture, 'wizard-sign-in-cancel');
       expect(emitted).toEqual(['sign-in-cancel']);
-    });
-
-    it('apiKeyFallback: switches Kimi Code to the key path and back, and Continue follows the active path', () => {
-      const verify =
-        jest.fn<Promise<AuthVerifyDraftConnectionResult>, [AuthVerifyDraftConnectionParams]>(
-          () => new Promise(() => undefined),
-        );
-      const fixture = createComponent({}, verify);
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      expect(button(fixture, 'wizard-sign-in')?.textContent?.trim()).toBe('Sign in with Kimi Code');
-      expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
-
-      click(fixture, 'wizard-use-api-key');
-      expect(query(fixture, 'wizard-sign-in')).toBeNull();
-      expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
-      typeInto(fixture, 'wizard-api-key', 'fake-kimi-key');
-      expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
-      click(fixture, 'wizard-continue');
-      click(fixture, 'wizard-verify-start');
-      expect(verify.mock.calls[0][0]).toMatchObject({
-        providerId: 'kimi-code',
-        authMode: 'apiKey',
-        credential: { kind: 'apiKey', value: 'fake-kimi-key' },
-      });
-
-    });
-
-    it('apiKeyFallback: the link back to sign-in drops the typed key and locks Continue again', () => {
-      const fixture = createComponent();
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      click(fixture, 'wizard-use-api-key');
-      typeInto(fixture, 'wizard-api-key', 'fake-kimi-key');
-      expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
-      click(fixture, 'wizard-use-sign-in');
-      expect(query(fixture, 'wizard-api-key')).toBeNull();
-      expect(button(fixture, 'wizard-sign-in')).not.toBeNull();
-      expect(button(fixture, 'wizard-continue')?.disabled).toBe(true);
-      click(fixture, 'wizard-use-api-key');
-      expect((query(fixture, 'wizard-api-key') as HTMLInputElement).value).toBe('');
-    });
-
-    it('apiKeyFallback is offered only for providers that declare it', () => {
-      const fixture = createComponent();
-      selectProvider(fixture, 'github-copilot');
-      click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-use-api-key')).toBeNull();
-    });
-
-    it('shows the in-app sign-in link and code while Kimi Code waits for the browser', () => {
-      const fixture = createComponent({
-        externalAuth: { signInState: 'in-flight', accountLabel: null, cliInstalled: null },
-        signInProgress: {
-          status: 'awaiting-browser',
-          verificationUrl: 'https://auth.example.test/device',
-          userCode: 'FAKE-1234',
-          browserOpened: true,
-        },
-      });
-      selectProvider(fixture, 'kimi-code');
-      click(fixture, 'wizard-continue');
-      expect(query(fixture, 'kimi-login-url')?.getAttribute('href')).toBe('https://auth.example.test/device');
-      expect(query(fixture, 'kimi-login-code')?.textContent?.trim()).toBe('FAKE-1234');
-      expect(button(fixture, 'wizard-sign-in-cancel')).not.toBeNull();
     });
 
     it('unlocks the step when the host reports a signed-in account', () => {

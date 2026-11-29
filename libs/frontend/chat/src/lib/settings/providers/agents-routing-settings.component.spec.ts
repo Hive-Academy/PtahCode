@@ -326,16 +326,16 @@ describe('AgentsRoutingSettingsComponent', () => {
   // Batch 35 (plan :772-774): the existing deep-link path opens the setup wizard on Providers.
   it("routes a role's provider setup to the Providers wizard for that provider, and refreshes after saves", async () => {
     await render();
-    consumer().setupProviderRequested.emit('kimi-code');
+    consumer().setupProviderRequested.emit('z-ai');
     consumer().assignmentSaved.emit({
       id: 'enhancement',
-      provider: 'kimi-code',
+      provider: 'z-ai',
       model: 'kimi',
     });
     consumer().timeoutSaved.emit(30);
     expect(appState.requestSettingsTab).toHaveBeenCalledWith({
       tab: 'providers',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     expect(state.refresh).toHaveBeenCalledTimes(1);
     expect(state.refreshEnhancement).toHaveBeenCalledTimes(1);

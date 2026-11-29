@@ -16,7 +16,7 @@ import {
 } from '@ptah-extension/rpc-handlers';
 import { createAcpProviderSessionRuntime } from '@ptah-extension/acp-runtime';
 import { laneAcpCommandPreparer } from '@ptah-extension/cli-agent-runtime';
-import { SessionId } from '@ptah-extension/shared';
+import { SessionId, type ProviderSessionProfileId } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
   ELECTRON_PROVIDER_SESSION_PROFILES,
@@ -55,11 +55,16 @@ function harness(): Harness {
     detect: jest.fn(async () => ({ installed: true, version: '1.2.3' })),
     listModels: jest.fn(async () => []),
   };
+  const kimiAdapter = {
+    detect: jest.fn(async () => ({ installed: true })),
+  };
   scope.registerInstance(TOKENS.LOGGER, createMockLogger());
   scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, { spawn: jest.fn() });
   scope.registerInstance(TOKENS.CLI_DETECTION_SERVICE, {
     getDetection: jest.fn(async () => ({ installed: true, path: '/bin/agy' })),
-    getAdapter: jest.fn(() => adapter),
+    getAdapter: jest.fn((profile: ProviderSessionProfileId) =>
+      profile === 'antigravity' ? adapter : profile === 'kimi' ? kimiAdapter : undefined,
+    ),
   });
   scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {
     get: jest.fn(async () => null),
@@ -103,10 +108,10 @@ describe('Electron provider-session composition', () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
 
-    expect(binding.profiles).toEqual(['antigravity']);
-    expect(ELECTRON_PROVIDER_SESSION_PROFILES).toEqual(['antigravity']);
+    expect(binding.profiles).toEqual(['antigravity', 'kimi']);
+    expect(ELECTRON_PROVIDER_SESSION_PROFILES).toEqual(['antigravity', 'kimi']);
     const [deps] = jest.mocked(createAcpProviderSessionRuntime).mock.calls.at(-1) ?? [];
-    expect(deps?.profiles.map((profile) => profile.vendor)).toEqual(['antigravity']);
+    expect(deps?.profiles.map((profile) => profile.vendor)).toEqual(['antigravity', 'kimi']);
     for (const token of ELECTRON_PROVIDER_SESSION_BOUND_TOKENS)
       expect(h.scope.isRegistered(token)).toBe(false);
     expect(hasElectronProviderSessionBindings()).toBe(false);

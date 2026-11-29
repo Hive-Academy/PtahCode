@@ -3,8 +3,7 @@
  *
  * Handles authentication-related RPC methods: auth:getHealth, auth:saveSettings,
  * auth:testConnection, auth:getAuthStatus, and the sign-in flows
- * (auth:copilotLogin, auth:codexLogin, auth:kimiCodeLogin,
- * auth:kimiCodeLoginCancel).
+ * (auth:copilotLogin, auth:codexLogin).
  *
  * This class is the DI-facing composition root of the `auth:*` family: it owns
  * the constructor signature, the method list and registration order, and hands
@@ -44,8 +43,6 @@ import type {
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
-  IKimiCodeAuthService,
-  IKimiCodeLoginService,
   ModelResolver,
 } from '@ptah-extension/auth-providers';
 import {
@@ -64,7 +61,6 @@ import { DraftVerificationMethods } from './auth/draft-verification-methods';
 import { EffectiveRouteMethod } from './auth/effective-route-method';
 import { InteractiveLoginMethods } from './auth/interactive-login-methods';
 import { CodexReadinessMethod } from './auth/codex-readiness-method';
-import { KimiCodeLoginMethods } from './auth/kimi-code-login-methods';
 import { WorkspaceScopeMethods } from './auth/workspace-scope-methods';
 import type { ProviderSessionAuthStatusProbe } from '../chat/provider-session-host/provider-session-auth-status';
 import { CHAT_TOKENS } from '../chat/tokens';
@@ -91,8 +87,6 @@ export class AuthRpcHandlers {
     'auth:codexLogin',
     'auth:codexLoginCancel',
     'auth:getCodexReadiness',
-    'auth:kimiCodeLogin',
-    'auth:kimiCodeLoginCancel',
     'auth:getApiKeyStatus',
     'auth:getScope',
     'auth:clearWorkspaceOverride',
@@ -112,7 +106,6 @@ export class AuthRpcHandlers {
   private readonly apiKeyMethods: ApiKeyMethods;
   private readonly interactiveLoginMethods: InteractiveLoginMethods;
   private readonly codexReadinessMethod: CodexReadinessMethod;
-  private readonly kimiCodeLoginMethods: KimiCodeLoginMethods;
   private readonly workspaceScopeMethods: WorkspaceScopeMethods;
   private readonly draftVerificationMethods: DraftVerificationMethods;
 
@@ -133,10 +126,6 @@ export class AuthRpcHandlers {
     private readonly copilotAuth: CopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
     private readonly codexAuth: ICodexAuthService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH)
-    private readonly kimiCodeAuth: IKimiCodeAuthService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_LOGIN)
-    private readonly kimiCodeLogin: IKimiCodeLoginService,
     @inject(TOKENS.PLATFORM_COMMANDS)
     private readonly platformCommands: IPlatformCommands,
     @inject(TOKENS.PLATFORM_AUTH_PROVIDER)
@@ -182,7 +171,6 @@ export class AuthRpcHandlers {
       draftVerification,
       copilotAuth,
       codexAuth,
-      kimiCodeAuth,
       cliDetector,
       readProviderKey: (id) => authSecretsService.getProviderKey(id),
       ...(providerSessionAuth ? { providerSessionAuth } : {}),
@@ -205,7 +193,6 @@ export class AuthRpcHandlers {
         authSecretsService,
         copilotAuth,
         codexAuth,
-        kimiCodeAuth,
         platformAuth,
         ...(providerSessionAuth
           ? { providerSessions: providerSessionAuth }
@@ -268,17 +255,6 @@ export class AuthRpcHandlers {
       codexLogin,
     });
     this.codexReadinessMethod = new CodexReadinessMethod(rpcHandler, codexReadiness);
-    this.kimiCodeLoginMethods = new KimiCodeLoginMethods({
-      logger,
-      rpcHandler,
-      sentryService,
-      sdkAdapter,
-      activeProviderResolver,
-      kimiCodeAuth,
-      kimiCodeLogin,
-      invalidateAuthStatusCache,
-      webviewManager,
-    });
     this.workspaceScopeMethods = new WorkspaceScopeMethods({
       logger,
       rpcHandler,
@@ -315,15 +291,13 @@ export class AuthRpcHandlers {
     this.interactiveLoginMethods.registerCodexLogin();
     this.interactiveLoginMethods.registerCodexLoginCancel();
     this.codexReadinessMethod.register();
-    this.kimiCodeLoginMethods.registerKimiCodeLogin();
-    this.kimiCodeLoginMethods.registerKimiCodeLoginCancel();
     this.apiKeyMethods.registerGetApiKeyStatus();
     this.workspaceScopeMethods.registerGetScope();
     this.workspaceScopeMethods.registerClearWorkspaceOverride();
     this.draftVerificationMethods.registerVerifyDraftConnection();
     this.draftVerificationMethods.registerCancelDraftVerification();
 
-    // An external `codex login` (or `kimi login`) changes the answer without going through any
+    // An external `codex login` changes the answer without going through any
     // method here, so the TTL is the only thing that would eventually notice.
     this.adapterEvents?.onAuthFileChanged(() =>
       this.invalidateAuthStatusCache(),
@@ -346,8 +320,6 @@ export class AuthRpcHandlers {
         'auth:codexLogin',
         'auth:codexLoginCancel',
         'auth:getCodexReadiness',
-        'auth:kimiCodeLogin',
-        'auth:kimiCodeLoginCancel',
         'auth:getApiKeyStatus',
         'auth:getScope',
         'auth:clearWorkspaceOverride',

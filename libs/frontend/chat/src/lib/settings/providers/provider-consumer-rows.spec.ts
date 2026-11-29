@@ -20,7 +20,7 @@ const workspacePair = { provider: 'anthropic', model: 'claude-sonnet' };
 const sources = (): ConsumerSources => ({
   setup: ready({ state: { kind: 'unset', effective: workspacePair }, committed: null, commitSeq: 0 }),
   memory: ready({ curatorProvider: '', curatorModel: '' }),
-  enhancement: ready({ provider: 'kimi-code', model: 'inherit', timeoutMs: 120000 }),
+  enhancement: ready({ provider: 'z-ai', model: 'inherit', timeoutMs: 120000 }),
 });
 
 describe('provider consumer rows', () => {
@@ -42,7 +42,7 @@ describe('provider consumer rows', () => {
       name: 'Enhancement',
       retryKey: 'enhancement',
       helperCopy: ENHANCEMENT_HELPER_COPY,
-      provider: 'kimi-code',
+      provider: 'z-ai',
       model: '',
       providerFieldName: 'Enhancement provider',
       modelFieldName: 'Enhancement model',
@@ -78,11 +78,11 @@ describe('provider consumer rows', () => {
     expect(toPickerModel('inherit')).toBe('');
     expect(toBackendEnhancementModel('  ')).toBe('inherit');
     expect(toBackendEnhancementModel(' kimi ')).toBe('kimi');
-    expect(consumerPatch('enhancement', 'kimi-code', '')).toEqual({
-      enhancement: { provider: 'kimi-code', model: 'inherit' },
+    expect(consumerPatch('enhancement', 'z-ai', '')).toEqual({
+      enhancement: { provider: 'z-ai', model: 'inherit' },
     });
-    expect(consumerPatch('memory-curator', 'kimi-code', 'kimi')).toEqual({
-      memory: { curatorProvider: 'kimi-code', curatorModel: 'kimi' },
+    expect(consumerPatch('memory-curator', 'z-ai', 'kimi')).toEqual({
+      memory: { curatorProvider: 'z-ai', curatorModel: 'kimi' },
     });
   });
 
@@ -91,7 +91,7 @@ describe('provider consumer rows', () => {
     const [, inherited, direct] = buildConsumerRows(sources(), route, () => null);
     expect(inherited.followsMain).toBe(true);
     expect(direct.followsMain).toBe(false);
-    expect(direct.cellLabel).toContain('Kimi Code');
+    expect(direct.cellLabel).toContain('Z.AI (GLM)');
   });
 
   it('shows the tier alias for a provider whose runtime can customize the tier', () => {
@@ -123,7 +123,7 @@ describe('provider consumer rows', () => {
   });
 
   it('lists Codex as unsupported for Setup and Memory curator, and provider sessions for every role', () => {
-    const sessions = ['antigravity-cli', 'grok-cli', 'opencode-cli'];
+    const sessions = ['antigravity-cli', 'grok-cli', 'kimi-cli', 'opencode-cli'];
     expect(CURATOR_UNSUPPORTED_PROVIDER_IDS).toEqual(['openai-codex', ...sessions]);
     const [setup, curator, enhancement] = buildConsumerRows(sources(), route, () => null);
     expect(setup.unsupportedProviders).toBe(CURATOR_UNSUPPORTED_PROVIDER_IDS);

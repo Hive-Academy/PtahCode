@@ -63,6 +63,7 @@ export const WINDOWS_NO_PROCESS_MARKER = 'PTAH_NO_PROCESS';
 const PROFILE_BINARIES: Readonly<Record<ProviderSessionProfileId, string>> = {
   antigravity: 'agy',
   grok: 'grok',
+  kimi: 'kimi',
   opencode: 'opencode',
 };
 

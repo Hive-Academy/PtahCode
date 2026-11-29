@@ -61,7 +61,6 @@ function harness() {
     { readAccountForRoute, readPlanUsageForRoute, readPlanUsage },
     { getAccountUsage: jest.fn() },
     Date.now,
-    undefined,
     oauthReader,
   );
   return {

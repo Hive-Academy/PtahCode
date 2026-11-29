@@ -103,6 +103,7 @@ export class CliModelListService {
     const opencode = modelMap['opencode'] ?? [];
     const pi = modelMap['pi'] ?? [];
     const grok = modelMap['grok'] ?? [];
+    const kimi = modelMap['kimi'] ?? [];
     // The system Claude lane's list comes from `ClaudeCliAdapter.listModels()`
     // (the ambient native Claude model service) via detection; empty when the
     // Claude Agent SDK is not installed.
@@ -116,6 +117,7 @@ export class CliModelListService {
       opencode,
       pi,
       grok,
+      kimi,
       claude,
     };
 

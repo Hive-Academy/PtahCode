@@ -67,7 +67,6 @@ import {
   isDirectAnthropic,
   getAllAnthropicProviders,
   COPILOT_PROXY_TOKEN_PLACEHOLDER,
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
   formatActivityOverdue,
@@ -159,9 +158,6 @@ export function resolveCapacityRoute(authEnv: AuthEnv): ContextCapacityRoute {
         switch (authEnv.ANTHROPIC_AUTH_TOKEN) {
           case COPILOT_PROXY_TOKEN_PLACEHOLDER:
             providerId = 'github-copilot';
-            break;
-          case KIMI_CODE_PROXY_TOKEN_PLACEHOLDER:
-            providerId = 'kimi-code';
             break;
           case OPENROUTER_PROXY_TOKEN_PLACEHOLDER:
             providerId = 'openrouter';

@@ -601,10 +601,8 @@ describe('Electron DI — named Claude account persistence (TASK_2026_719 B17)',
     return c;
   }
 
-  it('resolves plan usage with the registered Kimi auth singleton', () => {
+  it('resolves plan usage from the registered auth-provider bindings', () => {
     const c = buildAccountsContainer(false);
-    const auth = c.resolve(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH);
-    expect(auth).toBeDefined();
     c.register(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, { useValue: {} });
     c.register(AUTH_PROVIDERS_TOKENS.PLAN_CREDENTIAL_SOURCE, { useValue: {} });
     c.register(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE, { useValue: {} });

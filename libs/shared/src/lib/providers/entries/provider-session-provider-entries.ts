@@ -30,3 +30,27 @@ export const ANTIGRAVITY_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   pricingModel: 'subscription',
   providerSession: 'antigravity',
 };
+
+/**
+ * Kimi Code (`kimi`) as a main-chat provider, driven over ACP by the `kimi`
+ * provider-session profile (TASK_2026_2350). The renderer offers it only when
+ * the host reports a `kimi` row in `auth:getAuthStatus`
+ * (`providerSessionStatus`). A distinct id from the retired `kimi-code`
+ * Anthropic-compatible provider: that id stays unknown to the registry so the
+ * fail-closed guard in `ProviderAuthResolver` keeps covering stale settings.
+ */
+export const KIMI_CLI_PROVIDER_ENTRY: AnthropicProvider = {
+  id: 'kimi-cli',
+  name: 'Kimi Code',
+  baseUrl: '',
+  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+  authType: 'oauth',
+  requiresProxy: false,
+  keyPrefix: '',
+  helpUrl: 'https://www.kimi.com/code',
+  description: 'Kimi K-series models via the Kimi Code CLI sign-in',
+  keyPlaceholder: 'Authenticated via Kimi Code CLI',
+  maskedKeyDisplay: 'Kimi Code (connected)',
+  pricingModel: 'subscription',
+  providerSession: 'kimi',
+};

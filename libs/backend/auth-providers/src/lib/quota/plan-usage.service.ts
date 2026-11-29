@@ -75,8 +75,6 @@ import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-us
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
 import { createGrokSessionUsageReader } from './readers/grok-session-usage.reader';
-import { createKimiCodePlanUsageReader } from './readers/kimi-code-plan-usage.reader';
-import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
 import type {
   PlanOwnerTarget,
   PlanUsageReader,
@@ -100,7 +98,6 @@ const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   opencode: 'local-state',
   'opencode-go': 'provider-api',
   'opencode-zen': 'local-state',
-  'kimi-code': 'provider-api',
 };
 
 /**
@@ -210,8 +207,6 @@ export class PlanUsageService {
     codexUsage: CodexPlanUsageSource,
     /** Test seam; the DI factory leaves the default. */
     private readonly now: () => number = Date.now,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    kimiAuth?: Pick<IKimiCodeAuthService, 'resolveRequestCredential' | 'forceRefresh'>,
     claudeCliReader?: PlanUsageReader,
   ) {
     const claudeLiveReader = createClaudePlanUsageReader(probe, logger, now);
@@ -262,7 +257,6 @@ export class PlanUsageService {
       opencode: createOpenCodeLocalUsageReader(logger, now),
       'opencode-go': createOpenCodeGoPlanUsageReader(now),
       'opencode-zen': createOpenCodeLocalUsageReader(logger, now),
-      ...(kimiAuth && { 'kimi-code': createKimiCodePlanUsageReader(kimiAuth, credentials, now) }),
     };
     this.localReaders = {
       'opencode-go': createOpenCodeLocalUsageReader(logger, now),
@@ -440,7 +434,7 @@ export class PlanUsageService {
     }
 
     let credential: PlanSecret | undefined;
-    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code' && providerId !== 'antigravity') {
+    if (target.credentialRef && providerId !== 'grok' && providerId !== 'antigravity') {
       const resolution = await this.credentials.resolve(target.credentialRef);
       if (resolution.kind === 'unavailable') {
         return this.settle(owner, statusOnly(resolution.status), sequence);

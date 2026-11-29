@@ -44,6 +44,7 @@ import {
   ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
   antigravityAcpProfile,
   createAcpProviderSessionRuntime,
+  kimiAcpProfile,
   type AcpCommandPreparer,
   type AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
@@ -78,9 +79,13 @@ import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
 import { trackElectronProviderSessionBinding } from './provider-session-binding-registry';
 
-/** The profiles this host admits (P8: Antigravity; Grok P10, OpenCode P11c). */
+/**
+ * The profiles this host admits (P8: Antigravity; Kimi: TASK_2026_2350_e21a;
+ * Grok P10, OpenCode P11c stay held back for their own phases).
+ */
 export const ELECTRON_PROVIDER_SESSION_PROFILES = [
   'antigravity',
+  'kimi',
 ] as const satisfies readonly ProviderSessionProfileId[];
 
 /**
@@ -106,6 +111,21 @@ const PROFILE_TABLE: Readonly<
     load: true,
     ptahMcpToolPrefix: ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
     ptahMcpServerName: ANTIGRAVITY_ACP_PTAH_MCP_NAME,
+  },
+  // No live `kimi acp` probe confirms `session/load` (history replay) or the
+  // tool-name prefix the agent puts on Ptah's MCP tools (kimi-acp-profile.ts
+  // documents the same verification gap). `load: false` is the conservative
+  // default: a resumed session reopens fresh rather than risking a guessed
+  // replay path. The prefix follows Ptah's own attachment name (`'ptah'`,
+  // unrenamed by `kimiAcpProfile.buildMcpServers`) in the same `mcp_<name>_`
+  // shape Antigravity's agent uses; if Kimi's agent names tool calls
+  // differently, this prefix simply never matches, so the UI drops the
+  // cosmetic Ptah-tool relabeling instead of mislabeling something else.
+  kimi: {
+    acp: kimiAcpProfile,
+    load: false,
+    ptahMcpToolPrefix: 'mcp_ptah_',
+    ptahMcpServerName: 'ptah',
   },
 };
 

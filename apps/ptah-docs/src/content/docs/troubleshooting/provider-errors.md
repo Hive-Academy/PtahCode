@@ -11,7 +11,7 @@ description: API key rejection, quota, rate limits, and network problems.
 
 ---
 
-**Symptom:** A sign-in provider (Claude Code, Codex, Copilot, Kimi Code) stops working.
+**Symptom:** A sign-in provider (Claude Code, Codex, Copilot, Antigravity) stops working.
 **Likely cause:** The sign-in expired.
 **Fix:** Sign in again from the connection in **Settings → Providers**. For Claude Code, sign in in a terminal.
 

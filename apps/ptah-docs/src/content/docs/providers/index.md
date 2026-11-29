@@ -22,7 +22,6 @@ Ptah works with many AI providers. You connect the services that you want to use
 | [Claude](/providers/claude/)          | Claude Code sign-in, or an API key       |
 | [OpenAI Codex](/providers/codex/)     | Sign-in with a ChatGPT plan              |
 | [GitHub Copilot](/providers/copilot/) | Sign-in with a Copilot plan              |
-| [Kimi Code](/providers/kimi-code/)    | Kimi Code sign-in, or an API key         |
 | [Z.AI (GLM)](/providers/z-ai/)        | API key                                  |
 | [OpenRouter](/providers/openrouter/)  | API key                                  |
 | [Requesty](/providers/requesty/)      | API key                                  |

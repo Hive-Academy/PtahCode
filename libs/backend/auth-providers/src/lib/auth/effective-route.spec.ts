@@ -92,7 +92,6 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     expected: string;
   }> = [
     { id: 'openrouter', type: 'apiKey', expected: 'api-key' },
-    { id: 'kimi-code', type: 'apiKey', expected: 'api-key' },
     { id: 'z-ai', type: 'apiKey', expected: 'api-key' },
     { id: 'sakana', type: 'apiKey', expected: 'api-key' },
     { id: 'github-copilot', type: 'oauth', expected: 'oauth-proxy' },
