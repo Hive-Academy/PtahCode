@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2355_0c89
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Fix Ptah MCP attachment for codex and antigravity lanes
 description: >-
