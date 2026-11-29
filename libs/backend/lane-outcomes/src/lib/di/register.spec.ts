@@ -1,3 +1,4 @@
+import { join, resolve } from 'node:path';
 import { container as rootContainer } from 'tsyringe';
 import {
   FileType,
@@ -12,6 +13,7 @@ import { LANE_OUTCOME_PIPELINE, registerLaneOutcomeServices } from './register';
 import { LANE_OUTCOME_TOKENS } from './tokens';
 
 type DeliverableFs = Pick<IFileSystemProvider, 'stat' | 'realpath'>;
+const workspaceRoot = resolve('/workspace');
 
 function containerWith(fileSystem?: DeliverableFs) {
   const container = rootContainer.createChildContainer();
@@ -30,7 +32,7 @@ function ended(): SdkAdapterSubagentEndedEvent {
     agentId: 'register-agent',
     agentType: 'backend-developer',
     sessionId: 'parent',
-    cwd: '/workspace',
+    cwd: workspaceRoot,
     lastAssistantMessage: 'WROTE: out.md',
     backgroundTasks: [],
     timestamp: Date.now(),
@@ -67,8 +69,8 @@ describe('registerLaneOutcomeServices filesystem resolution', () => {
       await settle();
       await pipeline.flush();
       if (bound) {
-        expect(realpath).toHaveBeenCalledWith('/workspace');
-        expect(stat).toHaveBeenCalledWith('/workspace/out.md');
+        expect(realpath).toHaveBeenCalledWith(workspaceRoot);
+        expect(stat).toHaveBeenCalledWith(join(workspaceRoot, 'out.md'));
       } else {
         expect(realpath).not.toHaveBeenCalled();
         expect(stat).not.toHaveBeenCalled();

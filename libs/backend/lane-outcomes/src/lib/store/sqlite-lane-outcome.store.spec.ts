@@ -25,19 +25,22 @@ const DatabaseConstructor = require('better-sqlite3') as new (
   file: string,
 ) => Database;
 
+function applyMigration(db: Database, version: number): void {
+  const migration = MIGRATIONS.find((entry) => entry.version === version);
+  if (!migration?.sql) throw new Error(`Missing SQL migration ${version}`);
+  db.exec(migration.sql);
+}
+
 function fixture(file = ':memory:', migrate = false) {
   const db = new DatabaseConstructor(file);
   if (migrate) {
     for (const version of [54, 64]) {
-      const migration = MIGRATIONS.find((entry) => entry.version === version);
-      if (!migration?.sql) throw new Error(`Missing SQL migration ${version}`);
-      db.exec(migration.sql);
+      applyMigration(db, version);
     }
     // The lane half of migration 0075; its grade half needs skill_task_grades.
     db.exec('ALTER TABLE lane_outcome_records ADD COLUMN phase_kind TEXT;');
-    const migration78 = MIGRATIONS.find((entry) => entry.version === 78);
-    if (!migration78?.sql) throw new Error('Missing SQL migration 78');
-    db.exec(migration78.sql);
+    applyMigration(db, 78);
+    applyMigration(db, 79);
   } else db.exec(`
     CREATE TABLE IF NOT EXISTS lane_outcome_records (
       run_id TEXT NOT NULL PRIMARY KEY, executor_kind TEXT NOT NULL,
@@ -55,6 +58,8 @@ function fixture(file = ':memory:', migrate = false) {
       effort_source TEXT, effort_provenance TEXT, effort_disposition TEXT,
       resolved_effort TEXT, resolved_effort_provenance TEXT, routed_model TEXT,
       routed_effort TEXT, decision_model TEXT, proposal_confidence REAL,
+      calibration_task_type TEXT, calibration_depth TEXT,
+      proposal_task_type TEXT, proposal_depth TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS lane_outcome_report_receipts (
@@ -99,6 +104,38 @@ function freezeDate(nowMs: number): void {
 }
 
 describe('SqliteLaneOutcomeStore', () => {
+  const nullCalibration = {
+    calibrationTaskType: null,
+    calibrationDepth: null,
+    proposalTaskType: null,
+    proposalDepth: null,
+  };
+
+  it('round-trips populated and omitted calibration fields', async () => {
+    const { db, store } = fixture(':memory:', true);
+    try {
+      const fields = {
+        calibrationTaskType: 'implementation',
+        calibrationDepth: 'deep',
+        proposalTaskType: 'review',
+        proposalDepth: 'shallow',
+      };
+      await store.insertIfAbsent({ ...outcomeRow('populated'), ...fields });
+      expect(await store.get('populated')).toMatchObject(fields);
+      expect(db.prepare(`SELECT calibration_task_type, calibration_depth, proposal_task_type,
+        proposal_depth FROM lane_outcome_records WHERE run_id = ?`).get('populated')).toEqual({
+        calibration_task_type: fields.calibrationTaskType,
+        calibration_depth: fields.calibrationDepth,
+        proposal_task_type: fields.proposalTaskType,
+        proposal_depth: fields.proposalDepth,
+      });
+      await store.insertIfAbsent(outcomeRow('omitted'));
+      expect(await store.get('omitted')).toMatchObject(nullCalibration);
+    } finally {
+      db.close();
+    }
+  });
+
   it('reads legacy null provenance and writes new sources after migrations 0054 and 0064', async () => {
     const { db, store } = fixture(':memory:', true);
     try {
@@ -146,9 +183,7 @@ describe('SqliteLaneOutcomeStore', () => {
     const db = new DatabaseConstructor(':memory:');
     try {
       for (const version of [54, 64]) {
-        const migration = MIGRATIONS.find((entry) => entry.version === version);
-        if (!migration?.sql) throw new Error(`Missing SQL migration ${version}`);
-        db.exec(migration.sql);
+        applyMigration(db, version);
       }
       db.exec('ALTER TABLE lane_outcome_records ADD COLUMN phase_kind TEXT;');
       // Insert a pre-0078 row before applying migration 0078.
@@ -158,9 +193,8 @@ describe('SqliteLaneOutcomeStore', () => {
         VALUES ('pre-0078', 'cli', 'claude-code', 'old', 'claude', 'claude-sonnet-4-6', 'delivered', 1, 1, 1)`)
         .run();
 
-      const migration78 = MIGRATIONS.find((entry) => entry.version === 78);
-      if (!migration78?.sql) throw new Error('Missing SQL migration 78');
-      db.exec(migration78.sql);
+      applyMigration(db, 78);
+      applyMigration(db, 79);
 
       const connection = Object.create(
         SqliteConnectionService.prototype,
@@ -186,6 +220,7 @@ describe('SqliteLaneOutcomeStore', () => {
         proposalConfidence: null,
       };
       expect(await store.get('pre-0078')).toMatchObject(nullChoiceKeys);
+      expect(await store.get('pre-0078')).toMatchObject(nullCalibration);
 
       const choiceKeys = {
         modelSource: 'setting' as const,

@@ -59,6 +59,7 @@ export function enqueueLaneCompletionOutcome(
       return;
     }
     const { reportedSession, spawnEffort, routeFacts } = info;
+    const calibration = routeFacts?.calibration;
     const resolvedModel = normalizeOutcomeValue(
       reportedSession ? reportedSession.model : info.observedModel,
       MAX_OUTCOME_MODEL_LENGTH,
@@ -91,7 +92,11 @@ export function enqueueLaneCompletionOutcome(
       routedModel: normalizeOutcomeValue(routeFacts?.model, MAX_OUTCOME_MODEL_LENGTH),
       routedEffort: normalizeOutcomeValue(routeFacts?.effort, MAX_OUTCOME_EFFORT_LENGTH),
       decisionModel: normalizeOutcomeValue(routeFacts?.decisionModel, 128),
-      proposalConfidence: routeFacts?.proposalConfidence ?? null,
+      calibrationTaskType: normalizeOutcomeValue(calibration?.taskType, 128),
+      calibrationDepth: normalizeOutcomeValue(calibration?.depth, 128),
+      proposalTaskType: normalizeOutcomeValue(calibration?.proposalTaskType, 128),
+      proposalDepth: normalizeOutcomeValue(calibration?.proposalDepth, 128),
+      proposalConfidence: routeFacts?.proposalConfidence ?? calibration?.proposalConfidence ?? null,
       role: info.role ?? null,
       taskKind: info.taskKind ?? null,
       phaseKind: phaseKindFromAgentInfo(info),
@@ -112,7 +117,7 @@ export function enqueueLaneCompletionOutcome(
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
       costUsd: usage?.costUsd ?? null,
-      routingSource: info.routingSource ?? routeFacts?.source ?? 'not-routed',
+      routingSource: routeFacts?.source ?? info.routingSource ?? 'not-routed',
       reviseRounds: 0,
       finalReview: null,
       deliverablesDeclaredAt: null,

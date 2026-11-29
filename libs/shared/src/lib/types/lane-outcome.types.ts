@@ -165,6 +165,14 @@ export interface LaneOutcomeRecord {
   /** `<kind>:<model>` of the System One model that proposed; null: no proposal. */
   readonly decisionModel?: string | null;
   readonly proposalConfidence?: number | null;
+  /** Task type the session used. Null: unknown, or old row. */
+  readonly calibrationTaskType?: string | null;
+  /** Depth the session used. Null: unknown, or old row. */
+  readonly calibrationDepth?: string | null;
+  /** Task type the decision model proposed. Null: none proposed, or old row. */
+  readonly proposalTaskType?: string | null;
+  /** Depth the decision model proposed. Null: none proposed, or old row. */
+  readonly proposalDepth?: string | null;
 }
 
 /** What routing reads. Holds no text. */
