@@ -11091,7 +11091,6 @@ describe('protocol-handlers › MCP gateway', () => {
         _meta: { upstream: true },
       })),
       status: jest.fn(() => []),
-      servedFileServerNames: jest.fn(async () => []),
       onToolsChanged: jest.fn(() => ({ dispose: jest.fn() })),
       refresh: jest.fn(async () => undefined),
       dispose: jest.fn(),
