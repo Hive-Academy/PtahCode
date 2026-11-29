@@ -1,3 +1,4 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { BotDeleteDialogComponent } from './bot-delete-dialog.component';
@@ -34,7 +35,8 @@ describe('Bot delete dialog', () => {
     fixture.componentRef.setInput('name', 'Helper');
     fixture.componentRef.setInput('dirty', true);
     fixture.detectChanges();
-    const host: HTMLElement = fixture.nativeElement;
+    // The CDK dialog portals the modal into the overlay container.
+    const host = TestBed.inject(OverlayContainer).getContainerElement();
     return {
       fixture,
       host,
@@ -125,7 +127,7 @@ describe('Bot delete dialog', () => {
     expect(radios()[2]?.getAttribute('aria-checked')).toBe('true');
     const cancelled = jest.fn();
     fixture.componentInstance.cancelled.subscribe(cancelled);
-    const host: HTMLElement = fixture.nativeElement;
+    const host = TestBed.inject(OverlayContainer).getContainerElement();
     Array.from(host.querySelectorAll('button'))
       .find((button) => button.textContent?.trim() === 'Cancel')
       ?.click();

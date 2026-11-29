@@ -1,3 +1,4 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
@@ -333,12 +334,12 @@ describe('Bot editor', () => {
     expect(button(root, 'Compare with revision 5').disabled).toBe(false);
     button(root, 'Compare with revision 5').click();
     fixture.detectChanges();
-    expect(root.querySelector('[role="dialog"]')?.textContent).toContain(
-      'My local instructions',
-    );
-    expect(root.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Latest instructions',
-    );
+    // The CDK drawer portals its panel into the overlay container.
+    const drawer = TestBed.inject(OverlayContainer)
+      .getContainerElement()
+      .querySelector('[role="dialog"]');
+    expect(drawer?.textContent).toContain('My local instructions');
+    expect(drawer?.textContent).toContain('Latest instructions');
     button(root, 'Edit mine').click();
     fixture.detectChanges();
     expect(root.querySelector('fieldset')?.disabled).toBe(false);

@@ -1,7 +1,13 @@
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed } from '@angular/core/testing';
 import type { InstalledSkill } from '@ptah-extension/shared';
 import { BotSkillsPickerComponent } from './bot-skills-picker.component';
 import { ToolIdChipInputComponent } from './tool-id-chip-input.component';
+
+// The CDK popover portals its content into the overlay container.
+function overlay(): HTMLElement {
+  return TestBed.inject(OverlayContainer).getContainerElement();
+}
 
 describe('Bot selection controls', () => {
   it('keeps focus on the popover checkbox when unchecking a selected skill', () => {
@@ -20,9 +26,9 @@ describe('Bot selection controls', () => {
     fixture.detectChanges();
     fixture.nativeElement.querySelector('[trigger]').click();
     fixture.detectChanges();
-    const checkbox: HTMLInputElement = fixture.nativeElement.querySelector(
+    const checkbox = overlay().querySelector(
       'input[type="checkbox"]',
-    );
+    ) as HTMLInputElement;
     const change = jest.fn();
     fixture.componentInstance.skillsChange.subscribe(change);
     checkbox.focus();
@@ -137,13 +143,14 @@ describe('Bot selection controls', () => {
     add.click();
     fixture.detectChanges();
     expect(add.getAttribute('aria-expanded')).toBe('true');
-    const search: HTMLInputElement =
-      fixture.nativeElement.querySelector('input[ptahInput]');
+    const search = overlay().querySelector(
+      'input[ptahInput]',
+    ) as HTMLInputElement;
     search.value = 'Angular';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
     const choices: NodeListOf<HTMLInputElement> =
-      fixture.nativeElement.querySelectorAll('input[type="checkbox"]');
+      overlay().querySelectorAll('input[type="checkbox"]');
     expect(choices).toHaveLength(1);
     const change = jest.fn();
     fixture.componentInstance.skillsChange.subscribe(change);
