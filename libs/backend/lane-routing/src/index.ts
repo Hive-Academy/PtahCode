@@ -63,6 +63,17 @@ export {
   type RankReminderInput,
   type RouteRef,
 } from './lib/route-spawn.types';
+export {
+  DecisionGuard,
+  DECISION_GUARD_BACKOFF_MS,
+  type DecisionGuardTargetClass,
+  type DecisionGuardSkipCause,
+  type DecisionGuardRequest,
+  type DecisionGuardTicket,
+  type DecisionGuardDecision,
+  type DecisionGuardSettlement,
+  type DecisionGuardSeams,
+} from './lib/decision-model/decision-guard';
 export type {
   StructuredDecisionCompleter,
   StructuredDecisionRequest,
