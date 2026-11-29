@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2353_7e1a
-status: in_progress
+status: in_review
 type: BUGFIX
 title: 'Raise the worktree git timeout to 30 minutes'
 depends_on: []
