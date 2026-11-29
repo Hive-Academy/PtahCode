@@ -65,7 +65,26 @@ export const SeedAliasSchema = z
 
 export type SeedAlias = z.infer<typeof SeedAliasSchema>;
 
+const DocumentAliasSchema = SeedAliasSchema.extend({ evidenceRef: NonBlank(500) });
+const DocumentRowSchema = SeedSourceRowSchema.extend({
+  licenseId: NonBlank(64).regex(/^[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*$/, 'expected a license identifier or NOASSERTION'),
+}).refine(row => Date.parse(row.fetchedAt) >= Date.parse(row.asOf), {
+  path: ['fetchedAt'],
+  message: 'fetch predates publication',
+});
+
+function benchmarkKey(entry: Pick<SeedAlias, 'sourceId' | 'benchmarkModel' | 'benchmarkEffort'>): string {
+  return JSON.stringify([entry.sourceId, entry.benchmarkModel, entry.benchmarkEffort]);
+}
+
+function evidenceKey(row: SeedSourceRow): string {
+  return JSON.stringify([row.sourceRef, row.sourceRow]);
+}
+
 export interface SeedCompileResult {
+  readonly validRows: number;
+  readonly reasons: readonly string[];
+  readonly rejected: Readonly<Record<'invalidRow' | 'invalidAlias' | 'duplicateAlias' | 'noAlias' | 'duplicate' | 'copiedTaskKind', number>>;
   readonly matrix: CapabilityMatrix;
   readonly dropped: {
     /** No exact alias match. */
@@ -128,34 +147,65 @@ export function compileSeed(
   rows: readonly unknown[],
   aliases: readonly unknown[],
   nowMs: number,
+  file?: string,
 ): SeedCompileResult {
-  const aliasByKey = new Map<string, SeedAlias>();
-  for (const candidate of aliases) {
-    const parsed = SeedAliasSchema.safeParse(candidate);
-    if (!parsed.success) continue;
-    const key = JSON.stringify([
-      parsed.data.sourceId,
-      parsed.data.benchmarkModel,
-      parsed.data.benchmarkEffort,
-    ]);
-    if (!aliasByKey.has(key)) aliasByKey.set(key, parsed.data);
-  }
+  const rejected = { invalidRow: 0, invalidAlias: 0, duplicateAlias: 0, noAlias: 0, duplicate: 0, copiedTaskKind: 0 };
+  const reasons: string[] = [];
+  const reject = (kind: keyof typeof rejected, path: string, detail: string) => {
+    rejected[kind] += 1;
+    if (reasons.length < 20) reasons.push(`seed-invalid: ${file ?? 'seed'} ${path}: ${detail}`);
+  };
+  const fieldError = (kind: 'invalidRow' | 'invalidAlias', path: string, error: z.ZodError) => {
+    const issue = error.issues[0];
+    const field = issue?.path.map(String).join('.');
+    reject(kind, field ? `${path}.${field}` : path, issue?.code === 'custom' ? issue.message : issue?.code ?? 'invalid entry');
+  };
 
-  const dropped = { noAlias: 0, duplicate: 0, invalid: 0 };
-  const profiles = new Map<string, Omit<MatrixProfile, 'cells'> & { cells: MutableCells }>();
-
-  for (const candidate of rows) {
-    const parsed = SeedSourceRowSchema.safeParse(candidate);
+  const candidates: { row: SeedSourceRow; index: number }[] = [];
+  const kinds = new Map<string, SeedSourceRow['taskKind']>();
+  const copied = new Set<string>();
+  const rowSchema = file === undefined ? SeedSourceRowSchema : DocumentRowSchema;
+  for (const [index, candidate] of rows.entries()) {
+    const parsed = rowSchema.safeParse(candidate);
     if (!parsed.success) {
-      dropped.invalid += 1;
+      fieldError('invalidRow', `rows[${index}]`, parsed.error);
       continue;
     }
     const row = parsed.data;
-    const alias = aliasByKey.get(
-      JSON.stringify([row.sourceId, row.benchmarkModel, row.benchmarkEffort]),
-    );
+    if (file !== undefined) {
+      const key = evidenceKey(row);
+      const previous = kinds.get(key);
+      if (previous !== undefined && previous !== row.taskKind) copied.add(key);
+      kinds.set(key, row.taskKind);
+    }
+    candidates.push({ row, index });
+  }
+  const valid = candidates.filter(({ row, index }) => {
+    if (!copied.has(evidenceKey(row))) return true;
+    reject('copiedTaskKind', `rows[${index}].taskKind`, 'copied-task-kind');
+    return false;
+  });
+  const benchmarks = new Set(valid.map(({ row }) => benchmarkKey(row)));
+  const aliasByKey = new Map<string, SeedAlias>();
+  const aliasSchema = file === undefined ? SeedAliasSchema : DocumentAliasSchema;
+  for (const [index, candidate] of aliases.entries()) {
+    const parsed = aliasSchema.safeParse(candidate);
+    const path = `aliases[${index}]`;
+    if (!parsed.success) {
+      fieldError('invalidAlias', path, parsed.error);
+      continue;
+    }
+    const key = benchmarkKey(parsed.data);
+    if (file !== undefined && !benchmarks.has(key)) reject('invalidAlias', path, 'no matching row');
+    else if (aliasByKey.has(key)) reject('duplicateAlias', path, 'duplicate alias');
+    else aliasByKey.set(key, parsed.data);
+  }
+
+  const profiles = new Map<string, Omit<MatrixProfile, 'cells'> & { cells: MutableCells }>();
+  for (const { row, index } of valid) {
+    const alias = aliasByKey.get(benchmarkKey(row));
     if (alias === undefined) {
-      dropped.noAlias += 1;
+      reject('noAlias', `rows[${index}]`, 'no matching alias');
       continue;
     }
     const visited = new Set<string>();
@@ -173,7 +223,7 @@ export function compileSeed(
         profiles.set(key, profile);
       }
       if (profile.cells[row.taskKind].kind === 'value') {
-        dropped.duplicate += 1;
+        reject('duplicate', `rows[${index}]`, 'duplicate target cell');
         continue;
       }
       profile.cells[row.taskKind] = cellOf(row, nowMs);
@@ -185,6 +235,9 @@ export function compileSeed(
       version: CAPABILITY_MATRIX_VERSION,
       profiles: [...profiles.values()],
     },
-    dropped,
+    validRows: valid.length,
+    reasons,
+    rejected,
+    dropped: { noAlias: rejected.noAlias, duplicate: rejected.duplicate, invalid: rejected.invalidRow },
   };
 }

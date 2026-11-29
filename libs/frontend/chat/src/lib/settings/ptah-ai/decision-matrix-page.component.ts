@@ -16,6 +16,7 @@ import {
   PtahStackedBarComponent,
   PtahStatComponent,
 } from '@ptah-extension/ui';
+import { ROUTING_BADGE_LABELS, type RoutingBadgeState } from '../providers/decision-model-row.view';
 import { dashboardModel, type DashboardRow } from './decision-matrix-dashboard.model';
 import { DecisionMatrixDashboardStore } from './decision-matrix-dashboard.store';
 import { HostRoutingSettingComponent } from './host-routing-setting.component';
@@ -52,6 +53,13 @@ export class DecisionMatrixPageComponent implements OnInit {
     unknown: 'Unknown',
   } as const;
   protected readonly routingModelConfigured = signal<boolean | null>(null);
+  protected readonly routingBadge = signal<RoutingBadgeState | null>(null);
+  protected readonly routingBadgeLabel = computed(() => {
+    const state = this.routingBadge();
+    if (state !== null) return ROUTING_BADGE_LABELS[state];
+    const configured = this.routingModelConfigured();
+    return configured === null ? 'Unknown' : configured ? 'On' : 'Off';
+  });
   protected readonly source = signal<ScoreSource>('measured');
   protected readonly search = signal('');
   protected readonly selection = signal<{ id: string; task: OutcomeTaskKind } | null>(null);

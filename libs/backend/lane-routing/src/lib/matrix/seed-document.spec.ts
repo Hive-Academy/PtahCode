@@ -1,32 +1,104 @@
-import {
-  ANTHROPIC_PROVIDERS,
-  OUTCOME_TASK_KINDS,
-  SUBAGENT_FAMILY,
-  SYSTEM_CLI_TYPES,
-} from '@ptah-extension/shared';
+import { OUTCOME_TASK_KINDS } from '@ptah-extension/shared';
 import { STALENESS_AGE_MS } from '../routing-constants';
-import {
-  CapabilityMatrixSchema,
-  MatrixCellSchema,
-  MatrixCellsSchema,
-} from './matrix.schema';
+import { CapabilityMatrixSchema, MatrixCellSchema, MatrixCellsSchema } from './matrix.schema';
 import { FAMILY_PROFILE_MODEL } from './matrix.types';
-import {
-  SEED_NOTE,
-  SEED_SOURCE_REF,
-  SEED_SOURCE_ROWS,
-  buildSeedMatrix,
-  isStale,
-} from './seed-matrix';
-import { SEED_ALIASES } from './seed-aliases';
-import { compileSeed } from './seed-source';
+import { compileSeed, isStale } from './seed-source';
+import { parseSeedDocument } from './seed-document';
 
-const NOW = Date.parse('2026-10-15T00:00:00Z');
-const DAY_MS = 24 * 60 * 60 * 1000;
+const identity = { sourceId: 'test-board', benchmarkModel: 'Model A', benchmarkEffort: null };
+const row = {
+  ...identity,
+  taskKind: 'implement' as const,
+  value: { score: 80 },
+  sourceRow: 'results/1',
+  sourceRef: 'Fixture dataset',
+  note: 'Fixture implementation task',
+  fetchedAt: '2026-01-03',
+  asOf: '2026-01-01',
+  licenseId: 'NOASSERTION',
+};
+const alias = { ...identity, evidenceRef: 'Fixture catalog', targets: [{ family: 'test', model: 'a' }] };
+const gap = { family: 'test', models: ['b'], reason: 'No row', checkedSources: ['Fixture dataset'] };
+const doc = { schemaVersion: 1, generatedAt: '2026-01-03', rows: [row], aliases: [alias], gaps: [gap] };
+const parse = (input: unknown) => parseSeedDocument(input, 'fixture.json', Date.UTC(2026, 0, 4));
 
-function isProviderFamily(providerId: string): boolean {
-  return ANTHROPIC_PROVIDERS.some((provider) => provider.id === providerId);
-}
+describe('parseSeedDocument', () => {
+  it('compiles a versioned document and preserves informational gaps', () => {
+    const result = parse(JSON.stringify(doc));
+    expect(result).toMatchObject({ whollyInvalid: false, validRows: 1, reasons: [], gaps: [gap] });
+    expect(result.matrix.profiles[0]?.cells).toMatchObject({
+      implement: { score: 80 }, review: { kind: 'unknown' },
+    });
+  });
+
+  it.each([
+    ['taskKind', 'other'], ['value', {}], ['value', { score: 101 }], ['value', { label: 'best' }],
+    ['sourceId', 'invalid id'], ['sourceRef', ''], ['sourceRow', 1], ['note', ' '],
+    ['licenseId', 'not declared'], ['benchmarkModel', null], ['benchmarkEffort', false],
+    ['fetchedAt', 'yesterday'], ['asOf', '2026-02-31'], ['fetchedAt', '2025-12-31'],
+  ])('rejects a bad %s and retains the valid row', (field, value) => {
+    const result = parse({ ...doc, rows: [{ ...row, [field]: value }, row] });
+    expect(result).toMatchObject({ whollyInvalid: false, validRows: 1, rejected: { invalidRow: 1 } });
+    expect(result.reasons).toEqual([expect.stringContaining(`fixture.json rows[0].${field}`)]);
+    expect(result.matrix).toEqual(parse(doc).matrix);
+  });
+
+  it.each([
+    ['{private text', 'unparseable JSON'],
+    [{ ...doc, schemaVersion: 2 }, 'schemaVersion'],
+    [{ ...doc, generatedAt: 'bad' }, 'generatedAt'],
+    [{ ...doc, rows: {} }, 'rows'],
+  ])('reports malformed input without echoing its contents', (input, reason) => {
+    const result = parse(input);
+    expect(result.whollyInvalid).toBe(true);
+    expect(result.reasons).toEqual([expect.stringContaining(reason)]);
+  });
+
+  it('keeps ranking data when an informational gap is malformed', () => {
+    const result = parse({ ...doc, gaps: [gap, { ...gap, models: 'invalid' }] });
+    expect(result).toMatchObject({ whollyInvalid: false, invalidGaps: 1, gaps: [gap] });
+    expect(result.matrix).toEqual(parse(doc).matrix);
+  });
+
+
+  it('returns fresh profiles on every parse', () => {
+    const first = parse(doc).matrix;
+    const second = parse(doc).matrix;
+    expect(second).toEqual(first);
+    expect(second.profiles[0]).not.toBe(first.profiles[0]);
+  });
+  it('accepts the empty fallback', () => {
+    expect(parse({ schemaVersion: 1, rows: [], aliases: [] })).toMatchObject({
+      whollyInvalid: false, reasons: [], matrix: { profiles: [] },
+    });
+  });
+
+  it('rejects orphan, malformed, and repeated aliases independently', () => {
+    const result = parse({ ...doc, aliases: [
+      { ...alias, benchmarkModel: 'model a' }, { ...alias, evidenceRef: undefined },
+      { ...alias, targets: [] }, alias, alias,
+    ] });
+    expect(result.rejected).toMatchObject({ invalidAlias: 3, duplicateAlias: 1 });
+    expect(result.reasons).toHaveLength(4);
+    expect(result.matrix).toEqual(parse(doc).matrix);
+  });
+
+  it('rejects both uses of one source row across kinds', () => {
+    const result = parse({ ...doc, rows: [row, { ...row, taskKind: 'review' }] });
+    expect(result).toMatchObject({
+      whollyInvalid: true, validRows: 0, rejected: { copiedTaskKind: 2 }, matrix: { profiles: [] },
+    });
+    expect(result.reasons.filter(reason => reason.includes('copied-task-kind'))).toHaveLength(2);
+  });
+
+  it('caps reasons while counting every invalid row', () => {
+    const result = parse({ ...doc, rows: Array.from({ length: 25 }, () => null) });
+    expect(result).toMatchObject({ whollyInvalid: true, rejected: { invalidRow: 25 } });
+    expect(result.reasons).toHaveLength(20);
+  });
+});
+
+const NOW = Date.UTC(2026, 9, 15);
 
 const unknownCells = {
   plan: { kind: 'unknown' },
@@ -41,105 +113,27 @@ const seedCell = {
   kind: 'value',
   score: 80,
   source: 'seed',
-  sourceRef: SEED_SOURCE_REF,
-  asOf: '2026-02-17',
+  sourceRef: row.sourceRef,
+  asOf: row.asOf,
   stale: true,
-  note: SEED_NOTE,
-  sourceId: 'swe-bench-verified',
+  note: row.note,
+  sourceId: row.sourceId,
   licenseId: 'NOASSERTION',
-  fetchedAt: '2026-10-14',
-  sourceRow: 'GLM-5 high',
+  fetchedAt: row.fetchedAt,
+  sourceRow: row.sourceRow,
 };
 
 function matrixWith(...profiles: unknown[]) {
   return { version: 1, profiles };
 }
 
-describe('seed matrix', () => {
-  it('validates against the matrix schema', () => {
-    const result = CapabilityMatrixSchema.safeParse(buildSeedMatrix(NOW));
-    expect(result.success).toBe(true);
-  });
-
-  it('seeds at least one profile', () => {
-    expect(buildSeedMatrix(NOW).profiles.length).toBeGreaterThan(0);
-  });
-
-  it('holds unknown in every non-implement cell (Req 6.3)', () => {
-    for (const profile of buildSeedMatrix(NOW).profiles) {
-      for (const kind of OUTCOME_TASK_KINDS) {
-        if (kind === 'implement') continue;
-        expect({
-          profile: profile.model,
-          kind,
-          cell: profile.cells[kind],
-        }).toEqual({ profile: profile.model, kind, cell: { kind: 'unknown' } });
-      }
-    }
-  });
-
-  // Model lists are live-only, so a row's model id is not checked against a
-  // shipped list; only its lane family must exist.
-  it('keys every profile by a lane family and a model id', () => {
-    const systemClis: readonly string[] = SYSTEM_CLI_TYPES;
-    for (const profile of buildSeedMatrix(NOW).profiles) {
-      expect(profile.model).not.toBe(FAMILY_PROFILE_MODEL);
-      const knownFamily =
-        isProviderFamily(profile.family) ||
-        systemClis.includes(profile.family) ||
-        profile.family === SUBAGENT_FAMILY;
-      expect({ family: profile.family, knownFamily }).toEqual({
-        family: profile.family,
-        knownFamily: true,
-      });
-    }
-  });
-
-  it('marks a seed value stale once asOf is older than the staleness age', () => {
-    for (const profile of buildSeedMatrix(NOW).profiles) {
-      const cell = profile.cells.implement;
-      if (cell.kind !== 'value') throw new Error('implement must be seeded');
-      expect(cell.stale).toBe(true);
-    }
-    const freshNow = Date.parse(SEED_SOURCE_ROWS[0].asOf) + DAY_MS;
-    for (const profile of buildSeedMatrix(freshNow).profiles) {
-      expect(profile.cells.implement).toMatchObject({ stale: false });
-    }
-  });
-
-  it('returns fresh objects on every call', () => {
-    const first = buildSeedMatrix(NOW);
-    const second = buildSeedMatrix(NOW);
-    expect(second).toEqual(first);
-    expect(second.profiles[0]).not.toBe(first.profiles[0]);
-  });
-});
-
-describe('shipped seed', () => {
-  it("keeps today's GLM-5 value with zero dropped rows", () => {
-    const result = compileSeed(SEED_SOURCE_ROWS, SEED_ALIASES, NOW);
-    expect(result.dropped).toEqual({ noAlias: 0, duplicate: 0, invalid: 0 });
-    expect(buildSeedMatrix(NOW)).toEqual(result.matrix);
-    expect(result.matrix.profiles).toContainEqual({
-      family: 'z-ai',
-      model: 'glm-5',
-      cells: { ...unknownCells, implement: seedCell },
-    });
-  });
-
-  it('exports aliases as data only', () => {
-    expect(Array.isArray(SEED_ALIASES)).toBe(true);
-  });
-});
-
 describe('compileSeed', () => {
-  const row = SEED_SOURCE_ROWS[0];
-  const alias = SEED_ALIASES[0];
+  const compilerAlias = { ...identity, targets: alias.targets };
 
   it('drops a row with no exact alias match', () => {
     const result = compileSeed(
-      [{ ...row, benchmarkModel: 'glm-5 high' }],
-      SEED_ALIASES,
+      [{ ...row, benchmarkModel: row.benchmarkModel.toLowerCase() }],
+      [compilerAlias],
       NOW,
     );
     expect(result.dropped.noAlias).toBe(1);
@@ -147,13 +141,13 @@ describe('compileSeed', () => {
   });
 
   it('drops an invalid row', () => {
-    const result = compileSeed([{ ...row, licenseId: ' ' }], SEED_ALIASES, NOW);
+    const result = compileSeed([{ ...row, licenseId: ' ' }], [compilerAlias], NOW);
     expect(result.dropped.invalid).toBe(1);
   });
 
   it('keeps the first of two rows for the same key', () => {
     const second = { ...row, value: { score: 10 } };
-    const result = compileSeed([row, second], SEED_ALIASES, NOW);
+    const result = compileSeed([row, second], [compilerAlias], NOW);
     expect(result.dropped.duplicate).toBe(1);
     expect(result.matrix.profiles[0].cells.implement).toMatchObject({
       score: 80,
@@ -162,10 +156,10 @@ describe('compileSeed', () => {
 
   it('counts an occupied target while filling a new target from the same row', () => {
     const second = { ...row, benchmarkModel: 'another model', value: { score: 55 } };
-    const targets = [alias.targets[0], { ...alias.targets[0], effort: 'high' }];
+    const targets = [compilerAlias.targets[0], { ...compilerAlias.targets[0], effort: 'high' }];
     const result = compileSeed(
       [row, second],
-      [alias, { ...alias, benchmarkModel: second.benchmarkModel, targets }],
+      [compilerAlias, { ...compilerAlias, benchmarkModel: second.benchmarkModel, targets }],
       NOW,
     );
     expect(result.dropped).toEqual({ noAlias: 0, duplicate: 1, invalid: 0 });
@@ -178,8 +172,8 @@ describe('compileSeed', () => {
   it('fills one kind per row and keeps effort buckets apart', () => {
     const aliases = [
       {
-        ...alias,
-        targets: [{ ...alias.targets[0], effort: 'high' }, ...alias.targets],
+        ...compilerAlias,
+        targets: [{ ...compilerAlias.targets[0], effort: 'high' }, ...compilerAlias.targets],
       },
     ];
     const result = compileSeed(

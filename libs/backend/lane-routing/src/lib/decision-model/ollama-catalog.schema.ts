@@ -45,6 +45,8 @@ export const OllamaTagEntrySchema = z
     model: ModelIdSchema.optional(),
     digest: z.string().max(OLLAMA_CATALOG_MAX_ID_CHARS).optional(),
     capabilities: z.array(z.string()).optional(),
+    /** Model file size in bytes, as the daemon reports it. */
+    size: z.number().int().nonnegative().optional(),
   })
   .passthrough();
 

@@ -208,17 +208,24 @@ export async function callSystemOne(
     } finally {
       admission?.signal.removeEventListener('abort', onAbort);
       release();
-      measure(
-        result?.ok ? tokenCount(result.result.usage?.input_tokens) : null,
-        admission?.signal.aborted === true ||
-          (result?.ok === false && result.cause === 'timeout'),
-        result?.ok === true,
-      );
+      // A guard skip sent nothing: no rate sample and no token log.
+      if (!(result?.ok === false && result.skipped !== undefined)) {
+        measure(
+          result?.ok ? tokenCount(result.result.usage?.input_tokens) : null,
+          admission?.signal.aborted === true ||
+            (result?.ok === false && result.cause === 'timeout'),
+          result?.ok === true,
+        );
+      }
     }
   } finally {
     release();
   }
   if (!result.ok) {
+    if (result.skipped !== undefined) {
+      // Not sent: nothing was offered (CE2-2 keeps the skip detail in the reason).
+      return emptyOutcome(result.cause, `guard:${result.skipped}`);
+    }
     return {
       sent: true,
       succeeded: false,

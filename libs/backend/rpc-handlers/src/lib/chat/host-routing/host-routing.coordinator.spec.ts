@@ -36,14 +36,18 @@ import {
   PreflightReuseCache,
   type LaneRoutingLogger,
   type PreflightResult,
+  type RankReminderInput,
   type RouteCandidateSource,
   type RouteDecideResult,
   type ScopeAssessment,
   type ScopeConversation,
+  type RouteRef,
+  REMINDER_PHASES,
 } from '@ptah-extension/lane-routing';
 import {
   NextTurnReminderQueue,
   type SdkAdapterTurnEndedEvent,
+  type SessionEndCallback,
   type SessionIdResolvedPayload,
 } from '@ptah-extension/agent-sdk';
 import type { CliDetectionResult } from '@ptah-extension/shared';
@@ -256,17 +260,39 @@ function harness(options: { readonly model?: boolean } = {}) {
     ]),
   };
 
+  const records = new Map<string, RankReminderInput['calibration']>();
+  const clearRouteRecords = jest.fn((sessionId?: string) => {
+    if (sessionId === undefined) records.clear();
+    else records.delete(sessionId);
+  });
+  const rankReminderRoster = jest.fn(async (input: RankReminderInput): Promise<RouteRef | null> => {
+    records.set(input.sessionId, input.calibration);
+    return {
+      routeId: 'rt_test',
+      phases: REMINDER_PHASES.map(([phaseId, kind]) => ({ phaseId, kind, laneLabel: 'codex' })),
+      lanes: ['codex', 'grok'],
+    };
+  });
+  const endCallbacks = new Set<SessionEndCallback>();
+  const sessionEnds = {
+    register(callback: SessionEndCallback) {
+      endCallbacks.add(callback);
+      return () => { endCallbacks.delete(callback); };
+    },
+  };
   const coordinator = new HostRoutingCoordinator(
     logger,
     setting,
     { assess },
-    { decide },
+    { decide, clearRouteRecords, rankReminderRoster },
     config,
     queue,
     { build: () => ({ agent }) },
     cache,
     events,
     registry,
+    undefined,
+    sessionEnds,
   );
   const fingerprint = JSON.stringify(config.getSelection());
 
@@ -280,6 +306,12 @@ function harness(options: { readonly model?: boolean } = {}) {
     assess,
     decide,
     agent,
+    clearRouteRecords,
+    records,
+    endSession(sessionId: string) {
+      for (const callback of endCallbacks) void callback({ sessionId, workspaceRoot: '/ws', cause: 'tab-close' });
+    },
+    rankReminderRoster,
     fingerprint,
     /** Queue the next scope answer; returns a handle when deferred. */
     nextAnswer(spec: AnswerSpec): void {
@@ -334,6 +366,153 @@ function harness(options: { readonly model?: boolean } = {}) {
 // ---------------------------------------------------------------------------
 
 describe('HostRoutingCoordinator', () => {
+  it.each(['unavailable', 'unknown engineering'])('queues a next-turn rule reminder for %s', async (mode) => {
+    const h = harness();
+    if (mode === 'unknown engineering') h.nextAnswer({ e: null });
+    h.turn('fix the bug');
+    expect(h.queue.take(SDK)).toBeNull();
+    await flush();
+    expect(h.queue.take(SDK)).toMatch(/taskType=BUGFIX \(rules\); depth=\w+ \(rules\)/);
+    expect(h.queue.take(SDK)).toBeNull();
+    expect(h.decide).not.toHaveBeenCalled();
+    expect(h.records.get(SDK)).toEqual({
+      taskType: 'BUGFIX', depth: 'Minimal', proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
+    });
+  });
+
+  it.each(['model-cold', 'low-confidence'] as const)('fills missing %s answers with rules', async (cause) => {
+    const h = harness();
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    const result = preflight();
+    const fallback = { value: null, source: 'skill-table', confidence: null, fallbackCause: cause, modelProposal: null } as const;
+    const cold = cause === 'model-cold';
+    h.deferDecide().resolve({
+      ...result,
+      taskType: { ...fallback, modelProposal: cold ? null : { option: 'FEATURE', confidence: 0.4 } },
+      depth: { ...fallback, modelProposal: cold ? null : { option: 'Full', confidence: 0.3 } },
+      overallConfidence: null,
+    });
+    h.turn('fix the bug');
+    await flush();
+    const reminder = h.queue.take(SDK);
+    expect(reminder).toContain('taskType=BUGFIX (rules)');
+    expect(reminder).toContain('depth=Minimal (rules)');
+    expect(h.records.get(SDK)).toEqual({
+      taskType: 'BUGFIX', depth: 'Minimal', proposalTaskType: cold ? null : 'FEATURE',
+      proposalDepth: cold ? null : 'Full', proposalConfidence: cold ? null : 0.3,
+    });
+    expect(h.queue.take(SDK)).toBeNull();
+  });
+
+  it('skips a conversational turn without a model answer', async () => {
+    const h = harness();
+    h.turn('thanks');
+    await flush();
+    expect(h.queue.take(SDK)).toBeNull();
+    expect(h.rankReminderRoster).not.toHaveBeenCalled();
+  });
+
+  it('clears only the ended session and discards its pending reminder', async () => {
+    const h = harness();
+    const rank = deferred<RouteRef | null>();
+    h.rankReminderRoster.mockReturnValueOnce(rank.promise);
+    h.turn('fix the bug');
+    await flush();
+    h.endSession(SDK);
+    rank.resolve(null);
+    await flush();
+    expect(h.clearRouteRecords).toHaveBeenCalledWith(SDK);
+    expect(h.queue.take(SDK)).toBeNull();
+  });
+
+  it('reranks under the resolved alias and clears all tab keys at session end', async () => {
+    const h = harness();
+    const finish = deferred<void>();
+    h.rankReminderRoster.mockImplementationOnce(async (input) => {
+      await finish.promise;
+      h.records.set(input.sessionId, input.calibration);
+      return { routeId: 'rt_old', phases: [], lanes: [] };
+    });
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('fix the bug', null);
+    await flush();
+    expect(h.rankReminderRoster.mock.calls[0][0].sessionId).toBe(TAB);
+    h.registry.fire({ tabId: TAB, realSessionId: SDK, timestamp: 1 });
+    finish.resolve();
+    await flush();
+    expect(h.records.has(TAB)).toBe(false);
+    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
+    expect(h.records.has(SDK)).toBe(true);
+    expect(h.queue.take(SDK)).toContain('rt_test');
+
+    h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
+    h.clearRouteRecords.mockClear();
+    h.endSession('final');
+    expect(h.clearRouteRecords.mock.calls.flat().sort()).toEqual([TAB, SDK, 'final'].sort());
+  });
+
+  it('leaves the revision available for the next turn after a second key change', async () => {
+    const h = harness();
+    const first = deferred<RouteRef | null>();
+    const second = deferred<RouteRef | null>();
+    h.rankReminderRoster.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('fix the bug', null);
+    await flush();
+    h.registry.fire({ tabId: TAB, realSessionId: SDK, timestamp: 1 });
+    first.resolve(null);
+    await flush();
+    h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
+    second.resolve(null);
+    await flush();
+    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
+    for (const key of [TAB, SDK, 'final']) expect(h.queue.take(key)).toBeNull();
+    expect(h.clearRouteRecords).toHaveBeenCalledWith(SDK);
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
+    h.turn('continue', 'final');
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+    expect(h.queue.take('final')).toContain('rt_test');
+  });
+
+  it('preserves the replacement session when the displaced alias ends', async () => {
+    const h = harness();
+    h.turn('fix the bug');
+    await flush();
+    h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 1 });
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('implement retries', 'final');
+    await flush();
+    h.endSession(SDK);
+    expect(h.records.has(SDK)).toBe(false);
+    expect(h.records.has('final')).toBe(true);
+    expect(h.queue.take('final')).toContain('rt_test');
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
+    h.turn('continue', 'final');
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Disable', 'epoch change', 'model change'])('clears route records and discards pending ranking on %s', async (reset) => {
+    const h = harness();
+    const rank = deferred<RouteRef | null>();
+    h.rankReminderRoster.mockReturnValueOnce(rank.promise);
+    h.turn('fix the bug');
+    await flush();
+    expect(h.rankReminderRoster).toHaveBeenCalledTimes(1);
+    if (reset === 'model change') {
+      h.setModel('second');
+      h.announce(MODEL_KEY);
+    } else {
+      h.toggle(false);
+      if (reset === 'epoch change') h.toggle(true);
+    }
+    rank.resolve(null);
+    await flush();
+    expect(h.clearRouteRecords).toHaveBeenCalledWith();
+    expect(h.queue.take(SDK)).toBeNull();
+  });
+
   describe('enablement', () => {
     it('makes zero scope and pre-flight calls when the setting is off, and clears the cache', async () => {
       const h = harness();
@@ -412,12 +591,8 @@ describe('HostRoutingCoordinator', () => {
         request: expect.stringContaining('add retries to the downloader'),
       });
       const reminder = h.queue.take(SDK);
-      expect(reminder).toContain('Routing: pre-flight taskType=FEATURE');
-      expect(reminder).toContain('Available lanes: codex, grok.');
-      expect(reminder).toContain(
-        // Every host-listed role is a routable candidate (decision O-23).
-        'Available subagents: backend-developer, workspace-only-role, senior-tester.',
-      );
+      expect(reminder).toContain('Routing: taskType=FEATURE (model, 0.90); depth=Full (model, 0.80)');
+      expect(reminder).toContain('Lanes: codex, grok.');
       expect(reminder).not.toContain('copilot');
       expect(h.queue.take(SDK)).toBeNull();
       expect(h.hit()).not.toBeNull();
@@ -501,7 +676,7 @@ describe('HostRoutingCoordinator', () => {
       expect(h.decide).toHaveBeenCalledTimes(1);
       d.resolve(preflight());
       await flush();
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
       expect(h.queue.take(TAB)).toBeNull();
     });
 
@@ -547,15 +722,13 @@ describe('HostRoutingCoordinator', () => {
 
     it('omits the candidate lists when the listing fails', async () => {
       const h = harness();
-      h.agent.list.mockRejectedValueOnce(new Error('detect failed'));
-      h.agent.listRoles.mockRejectedValueOnce(new Error('roles failed'));
+      h.rankReminderRoster.mockResolvedValueOnce(null);
       h.nextAnswer({ e: 'yes', s: 'yes' });
       h.turn('add retries to the downloader');
       await flush();
       const reminder = h.queue.take(SDK);
-      expect(reminder).toContain('Routing: pre-flight');
-      expect(reminder).not.toContain('Available lanes');
-      expect(reminder).not.toContain('Available subagents');
+      expect(reminder).toContain('Routing: taskType=');
+      expect(reminder).toContain('No roster available.');
     });
   });
 
@@ -579,7 +752,7 @@ describe('HostRoutingCoordinator', () => {
       await flush();
       expect(h.decide).toHaveBeenCalledTimes(1);
       expect(h.hit()).not.toBeNull();
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
       expect(h.queue.take(SDK)).toBeNull();
 
       // pendingScope and previousUserTurn are still turn 2's text.
@@ -619,7 +792,7 @@ describe('HostRoutingCoordinator', () => {
       a2.resolve(answered({ e: 'yes', s: 'yes' }));
       await flush();
       expect(h.decide).toHaveBeenCalledTimes(1);
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
     });
   });
 
@@ -650,7 +823,7 @@ describe('HostRoutingCoordinator', () => {
       a2.resolve(answered({ e: 'yes', r: 'continuation', m: 'no', s: 'yes' }));
       await flush();
       expect(h.decide).toHaveBeenCalledTimes(2);
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
       expect(h.queue.take(SDK)).toBeNull();
     });
 
@@ -694,7 +867,7 @@ describe('HostRoutingCoordinator', () => {
       h.turn('add retries to the downloader');
       await flush();
       expect(h.decide).toHaveBeenCalledTimes(1);
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
     });
 
     it('off then on before an old pre-flight settles, with a new same-revision pre-flight', async () => {
@@ -757,7 +930,7 @@ describe('HostRoutingCoordinator', () => {
       expect(h.decide).toHaveBeenCalledTimes(2);
       newDecide.resolve(preflight());
       await flush();
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
     });
   });
 
@@ -794,7 +967,7 @@ describe('HostRoutingCoordinator', () => {
       h.turn('same plan');
       await flush();
       expect(h.decide).toHaveBeenCalledTimes(2);
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
     });
 
     it('a write that keeps the switch on still cancels work started before it', async () => {
@@ -909,7 +1082,7 @@ describe('HostRoutingCoordinator', () => {
       h.turn('same plan');
       await flush();
       expect(h.decide).toHaveBeenCalledTimes(2);
-      expect(h.queue.take(SDK)).toContain('Routing: pre-flight');
+      expect(h.queue.take(SDK)).toContain('Routing: taskType=');
     });
 
     it('a late "on" event keeps a new same-revision request admitted after the value read on', async () => {

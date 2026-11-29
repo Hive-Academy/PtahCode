@@ -1876,6 +1876,13 @@ export function formatAgentSpawn(
           ...(result.status === 'starting' && !result.waitingForMemory
             ? ['Wait for the completion signal; ptah_agent_status shows when this lane starts running.']
             : []),
+          ...(result.routing ? [
+            `Routing: ${result.routing.facts.source}`,
+            `Route: ${result.routing.facts.routeId}/${result.routing.facts.phaseId}`,
+            result.routing.alternative
+              ? `Alternative: ${result.routing.alternative.laneId} (${result.routing.alternative.total})`
+              : 'Alternative: none',
+          ] : []),
           ...formatLanePolicyLines(result),
           `**Started:** ${result.startedAt}`,
           ...(result.cliSessionId

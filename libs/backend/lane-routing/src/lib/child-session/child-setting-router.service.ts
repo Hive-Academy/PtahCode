@@ -3,6 +3,7 @@ import { childModelCandidates, childModelTier, preferredChildModels } from './ch
 import type { EffortLevel } from '@ptah-extension/shared';
 import type { DecisionModelConfig } from '../decision-model/decision-model.config';
 import { DecisionCaller } from '../decision-model/decision-caller';
+import type { DecisionGuard } from '../decision-model/decision-guard';
 import type { StructuredDecisionCompleter } from '../decision-model/structured-decision.port';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { runFixedRequest } from '../pipeline/model-refine';
@@ -34,12 +35,14 @@ export class ChildSettingRouterService {
   constructor(
     config: DecisionModelConfig,
     private readonly logger: LaneRoutingLogger,
-    structured?: StructuredDecisionCompleter,
+    structured: StructuredDecisionCompleter | undefined,
+    guard: DecisionGuard,
   ) {
     this.caller = new DecisionCaller({
       config,
       logger,
       ...(structured ? { structured } : {}),
+      guard,
     });
   }
 

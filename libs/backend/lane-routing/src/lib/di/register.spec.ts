@@ -10,12 +10,30 @@ import {
 
 import { DecisionModelCatalog } from '../decision-model/decision-model.catalog';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
+import type { DecisionCallerDependencies } from '../decision-model/decision-caller';
+import { DecisionGuard } from '../decision-model/decision-guard';
 import type { StructuredDecisionCompleter } from '../decision-model/structured-decision.port';
 import { DecisionModelFailureClassifier } from '../failure-class/decision-model-failure-classifier';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { RouteDecideService } from '../route-decide.service';
 import { registerLaneRoutingServices } from './register';
 import { LANE_ROUTING_TOKENS } from './tokens';
+
+// Records the dependencies of every `DecisionCaller` built anywhere in the
+// lane-routing lib; behaviour is the real class.
+const mockCallerDeps: DecisionCallerDependencies[] = [];
+jest.mock('../decision-model/decision-caller', () => {
+  const actual = jest.requireActual<
+    typeof import('../decision-model/decision-caller')
+  >('../decision-model/decision-caller');
+  class RecordingDecisionCaller extends actual.DecisionCaller {
+    constructor(deps: DecisionCallerDependencies) {
+      super(deps);
+      mockCallerDeps.push(deps);
+    }
+  }
+  return { ...actual, DecisionCaller: RecordingDecisionCaller };
+});
 
 function testLogger(): LaneRoutingLogger {
   return {
@@ -174,5 +192,50 @@ describe('registerLaneRoutingServices', () => {
     ).resolves.toBe('crash');
 
     expect(complete).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers one decision guard per container without a network call', () => {
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    try {
+      const child = platformChild();
+      registerLaneRoutingServices(child, testLogger());
+
+      const guard = child.resolve(LANE_ROUTING_TOKENS.DECISION_GUARD);
+
+      expect(guard).toBeInstanceOf(DecisionGuard);
+      expect(guard).toBe(child.resolve(LANE_ROUTING_TOKENS.DECISION_GUARD));
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      const other = platformChild();
+      registerLaneRoutingServices(other, testLogger());
+      expect(other.resolve(LANE_ROUTING_TOKENS.DECISION_GUARD)).not.toBe(guard);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('gives every DI-built DecisionCaller the same registered guard', () => {
+    const child = platformChild();
+    registerLaneRoutingServices(child, testLogger());
+    mockCallerDeps.length = 0;
+
+    child.resolve(LANE_ROUTING_TOKENS.DECISION_CALLER);
+    child.resolve(LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER);
+    child.resolve(LANE_ROUTING_TOKENS.CHILD_SETTING_ROUTER);
+    child.resolve(LANE_ROUTING_TOKENS.SCOPE_CHECK_SERVICE);
+    child.resolve(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE);
+    child.resolve(LANE_ROUTING_TOKENS.TASK_KIND_CLASSIFIER);
+    const guard = child.resolve<DecisionGuard>(
+      LANE_ROUTING_TOKENS.DECISION_GUARD,
+    );
+
+    // DECISION_CALLER (shared with SKILL_RANKING_CALLER), the child-setting
+    // router, scope check, route decide and the task-kind classifier.
+    const classifier = child.resolve<DecisionModelFailureClassifier>(LANE_ROUTING_TOKENS.FAILURE_CLASSIFIER);
+    expect(classifier['deps'].guard).toBe(guard);
+    expect(mockCallerDeps).toHaveLength(5);
+    for (const deps of mockCallerDeps) {
+      expect(deps.guard).toBe(guard);
+    }
   });
 });

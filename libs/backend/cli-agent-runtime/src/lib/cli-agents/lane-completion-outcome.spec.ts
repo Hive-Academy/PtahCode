@@ -22,6 +22,9 @@ describe('enqueueLaneCompletionOutcome routing facts', () => {
   const routeFacts: NonNullable<AgentProcessInfo['routeFacts']> = {
     routeId: 'route-1', phaseId: 'phase-1', laneId: 'claude', model: 'routed-model',
     effort: 'max', source: 'model', decisionModel: `claude:${'a'.repeat(128)}`, proposalConfidence: 0.75,
+    calibration: {
+      taskType: 'FEATURE', depth: 'Full', proposalTaskType: 'BUG', proposalDepth: 'Partial', proposalConfidence: 0.5,
+    },
   };
 
   async function writeOutcome(overrides: Partial<AgentProcessInfo>) {
@@ -67,7 +70,35 @@ describe('enqueueLaneCompletionOutcome routing facts', () => {
       routedEffort: 'max',
       decisionModel: `claude:${'a'.repeat(121)}`,
       proposalConfidence: 0.75,
-      routingSource: 'pin',
+      routingSource: 'model',
+      calibrationTaskType: 'FEATURE',
+      calibrationDepth: 'Full',
+      proposalTaskType: 'BUG',
+      proposalDepth: 'Partial',
+    });
+  });
+
+  it('records unequal gate and pre-flight proposal confidences independently', async () => {
+    expect(await writeOutcome({ routeFacts })).toMatchObject({
+      proposalConfidence: 0.75,
+      calibrationProposalConfidence: 0.5,
+    });
+  });
+
+  it('preserves explicit null calibration fields and zero pre-flight confidence', async () => {
+    expect(await writeOutcome({
+      routeFacts: {
+        ...routeFacts,
+        proposalConfidence: null,
+        calibration: { taskType: null, depth: null, proposalTaskType: null, proposalDepth: null, proposalConfidence: 0 },
+      },
+    })).toMatchObject({
+      calibrationTaskType: null,
+      calibrationDepth: null,
+      proposalTaskType: null,
+      proposalDepth: null,
+      proposalConfidence: null,
+      calibrationProposalConfidence: 0,
     });
   });
 
@@ -144,6 +175,10 @@ describe('enqueueLaneCompletionOutcome routing facts', () => {
       decisionModel: null,
       proposalConfidence: null,
       routingSource: 'not-routed',
+      calibrationTaskType: null,
+      calibrationDepth: null,
+      proposalTaskType: null,
+      proposalDepth: null,
     });
   });
 });

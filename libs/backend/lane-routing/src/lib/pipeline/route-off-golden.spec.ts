@@ -32,6 +32,7 @@ import type {
   LaneOutcomeSummary,
 } from '@ptah-extension/shared';
 
+import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import type {
   ChosenEntry,
   GateResult,
@@ -70,11 +71,6 @@ const TIMEOUT_REPLY: SystemOneCallResult = {
   notFound: false,
   detail: 'slow',
 };
-
-interface FakeRoute {
-  readonly status: number;
-  readonly body: string;
-}
 
 function testLogger(): LaneRoutingLogger {
   return {
@@ -134,22 +130,6 @@ function memoryRotation(): {
     },
   };
 }
-
-function fakeFetch(routes: Record<string, FakeRoute>): SystemOneFetch {
-  return async (url) => {
-    const path = new URL(url).pathname;
-    const route = routes[path] ?? { status: 404, body: '404 page not found' };
-    return {
-      ok: route.status >= 200 && route.status < 300,
-      status: route.status,
-      text: async () => route.body,
-    };
-  };
-}
-
-const warmResidency = fakeFetch({
-  '/api/ps': { status: 200, body: '{"models":[{"name":"nimble:latest"}]}' },
-});
 
 function configFor(
   selection: unknown,
@@ -278,6 +258,7 @@ function goldenHarness(options: {
     ),
   };
   const service = new RouteDecideService({
+    guard: passThroughGuard(),
     rotationSetting: { isEnabled: () => true },
     config: configFor(
       OLLAMA,
@@ -292,7 +273,6 @@ function goldenHarness(options: {
     seams: {
       now: () => FIXED_NOW_MS,
       monotonicNow: () => FIXED_MONOTONIC_MS,
-      residencyFetch: warmResidency,
       systemOne: () => ({
         decide: async (payload) => {
           calls.push(payload);

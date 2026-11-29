@@ -6,7 +6,8 @@ import {
 } from '@ptah-extension/shared';
 import { NEUTRAL_SCORE, OUTCOME_WINDOW_MS } from '../routing-constants';
 import { blendedMean, blendedRate } from './blend';
-import { buildSeedMatrix, isStale } from './seed-matrix';
+import { defaultSeedProfiles } from './seed-layer';
+import { isStale } from './seed-source';
 import {
   CAPABILITY_MATRIX_VERSION,
   FAMILY_PROFILE_MODEL,
@@ -29,7 +30,7 @@ import {
  * prior (Requirement 8): `round(100 * (s + k * prior / 100) / (n + k))`
  * with `k = BLEND_PRIOR_WEIGHT`, successes `s` and observed runs `n`. The
  * prior is the score of the exact seed cell for the same family, model
- * and task kind (`buildSeedMatrix`, a pure function of `nowMs`), else
+ * and task kind, else
  * `NEUTRAL_SCORE`. The score is the blended delivered rate when only
  * delivery has runs, the blended review pass rate when only review does,
  * otherwise the mean of the two, rounded half away from zero. `asOf` is
@@ -76,6 +77,7 @@ interface RateBucket {
 export function deriveLocalMatrix(
   summaries: readonly LaneOutcomeSummary[],
   nowMs: number,
+  seedProfiles: readonly MatrixProfile[] = defaultSeedProfiles(nowMs),
 ): CapabilityMatrix {
   assertFiniteNow(nowMs);
   const sinceMs = nowMs - OUTCOME_WINDOW_MS;
@@ -87,7 +89,7 @@ export function deriveLocalMatrix(
   }
   return {
     version: CAPABILITY_MATRIX_VERSION,
-    profiles: profilesFrom(buckets, nowMs),
+    profiles: profilesFrom(buckets, nowMs, seedProfiles),
   };
 }
 
@@ -249,6 +251,7 @@ function countSummary(bucket: RateBucket, summary: LaneOutcomeSummary): void {
 function profilesFrom(
   buckets: Map<string, RateBucket>,
   nowMs: number,
+  seedProfiles: readonly MatrixProfile[],
 ): MatrixProfile[] {
   const drafts = new Map<
     string,
@@ -258,7 +261,6 @@ function profilesFrom(
       cells: Record<OutcomeTaskKind, MatrixCell>;
     }
   >();
-  const seedProfiles = buildSeedMatrix(nowMs).profiles;
   for (const bucket of buckets.values()) {
     const cell = cellFrom(bucket, nowMs, priorScore(bucket, seedProfiles));
     if (cell === undefined) continue;

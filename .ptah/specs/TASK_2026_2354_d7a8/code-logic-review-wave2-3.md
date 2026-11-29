@@ -1,0 +1,36 @@
+# Code logic review: waves 2 and 3
+Verdict: REVISE
+Review family: kimi-code. Implementer families: codex, antigravity.
+
+## Blocking
+
+1. `libs/backend/lane-routing/src/lib/decision-model/decision-caller.ts:38,185-249` — The guard remains optional, and both guardless branches call the client. With a saved 15,000 ms timeout and a cold Ollama model, `factory(defaults)` has no cold probe when `timeoutExplicit` is true. The budget branch explicitly sets `coldTimeoutMs: undefined`. `SystemOneClient` then sends the model-named POST with the short warm budget (`system-one.client.ts:270-276`). A guardless custom/remote caller has the same defect. This recreates the cold-load path that crashed sessions. **Fix:** complete E7b: make `guard` required, supply the shared guard at every constructor, and delete the guardless send branches. Until then, fail closed with `model-cold` instead of calling the factory. Add local and remote guardless fixtures that assert zero POST requests.
+
+## Serious
+
+1. `libs/backend/lane-routing/src/lib/route-decide.service.ts:316-325,399` and `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/spawn-route-resolver.ts:71-83` — R33 calibration is not recorded for normal gate, automatic, or pinned routes. `decideGate` calls `store` without calibration. The resolver always supplies `calibration: null` for new spawns, so the cache-reading branch that requires `undefined` never runs through the dispatcher. Routed facts and completion records therefore contain `calibration: null`, not the gate labels and latest pre-flight proposal. **Fix:** thread `context.sessionKey` into `decideGate`, build calibration from `args` plus `PreflightReuseCache`, and pass it to `store`. In the resolver, omit `calibration` for a new automatic or pin route so `rankForSpawn` derives it; preserve an existing route record's value on mismatch and resume.
+
+2. `libs/backend/rpc-handlers/src/lib/chat/host-routing/host-routing.coordinator.ts:509-515` — Every reminder route is stored with `calibration: null`. A spawn that uses the supplied reminder route therefore loses the R30 rule-based task type and depth, plus any low-confidence model proposal, contrary to R33. **Fix:** pass `{ taskType: labels.taskType.value, depth: labels.depth.value, proposalTaskType: result?.taskType.modelProposal?.option ?? null, proposalDepth: result?.depth.modelProposal?.option ?? null, proposalConfidence: result?.overallConfidence ?? null }`. Add a coordinator-to-`spawnFacts` fixture for a reminder route.
+
+## Moderate
+
+1. `libs/backend/lane-routing/src/lib/pipeline/gather.ts:666-674` and `libs/backend/lane-routing/src/lib/matrix/seed-catalog-match.ts:45-48` — Gather converts missing or `unknown` effort evidence to `[]`. The matcher interprets that empty array as a known list, so every effort-specific profile for that model is unmatched. This contradicts D45 and produces false `seed profiles with no installed lane` diagnostics for the shipped `max` and `high` profiles. **Fix:** create an `effortsByModel` entry only when efforts exist and their provenance is not `unknown`; omit the entry otherwise. Add a gather-to-store integration fixture with unknown efforts. This does not break a lane config or delete data, but it makes catalog diagnostics unreliable.
+
+2. `libs/backend/lane-routing/src/lib/matrix/seed-layer.ts:41-48` and `libs/backend/lane-routing/src/lib/matrix/capability-matrix.store.ts:211-219` — After a valid user seed has loaded, a later wholly invalid replacement falls directly to the packaged asset. No last-valid seed is retained. R13 requires the last valid in-memory user seed before the lower layer. An invalid edit can therefore change ranking until the user repairs the file. **Fix:** return the layer origin from `readSeed`, cache each valid user-origin matrix in the store, and use that cache before the asset on a wholly invalid read. Keep the existing diagnostic. No file is deleted, but the prior in-memory seed values are lost.
+
+3. `libs/backend/rpc-handlers/src/lib/chat/host-routing/host-routing.coordinator.ts:509-524,593-605,185-195` — Session-id resolution can race roster ranking. Ranking receives the old `latestSessionKey`, then the alias handler installs the real session id. The reminder is queued under the new key, but its route remains stored under the old key. Session end clears only the new key, leaving the route alive after session end. **Fix:** capture the roster session key and recheck it after the await. On a change, clear the old session record and rerank or migrate it before delivery; also clear every known alias key at session end. This leaves stale in-memory state; it does not break a lane config or delete user data.
+
+## Minor
+
+None. The five logic checks map to Blocking 1 for silent and dependency-failure behavior, Moderate 1 for wrong input data, Moderate 2 for a user edit, and Moderate 3 for missing lifecycle handling.
+
+## Checked and correct
+
+- **Spawn routing:** `spawn-route-resolver.ts:27-83`, `protocol-dispatcher.ts:1428-1498`, and `route-namespace.builder.ts:181-191` preserve a named at-limit lane through the real `force` gate, keep no-ranker hosts on unchanged auto-detect, reject expired routes before admission, preserve caller model/tier/effort, and apply host facts over caller `routingSource`. Calibration exceptions are above.
+- **Spawn and reminder ranking:** `route-decide.service.ts:243-338` uses an unset caller, performs no decision-model call, applies no rotation write, and filters lanes before planning through `phase-plan.ts:519-520`. At-limit lanes are absent from winners, alternatives, and reminder lane lists. `route-record.registry.ts:39-65` keeps session routes outside FIFO and supports targeted and global session cleanup.
+- **Decision guard wiring:** `decision-caller.ts:277-299` settles every admitted ticket once in `finally`, including thrown factories and aborts. `di/register.ts:79-106,120-133,205-220,269-334,353-365` shares one container guard across all five callers. `decision-guard.ts:205-227` keeps `probeStatus` GET-only. The guardless exception is Blocking 1.
+- **Reminder delivery:** `host-routing.coordinator.ts:313-324,481-527` covers unavailable scope, null engineering, model-cold, and low-confidence with one reminder per generation. Epoch, generation, enablement, and configuration guards run after the roster await. `routing-reminder.format.ts:46-64` trims only the optional lane tail and preserves mandatory text within 600 characters. Reset and session-end cleanup calls exist; their races and calibration are above.
+- **Seed loading:** `seed-layer.ts:29-48` implements user-file, packaged-asset, then empty fallback with reasons, and `capability-matrix.store.ts:213-246` reloads on each load and merged-view read. Unmatched profiles stay in one debug log (`capability-matrix.store.ts:247-256`). The last-valid and unknown-effort exceptions are above.
+- **Rule classifier:** `rule-classifier.ts:34-159` has deterministic first-row precedence, listed whole-word inflections, count overrides, and the required depth table.
+
+Static review only: no tests, builds, Nx commands, Ollama requests, or `ptah_route_decide` calls were run. Scoped diagnostics were attempted twice; both returned unavailable after 45 seconds with all ten files unchecked.

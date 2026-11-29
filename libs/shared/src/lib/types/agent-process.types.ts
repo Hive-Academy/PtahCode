@@ -501,6 +501,14 @@ export interface LaneRequestContext {
   readonly source: LaneRequestContextSource;
 }
 
+export interface RouteCalibration {
+  readonly taskType: import('./task-spec.types').TaskType | null;
+  readonly depth: 'Full' | 'Partial' | 'Minimal' | null;
+  readonly proposalTaskType: string | null;
+  readonly proposalDepth: string | null;
+  readonly proposalConfidence: number | null;
+}
+
 export interface RouteSpawnFacts {
   readonly routeId: string;
   readonly phaseId: string;
@@ -510,6 +518,12 @@ export interface RouteSpawnFacts {
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
+  readonly calibration?: RouteCalibration | null;
+}
+
+export interface SpawnRoutingSummary {
+  readonly facts: RouteSpawnFacts;
+  readonly alternative: { readonly laneId: string; readonly total: number | null } | null;
 }
 
 export interface SpawnAgentRequest {
@@ -645,6 +659,7 @@ export interface AgentOutput {
 }
 
 export interface SpawnAgentResult {
+  readonly routing?: SpawnRoutingSummary;
   readonly waitingForMemory?: boolean;
   /** CLI is a placeholder until detection resolves. */
   readonly cliDetectionPending?: boolean;

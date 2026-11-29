@@ -10,18 +10,28 @@ import { systemOneClientOptions } from '../pipeline/model-refine';
 import type { OpenedCaller } from '../pipeline/phase-plan';
 import { PrefillRateStore } from '../pipeline/prefill-rate.store';
 import { DECISION_REQUEST_TIMEOUT_MS } from '../routing-constants';
+import type {
+  DecisionGuard,
+  DecisionGuardRequest,
+  DecisionGuardSettlement,
+  DecisionGuardSkipCause,
+} from './decision-guard';
 import type { DecisionModelConfig } from './decision-model.config';
 import { keyOf } from './decision-model.probe';
 import type { DecisionModelKind } from './decision-model.types';
 import type { StructuredDecisionCompleter } from './structured-decision.port';
 import {
+  SYSTEM_ONE_TIMEOUT_MS,
   SystemOneClient,
+  type SystemOneCallFailure,
+  type SystemOneCallResult,
   type SystemOneClientOptions,
 } from './system-one.client';
 
 export interface DecisionCallerDependencies {
   readonly config: DecisionModelConfig;
   readonly logger: LaneRoutingLogger;
+  readonly guard: DecisionGuard;
   readonly structured?: StructuredDecisionCompleter;
   readonly readPrefillTokensPerSecond?: () => unknown;
   readonly seams?: {
@@ -167,23 +177,61 @@ export class DecisionCaller {
       budget?.maxTimeoutMs !== undefined
         ? validBudgetMs(budget.maxTimeoutMs)
         : caller.target.timeoutMs;
+    const guard = this.deps.guard;
+    const guardRequest = {
+      selection: caller.selection,
+      target: caller.target,
+    };
     return {
       kind: 'system-one',
       caller:
         budget === undefined
-          ? factory(defaults)
+          ? {
+              decide: (payload) =>
+                this.guardedDecide(
+                  guard,
+                  {
+                    ...guardRequest,
+                    warmMs: defaults.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS,
+                    coldMs: defaults.coldTimeoutMs,
+                  },
+                  (budgetMs) =>
+                    factory({
+                      ...defaults,
+                      timeoutMs: budgetMs,
+                      // CE2-4: the guard picked the budget; no second residency probe.
+                      coldTimeoutMs: undefined,
+                    }).decide(payload),
+                ),
+            }
           : {
-              decide: (payload, timeoutCapMs) =>
-                factory({
-                  ...defaults,
-                  timeoutMs: Math.min(
-                    maxTimeoutMs,
-                    Math.floor(
-                      validBudgetMs(timeoutCapMs ?? budget.remainingMs()),
-                    ),
+              decide: (payload, timeoutCapMs) => {
+                const timeoutMs = Math.min(
+                  maxTimeoutMs,
+                  Math.floor(
+                    validBudgetMs(timeoutCapMs ?? budget.remainingMs()),
                   ),
-                  coldTimeoutMs: undefined,
-                }).decide(payload),
+                );
+                return this.guardedDecide(
+                  guard,
+                  {
+                    ...guardRequest,
+                    warmMs: timeoutMs,
+                    coldMs: undefined,
+                    signal: budget.signal,
+                  },
+                  (budgetMs) =>
+                    factory({
+                      ...defaults,
+                      // Re-capped: the guard's probes spent part of the budget.
+                      timeoutMs: Math.min(
+                        budgetMs,
+                        Math.floor(validBudgetMs(budget.remainingMs())),
+                      ),
+                      coldTimeoutMs: undefined,
+                    }).decide(payload),
+                );
+              },
             },
       provider: caller.provider,
       model: caller.target.model,
@@ -204,6 +252,36 @@ export class DecisionCaller {
             },
           }),
     };
+  }
+
+  /**
+   * Asks the guard, then sends at most one request. Every `send` ticket is
+   * settled exactly once in the `finally` (D34), including a thrown error
+   * and an aborted signal.
+   */
+  private async guardedDecide(
+    guard: DecisionGuard,
+    request: DecisionGuardRequest,
+    send: (budgetMs: number) => Promise<SystemOneCallResult>,
+  ): Promise<SystemOneCallResult> {
+    const decision = await guard.admit(request);
+    if (decision.kind === 'skip') {
+      return skippedFailure(decision.cause, decision.detail);
+    }
+    let outcome: DecisionGuardSettlement = 'failed';
+    try {
+      const result = await send(decision.budgetMs);
+      outcome = settlementOf(result, request.signal);
+      return result;
+    } catch (error: unknown) {
+      outcome =
+        request.signal?.aborted === true || isAbortError(error)
+          ? 'aborted'
+          : 'failed';
+      throw error;
+    } finally {
+      guard.settle(decision.ticket, outcome);
+    }
   }
 
   private configuredPrefillRate(): number | undefined {
@@ -243,6 +321,37 @@ export class DecisionCaller {
 
 function validBudgetMs(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+/** A guard skip as a typed failure; no request was sent (CE2-2). */
+function skippedFailure(
+  cause: DecisionGuardSkipCause,
+  detail: string,
+): SystemOneCallFailure {
+  return {
+    ok: false,
+    cause: cause === 'unreachable' ? 'unreachable' : 'model-cold',
+    detail,
+    notFound: false,
+    skipped: cause,
+  };
+}
+
+function settlementOf(
+  result: SystemOneCallResult,
+  signal: AbortSignal | undefined,
+): DecisionGuardSettlement {
+  if (result.ok) return 'succeeded';
+  return result.cause === 'timeout' || signal?.aborted === true
+    ? 'aborted'
+    : 'failed';
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError')
+  );
 }
 
 function systemOneProvider(

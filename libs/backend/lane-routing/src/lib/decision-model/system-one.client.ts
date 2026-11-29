@@ -51,7 +51,19 @@ export type SystemOneFailureCause =
   | 'auth'
   | 'provider-error'
   | 'bad-output'
-  | 'payload-too-large';
+  | 'payload-too-large'
+  | 'model-cold';
+
+/**
+ * Why a decision guard skipped a call before any request was sent. Same
+ * members as the guard's own skip cause, which re-uses this union.
+ */
+export type SystemOneSkipCause =
+  | 'model-cold'
+  | 'unclassified'
+  | 'low-memory'
+  | 'backoff'
+  | 'unreachable';
 
 export interface SystemOneCallSuccess {
   readonly ok: true;
@@ -69,6 +81,11 @@ export interface SystemOneCallFailure {
    * from a missing model. The client NEVER persists a mark itself.
    */
   readonly notFound: boolean;
+  /**
+   * Set only when a decision guard skipped the call: no request was sent.
+   * Absent for every failure of a sent request.
+   */
+  readonly skipped?: SystemOneSkipCause;
 }
 
 export type SystemOneCallResult = SystemOneCallSuccess | SystemOneCallFailure;

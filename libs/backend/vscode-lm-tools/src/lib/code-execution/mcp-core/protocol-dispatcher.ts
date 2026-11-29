@@ -1,3 +1,4 @@
+import { resolveSpawnRoute, spawnRouteContext } from './spawn-route-resolver';
 /**
  * MCP Protocol Handlers
  *
@@ -1397,7 +1398,7 @@ async function handleIndividualTool(
             effort: spawnArgs.effort,
           });
 
-          const target = spawnRequestTarget(spawnArgs);
+          let target: ReturnType<typeof spawnRequestTarget>;
           let gate:
             Awaited<ReturnType<typeof evaluateSpawnLimitGate>> | undefined;
           let limitLookupSettled = false;
@@ -1422,12 +1423,21 @@ async function handleIndividualTool(
             const deduped = await agentSpawnDedupe.run(
               scope,
               root,
-              spawnArgs,
+              parsed.data,
               async () => {
+                const { spawnArgs, routing } = await resolveSpawnRoute(parsed.data, {
+                  route: ptahAPI.route ?? {},
+                  resumeRecord: ptahAPI.agent.resumeRecord,
+                  callerSessionId: callerSessionId
+                    ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
+                    : undefined,
+                });
+                target = spawnRequestTarget(spawnArgs);
+                spawnCli = spawnArgs.cli ?? (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
                 const spawnRequest = {
                   task,
                   cli: spawnArgs.cli,
-                  ptahCliId,
+                  ptahCliId: spawnArgs.ptahCliId,
                   workingDirectory: spawnArgs.workingDirectory,
                   timeout: spawnArgs.timeout,
                   files: spawnArgs.files,
@@ -1454,7 +1464,7 @@ async function handleIndividualTool(
                 const ticket = admitted
                   ? ptahAPI.agent.beginSpawn(spawnRequest)
                   : undefined;
-                const pipeline = async () => {
+                const pipeline = async (): ReturnType<PtahAPI['agent']['spawn']> => {
                   try {
                     gate = await evaluateSpawnLimitGate(
                       target,
@@ -1478,7 +1488,7 @@ async function handleIndividualTool(
                     gatedAt = performance.now();
                     if (gate.refusal) throw new SpawnGateRefusal(gate.refusal);
                     try {
-                      return await agentSpawnTiming.run(namespaceTiming, () =>
+                      const spawned = await spawnRouteContext.run(routing, () => agentSpawnTiming.run(namespaceTiming, () =>
                         ticket
                           ? ptahAPI.agent.executeSpawn(
                               ticket,
@@ -1486,7 +1496,8 @@ async function handleIndividualTool(
                               force,
                             )
                           : ptahAPI.agent.spawn(spawnRequest, force),
-                      );
+                      ));
+                      return { ...spawned, routing: routing && (spawned.routing ?? routing) };
                     } finally {
                       spawnedAt = performance.now();
                     }
@@ -1504,8 +1515,9 @@ async function handleIndividualTool(
                   (admission) => ptahAPI.agent.markSpawnReplied(admission),
                   (admission) => ({
                     agentId: admission.agentId,
-                    cli: spawnRequest.cli ?? (ptahCliId ? 'ptah-cli' : 'codex'),
-                    cliDetectionPending: !spawnRequest.cli && !ptahCliId,
+                    cli: spawnRequest.cli ?? 'ptah-cli',
+                    ptahCliId: spawnRequest.ptahCliId,
+                    routing,
                     status: 'starting' as const,
                     startedAt: admission.startedAt,
                     ...(admission.waitingForMemory && {
@@ -1641,7 +1653,7 @@ async function handleIndividualTool(
           const formattedSpawn = formatAgentSpawn(
             result,
             {
-              modelTier: ptahCliId ? (modelTier ?? 'sonnet') : undefined,
+              modelTier: result.ptahCliId || ptahCliId ? (modelTier ?? 'sonnet') : undefined,
               forced: gate?.forced,
             },
             settledAgentLimits(limits),

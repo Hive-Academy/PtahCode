@@ -69,6 +69,10 @@ describe('compileSeed source rows', () => {
     );
 
     expect(result.dropped).toEqual({ noAlias: 1, duplicate: 1, invalid: 2 });
+    expect(result.rejected).toEqual({
+      invalidRow: 2, invalidAlias: 0, duplicateAlias: 0, noAlias: 1, duplicate: 1, copiedTaskKind: 0,
+    });
+    expect(result.reasons).toHaveLength(4);
     expect(result.matrix.profiles).toHaveLength(2);
     const effortProfile = result.matrix.profiles.find(({ effort }) => effort === 'high');
     const defaultProfile = result.matrix.profiles.find(({ effort }) => effort === undefined);

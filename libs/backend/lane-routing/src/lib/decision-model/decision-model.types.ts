@@ -79,7 +79,22 @@ export type DecisionModelLocality = 'local' | 'remote';
 export type DecisionModelState =
   'unset' | 'ready' | 'no-credential' | 'unreachable' | 'unsupported-endpoint';
 
+export type DecisionRoutingStatusKind =
+  | 'loaded' | 'cold' | 'cannot-load' | 'unreachable'
+  | 'reachable' | 'configured' | 'unavailable' | 'unknown';
+
+export type DecisionRoutingTarget =
+  'ollama-daemon' | 'non-ollama' | 'unclassified' | 'provider';
+
+export interface DecisionRoutingStatus {
+  readonly kind: DecisionRoutingStatusKind;
+  readonly target: DecisionRoutingTarget;
+  /** Remaining load backoff in ms; `null` when none. Never a clock value. */
+  readonly backoffRemainingMs: number | null;
+}
+
 export interface DecisionModelStatusDto {
+  readonly routingStatus?: DecisionRoutingStatus;
   readonly selection: DecisionModelSelection;
   /** `null` when unset. */
   readonly locality: DecisionModelLocality | null;

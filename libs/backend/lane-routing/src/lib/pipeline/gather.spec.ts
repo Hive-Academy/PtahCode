@@ -5,6 +5,9 @@ import type { LaneModelListing } from '../lane-model-listing.port';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { FAMILY_PROFILE_MODEL } from '../matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from '../matrix/outcome-figures';
+import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
+import { matchSeedToCatalog } from '../matrix/seed-catalog-match';
+import { parseSeedDocument } from '../matrix/seed-document';
 import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
 import { emptyRotationState } from '../ranking/rotation.store';
 import { constrainPhase } from '../ranking/hard-constraints';
@@ -148,6 +151,28 @@ describe('route-deadline', () => {
 });
 
 describe('gatherRouteCall', () => {
+  it('retains only known effort evidence when matching effort-specific seed profiles', async () => {
+    const nowMs = Date.UTC(2026, 10, 29);
+    const matrix = neutralMatrix();
+    const load = jest.spyOn(matrix, 'load');
+    await gatherRouteCall({
+      source: { rows: async () => [lane('codex')], limits: async () => new Map(), roles: async () => [] },
+      listing: { list: async () => [
+        { id: 'gpt-6.2-astra', provenance: 'reported', efforts: { provenance: 'unknown' } },
+        { id: 'known', provenance: 'reported', efforts: { provenance: 'native', supported: ['high'], default: null } },
+        { id: 'absent', provenance: 'reported' },
+      ] },
+      matrix, rotation: okRotation(), logger: testLogger(), nowMs, listingBudgetMs: 1000,
+    });
+    const lanes = load.mock.calls[0][0].catalogLanes ?? [];
+    expect(lanes[0].effortsByModel).toEqual(new Map([['known', ['high']]]));
+    const seed = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', nowMs).matrix;
+    const profiles = seed.profiles.filter(p => p.model === 'gpt-6.2-astra' && p.effort === 'max');
+    expect(matchSeedToCatalog({ ...seed, profiles }, lanes, nowMs).matched).toContainEqual(
+      expect.objectContaining({ model: 'gpt-6.2-astra', taskKind: 'implement' }),
+    );
+  });
+
   afterEach(() => {
     jest.useRealTimers();
   });

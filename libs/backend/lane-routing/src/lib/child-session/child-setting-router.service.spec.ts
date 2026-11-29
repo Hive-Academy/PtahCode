@@ -1,3 +1,4 @@
+import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from '../decision-model/decision-caller';
 import { runFixedRequest } from '../pipeline/model-refine';
 import { replaceProviderContextWindows } from '@ptah-extension/shared';
@@ -58,7 +59,7 @@ describe('ChildSettingRouterService', () => {
     jest.useRealTimers();
   });
 
-  const router = () => new ChildSettingRouterService({} as never, logger);
+  const router = () => new ChildSettingRouterService({} as never, logger, undefined, passThroughGuard());
 
   it.each(['o99', 'x1'])(
     'keeps the ranking result when the decision model returns an invalid label %s',
