@@ -9,6 +9,8 @@ import {
   type LaneFailureClassificationInput,
 } from '@ptah-extension/shared';
 
+import { DecisionGuard } from '../decision-model/decision-guard';
+import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
 import type {
   StructuredDecisionCompleter,
@@ -21,7 +23,6 @@ import {
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import {
   DECISION_REQUEST_TIMEOUT_REMOTE_MS,
-  DECISION_RETURN_MARGIN_MS,
 } from '../routing-constants';
 import {
   DecisionModelFailureClassifier,
@@ -76,6 +77,7 @@ const refuseFetch: SystemOneFetch = async (url) => {
 };
 
 async function harness(options: {
+  readonly guard?: DecisionGuard;
   readonly selection?: unknown;
   readonly structured?: StructuredDecisionCompleter;
   readonly fetchImpl?: SystemOneFetch;
@@ -98,6 +100,7 @@ async function harness(options: {
     await config.setSelection(options.selection);
   }
   const classifier = new DecisionModelFailureClassifier({
+    guard: options.guard ?? passThroughGuard(),
     config,
     logger,
     ...(options.structured !== undefined
@@ -330,6 +333,38 @@ describe('DecisionModelFailureClassifier', () => {
     expect(property['enum']).toEqual([...LANE_FAILURE_CLASSES]);
   });
 
+  it.each(['http://localhost:11434', 'http://remote.example:11434'])(
+    'skips a cold Ollama at %s with a short saved timeout', async (baseUrl) => {
+      const probe = jest.fn(async () => ({
+        ok: true, status: 200, text: async () => '{"models":[]}',
+      }));
+      const guard = new DecisionGuard(testLogger(), { fetch: probe });
+      const post = jest.fn(refuseFetch);
+      const { classifier } = await harness({
+        guard, fetchImpl: post, selection: { kind: 'ollama', model: 'nimble' },
+        config: {
+          'ptah.provider.ollama.baseUrl': baseUrl,
+          [`ptah.${DECISION_MODEL_TIMEOUT_SETTING_KEY}`]: 3000,
+        },
+      });
+      await expect(classifier.classify(INPUT)).resolves.toBeNull();
+      expect(probe.mock.calls[0]).toEqual([baseUrl + '/api/ps', expect.anything()]);
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([['TypeError', 'failed'], ['AbortError', 'aborted']])(
+    'settles once when the post throws %s', async (name, outcome) => {
+      const guard = passThroughGuard();
+      const { classifier } = await harness({
+        guard, selection: { kind: 'ollama', model: 'nimble' },
+        fetchImpl: async () => { throw Object.assign(new Error(), { name }); },
+      });
+      await expect(classifier.classify(INPUT)).resolves.toBeNull();
+      expect(guard.settlements.map(s => s.outcome)).toEqual([outcome]);
+    },
+  );
+
   it('posts exactly one system one request when ollama is selected', async () => {
     const calls: {
       url: string;
@@ -358,13 +393,19 @@ describe('DecisionModelFailureClassifier', () => {
           }),
       };
     };
+    const guard = new DecisionGuard(testLogger(), {
+      fetch: async () => ({ ok: true, status: 200, text: async () => '{"models":[{"name":"nimble:latest"}]}' }),
+    });
+    const settle = jest.spyOn(guard, 'settle');
     const { classifier } = await harness({
-      selection: { kind: 'ollama', model: 'nimble' },
+      guard, selection: { kind: 'ollama', model: 'nimble' },
       fetchImpl,
     });
 
     await expect(classifier.classify(INPUT)).resolves.toBe('auth');
 
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ loads: false }), 'succeeded');
     expect(calls).toHaveLength(1);
     const call = calls[0];
     if (call === undefined) throw new Error('expected one request');
@@ -420,7 +461,7 @@ describe('DecisionModelFailureClassifier', () => {
       expect(call.url).toBe(`https://gateway.example/team${SYSTEM_ONE_PATH}`);
       expect(call.headers['authorization']).toBe('Bearer custom-key');
       expect(timeout).toHaveBeenCalledWith(
-        DECISION_REQUEST_TIMEOUT_REMOTE_MS + DECISION_RETURN_MARGIN_MS,
+        DECISION_REQUEST_TIMEOUT_REMOTE_MS,
       );
     } finally {
       timeout.mockRestore();
@@ -455,7 +496,7 @@ describe('DecisionModelFailureClassifier', () => {
 
       await expect(classifier.classify(INPUT)).resolves.toBe('usage-limit');
 
-      expect(timeout).toHaveBeenCalledWith(25_000 + DECISION_RETURN_MARGIN_MS);
+      expect(timeout).toHaveBeenCalledWith(25_000);
     } finally {
       timeout.mockRestore();
     }

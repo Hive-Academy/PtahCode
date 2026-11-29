@@ -314,7 +314,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       taskType: args.taskType, depth: args.depth,
       proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
       proposalDepth: preflight?.depth.modelProposal?.option ?? null,
-      proposalConfidence: preflight?.overallConfidence ?? null,
+      proposalConfidence: proposalConfidence(preflight),
     } : input.calibration;
     this.routeRecords.store(routeId, [record], null, { calibration });
     const facts = this.routeRecords.spawnFacts(routeId, phaseId);
@@ -398,7 +398,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         taskType: args.taskType, depth: args.depth,
         proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
         proposalDepth: preflight?.depth.modelProposal?.option ?? null,
-        proposalConfidence: preflight?.overallConfidence ?? null,
+        proposalConfidence: proposalConfidence(preflight),
       },
     });
     if (!gathered.rotationUnavailable) {
@@ -735,6 +735,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
   private get listingBudget(): number {
     return this.deps.seams?.listingBudgetMs ?? MODEL_LISTING_BUDGET_MS;
   }
+}
+
+function proposalConfidence(preflight: PreflightResult | null | undefined): number | null {
+  const taskType = preflight?.taskType.modelProposal?.confidence;
+  const depth = preflight?.depth.modelProposal?.confidence;
+  if (taskType == null) return depth ?? null;
+  return depth == null ? taskType : Math.min(taskType, depth);
 }
 
 function schemaError(

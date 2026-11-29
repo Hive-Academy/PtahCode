@@ -341,6 +341,7 @@ export function registerLaneRoutingServices(
         LANE_ROUTING_TOKENS.STRUCTURED_DECISION,
       );
       return new DecisionModelFailureClassifier({
+        guard: c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         config: c.resolve<DecisionModelConfig>(
           LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG,
         ),

@@ -231,6 +231,8 @@ describe('registerLaneRoutingServices', () => {
 
     // DECISION_CALLER (shared with SKILL_RANKING_CALLER), the child-setting
     // router, scope check, route decide and the task-kind classifier.
+    const classifier = child.resolve<DecisionModelFailureClassifier>(LANE_ROUTING_TOKENS.FAILURE_CLASSIFIER);
+    expect(classifier['deps'].guard).toBe(guard);
     expect(mockCallerDeps).toHaveLength(5);
     for (const deps of mockCallerDeps) {
       expect(deps.guard).toBe(guard);

@@ -301,13 +301,16 @@ function implement(id = 'build') {
   };
 }
 
-it('records the gate labels and the same session pre-flight proposal', async () => {
+it.each([
+  [0.3, 0.2, 0.2], [0.2, 0.3, 0.2], [0.9, 0.3, 0.3],
+  [0.2, 0.9, 0.2], [0.9, 0.9, null],
+] as const)('records session proposal confidence for task %s and depth %s', async (task, depth, expected) => {
   const config = configFor(OLLAMA, warmResidency);
   const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
     config: { 'ptah.agentOrchestration.hostRouting': true },
   }), config));
   const { service, source } = harness({ config, reuse, reply: payload =>
-    answersFor(payload, key => ({ choice: key === 'depth' ? 'o2' : 'o1', confidence: 0.2 })),
+    answersFor(payload, key => ({ choice: key === 'depth' ? 'o2' : 'o1', confidence: key === 'depth' ? depth : task })),
   });
   const sessionKey = 'tab-1';
   reuse.confirmRevision(sessionKey, 1);
@@ -317,8 +320,8 @@ it('records the gate labels and the same session pre-flight proposal', async () 
   const gate = await service.decide(implement(), source, { sessionKey });
   if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected stored gate');
   expect(service.spawnFacts(gate.routeId, 'build')?.calibration).toEqual({
-    taskType: 'FEATURE', depth: 'Full', proposalTaskType: 'o1', proposalDepth: 'o2',
-    proposalConfidence: result.overallConfidence,
+    taskType: 'FEATURE', depth: 'Full', proposalTaskType: task < 0.5 ? 'o1' : null,
+    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected,
   });
 });
 
