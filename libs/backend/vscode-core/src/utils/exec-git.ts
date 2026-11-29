@@ -8,7 +8,15 @@ import {
 import type { Logger } from '../logging';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 10_000;
-export const WORKTREE_GIT_TIMEOUT_MS = 300_000;
+/**
+ * Budget for `git worktree add` / `remove` and other full-checkout calls.
+ *
+ * A checkout writes the whole tree (~15k files). On a contended spinning
+ * disk this was measured at 13 min, so the former 5 min budget killed git
+ * mid-checkout and left a locked, half-written worktree behind. 30 min
+ * covers slow disks; a hung git is still stopped eventually.
+ */
+export const WORKTREE_GIT_TIMEOUT_MS = 1_800_000;
 
 /** Combined stdout + stderr a git child may produce before it is killed. */
 export const DEFAULT_GIT_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
