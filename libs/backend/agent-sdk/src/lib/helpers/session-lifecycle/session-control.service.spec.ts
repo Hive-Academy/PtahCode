@@ -317,6 +317,31 @@ describe('SessionControl end causes', () => {
 });
 
 describe('SessionControl MCP credential teardown', () => {
+  it('still interrupts and aborts in order when diagnostic recording throws', async () => {
+    const h = makeHarness();
+    const controller = new AbortController();
+    const rec = h.registry.register(KEY, makeConfig(), controller);
+    const calls: string[] = [];
+    jest.spyOn(h.registry, 'recordAbort').mockImplementation(() => {
+      calls.push('diagnostic');
+      throw new Error('Recorder failed');
+    });
+    rec.query = {
+      interrupt: jest.fn().mockImplementation(async () => {
+        calls.push('interrupt');
+        throw new Error('Interrupt failed');
+      }),
+    } as unknown as typeof rec.query;
+    controller.signal.addEventListener('abort', () => calls.push('abort'));
+
+    await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
+    expect(calls).toEqual(['diagnostic', 'interrupt', 'diagnostic', 'abort']);
+    expect(h.logger.debug).toHaveBeenCalledWith(
+      '[SessionLifecycle] Failed to record host interrupt or abort',
+      expect.any(Error),
+    );
+  });
+
   it('revokes the routing tab on endSession', async () => {
     const revoke = jest.fn();
     const h = makeHarness(null, null, revoke);
@@ -335,6 +360,8 @@ describe('SessionControl MCP credential teardown', () => {
     await expect(h.control.interruptCurrentTurn(KEY_ID)).resolves.toBe(false);
     expect(revoke).toHaveBeenCalledWith(KEY);
     expect(h.registry.find(KEY)).toBeUndefined();
+    expect(h.registry.falseCancellation.recentAborts(rec).map(({ origin }) => origin))
+      .toEqual(['control.interrupt-current-turn', 'control.retire-interrupted-record']);
   });
 
   it('revokes every snapshotted tab on disposeAllSessions', async () => {
@@ -606,6 +633,9 @@ describe('SessionControl.interruptForQueuedFollowUp — send-now stop cause', ()
     await expect(h.control.interruptForQueuedFollowUp(KEY_ID)).resolves.toBe(true);
 
     const interrupt = rec.query?.interrupt as unknown as jest.Mock;
+    expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
+      { sessionId: KEY, origin: 'control.interrupt-for-queued-follow-up', time: expect.any(Number) },
+    ]);
     expect(record).toHaveBeenCalledWith([KEY], 'send-now');
     expect(record.mock.invocationCallOrder[0]).toBeLessThan(
       interrupt.mock.invocationCallOrder[0],

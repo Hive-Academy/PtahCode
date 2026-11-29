@@ -98,10 +98,11 @@ import type {
   ContextUsageReading,
   IContextUsagePort,
 } from '../compaction/context-usage.port';
-import type { SDKMessage } from '../../types/sdk-types/claude-sdk.types';
+import type { CanUseTool, SDKMessage } from '../../types/sdk-types/claude-sdk.types';
 import { NO_ACTIVITY_TIMEOUT_MS, ProviderTurnEndError } from '../no-activity-watchdog';
 import { SessionRegistry } from './session-registry.service';
 import { SessionStreamPump } from './session-stream-pump.service';
+import { FALSE_CANCELLATION_CONTINUATION } from './false-cancellation-guard';
 import type { SdkModuleLoader } from '../sdk-module-loader';
 import type { SdkQueryOptionsBuilder } from '../sdk-query-options-builder';
 import type { SdkMessageFactory } from '../sdk-message-factory';
@@ -165,6 +166,7 @@ interface Harness {
   cleanupSpy: jest.Mock;
   sdkQuery: Query;
   queryRunner: SdkQueryRunner;
+  streamPump: SessionStreamPump;
 }
 
 function makeHarness(
@@ -178,16 +180,11 @@ function makeHarness(
     /** What the options build reports as the effective subagent cache TTL. */
     subagentCacheTtl?: SubagentPromptCacheTtl;
     idle?: IdleCompactionSignals;
+    canUseTool?: CanUseTool;
   } = {},
 ): Harness {
   const logger = compaction.logger ?? makeLogger();
   const registry = new SessionRegistry(logger);
-
-  const streamPump = new SessionStreamPump(
-    logger,
-    registry,
-    {} as SdkMessageFactory,
-  );
 
   const getPermissionLevelSpy = jest
     .fn()
@@ -214,6 +211,7 @@ function makeHarness(
           model: 'test-model',
           cwd: '/tmp/test',
           permissionMode: input.permissionMode,
+          canUseTool: compaction.canUseTool,
         },
         prompt: emptyAsyncIterable<SDKUserMessage>(),
         ...(compaction.subagentCacheTtl
@@ -233,6 +231,7 @@ function makeHarness(
       parent_tool_use_id: null,
     }),
   } as unknown as SdkMessageFactory;
+  const streamPump = new SessionStreamPump(logger, registry, messageFactory);
 
   const sdkQuery = makeSdkQuery();
   const queryRunner = {
@@ -266,8 +265,117 @@ function makeHarness(
     cleanupSpy,
     sdkQuery,
     queryRunner,
+    streamPump,
   };
 }
+
+describe('hosted Claude runtime cancellation', () => {
+  const tab = 'cancellation-tab' as SessionId;
+  const session_id = 'claude-cancellation-session';
+  const toolUseId = 'toolu_cancelled';
+  const assistant = {
+    type: 'assistant',
+    session_id,
+    message: { content: [{ type: 'tool_use', id: toolUseId, name: 'Read', input: {} }] },
+  } as SDKMessage;
+  const cancellation = {
+    type: 'user',
+    session_id,
+    parent_tool_use_id: null,
+    message: {
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: toolUseId,
+        is_error: true,
+        content: "The user doesn't want to take this action right now. STOP.",
+      }],
+    },
+  } as SDKMessage;
+  const result = { type: 'result', subtype: 'success', session_id } as SDKMessage;
+
+  it.each([
+    'false cancellation', 'human turn', 'Ptah deny', 'AskUserQuestion decline',
+    'permission failure', 'permission signal aborted', 'host interrupt',
+    'user input', 'stop', 'non-native route',
+  ] as const)(
+    'handles %s through the hosted stream and input queue',
+    async (scenario) => {
+      const logger = makeLogger();
+      const h = makeHarness('ask', {}, {
+        logger,
+        canUseTool: async (toolName) => {
+          if (scenario === 'permission failure') throw new Error('Permission gate failed');
+          if (scenario === 'permission signal aborted') return { behavior: 'allow' };
+          return { behavior: 'deny', message: toolName === 'AskUserQuestion' ? 'Declined question' : 'Declined' };
+        },
+      });
+      const run = await h.executor.executeQuery(makeConfig(tab, scenario === 'non-native route'
+        ? { authEnvOverride: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:418' } }
+        : undefined));
+      const rec = h.registry.find(tab);
+      if (!rec || !run.onMessage) throw new Error('Expected a hosted stream');
+      h.registry.markTurnStarted(rec);
+      if (scenario === 'human turn') {
+        h.registry.falseCancellation.recordHostTurn(rec, 'human');
+      } else {
+        await run.onMessage({ type: 'system', subtype: 'task_notification', session_id } as SDKMessage);
+      }
+      await run.onMessage(assistant);
+      if (
+        scenario === 'Ptah deny' || scenario === 'AskUserQuestion decline' ||
+        scenario === 'permission failure' || scenario === 'permission signal aborted'
+      ) {
+        const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2];
+        if (!options?.canUseTool) throw new Error('Expected hosted permission handling');
+        const permission = options.canUseTool(scenario === 'AskUserQuestion decline' ? 'AskUserQuestion' : 'Read', {}, {
+          signal: scenario === 'permission signal aborted' ? AbortSignal.abort() : run.abortController.signal,
+          toolUseID: toolUseId,
+          requestId: 'test',
+        });
+        if (scenario === 'permission failure') {
+          await expect(permission).rejects.toThrow('Permission gate failed');
+        } else {
+          await expect(permission).resolves.toMatchObject({
+            behavior: scenario === 'permission signal aborted' ? 'allow' : 'deny',
+          });
+        }
+      }
+      if (scenario === 'host interrupt') {
+        const control = new SessionControl(
+          logger, h.registry, {} as ISdkPermissionHandler,
+          {} as SubagentRegistryService, {} as IModelResolver, {} as SessionEndCallbackRegistry,
+        );
+        await expect(control.interruptCurrentTurn(tab)).resolves.toBe(true);
+        expect(h.registry.falseCancellation.recentAborts(rec)).toEqual([
+          { sessionId: tab, time: expect.any(Number), origin: 'control.interrupt-current-turn' },
+        ]);
+      }
+      await run.onMessage(cancellation);
+      if (scenario === 'user input') await h.streamPump.sendMessage(tab, 'I will take over');
+      if (scenario === 'stop') rec.ending = true;
+      await run.onMessage(result);
+      await run.onMessage(result);
+      const continuations = jest.mocked(h.messageFactory.createUserMessage).mock.calls
+        .filter(([input]) => input.content === FALSE_CANCELLATION_CONTINUATION);
+      const expected = scenario === 'false cancellation' || scenario === 'human turn' ? 1 : 0;
+      expect(continuations).toHaveLength(expected);
+      expect(rec.messageQueue).toHaveLength(expected + (scenario === 'user input' ? 1 : 0));
+      if (expected) {
+        expect(logger.warn).toHaveBeenCalledWith(
+          '[SessionLifecycle] Claude runtime cancelled a tool without a Ptah deny',
+          { sessionId: session_id, toolUseId, toolName: 'Read', turnTrigger: scenario === 'human turn' ? 'human' : 'task-notification' },
+        );
+        expect(rec.messageQueue[0]?.automaticContinuation?.isCurrent()).toBe(true);
+        expect(h.registry.markTurnEnded(tab)).toBe(true);
+        const input = h.streamPump.createUserMessageStream(tab, run.abortController)[Symbol.asyncIterator]();
+        expect(await input.next()).toMatchObject({ done: false, value: { type: 'user' } });
+        expect(rec.messageQueue).toHaveLength(0);
+        await input.return?.();
+      }
+    },
+  );
+});
 
 /**
  * Mirror the streaming pump's first yield: `markTurnStarted` releases the idle

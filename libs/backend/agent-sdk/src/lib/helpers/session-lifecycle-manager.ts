@@ -702,6 +702,10 @@ export class SessionLifecycleManager {
     return this._registry.find(idOrTabId);
   }
 
+  recordSubagentStop(record: SessionRecord): void {
+    this._registry.recordAbort(record, 'subagent.stop-task');
+  }
+
   /**
    * Get all active session IDs, most recently active first.
    * Returns real SDK UUIDs when resolved, tab IDs otherwise.

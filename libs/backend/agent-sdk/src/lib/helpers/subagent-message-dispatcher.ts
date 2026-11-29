@@ -33,6 +33,7 @@ import type {
   SDKUserMessage,
   SessionLifecycleManager,
 } from './session-lifecycle-manager';
+import { recordAbortSafely } from './session-lifecycle/false-cancellation-guard';
 
 /** DI token for SubagentMessageDispatcher */
 export const SUBAGENT_DISPATCHER_TOKEN = Symbol.for(
@@ -286,6 +287,7 @@ export class SubagentMessageDispatcher {
     });
 
     try {
+      recordAbortSafely(this.logger, () => this.sessionLifecycle.recordSubagentStop(session));
       await session.query.stopTask(taskId);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

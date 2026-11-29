@@ -1268,6 +1268,9 @@ describe('SessionRegistry lifecycle notifications', () => {
     expect(listener).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenNthCalledWith(1, first);
     expect(listener).toHaveBeenNthCalledWith(2, second);
+    expect(registry.falseCancellation.recentAborts(first)).toEqual([
+      { sessionId: 'tab_one', origin: 'registry.evict-stale', time: 0 },
+    ]);
   });
 
   it('reports the displaced record and leaves its replacement registered', () => {
@@ -1291,6 +1294,9 @@ describe('SessionRegistry lifecycle notifications', () => {
     expect(listener).toHaveBeenCalledWith(old);
     expect(registry.find('tab_restart')).toBe(replacement);
     expect(registry.find('real-old')).toBeUndefined();
+    expect(registry.falseCancellation.recentAborts(old)).toEqual([
+      { sessionId: 'real-old', origin: 'registry.displace-existing', time: expect.any(Number) },
+    ]);
   });
 
   it('reports a successful bind only, and supports disposal', () => {

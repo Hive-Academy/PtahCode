@@ -47,6 +47,7 @@ import type {
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SdkMessageFactory } from '../sdk-message-factory';
 import type {
+  QueuedUserTurn,
   SessionRecord,
   SessionRegistry,
 } from './session-registry.service';
@@ -232,6 +233,9 @@ export class SessionStreamPump {
           ) {
             const turn = session.messageQueue.shift();
             if (turn) {
+              if (
+                turn.automaticContinuation && !turn.automaticContinuation.isCurrent()
+              ) continue;
               if (turn.recordToken && turn.recordToken !== session.token) {
                 if (turn.followUp && turn.sessionId)
                   emit({
@@ -246,6 +250,10 @@ export class SessionStreamPump {
               // after one message and blocks any message that arrives while
               // the SDK is generating (TASK_2026_294).
               registry.markTurnStarted(session);
+              registry.falseCancellation.recordHostTurn(
+                session,
+                turn.automaticContinuation ? 'auto-continuation' : turn.message.origin?.kind ?? 'human',
+              );
               session.yieldSequence = (session.yieldSequence ?? 0) + 1;
               if (
                 session.interruptAwaitingResultYieldSequence !== null &&
@@ -434,6 +442,7 @@ export class SessionStreamPump {
       queueIntent?: AIMessageOptions['queueIntent'];
       beforeEnqueue?: () => void;
       background?: boolean;
+      automaticContinuation?: QueuedUserTurn['automaticContinuation'];
     },
   ): Promise<void> {
     const requireIdle = options?.admission === 'require-idle';
@@ -451,6 +460,12 @@ export class SessionStreamPump {
         );
       }
       throw new SdkError(`Session not found: ${sessionId}`);
+    }
+    if (
+      !options?.background && !options?.automaticContinuation &&
+      (!options?.origin || options.origin.kind === 'human')
+    ) {
+      this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
     }
     if (requireIdle) {
       // Fail fast before building the message. Not sufficient on its own: the
@@ -543,8 +558,10 @@ export class SessionStreamPump {
           images: images ? images.map((image) => ({ ...image })) : undefined,
         }
       : undefined;
-    session.messageQueue.push({
+    const automaticContinuation = options?.automaticContinuation;
+    const queuedTurn: QueuedUserTurn = {
       message: sdkUserMessage,
+      automaticContinuation,
       heldPeer:
         options?.origin?.kind === 'peer' && !followUp
           ? {
@@ -560,7 +577,14 @@ export class SessionStreamPump {
       followUp,
       sessionId: followUp ? sessionId : undefined,
       recordToken: followUp ? session.token : undefined,
-    });
+    };
+    if (
+      automaticContinuation &&
+      (this.registry.find(sessionId as string) !== session ||
+        session.ending || session.abortController.signal.aborted ||
+        session.messageQueue.length > 0 || !automaticContinuation.admit())
+    ) return;
+    session.messageQueue.push(queuedTurn);
     if (laneDeliveryId) {
       this.acceptedLaneDeliveries.set(laneDeliveryId, fingerprint);
       if (this.acceptedLaneDeliveries.size > 1024) {

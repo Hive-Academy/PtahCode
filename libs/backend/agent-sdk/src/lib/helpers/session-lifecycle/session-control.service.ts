@@ -33,6 +33,7 @@ import type {
   SessionRecord,
   SessionRegistry,
 } from './session-registry.service';
+import { recordAbortSafely } from './false-cancellation-guard';
 import {
   PERMISSION_MODE_MAP,
   LEVEL_FROM_SDK_MODE,
@@ -141,6 +142,7 @@ export class SessionControl {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       let timedOut = false;
+      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.interrupt-current-turn'));
       await Promise.race([
         rec.query.interrupt(),
         new Promise<void>((resolve) =>
@@ -244,6 +246,7 @@ export class SessionControl {
     };
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
+      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.interrupt-for-queued-follow-up'));
       const completed = await Promise.race([
         rec.query.interrupt().then(() => true),
         new Promise<false>((resolve) => {
@@ -293,6 +296,7 @@ export class SessionControl {
     };
     // Shared registries are session-keyed: never clean up a replacement's
     // permissions or children. Its predecessor's controller is still ours.
+    recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.retire-interrupted-record'));
     if (current) {
       attempt(() =>
         this.permissionHandler.cleanupPendingPermissions(rec.tabId),
@@ -426,6 +430,7 @@ export class SessionControl {
       // revokes this record's own token, so revoke the whole tab only while
       // this record still owns it.
       const ownsTab = this.registry.find(rec.tabId) === rec;
+      recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.deregister'));
       rec.abortController.abort();
       this.registry.remove(rec);
       if (!preserveTurnStopCause && ownsTab) {
@@ -443,6 +448,7 @@ export class SessionControl {
       this.permissionHandler.cleanupPendingPermissions(rec.tabId);
       this.subagentRegistry.beginSessionTeardown(registrySessionId);
       try {
+        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.end-record'));
         this.subagentRegistry.markAllInterrupted(registrySessionId);
 
         this.logger.info(
@@ -553,6 +559,7 @@ export class SessionControl {
         const registryId = rec.realSessionId ?? rec.tabId;
         this.subagentRegistry.beginSessionTeardown(registryId);
         teardownIds.push(registryId);
+        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.dispose-interrupt'));
         this.subagentRegistry.markAllInterrupted(registryId);
         const root = rec.config.projectPath ?? '';
         if (root) {
@@ -592,6 +599,7 @@ export class SessionControl {
       }
       await Promise.allSettled(interruptPromises);
       for (const rec of records) {
+        recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.dispose-abort'));
         rec.abortController.abort();
       }
       // A build() that resumed during the wait can issue a token after the
@@ -606,7 +614,10 @@ export class SessionControl {
       // Retire only records claimed above. A replacement registered during
       // the interrupt wait still owns its own registry entries.
       for (const rec of claimedRecords) {
-        if (!rec.abortController.signal.aborted) rec.abortController.abort();
+        if (!rec.abortController.signal.aborted) {
+          recordAbortSafely(this.logger, () => this.registry.recordAbort(rec, 'control.dispose-finally'));
+          rec.abortController.abort();
+        }
         this.registry.remove(rec);
       }
       for (const registryId of teardownIds) {
