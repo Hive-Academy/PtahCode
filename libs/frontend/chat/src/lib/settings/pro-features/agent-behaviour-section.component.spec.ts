@@ -125,13 +125,13 @@ describe('AgentBehaviourSectionComponent', () => {
   it('reports loaded agent behaviour and updates with effort and Ultracode', async () => {
     await render();
     const overview = TestBed.inject(AdvancedOverviewStore);
-    expect(overview.segments()[1]).toMatchObject({
+    expect(overview.segments()[0]).toMatchObject({
       value: 'Ultracode off', meta: 'Medium effort', tone: 'info',
     });
     effort.set('high');
     ultracodeEnabled.set(true);
     fixture.detectChanges();
-    expect(overview.segments()[1]).toMatchObject({
+    expect(overview.segments()[0]).toMatchObject({
       value: 'Ultracode on', meta: 'High effort', tone: 'info',
     });
   });
@@ -139,7 +139,7 @@ describe('AgentBehaviourSectionComponent', () => {
   it('keeps the overview idle when a status load fails', async () => {
     handlers['agent:getConfig'] = () => rpcError('unavailable');
     await render();
-    expect(TestBed.inject(AdvancedOverviewStore).segments()[1]).toMatchObject({
+    expect(TestBed.inject(AdvancedOverviewStore).segments()[0]).toMatchObject({
       value: 'Not loaded', tone: 'idle',
     });
   });
