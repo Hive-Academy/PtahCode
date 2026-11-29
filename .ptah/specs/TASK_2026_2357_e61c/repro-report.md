@@ -12,7 +12,7 @@ These runs covered the notification path. Resume was outside this matrix.
 - Windows, Node v26.13.1, Claude Agent SDK 0.3.329. The SDK package version
   matched both the worktree and main checkout installations.
 - The SDK spawn hook recorded
-  `C:\Users\abdal\.local\bin\claude.exe`, version 2.1.332. Git Bash was
+  `C:\Users\<user>\.local\bin\claude.exe`, version 2.1.332. Git Bash was
   set explicitly to `C:\Program Files\Git\bin\bash.exe`.
 - Ptah passes streaming input and an explicit executable override, defaults
   to permission mode `default`, and uses user/project/local settings on
