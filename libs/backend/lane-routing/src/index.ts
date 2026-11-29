@@ -137,6 +137,16 @@ export type {
 } from './lib/lane-model-listing.port';
 export type { RouteCandidateSource } from './lib/route-candidate-source.port';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
+export {
+  classifyByRules,
+  TYPE_RULES,
+  FALLBACK_TYPE,
+  DEFAULT_DEPTH,
+  type RuleClassification,
+  type RuleMentionCounts,
+  type RuleTaskType,
+  type RuleDepth,
+} from './lib/scope/rule-classifier';
 export { PreflightReuseCache } from './lib/scope/preflight-reuse-cache';
 export {
   ScopeCheckService,
