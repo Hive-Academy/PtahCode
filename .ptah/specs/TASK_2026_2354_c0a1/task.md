@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2354_c0a1
-status: in_progress
+status: in_review
 type: BUGFIX
 title: 'Copilot: official copilot --acp; remove proxy and private auth'
 depends_on: []
 created: '2026-11-29T13:45:00.000Z'
-updated: '2026-11-29T13:45:00.000Z'
+updated: '2026-11-29T20:10:00.000Z'
 description: >-
   Phase P1: run GitHub Copilot through the official `copilot --acp` agent as a
   CLI lane and as a main-chat provider session; remove the translation proxy,
