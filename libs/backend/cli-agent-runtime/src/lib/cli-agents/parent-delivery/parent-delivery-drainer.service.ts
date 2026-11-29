@@ -84,6 +84,7 @@ export class ParentDeliveryDrainerService {
   private timerAt?: number;
   /** False only while the armed timer carries nothing but the offline poll. */
   private timerKeepAlive = true;
+  private tickInFlight = false;
   private disposed = false;
 
   constructor(
@@ -676,11 +677,19 @@ export class ParentDeliveryDrainerService {
 
   private async retryTick(): Promise<void> {
     if (this.disposed) return;
+    if (this.tickInFlight) {
+      // A tick still waits on a send: start only idle parents' drains, so an
+      // offline recheck runs and unsettled ticks cannot pile up.
+      this.drainIdleParents();
+      return;
+    }
+    this.tickInFlight = true;
     try {
       await this.store.restore();
       await this.releaseUnsentClaims();
       const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
-      for (const parentSessionId of parents) await this.drain(parentSessionId);
+      // Concurrent: one parent's unsettled send must not hold another's drain.
+      await Promise.all([...parents].map((parentSessionId) => this.drain(parentSessionId)));
       await this.store.backfillCompletionKeys();
       const listenersFailed = await this.runRetryTickListeners();
       this.scheduleNext();
@@ -689,6 +698,16 @@ export class ParentDeliveryDrainerService {
       // Degradation: restore and completion backfill retry on the same drainer timer.
       this.logger.error('[ParentDeliveryDrainer] Retry tick failed', this.error(error));
       this.schedule(5_000);
+    } finally {
+      this.tickInFlight = false;
+    }
+  }
+
+  private drainIdleParents(): void {
+    const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
+    for (const parentSessionId of parents) {
+      if (this.draining.has(parentSessionId)) continue;
+      void this.drain(parentSessionId).catch((error: unknown) => this.logCallbackError(error));
     }
   }
 

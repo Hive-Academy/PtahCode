@@ -200,6 +200,36 @@ describe('ParentDeliveryDrainerService', () => {
     h.drainer.dispose();
   });
 
+  it('keeps rechecking an offline parent while another parent send never settles', async () => {
+    jest.useFakeTimers();
+    const log = logger();
+    const store = new ParentEnvelopeStoreService(log, new FakeStateStorage());
+    await store.ready;
+    const hung = '99999999-2222-4333-8444-555555555555';
+    const active = new Set<string>([hung]);
+    const send = jest.fn<Promise<void>, Parameters<IAgentAdapter['sendMessageToSession']>>(
+      async (sessionId) => (String(sessionId) === hung ? new Promise<void>(() => undefined) : undefined));
+    const adapter: Pick<IAgentAdapter, 'isSessionActive' | 'sendMessageToSession'> = {
+      isSessionActive: (id) => active.has(String(id)),
+      sendMessageToSession: send,
+    };
+    const drainer = new ParentDeliveryDrainerService(log, store, adapter as IAgentAdapter, null,
+      { emit: () => undefined });
+    drainers.push(drainer);
+    await drainer.enqueue(report('stuck', hung));
+    await drainer.enqueue(report('offline', parent));
+    await jest.advanceTimersByTimeAsync(0);
+    expect(store.find('offline')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+
+    // Several rechecks pass while the hung send holds its parent's drain.
+    await jest.advanceTimersByTimeAsync(90_000);
+    expect(jest.getTimerCount()).toBe(1);
+    active.add(parent);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(store.find('offline')?.state).toBe('delivered');
+    expect(send.mock.calls.filter(([id]) => String(id) === hung)).toHaveLength(1);
+  });
+
   it('does not poll for a parent id that is not a session id', async () => {
     jest.useFakeTimers();
     const h = await harness();
