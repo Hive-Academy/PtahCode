@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2354_d7a8
-status: in_progress
+status: in_review
 type: FEATURE
 title: Make host lane routing automatic and data-backed
 depends_on: []
