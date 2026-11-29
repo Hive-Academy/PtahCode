@@ -789,19 +789,23 @@ describe('tasks:board exclusions â€” SqliteTaskIndexStore', () => {
 });
 
 describe('tasks:create', () => {
-  it('surfaces a folder collision as a structured error', async () => {
+  it.each([
+    'TASK_FOLDER_EXISTS',
+    'TASK_CREATE_TIMEOUT',
+    'TASK_CREATE_OUTCOME_UNKNOWN',
+  ] as const)('surfaces %s as a structured error', async (code) => {
     const { rpc, writer } = buildSuite();
+    const error = { code, message: `Task creation failed: ${code}` };
     writer.create.mockResolvedValueOnce({
       success: false,
-      error: { code: 'TASK_FOLDER_EXISTS', message: 'Task folder exists.' },
+      requestId: 'create-request',
+      error,
     });
     const handler = getHandler(rpc, 'tasks:create');
-    const result = (await handler({ title: 'X', type: 'FEATURE' })) as {
-      success: boolean;
-      error?: { code: string };
-    };
-    expect(result.success).toBe(false);
-    expect(result.error?.code).toBe('TASK_FOLDER_EXISTS');
+    await expect(handler({ title: 'X', type: 'FEATURE' })).resolves.toEqual({
+      success: false,
+      error,
+    });
   });
 
   it('rejects a missing title with INVALID_PARAMS', async () => {

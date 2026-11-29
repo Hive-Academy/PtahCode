@@ -1,0 +1,323 @@
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import {
+  execGit,
+  GitQueueDeadlineError,
+  WORKTREE_GIT_TIMEOUT_MS,
+} from './exec-git';
+import {
+  clearPendingWorktreeCheckout,
+  isMissing,
+  readManagedWorktrees,
+  reconcilePendingWorktreeCheckout,
+  recordPendingWorktreeCheckout,
+  withWorktreeMutationLease,
+  worktreePathKey,
+} from './worktree-mutation';
+import type { GitWriteRunner } from '../services/git/git-write-lock';
+
+export type WorktreeNodeModulesState =
+  | { readonly status: 'linked'; readonly linkPath: string }
+  | { readonly status: 'absent'; readonly linkPath: string }
+  | { readonly status: 'source-absent'; readonly linkPath: string }
+  | { readonly status: 'removed'; readonly linkPath: string };
+
+async function inspect(
+  root: string,
+  worktreePath: string,
+  run: GitWriteRunner,
+) {
+  const [primary, ...siblings] = await readManagedWorktrees(root, run);
+  if (primary.isBare)
+    throw new Error(
+      'Cannot resolve dependencies from a bare primary repository',
+    );
+  const realParent = await fs.realpath(worktreePath);
+  const key = worktreePathKey(worktreePath);
+  if (
+    worktreePathKey(realParent) !== key ||
+    !siblings.some((entry) => worktreePathKey(entry.path) === key)
+  ) {
+    throw new Error(
+      `Not a canonical registered secondary worktree: ${worktreePath}`,
+    );
+  }
+  const source = path.join(await fs.realpath(primary.path), 'node_modules');
+  const linkPath = path.join(realParent, 'node_modules');
+  const [parent, leaf] = await Promise.all([
+    fs.stat(realParent),
+    fs.lstat(linkPath).catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    }),
+  ]);
+  if (leaf) {
+    if (!leaf.isSymbolicLink())
+      throw new Error(
+        `Refusing to replace or remove ${linkPath}: expected a managed link`,
+      );
+    const target = await fs.readlink(linkPath);
+    if (
+      worktreePathKey(path.resolve(realParent, target)) !==
+      worktreePathKey(source)
+    ) {
+      throw new Error(`Unexpected link target at ${linkPath}: ${target}`);
+    }
+    const actual = await fs.realpath(linkPath);
+    if (
+      worktreePathKey(actual) !== worktreePathKey(source) ||
+      !(await fs.stat(source)).isDirectory()
+    ) {
+      throw new Error(`Cannot verify dependency link at ${linkPath}`);
+    }
+  }
+  const nested = siblings.find((candidate) =>
+    isNestedWorktree(realParent, candidate.path),
+  );
+  return { realParent, parent, leaf, source, linkPath, nested };
+}
+
+function isNestedWorktree(parent: string, candidate: string): boolean {
+  const relative = path.relative(
+    worktreePathKey(parent),
+    worktreePathKey(candidate),
+  );
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+/** Inspect without mutation. Hold the repository lease across inspection and removal. */
+export async function inspectWorktreeNodeModules(
+  root: string,
+  worktreePath: string,
+  run: GitWriteRunner = execGit,
+): Promise<WorktreeNodeModulesState> {
+  const { leaf, linkPath } = await inspect(root, worktreePath, run);
+  return { status: leaf ? 'linked' : 'absent', linkPath };
+}
+
+export async function linkWorktreeNodeModules(
+  root: string,
+  worktreePath: string,
+  run: GitWriteRunner = execGit,
+): Promise<WorktreeNodeModulesState> {
+  const { leaf, source, linkPath } = await inspect(root, worktreePath, run);
+  if (!leaf) {
+    const actual = await fs.realpath(source).catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    });
+    if (!actual) return { status: 'source-absent', linkPath };
+    if (
+      worktreePathKey(actual) !== worktreePathKey(source) ||
+      !(await fs.stat(actual)).isDirectory()
+    ) {
+      throw new Error(`Expected canonical directory at ${source}`);
+    }
+    await fs.symlink(
+      source,
+      linkPath,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+  }
+  return { status: 'linked', linkPath };
+}
+
+/** Unlink only the verified leaf. Call immediately before Git removal inside the lease. */
+export async function unlinkWorktreeNodeModules(
+  root: string,
+  worktreePath: string,
+  run: GitWriteRunner = execGit,
+): Promise<WorktreeNodeModulesState> {
+  const { realParent, parent, leaf, linkPath, nested } = await inspect(
+    root,
+    worktreePath,
+    run,
+  );
+  if (nested) {
+    throw new Error(
+      `Refusing to prepare removal of a worktree containing another registered worktree: ${nested.path}`,
+    );
+  }
+  if (!leaf) return { status: 'absent', linkPath };
+  const currentParent = await fs.lstat(realParent);
+  const currentLeaf = await fs.lstat(linkPath);
+  if (
+    !currentParent.isDirectory() ||
+    currentParent.dev !== parent.dev ||
+    currentParent.ino !== parent.ino ||
+    !currentLeaf.isSymbolicLink() ||
+    currentLeaf.dev !== leaf.dev ||
+    currentLeaf.ino !== leaf.ino
+  ) {
+    throw new Error(
+      `Dependency link or parent changed during inspection: ${linkPath}`,
+    );
+  }
+  if (process.platform === 'win32') await fs.rmdir(linkPath);
+  else await fs.unlink(linkPath);
+  return { status: 'removed', linkPath };
+}
+
+export async function addManagedWorktree(
+  root: string,
+  worktreePath: string,
+  branch: string,
+  createBranch: boolean,
+  run: GitWriteRunner = execGit,
+): Promise<WorktreeNodeModulesState> {
+  return withWorktreeMutationLease(
+    root,
+    async (commonDir) => {
+      const pending = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, run);
+      if (pending.kind !== 'absent') {
+        if (
+          pending.kind !== 'complete' || pending.checkout.branch !== branch
+        ) {
+          throw new Error(`Checkout requires reconciliation: ${worktreePath}`);
+        }
+      } else {
+        const entries = await readManagedWorktrees(root, run);
+        if (
+          entries.some(
+            (entry) =>
+              worktreePathKey(entry.path) === worktreePathKey(worktreePath),
+          )
+        ) {
+          throw new Error(`Worktree already registered: ${worktreePath}`);
+        }
+        const target = await fs.lstat(worktreePath).catch((error: unknown) => {
+          if (isMissing(error)) return undefined;
+          throw error;
+        });
+        if (target && !target.isDirectory())
+          throw new Error(`Worktree path is not a directory: ${worktreePath}`);
+        const base = await run(
+          [
+            'rev-parse',
+            '--verify',
+            '--end-of-options',
+            createBranch ? 'HEAD' : `refs/heads/${branch}`,
+          ],
+          root,
+        );
+        if (base.exitCode !== 0 || !base.stdout.trim())
+          throw new Error(
+            base.stderr.trim() || 'Cannot resolve checkout commit',
+          );
+        const checkout = {
+          root,
+          worktreePath,
+          branch,
+          baseSha: base.stdout.trim(),
+        };
+        const tracking = await recordPendingWorktreeCheckout(commonDir, checkout, run);
+        const args = createBranch
+          ? [
+              'worktree',
+              'add',
+              '-b',
+              branch,
+              '--end-of-options',
+              worktreePath,
+              checkout.baseSha,
+            ]
+          : ['worktree', 'add', '--end-of-options', worktreePath, branch];
+        const added = await run(args, root, {
+          timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+          ...tracking,
+        }).catch(async (error: unknown) => {
+          if (error instanceof GitQueueDeadlineError) {
+            await clearPendingWorktreeCheckout(commonDir, worktreePath);
+            throw error;
+          }
+          if ((await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, run))
+            .kind === 'complete')
+            return undefined;
+          throw new Error(`Checkout requires reconciliation: ${worktreePath}`, {
+            cause: error,
+          });
+        });
+        if (added && added.exitCode !== 0) {
+          const after = await readManagedWorktrees(root, run);
+          if (
+            !after.some(
+              (entry) =>
+                worktreePathKey(entry.path) === worktreePathKey(worktreePath),
+            )
+          ) {
+            await clearPendingWorktreeCheckout(commonDir, worktreePath);
+          }
+          throw new Error(added.stderr.trim() || 'Failed to add worktree');
+        }
+      }
+      const link = await linkWorktreeNodeModules(root, worktreePath, run);
+      await clearPendingWorktreeCheckout(commonDir, worktreePath);
+      return link;
+    },
+    run,
+  );
+}
+
+export async function removeManagedWorktree(
+  root: string,
+  worktreePath: string,
+  force: boolean,
+  run: GitWriteRunner = execGit,
+): Promise<WorktreeNodeModulesState> {
+  const target = path.resolve(root, worktreePath);
+  return withWorktreeMutationLease(
+    root,
+    async (commonDir) => {
+      const pending = await reconcilePendingWorktreeCheckout(commonDir, root, target, run);
+      if (pending.kind === 'liveness-unknown' || pending.kind === 'incomplete') {
+        throw new Error(`Checkout requires reconciliation: ${target}`);
+      }
+      const entries = await readManagedWorktrees(root, run);
+      const entry = entries
+        .slice(1)
+        .find(
+          (candidate) =>
+            worktreePathKey(candidate.path) === worktreePathKey(target),
+        );
+      if (!entry)
+        throw new Error(`Not a registered secondary worktree: ${target}`);
+      if (entry.locked)
+        throw new Error(
+          `Worktree is locked${entry.lockReason ? ` (${entry.lockReason})` : ''}; unlock it before removing it.`,
+        );
+      const link = await unlinkWorktreeNodeModules(root, target, run);
+      const args = [
+        'worktree',
+        'remove',
+        ...(force ? ['--force'] : []),
+        '--',
+        target,
+      ];
+      try {
+        const checked = await inspectWorktreeNodeModules(root, target, run);
+        if (checked.status !== 'absent')
+          throw new Error(`Dependency link reappeared at ${checked.linkPath}`);
+        const result = await run(args, root, {
+          timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+        });
+        if (result.exitCode !== 0)
+          throw new Error(result.stderr.trim() || 'Failed to remove worktree');
+      } catch (error) {
+        if (link.status !== 'removed') throw error;
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Unlinked ${link.linkPath}, then Git removal failed: ${detail}`,
+          { cause: error },
+        );
+      }
+      if (pending.kind === 'complete') await clearPendingWorktreeCheckout(commonDir, target);
+      return link;
+    },
+    run,
+  );
+}

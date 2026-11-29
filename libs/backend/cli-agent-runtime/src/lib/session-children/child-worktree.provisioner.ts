@@ -11,6 +11,7 @@
  * never throws and never hides a failed step.
  */
 import { promises as fs } from 'node:fs';
+import { join } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
   PLATFORM_TOKENS,
@@ -19,8 +20,21 @@ import {
   type IProcessSpawner,
 } from '@ptah-extension/platform-core';
 import {
+  DEFAULT_GIT_TIMEOUT_MS,
+  GitQueueDeadlineError,
   WORKTREE_GIT_TIMEOUT_MS,
+  clearPendingWorktreeCheckout,
+  inspectWorktreeNodeModules,
+  linkWorktreeNodeModules,
+  readManagedWorktrees,
+  readPendingWorktreeCheckout,
+  reconcilePendingWorktreeCheckout,
+  recordPendingWorktreeCheckout,
+  unlinkWorktreeNodeModules,
+  withWorktreeMutationLease,
+  worktreePathKey,
   execGit,
+  type ExecGitOptions,
   resolveWorktreePath,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
@@ -52,6 +66,12 @@ export type ChildWorktreeRefusal = Extract<
   | 'worktree-outside-workspace'
 >;
 
+export interface ChildWorktreeRollbackStep extends SessionChildRollbackStep {
+  readonly phase: 'unlock' | 'index-lock' | 'unlink' | 'remove' | 'branch';
+  readonly status: 'done' | 'failed' | 'skipped';
+  readonly resource: string;
+}
+
 export type ChildWorktreeCreateResult =
   | { readonly ok: true; readonly worktree: ChildWorktree }
   | {
@@ -59,8 +79,18 @@ export type ChildWorktreeCreateResult =
       readonly refusal: ChildWorktreeRefusal;
       readonly detail: string;
       /** Present when this call created something and had to remove it. */
-      readonly rollback?: readonly SessionChildRollbackStep[];
+      readonly rollback?: readonly ChildWorktreeRollbackStep[];
+      readonly reconciliationRequired?: {
+        readonly branch: string;
+        readonly worktreePath: string;
+        readonly baseSha: string;
+      };
     };
+
+export type ChildCheckoutReconciliation =
+  | { readonly kind: 'absent' | 'complete' }
+  | { readonly kind: 'incomplete'; readonly cleaned: boolean; readonly rollback: readonly ChildWorktreeRollbackStep[] }
+  | { readonly kind: 'liveness-unknown' };
 
 @injectable()
 export class ChildWorktreeProvisioner {
@@ -74,12 +104,14 @@ export class ChildWorktreeProvisioner {
 
   /**
    * Create `branch` at `baseRef` (default `HEAD`) in a fresh worktree under
-   * `root`. Every refusal leaves the repository as it was.
+   * `root`. A refused start can report a partial checkout for reconciliation.
    */
   async create(
     root: string,
     branch: string,
     baseRef?: string,
+    signal?: AbortSignal,
+    onLeaseAcquired?: () => void,
   ): Promise<ChildWorktreeCreateResult> {
     // A leading '-' would reach git as an option, never as a name.
     if (!branch.trim() || branch.startsWith('-')) {
@@ -91,56 +123,95 @@ export class ChildWorktreeProvisioner {
     }
 
     try {
-      const format = await this.git(
-        ['check-ref-format', '--branch', branch],
+      return await withWorktreeMutationLease(
         root,
+        async (commonDir) => {
+          try {
+            onLeaseAcquired?.();
+          } catch (error) {
+            this.log(`Worktree lease callback failed: ${errorMessage(error)}`);
+          }
+          const format = await this.git(
+            ['check-ref-format', '--branch', branch],
+            root,
+          );
+          if (format.exitCode !== 0 || format.stdout.trim() !== branch) {
+            return refuse(
+              'invalid-arguments',
+              `"${branch}" is not a valid branch name${stderrSuffix(format.stderr)}`,
+            );
+          }
+
+          const worktreePath = resolveWorktreePath(root, branch);
+          const pending = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git);
+          if (pending.kind !== 'absent') {
+            const worktree = { ...pending.checkout, root, owned: true };
+            if (
+              worktree.branch !== branch ||
+              pending.kind !== 'complete'
+            ) {
+              return this.unresolved(
+                worktree,
+                'A previous checkout requires reconciliation',
+              );
+            }
+            return this.finishCheckout(worktree, commonDir);
+          }
+          const existing = await this.git(
+            ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+            root,
+          );
+          if (existing.exitCode === 0) {
+            return refuse(
+              'branch-exists',
+              `branch "${branch}" already exists; pick a new branch name`,
+            );
+          }
+          if (existing.exitCode !== 1) {
+            throw new Error(
+              existing.stderr.trim() ||
+                `Cannot verify absence of branch ${branch}`,
+            );
+          }
+
+          const resolved = await this.git(
+            ['rev-parse', '--verify', '--quiet', `${base}^{commit}`],
+            root,
+          );
+          const baseSha = resolved.stdout.trim();
+          if (resolved.exitCode !== 0 || !baseSha) {
+            return refuse(
+              'invalid-arguments',
+              `base ref "${base}" does not name a commit`,
+            );
+          }
+
+          const entries = await readManagedWorktrees(root, this.git);
+          if (
+            (await pathExists(worktreePath)) ||
+            entries.some(
+              (entry) =>
+                worktreePathKey(entry.path) === worktreePathKey(worktreePath),
+            )
+          ) {
+            return refuse(
+              'worktree-failed',
+              `the worktree directory ${worktreePath} already exists`,
+            );
+          }
+
+          const worktree: ChildWorktree = {
+            root,
+            branch,
+            worktreePath,
+            baseSha,
+            owned: true,
+          };
+          return this.addAndVerify(worktree, commonDir);
+        },
+        this.git,
+        signal,
       );
-      if (format.exitCode !== 0) {
-        return refuse(
-          'invalid-arguments',
-          `"${branch}" is not a valid branch name${stderrSuffix(format.stderr)}`,
-        );
-      }
-
-      const existing = await this.git(
-        ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
-        root,
-      );
-      if (existing.exitCode === 0) {
-        return refuse(
-          'branch-exists',
-          `branch "${branch}" already exists; pick a new branch name`,
-        );
-      }
-
-      const resolved = await this.git(
-        ['rev-parse', '--verify', '--quiet', `${base}^{commit}`],
-        root,
-      );
-      const baseSha = resolved.stdout.trim();
-      if (resolved.exitCode !== 0 || !baseSha) {
-        return refuse(
-          'invalid-arguments',
-          `base ref "${base}" does not name a commit`,
-        );
-      }
-
-      const worktreePath = resolveWorktreePath(root, branch);
-      if (await pathExists(worktreePath)) {
-        return refuse(
-          'worktree-failed',
-          `the worktree directory ${worktreePath} already exists`,
-        );
-      }
-
-      const worktree: ChildWorktree = {
-        root,
-        branch,
-        worktreePath,
-        baseSha,
-        owned: true,
-      };
-      return await this.addAndVerify(worktree);
     } catch (error: unknown) {
       // degradation-audit: reported - the git failure (timeout, spawn error)
       // is returned to the caller as `worktree-failed` with its message.
@@ -202,165 +273,337 @@ export class ChildWorktreeProvisioner {
     }
   }
 
-  /**
-   * Remove a worktree and its branch, both created by {@link create}. Each
-   * step runs even when the previous one failed, and each is reported.
-   */
+  /** Reconcile the previous checkout while excluding managed mutations. */
+  async reconcile(root: string, branch: string): Promise<ChildCheckoutReconciliation> {
+    const worktreePath = resolveWorktreePath(root, branch);
+    return withWorktreeMutationLease(root, async (commonDir) => {
+      const outcome = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git);
+      if (outcome.kind === 'absent') return outcome;
+      if (outcome.checkout.branch !== branch) return { kind: 'liveness-unknown' };
+      if (outcome.kind !== 'incomplete') return { kind: outcome.kind };
+      const rollback = await this.rollbackOwned({ ...outcome.checkout, owned: true }, commonDir, true);
+      const cleaned = rollback.every((step) => step.status !== 'failed');
+      if (cleaned) await clearPendingWorktreeCheckout(commonDir, worktreePath);
+      return { kind: 'incomplete', cleaned, rollback };
+    }, this.git);
+  }
+
+  /** Roll back a checkout owned by this start. */
   async rollback(
     worktree: ChildWorktree,
-  ): Promise<readonly SessionChildRollbackStep[]> {
-    if (worktree.owned === false) return [];
-    // Sequential on purpose: the branch cannot be deleted while a worktree
-    // still has it checked out.
-    const removed = await this.step(
-      'remove-worktree',
-      ['worktree', 'remove', '--force', worktree.worktreePath],
-      worktree.root,
-    );
-    const deleted = await this.step(
-      'delete-branch',
-      ['branch', '-D', worktree.branch],
-      worktree.root,
-    );
-    return [removed, deleted];
+  ): Promise<readonly ChildWorktreeRollbackStep[]> {
+    if (worktree.owned !== true) return [];
+    try {
+      return await withWorktreeMutationLease(
+        worktree.root,
+        async (commonDir) => {
+          if (
+            await readPendingWorktreeCheckout(commonDir, worktree.worktreePath)
+          ) {
+            return [
+              rollbackStep(
+                worktree,
+                'remove',
+                'failed',
+                'Checkout requires reconciliation',
+              ),
+            ];
+          }
+          return this.rollbackOwned(worktree, commonDir, false);
+        },
+        this.git,
+      );
+    } catch (error) {
+      return [rollbackStep(worktree, 'remove', 'failed', errorMessage(error))];
+    }
   }
 
   private async addAndVerify(
     worktree: ChildWorktree,
+    commonDir: string,
   ): Promise<ChildWorktreeCreateResult> {
     const { root, branch, worktreePath, baseSha } = worktree;
-    let added: { exitCode: number; stderr: string };
+    const tracking = await recordPendingWorktreeCheckout(commonDir, worktree, this.git);
+    let added;
     try {
       added = await this.git(
         ['worktree', 'add', '-b', branch, worktreePath, baseSha],
         root,
+        { timeoutMs: WORKTREE_GIT_TIMEOUT_MS, ...tracking },
       );
-    } catch (error: unknown) {
-      // degradation-audit: reported - a timed-out add may have left a
-      // partial branch or directory; both were verified absent before the
-      // call, so they are this call's and are rolled back and reported.
-      const detail = error instanceof Error ? error.message : String(error);
-      return this.failAfterAdd(worktree, 'worktree-failed', detail);
+    } catch (error) {
+      if (error instanceof GitQueueDeadlineError) {
+        await clearPendingWorktreeCheckout(commonDir, worktreePath);
+        return refuse('worktree-failed', error.message);
+      }
+      if (
+        (await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git))
+          .kind === 'complete'
+      ) {
+        return this.finishCheckout(worktree, commonDir);
+      }
+      return this.unresolved(worktree, errorMessage(error));
     }
     if (added.exitCode !== 0) {
-      return this.failAfterAdd(
-        worktree,
-        'worktree-failed',
-        added.stderr.trim() || `git worktree add exited ${added.exitCode}`,
-      );
+      const rollback = await this.rollbackOwned(worktree, commonDir, true);
+      if (rollback.every((step) => step.status !== 'failed')) {
+        await clearPendingWorktreeCheckout(commonDir, worktreePath);
+      }
+      return {
+        ok: false,
+        refusal: 'worktree-failed',
+        detail:
+          added.stderr.trim() || `git worktree add exited ${added.exitCode}`,
+        rollback,
+        ...(rollback.some((step) => step.status === 'failed')
+          ? { reconciliationRequired: { branch, worktreePath, baseSha } }
+          : {}),
+      };
     }
+    return this.finishCheckout(worktree, commonDir);
+  }
 
-    let contained = false;
+  private async finishCheckout(
+    worktree: ChildWorktree,
+    commonDir: string,
+  ): Promise<ChildWorktreeCreateResult> {
+    const { root, branch, worktreePath, baseSha } = worktree;
     try {
       const [realPath, realRoot] = await Promise.all([
         fs.realpath(worktreePath),
         fs.realpath(root),
       ]);
-      contained = isPathWithinRoots(realPath, [realRoot]);
-    } catch (error: unknown) {
-      // degradation-audit: reported - an unresolvable path cannot be proven
-      // inside the root, so it is rolled back and refused below.
-      this.log(
-        `could not resolve ${worktreePath}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      if (!isPathWithinRoots(realPath, [realRoot])) {
+        return this.unresolved(
+          worktree,
+          `Worktree does not resolve inside ${root}`,
+        );
+      }
+      const link = await linkWorktreeNodeModules(root, worktreePath, this.git);
+      if (link.status === 'source-absent')
+        this.log(`Skipped dependency link at ${link.linkPath}: source absent`);
+      await clearPendingWorktreeCheckout(commonDir, worktreePath);
+      this.log(`created ${worktreePath} on ${branch} at ${baseSha}`);
+      return { ok: true, worktree };
+    } catch (error) {
+      return this.unresolved(worktree, errorMessage(error));
     }
-    if (!contained) {
-      return this.failAfterAdd(
-        worktree,
-        'worktree-outside-workspace',
-        `the worktree ${worktreePath} does not resolve inside ${root}`,
-      );
-    }
-
-    this.log(`created ${worktreePath} on ${branch} at ${baseSha}`);
-    return { ok: true, worktree };
   }
 
-  /** Roll back whatever the add left behind, then refuse with the steps. */
-  private async failAfterAdd(
+  private unresolved(
     worktree: ChildWorktree,
-    refusal: ChildWorktreeRefusal,
     detail: string,
-  ): Promise<ChildWorktreeCreateResult> {
-    this.log(`${refusal} for ${worktree.worktreePath}: ${detail}`);
-    const rollback = await this.rollbackPartial(worktree);
-    return { ok: false, refusal, detail, rollback };
+  ): ChildWorktreeCreateResult {
+    const { branch, worktreePath, baseSha } = worktree;
+    this.log(`Checkout requires reconciliation at ${worktreePath}: ${detail}`);
+    return {
+      ok: false,
+      refusal: 'worktree-failed',
+      detail: `Checkout requires reconciliation at ${worktreePath}: ${detail}`,
+      reconciliationRequired: { branch, worktreePath, baseSha },
+    };
   }
 
-  /**
-   * After a failed add only what exists is removed: the directory and the
-   * branch were both absent before this call, so anything there now is ours.
-   */
-  private async rollbackPartial(
+  private async rollbackOwned(
     worktree: ChildWorktree,
-  ): Promise<readonly SessionChildRollbackStep[]> {
-    const steps: SessionChildRollbackStep[] = [];
-    if (await pathExists(worktree.worktreePath)) {
-      steps.push(
-        await this.step(
-          'remove-worktree',
-          ['worktree', 'remove', '--force', worktree.worktreePath],
-          worktree.root,
-        ),
+    commonDir: string,
+    partial: boolean,
+  ): Promise<readonly ChildWorktreeRollbackStep[]> {
+    const { root, worktreePath, branch, baseSha } = worktree;
+    const steps: ChildWorktreeRollbackStep[] = [];
+    let phase: ChildWorktreeRollbackStep['phase'] = 'remove';
+    const registered = (entry: { path: string }) =>
+      worktreePathKey(entry.path) === worktreePathKey(worktreePath);
+    try {
+      const entries = await readManagedWorktrees(root, this.git);
+      const entry = entries.find(registered);
+      const exists = await pathExists(worktreePath);
+      const ref = `refs/heads/${branch}`;
+      const branchRef = await this.git(
+        ['show-ref', '--verify', '--hash', ref],
+        root,
       );
-    }
-    if (await this.branchExists(worktree)) {
-      steps.push(
-        await this.step(
-          'delete-branch',
-          ['branch', '-D', worktree.branch],
-          worktree.root,
-        ),
-      );
+      if (branchRef.exitCode !== 0) {
+        const absent = await this.git(
+          ['show-ref', '--verify', '--quiet', ref],
+          root,
+        );
+        if (absent.exitCode !== 1 || entry || exists)
+          throw new Error(`Cannot verify owned ref ${ref}`);
+      } else if (branchRef.stdout.trim() !== baseSha) {
+        throw new Error(`Ref changed: ${ref}`);
+      }
+
+      if (entry) {
+        if (
+          entry.isMain ||
+          entry.branch !== branch ||
+          entry.head !== baseSha.slice(0, 8)
+        ) {
+          throw new Error('Registration does not match the owned checkout');
+        }
+        if (entry.locked && (!partial || entry.lockReason !== 'initializing')) {
+          throw new Error(
+            `Worktree is locked: ${entry.lockReason ?? 'reason unavailable'}`,
+          );
+        }
+        phase = 'index-lock';
+        if (!exists && entry.locked)
+          throw new Error(
+            'Cannot verify the administrative directory of the missing checkout',
+          );
+        if (exists) {
+          const real = await fs.realpath(worktreePath);
+          if (worktreePathKey(real) !== worktreePathKey(worktreePath))
+            throw new Error('Worktree path changed');
+          const adminResult = await this.git(
+            ['rev-parse', '--absolute-git-dir'],
+            worktreePath,
+          );
+          if (adminResult.exitCode !== 0 || !adminResult.stdout.trim())
+            throw new Error('Cannot resolve worktree Git directory');
+          const admin = await fs.realpath(adminResult.stdout.trim());
+          if (!isPathWithinRoots(admin, [join(commonDir, 'worktrees')]))
+            throw new Error(
+              'Worktree Git directory is outside the common directory',
+            );
+          // There is no portable owner information in index.lock. An external
+          // Git writer may still own it even after our Git process closes.
+          if (await pathExists(join(admin, 'index.lock')))
+            throw new Error(
+              `Cannot prove ${join(admin, 'index.lock')} has no Git writer`,
+            );
+          steps.push(rollbackStep(worktree, phase, 'skipped', 'No index lock'));
+          const status = await this.git(
+            [
+              '--no-optional-locks',
+              'status',
+              '--porcelain=v1',
+              '-z',
+              '--untracked-files=all',
+              '--ignored=matching',
+              '--',
+              '.',
+              ':(exclude,top)node_modules',
+            ],
+            worktreePath,
+          );
+          if (
+            status.exitCode !== 0 ||
+            status.stdout
+              .split('\0')
+              .filter(Boolean)
+              .some((line) => !partial || !line.startsWith(' D '))
+          ) {
+            phase = 'remove';
+            throw new Error(
+              'Worktree contains unexpected changes or status is unavailable',
+            );
+          }
+          phase = 'unlink';
+          const link = await unlinkWorktreeNodeModules(
+            root,
+            worktreePath,
+            this.git,
+          );
+          steps.push(
+            rollbackStep(
+              worktree,
+              phase,
+              link.status === 'removed' ? 'done' : 'skipped',
+              link.linkPath,
+            ),
+          );
+        }
+        if (entry.locked) {
+          phase = 'unlock';
+          await this.checkedGit(
+            ['worktree', 'unlock', '--', worktreePath],
+            root,
+          );
+          steps.push(rollbackStep(worktree, phase, 'done'));
+        }
+        phase = 'remove';
+        if (
+          exists &&
+          (await inspectWorktreeNodeModules(root, worktreePath, this.git))
+            .status !== 'absent'
+        ) {
+          throw new Error('Dependency link reappeared before Git removal');
+        }
+        await this.checkedGit(
+          ['worktree', 'remove', '--force', '--', worktreePath],
+          root,
+        );
+        if (
+          (await pathExists(worktreePath)) ||
+          (await readManagedWorktrees(root, this.git)).some(registered)
+        ) {
+          throw new Error('Checkout path or registration survived removal');
+        }
+        steps.push(rollbackStep(worktree, phase, 'done'));
+      } else if (exists) {
+        throw new Error('Unregistered checkout path still exists');
+      } else {
+        steps.push(
+          rollbackStep(
+            worktree,
+            'remove',
+            'skipped',
+            'Path and registration absent',
+          ),
+        );
+      }
+
+      phase = 'branch';
+      if (branchRef.exitCode === 0) {
+        if (
+          (await readManagedWorktrees(root, this.git)).some(
+            (candidate) => candidate.branch === branch,
+          )
+        ) {
+          throw new Error(`Branch still checked out: ${ref}`);
+        }
+        await this.checkedGit(['update-ref', '-d', ref, baseSha], root);
+        steps.push(rollbackStep(worktree, phase, 'done'));
+      } else {
+        steps.push(rollbackStep(worktree, phase, 'skipped', 'Branch absent'));
+      }
+    } catch (error) {
+      steps.push(rollbackStep(worktree, phase, 'failed', errorMessage(error)));
+      if (phase !== 'branch')
+        steps.push(
+          rollbackStep(
+            worktree,
+            'branch',
+            'skipped',
+            'Worktree removal could not be confirmed',
+          ),
+        );
     }
     return steps;
   }
 
-  /** Unknown (git failed) counts as present, so the delete is attempted and reported. */
-  private async branchExists(worktree: ChildWorktree): Promise<boolean> {
-    try {
-      const result = await this.git(
-        ['rev-parse', '--verify', '--quiet', `refs/heads/${worktree.branch}`],
-        worktree.root,
+  private async checkedGit(args: string[], cwd: string): Promise<void> {
+    const result = await this.git(args, cwd, {
+      timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+    });
+    if (result.exitCode !== 0)
+      throw new Error(
+        result.stderr.trim() || `git ${args[0]} exited ${result.exitCode}`,
       );
-      return result.exitCode === 0;
-    } catch (error: unknown) {
-      // degradation-audit: optional-capability - an unknown answer degrades
-      // to attempting the delete, whose own outcome is reported.
-      this.log(
-        `could not check branch ${worktree.branch}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return true;
-    }
   }
 
-  private async step(
-    name: SessionChildRollbackStep['step'],
+  private readonly git = (
     args: string[],
     cwd: string,
-  ): Promise<SessionChildRollbackStep> {
-    try {
-      const result = await this.git(args, cwd);
-      if (result.exitCode === 0) return { step: name, ok: true };
-      const detail =
-        result.stderr.trim() || `git ${args[0]} exited ${result.exitCode}`;
-      this.log(`rollback ${name} failed: ${detail}`);
-      return { step: name, ok: false, detail };
-    } catch (error: unknown) {
-      // degradation-audit: reported - a rollback step never throws; its
-      // failure is returned in the step list the caller shows the user.
-      const detail = error instanceof Error ? error.message : String(error);
-      this.log(`rollback ${name} failed: ${detail}`);
-      return { step: name, ok: false, detail };
-    }
-  }
-
-  private git(args: string[], cwd: string) {
-    return execGit(args, cwd, {
-      timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+    options?: ExecGitOptions,
+  ) =>
+    execGit(args, cwd, {
+      timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+      ...options,
       ...(this.spawner ? { spawner: this.spawner } : {}),
     });
-  }
 
   private log(message: string): void {
     this.output.appendLine(`${LOG_PREFIX} ${message}`);
@@ -388,4 +631,32 @@ async function pathExists(path: string): Promise<boolean> {
     // any other error is treated as "present" so nothing is overwritten.
     return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function rollbackStep(
+  worktree: ChildWorktree,
+  phase: ChildWorktreeRollbackStep['phase'],
+  status: ChildWorktreeRollbackStep['status'],
+  detail?: string,
+): ChildWorktreeRollbackStep {
+  return {
+    step:
+      phase === 'branch'
+        ? 'delete-branch'
+        : phase === 'unlink'
+          ? 'remove-link'
+          : 'remove-worktree',
+    phase,
+    status,
+    resource:
+      phase === 'branch'
+        ? `refs/heads/${worktree.branch}`
+        : worktree.worktreePath,
+    ok: status !== 'failed',
+    ...(detail ? { detail } : {}),
+  };
 }

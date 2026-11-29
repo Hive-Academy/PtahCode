@@ -34,6 +34,7 @@ import type {
 export type SessionChildStatus =
   | 'starting'
   | 'queued'
+  | 'reconciliation-required'
   | 'working'
   | 'awaiting-permission'
   | 'waiting'
@@ -69,6 +70,7 @@ export interface SessionChildLastCompletion {
 }
 
 export interface SessionChildSnapshot {
+  readonly startup?: SessionChildStartupState;
   /** Child tab id (UUID v4): the handle every `ptah_session_*` tool takes. */
   readonly childSessionId: string;
   readonly sdkSessionId?: string;
@@ -221,7 +223,61 @@ export interface SessionChildRollbackStep {
   readonly step: SessionChildRollbackStepName;
   readonly ok: boolean;
   readonly detail?: string;
+  readonly phase?: 'unlock' | 'index-lock' | 'unlink' | 'remove' | 'branch';
+  readonly status?: 'done' | 'failed' | 'skipped';
+  readonly resource?: string;
 }
+
+export interface SessionChildReconciliation {
+  readonly branch: string;
+  readonly worktreePath: string;
+  readonly baseSha: string;
+}
+
+export type SessionChildStartupState =
+  | { readonly kind: 'queued'; readonly reason: 'memory' | 'slot'; readonly detail: string }
+  | { readonly kind: 'provisioning'; readonly stage: 'routing' | 'checkout' | 'provider' }
+  | {
+      readonly kind: 'failed';
+      readonly detail: string;
+      readonly refusal: SessionSpawnRefusalCode;
+      readonly rollback?: readonly SessionChildRollbackStep[];
+    }
+  | {
+      readonly kind: 'reconciliation-required';
+      readonly detail: string;
+      readonly worktree?: SessionChildReconciliation;
+      readonly rollback?: readonly SessionChildRollbackStep[];
+    };
+
+export interface SessionChildStartupRow {
+  readonly revision: number;
+  readonly childSessionId: string;
+  readonly workspaceRoot: string;
+  readonly label: string;
+  readonly branch: string;
+  readonly startedAt: string;
+  readonly state: SessionChildStartupState;
+}
+
+export interface SessionChildStartupSnapshot {
+  readonly revision: number;
+  readonly rows: readonly SessionChildStartupRow[];
+}
+
+export type SessionChildStartupUpdate =
+  | { readonly kind: 'changed'; readonly row: SessionChildStartupRow }
+  | {
+      readonly kind: 'removed';
+      readonly revision: number;
+      readonly workspaceRoot: string;
+      readonly childSessionId: string;
+    };
+
+export type SessionChildStartupCancelResult =
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'already-advanced' }
+  | { readonly kind: 'unavailable' };
 
 export type SessionChildStartResult =
   | {
@@ -237,6 +293,8 @@ export type SessionChildStartResult =
       readonly ok: false;
       readonly refusal: SessionSpawnRefusalCode;
       readonly detail: string;
+      readonly childSessionId?: string;
+      readonly reconciliationRequired?: SessionChildReconciliation;
       readonly rollback?: readonly SessionChildRollbackStep[];
       /** Account refusal survives child-start rollback without a fallback route. */
       readonly accountRefusal?: ProviderAccountPortRefusal;
@@ -483,6 +541,12 @@ export type SessionChildCompletionDelivery =
     };
 
 export interface ISessionSpawner {
+  listStartup?(workspaceRoot: string): SessionChildStartupSnapshot;
+  onStartupChanged?(listener: (update: SessionChildStartupUpdate) => void): () => void;
+  cancelQueuedStart?(
+    workspaceRoot: string,
+    childSessionId: string,
+  ): Promise<SessionChildStartupCancelResult>;
   /** Notify once when a queued admission actually creates a child worktree. */
   onQueuedStart?(
     childSessionId: string,

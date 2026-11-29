@@ -8,7 +8,7 @@
  * to start an ordinary chat session. It never owns the stream: it observes
  * the child through host-wide SDK fan-outs subscribed ONCE here (turn
  * ended/failed, SDK id resolved, session end, permission prompt lifecycle)
- * and released in `dispose()`. Nothing polls.
+ * and released in `dispose()`. Only queued admissions poll.
  *
  * Children keep running when their parent ends (user decision, Revision 1):
  * only `stop` (or the Stop button in the child's own tab) ends one. While the
@@ -22,7 +22,10 @@ import { inject, injectable, type DependencyContainer } from 'tsyringe';
 import {
   SessionMemoryAdmission,
   SessionMemoryTicket,
+  SessionSlotAdmission,
+  SessionSlotTicket,
 } from './session-memory-admission';
+import { SESSION_CHILD_START_LIMIT, SessionChildStartStore } from './session-child-start.store';
 import { waitForChildStart } from './session-start-stop-wait';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -59,6 +62,7 @@ import {
   type IMcpServerStatus,
   type IMcpSubagentRootRegistrar,
   type IOutputChannel,
+  type IPlatformInfo,
   type ISessionOrganizationRecorder,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
@@ -158,6 +162,11 @@ import type {
   SessionChildSendResult,
   SessionChildSettle,
   SessionChildSnapshot,
+  SessionChildStartupCancelResult,
+  SessionChildStartupRow,
+  SessionChildStartupSnapshot,
+  SessionChildStartupState,
+  SessionChildStartupUpdate,
   SessionChildStartRequest,
   SessionChildStartResult,
   SessionChildStatus,
@@ -253,7 +262,18 @@ interface StartGuardPass {
   readonly adapter: IAgentAdapter;
   readonly host: IChildChatSessionHost;
   readonly settings: SessionChildSettings;
-  readonly reservation: SessionChildReservation;
+}
+
+type ReservedStart = StartGuardPass & { readonly reservation: SessionChildReservation };
+
+interface StartAdmission {
+  readonly controller: AbortController;
+  readonly slot: SessionSlotTicket;
+  readonly memory: SessionMemoryTicket;
+  returnedQueued: boolean;
+  leaseTimeout?: string;
+  cancelled?: string;
+  terminal?: SessionChildRecord;
 }
 
 interface StartEligibilityPass {
@@ -280,14 +300,12 @@ export class SessionSpawnerService implements ISessionSpawner {
     SessionChildReservation,
     string
   >();
-  private readonly queuedAdmissions = new Map<
-    string,
-    {
-      ticket: SessionMemoryTicket;
-      reservation: SessionChildReservation;
-      cancelled?: string;
-    }
-  >();
+  private readonly admissions = new Map<string, StartAdmission>();
+  private readonly startupRecords = new Map<string, SessionChildRecord>();
+  private readonly startupRows = new Map<string, SessionChildStartupRow>();
+  private readonly startupListeners = new Set<(update: SessionChildStartupUpdate) => void>();
+  private startupRevision = 0;
+  private readonly startStore?: SessionChildStartStore;
   private readonly queuedStartListeners = new Map<
     string,
     (child: SessionChildSnapshot) => void
@@ -297,10 +315,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     childSessionId: string,
     listener: (child: SessionChildSnapshot) => void,
   ): void {
-    if (this.queuedAdmissions.has(childSessionId))
+    if (this.admissions.get(childSessionId)?.returnedQueued)
       this.queuedStartListeners.set(childSessionId, listener);
   }
   private readonly memoryAdmission: SessionMemoryAdmission;
+  private readonly slotAdmission: SessionSlotAdmission;
   private disposed = false;
   private readonly watchdogRecovery = new HandoffWatchdogRecovery({
     log: (message) => this.log(message),
@@ -385,12 +404,25 @@ export class SessionSpawnerService implements ISessionSpawner {
     private readonly childSettingRouter: IChildSettingRouter | null = null,
     @inject(CLI_AGENT_RUNTIME_TOKENS.CHILD_MEMORY_PROBE, { isOptional: true })
     private readonly memoryProbe: (() => number) | null = null,
+    @inject(PLATFORM_TOKENS.PLATFORM_INFO, { isOptional: true })
+    platformInfo: Pick<IPlatformInfo, 'globalStoragePath'> | null = null,
   ) {
+    const admissionSettings = () => readSessionChildSettings(this.workspace);
     this.memoryAdmission = new SessionMemoryAdmission(
-      () => readSessionChildSettings(this.workspace),
+      admissionSettings,
       this.memoryProbe ?? undefined,
     );
+    this.slotAdmission = new SessionSlotAdmission(this.registry, admissionSettings);
+    if (platformInfo?.globalStoragePath) {
+      this.startStore = new SessionChildStartStore(
+        join(platformInfo.globalStoragePath, 'child-session-starts.json'),
+        (error) => this.log(`child-start history storage failed: ${errorMessage(error)}`),
+      );
+      this.restoreStartupHistory();
+    }
     this.disposers.push(
+      this.registry.onSlotReleased(() => this.slotAdmission.wake()),
+      this.registry.onRemoved((id) => this.removeStartup(id)),
       adapterEvents.onTurnEnded((event) => this.onTurnEnded(event)),
       adapterEvents.onTurnFailed((event) => this.onTurnFailed(event)),
       idResolved.register((payload) => this.onSessionIdResolved(payload)),
@@ -415,23 +447,11 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildStartResult> {
     const guard = this.guardStart(request);
     if (!guard.ok) return guard;
-    if (!('reservation' in guard)) return this.joinPendingStart(guard);
-    // `add` consumes the reservation; releasing it afterwards is a no-op, so
-    // every exit path can release unconditionally.
-    try {
-      const result = await this.provisionAndStart(request, guard);
-      return result;
-    } finally {
-      this.releaseAttachClaim(guard.reservation);
-      // Queued admissions retain their slot until the continuation settles.
-      if (
-        ![...this.queuedAdmissions.values()].some(
-          (entry) => entry.reservation === guard.reservation,
-        )
-      )
-        this.registry.release(guard.reservation);
-    }
+    if ('child' in guard) return this.joinPendingStart(guard);
+    return this.provisionAndStart(request, guard);
   }
+
+  private readonly recoveringStarts = new Map<string, Promise<SessionChildStartResult>>();
 
   /** Release the worktree claim of one start; safe to call more than once. */
   private releaseAttachClaim(reservation: SessionChildReservation): void {
@@ -509,7 +529,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { ok: true, caller, callerSdkId, adapter, host };
   }
 
-  /** The synchronous guards, in order; the slot is reserved last. */
+  /** Request-independent checks and same-branch deduplication. */
   private guardStart(
     request: SessionChildStartRequest,
   ): StartGuardPass | SessionChildStartResult {
@@ -517,10 +537,12 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!eligibility.ok)
       return this.refuseStart(eligibility.code, eligibility.reason);
     const { caller, callerSdkId, adapter, host } = eligibility;
+    const root = this.resolveRoot();
+    if (typeof root !== 'string') return root;
     const existing =
       !request.attachToSessionId &&
-      this.existingStart([caller, callerSdkId], request.branch?.trim() ?? '');
-    if (existing) {
+      this.existingStart([caller, callerSdkId], request.branch?.trim() ?? '', root);
+    if (existing && existing.startup?.kind !== 'reconciliation-required') {
       this.log(
         `start for ${caller} on ${existing.branch} returns existing child ${existing.childSessionId}`,
       );
@@ -531,21 +553,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const settings = readSessionChildSettings(this.workspace);
-    const reservation = this.registry.reserveSlot(settings.maxConcurrent);
-    if (!reservation) {
-      const own = this.registry
-        .childrenOf([caller, callerSdkId])
-        .filter((child) => !child.terminalStatus)
-        .map((child) => `${child.label} (${child.childSessionId})`);
-      return this.refuseStart(
-        'cap-reached',
-        `${settings.maxConcurrent} child sessions are already live in this ` +
-          'host (agentSessions.maxConcurrent). ' +
-          (own.length > 0
-            ? `Stop one of yours with ptah_session_stop: ${own.join(', ')}.`
-            : 'None of them belongs to this session.'),
-      );
-    }
     return {
       ok: true,
       caller,
@@ -553,7 +560,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       adapter,
       host,
       settings,
-      reservation,
     };
   }
 
@@ -564,25 +570,27 @@ export class SessionSpawnerService implements ISessionSpawner {
   private existingStart(
     callerIds: readonly (string | undefined)[],
     branch: string,
+    root: string,
   ): SessionChildRecord | undefined {
     if (!branch) return undefined;
     return [
       ...this.registry.pendingOf(callerIds),
       ...this.registry.childrenOf(callerIds).filter((c) => !c.terminalStatus),
-    ].find((record) => record.branch === branch);
+    ].find((record) =>
+      record.branch === branch &&
+      normalizeWorkspaceRoot(record.workspaceRoot) === normalizeWorkspaceRoot(root),
+    );
   }
 
   /**
-   * Allocates the child id first and registers a pending `starting` record
-   * after the cheap argument checks, before the model route and the worktree,
-   * so `ptah_session_status` shows the start while it runs. Every exit drops
-   * the pending record; a successful `registry.add` already replaced it.
+   * Register accepted starts after argument checks, before admission or side effects.
    */
   private async provisionAndStart(
     request: SessionChildStartRequest,
     guard: StartGuardPass,
+    reuse?: SessionChildRecord,
   ): Promise<SessionChildStartResult> {
-    const childTabId = SessionId.create();
+    const childTabId = reuse?.childSessionId ?? SessionId.create();
     const root = this.resolveRoot();
     if (typeof root !== 'string') return root;
 
@@ -643,144 +651,174 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
     }
 
-    const pendingRecord = this.registry.addPending(
-      this.pendingRecordOf(childTabId, request, guard, {
-        root,
-        branch,
-        task,
-        plannedPath,
-        paths,
-      }),
-    );
-    const prepared = {
-      root,
-      branch,
-      task,
-      paths,
-      skillPrompts,
-      resolvedSkills,
-    };
-    const ticket = new SessionMemoryTicket(childTabId);
-    const admitted = this.memoryAdmission.wait(ticket);
-    if (ticket.waiting) {
-      this.queuedAdmissions.set(childTabId, {
-        ticket,
-        reservation: guard.reservation,
-      });
-      const run = admitted
-        .then(async () => {
-          if (!ticket.isPending() || this.disposed)
-            return this.refuseStart(
-              'session-start-failed',
-              'cancelled before start',
-            );
-          ticket.admitted();
-          const cancelled = () =>
-            this.queuedAdmissions.get(childTabId)?.cancelled;
-          const result = await this.routeAndStart(
-            childTabId,
-            request,
-            guard,
-            prepared,
-            cancelled,
-          );
-          if (result.ok) {
-            const listener = this.queuedStartListeners.get(childTabId);
-            if (listener) {
-              try {
-                listener(result.child);
-              } catch (error: unknown) {
-                this.logger?.error(
-                  '[SessionSpawner] Queued worktree notification failed',
-                  error instanceof Error ? error : new Error(String(error)),
-                );
-              }
-            }
-          }
-          if (!result.ok)
-            await this.finishQueuedAdmission(
-              childTabId,
-              cancelled() ? 'stopped' : 'failed',
-              cancelled() ?? result.detail,
-              pendingRecord,
-              result.rollback,
-            );
-          return result;
-        })
-        .catch(async (error: unknown) => {
-          if (
-            this.registry
-              .pendingOf([guard.caller])
-              .some((child) => child.childSessionId === childTabId)
-          )
-            await this.finishQueuedAdmission(
-              childTabId,
-              /timed out/i.test(errorMessage(error)) ? 'timed-out' : 'failed',
-              errorMessage(error),
-              pendingRecord,
-            );
-          return this.refuseStart('session-start-failed', errorMessage(error));
-        })
-        .finally(() => {
-          this.queuedStartListeners.delete(childTabId);
-          this.queuedAdmissions.delete(childTabId);
-          this.pendingStarts.delete(childTabId);
-          this.registry.removePending(childTabId);
-          // A queued attach claims its worktree after `start` has returned.
-          this.releaseAttachClaim(guard.reservation);
-          this.registry.release(guard.reservation);
-          this.memoryAdmission.wake();
-        });
-      this.pendingStarts.set(childTabId, run);
-      return {
+    if (this.disposed)
+      return this.refuseStart('chat-runtime-unavailable', 'the host is shutting down');
+    const existing = !request.attachToSessionId &&
+      this.existingStart([guard.caller, this.sdkIdOf(guard.caller)], branch, root);
+    if (existing && existing !== reuse) {
+      const joined: Extract<SessionChildStartResult, { ok: true }> = {
         ok: true,
-        child: {
-          ...this.snapshotOf(pendingRecord),
-          status: 'queued',
-          waitingForMemory: true,
-        },
+        child: this.snapshotOf(existing),
+        alreadyExists: true,
       };
+      if (existing.startup?.kind !== 'reconciliation-required')
+        return this.joinPendingStart(joined);
+      const id = existing.childSessionId;
+      const pending = this.recoveringStarts.get(id);
+      if (pending) return pending;
+      const recovery = this.recoverStart(existing, request, guard, joined)
+        .finally(() => { this.recoveringStarts.delete(id); });
+      this.recoveringStarts.set(id, recovery);
+      return recovery;
     }
-    const run = admitted.then(() =>
-      this.routeAndStart(childTabId, request, guard, prepared),
+    if (!reuse && this.startupRecords.size >= SESSION_CHILD_START_LIMIT)
+      return this.refuseStart('cap-reached', 'The host startup history is full. Resolve pending reconciliation before starting another child.');
+
+    const record = reuse ?? this.registry.addPending(
+      this.pendingRecordOf(childTabId, request, guard, { root, branch, task, plannedPath, paths }),
     );
-    this.pendingStarts.set(childTabId, run);
-    try {
-      return await run;
-    } finally {
+    const admission: StartAdmission = {
+      controller: new AbortController(),
+      slot: new SessionSlotTicket(childTabId),
+      memory: new SessionMemoryTicket(childTabId),
+      returnedQueued: false,
+    };
+    this.admissions.set(childTabId, admission);
+    const slotReady = this.slotAdmission.wait(admission.slot);
+    let publishQueued: (result: SessionChildStartResult) => void = () => undefined;
+    const queuedResult = new Promise<SessionChildStartResult>((resolve) => {
+      publishQueued = resolve;
+    });
+    const queue = async (reason: 'slot' | 'memory', detail: string) => {
+      admission.returnedQueued = true;
+      const saved = this.setStartup(record, { kind: 'queued', reason, detail });
+      const child = this.snapshotOf(record);
+      await saved;
+      publishQueued({ ok: true, child });
+    };
+    const run = this.runAcceptedStart(
+      record, request, guard, { root, branch, task, paths, skillPrompts, resolvedSkills },
+      admission, slotReady, queue,
+    ).finally(() => {
+      this.admissions.delete(childTabId);
       this.pendingStarts.delete(childTabId);
-      this.registry.removePending(childTabId);
-    }
+      this.queuedStartListeners.delete(childTabId);
+    });
+    this.pendingStarts.set(childTabId, run);
+    return Promise.race([run, queuedResult]);
   }
 
-  private async finishQueuedAdmission(
-    id: string,
-    status: 'failed' | 'timed-out' | 'stopped',
-    reason: string,
-    fallback?: SessionChildRecord,
-    rollback?: readonly SessionChildRollbackStep[],
-  ): Promise<void> {
-    if (this.registry.get(id)?.terminalStatus) return;
-    const detail =
-      status === 'failed'
-        ? `provisioning failed before start: ${reason}`
-        : status === 'timed-out'
-          ? `memory wait timed out before start: ${reason}`
-          : reason;
+  private async recoverStart(
+    existing: SessionChildRecord,
+    request: SessionChildStartRequest,
+    guard: StartGuardPass,
+    joined: Extract<SessionChildStartResult, { ok: true }>,
+  ): Promise<SessionChildStartResult> {
+    if (this.pendingStarts.has(existing.childSessionId))
+      return this.joinPendingStart(joined);
+    const outcome = await this.provisioner.reconcile(existing.workspaceRoot, existing.branch)
+      .catch((error: unknown) => {
+        this.log(`Child checkout reconciliation failed: ${errorMessage(error)}`);
+        return { kind: 'liveness-unknown' as const };
+      });
+    if (outcome.kind === 'complete') {
+      const started = await this.provisionAndStart(request, guard, existing);
+      return started.ok ? { ...started, alreadyExists: true } : started;
+    }
+    if (outcome.kind === 'liveness-unknown' || (outcome.kind === 'incomplete' && !outcome.cleaned))
+      return this.joinPendingStart(joined);
+    const detail = 'The previous checkout stopped before completion.';
+    const rollback = outcome.kind === 'incomplete' ? outcome.rollback : undefined;
+    const state: SessionChildStartupState = { kind: 'failed', detail, refusal: 'worktree-failed', rollback };
     const ended = this.registry.finishPending(
-      id,
-      status,
-      detail,
-      fallback,
-      rollback,
+      existing.childSessionId, 'failed', detail, { ...existing, startup: state }, rollback,
     );
-    if (!ended) return;
-    await this.settle(
-      id,
-      status === 'timed-out' ? 'timeout' : 'failed',
-      detail,
-      Date.now(),
-    );
+    if (ended) await this.setStartup(ended, state);
+    return this.provisionAndStart(request, guard);
+  }
+
+  private async runAcceptedStart(
+    record: SessionChildRecord,
+    request: SessionChildStartRequest,
+    guard: StartGuardPass,
+    prepared: PreparedStart & {
+      readonly skillPrompts: readonly string[];
+      readonly resolvedSkills: readonly { name: string; text: string }[];
+    },
+    admission: StartAdmission,
+    slotReady: Promise<void>,
+    queue: (reason: 'memory' | 'slot', detail: string) => Promise<void>,
+  ): Promise<SessionChildStartResult> {
+    const id = record.childSessionId;
+    let result: SessionChildStartResult;
+    let timedOut = false;
+    try {
+      if (admission.slot.waiting)
+        void queue('slot', 'Waiting for a child session slot to become free.');
+      await slotReady;
+      admission.slot.admitted();
+      const reservation = admission.slot.reservation;
+      if (!reservation) throw new Error('Slot admission completed without a reservation');
+      if (admission.cancelled) throw new Error(admission.cancelled);
+      const memoryReady = this.memoryAdmission.wait(admission.memory);
+      if (admission.memory.waiting)
+        void queue('memory', 'Waiting for free memory to reach the configured threshold.');
+      await memoryReady;
+      admission.memory.admitted();
+      if (admission.cancelled) throw new Error(admission.cancelled);
+      await this.setStartup(record, { kind: 'provisioning', stage: 'routing' });
+      result = await this.routeAndStart(id, request, { ...guard, reservation }, prepared, admission);
+    } catch (error: unknown) {
+      const detail = errorMessage(error);
+      timedOut = admission.slot.didTimeOut || admission.memory.didTimeOut;
+      result = this.refuseStart('session-start-failed', detail);
+    } finally {
+      admission.slot.admitted();
+      admission.memory.admitted();
+      const reservation = admission.slot.reservation;
+      if (reservation) {
+        this.releaseAttachClaim(reservation);
+        this.registry.release(reservation);
+      }
+      this.slotAdmission.wake();
+      this.memoryAdmission.wake();
+    }
+    if (result.ok) {
+      await this.removeStartup(id);
+      const listener = this.queuedStartListeners.get(id);
+      try {
+        const child = this.registry.get(id);
+        listener?.(child ? this.snapshotOf(child) : result.child);
+      } catch (error: unknown) {
+        // degradation-audit: reported - notification failure does not undo a started child.
+        this.log(`Queued worktree notification failed: ${errorMessage(error)}`);
+      }
+      const child = this.registry.get(id);
+      return child ? { ...result, child: this.snapshotOf(child) } : result;
+    }
+    const detail = admission.cancelled ?? admission.leaseTimeout ?? result.detail;
+    const status = admission.cancelled ? 'stopped' : timedOut || admission.leaseTimeout ? 'timed-out' : 'failed';
+    const latest = this.startupRecords.get(id) ?? record;
+    if (result.reconciliationRequired) {
+      await this.setStartup(latest, {
+        kind: 'reconciliation-required',
+        detail: result.detail,
+        worktree: result.reconciliationRequired,
+        rollback: result.rollback,
+      });
+    } else {
+      const state: SessionChildStartupState = {
+        kind: 'failed', detail, refusal: result.refusal, rollback: result.rollback,
+      };
+      const ended = this.registry.finishPending(id, status, detail, { ...latest, startup: state }, result.rollback);
+      if (ended && this.registry.get(id)) {
+        admission.terminal = ended;
+        await this.setStartup(ended, state);
+        if (admission.returnedQueued && this.registry.get(id) === ended)
+          await this.settle(id, status === 'timed-out' ? 'timeout' : 'failed', detail, Date.now());
+      }
+    }
+    return { ...result, detail: result.reconciliationRequired ? result.detail : detail, childSessionId: id };
   }
 
   /**
@@ -793,13 +831,17 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildStartResult> {
     const run = this.pendingStarts.get(existing.child.childSessionId);
     if (
-      this.queuedAdmissions
-        .get(existing.child.childSessionId)
-        ?.ticket.isPending()
-    )
+      existing.child.status === 'queued' &&
+      this.admissions.get(existing.child.childSessionId)?.returnedQueued
+    ) return existing;
+    if (existing.child.startup?.kind === 'reconciliation-required')
       return {
-        ...existing,
-        child: { ...existing.child, status: 'queued', waitingForMemory: true },
+        ok: false,
+        refusal: 'worktree-failed',
+        detail: existing.child.startup.detail,
+        childSessionId: existing.child.childSessionId,
+        reconciliationRequired: existing.child.startup.worktree,
+        rollback: existing.child.startup.rollback,
       };
     if (!run) return existing;
     const settled = await run;
@@ -838,7 +880,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   private async routeAndStart(
     childTabId: string,
     request: SessionChildStartRequest,
-    guard: StartGuardPass,
+    guard: ReservedStart,
     {
       root,
       branch,
@@ -850,7 +892,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       readonly skillPrompts: readonly string[];
       readonly resolvedSkills: readonly { name: string; text: string }[];
     },
-    cancelled?: () => string | undefined,
+    admission: StartAdmission,
   ): Promise<SessionChildStartResult> {
     // After the cheap argument checks, still before any git work: a refused
     // model leaves no worktree, branch or registry record behind.
@@ -874,7 +916,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       settingReason,
     } = resolution;
 
-    const beforeProvision = cancelled?.();
+    const beforeProvision = admission.cancelled;
     if (beforeProvision)
       return this.refuseStart('session-start-failed', beforeProvision);
     if (this.disposed)
@@ -882,6 +924,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         'session-start-failed',
         'host disposed before start',
       );
+    const startupRecord = this.startupRecords.get(childTabId);
+    if (!startupRecord) throw new Error('Child startup record is missing');
     let provisioned;
     if (request.attachToSessionId) {
       // Real paths close the symlink gap between a registered path and the
@@ -995,13 +1039,36 @@ export class SessionSpawnerService implements ISessionSpawner {
         this.attachClaims.add(canonical);
         this.attachClaimByReservation.set(guard.reservation, canonical);
       }
+      await this.setStartup(startupRecord, { kind: 'provisioning', stage: 'checkout' });
       provisioned = await this.provisioner.attach(root, branch, canonical);
     } else {
-      provisioned = await this.provisioner.create(
-        root,
-        branch,
-        request.baseRef,
-      );
+      await this.setStartup(startupRecord, {
+        kind: 'queued', reason: 'slot', detail: 'Waiting for the repository checkout lease.',
+      });
+      const deadline = setTimeout(() => {
+        admission.leaseTimeout = 'Session waited for the repository checkout lease and timed out';
+        admission.controller.abort();
+      }, guard.settings.spawnQueueTimeoutMs);
+      deadline.unref?.();
+      const signal = admission.controller.signal;
+      const clearDeadline = () => clearTimeout(deadline);
+      if (signal.aborted) clearDeadline();
+      else signal.addEventListener('abort', clearDeadline, { once: true });
+      try {
+        provisioned = await this.provisioner.create(
+          root,
+          branch,
+          request.baseRef,
+          signal,
+          () => {
+            clearDeadline();
+            void this.setStartup(startupRecord, { kind: 'provisioning', stage: 'checkout' });
+          },
+        );
+      } finally {
+        clearDeadline();
+        signal.removeEventListener('abort', clearDeadline);
+      }
     }
     if (!provisioned.ok) {
       this.log(`start refused (${provisioned.refusal}): ${provisioned.detail}`);
@@ -1009,14 +1076,17 @@ export class SessionSpawnerService implements ISessionSpawner {
         ok: false,
         refusal: provisioned.refusal,
         detail: provisioned.detail,
-        ...(provisioned.rollback ? { rollback: provisioned.rollback } : {}),
+        ...('rollback' in provisioned && provisioned.rollback ? { rollback: provisioned.rollback } : {}),
+        ...('reconciliationRequired' in provisioned && provisioned.reconciliationRequired
+          ? { reconciliationRequired: provisioned.reconciliationRequired }
+          : {}),
       };
     }
     // Stamped after `git worktree add` returned: every checked-out file is
     // older, so it never reads as this child's deliverable.
     const startedAt = new Date().toISOString();
     const { worktree } = provisioned;
-    const afterProvision = cancelled?.();
+    const afterProvision = admission.cancelled ?? admission.leaseTimeout;
     if (afterProvision)
       return {
         ok: false,
@@ -1091,6 +1161,10 @@ export class SessionSpawnerService implements ISessionSpawner {
       stopping: false,
     };
     try {
+      await this.setStartup(
+        { ...record, startedAt: startupRecord.startedAt },
+        { kind: 'provisioning', stage: 'provider' },
+      );
       this.registry.add(record, guard.reservation);
       this.runtimes.set(childTabId, runtime);
       runtime.releasePolicy = this.policies.register(
@@ -1098,7 +1172,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         runtime.policy,
       );
       await this.retainMcpRoot(childTabId, runtime, worktree.worktreePath);
-      const beforeHostStart = cancelled?.();
+      const beforeHostStart = admission.cancelled;
       if (beforeHostStart)
         return await this.failStart(childTabId, runtime, beforeHostStart);
       if (this.disposed)
@@ -1140,7 +1214,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           ? { phase: { ...request.phase, skills: resolvedSkills } }
           : {}),
       });
-      const afterHostStart = cancelled?.();
+      const afterHostStart = admission.cancelled;
       if (afterHostStart) {
         if (outcome.started) await this.interruptInBackground(childTabId);
         return await this.failStart(childTabId, runtime, afterHostStart);
@@ -1263,12 +1337,12 @@ export class SessionSpawnerService implements ISessionSpawner {
       rollback.push({ step: 'release-policy', ok: true });
     }
     this.runtimes.delete(childTabId);
-    const removed = this.registry.remove(childTabId);
+    const linked = this.registry.get(childTabId) !== undefined;
     rollback.push(
       {
         step: 'remove-link',
-        ok: removed,
-        ...(removed ? {} : { detail: 'the child link was never recorded' }),
+        ok: linked,
+        ...(linked ? {} : { detail: 'the child link was never recorded' }),
       },
       ...(runtime.worktree.owned === false
         ? []
@@ -1567,62 +1641,26 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   async stop(query: SessionChildStopQuery): Promise<SessionChildStopResult> {
-    // A pending start has no session to interrupt yet (review m5).
-    const pending = this.ownedPending(
-      query.callerSessionId,
-      query.childSessionId,
-    );
+    const pending = this.ownedPending(query.callerSessionId, query.childSessionId);
     if (pending) {
-      let continueToLiveStop = false;
-      const queued = this.queuedAdmissions.get(pending.childSessionId);
-      if (queued) {
-        if (!queued.ticket.isPending()) {
-          queued.cancelled = 'cancelled before start';
-          if (
-            !(await waitForChildStart(
-              this.pendingStarts.get(pending.childSessionId),
-            ))
-          )
-            return this.startingStopRefusal(pending, true);
-          const ended = this.registry.get(pending.childSessionId);
-          if (!ended)
-            throw new Error(
-              `Queued child ${pending.childSessionId} was not recorded after cancellation`,
-            );
-          if (ended.terminalStatus)
-            return {
-              ok: true,
-              child: this.snapshotOf(ended),
-              requestedSessionId: pending.childSessionId,
-              followed: false,
-              alreadyEnded: false,
-            };
-          // Defensive: a start that settled live after the wait takes the normal stop path.
-          continueToLiveStop = true;
-        } else {
-          this.queuedAdmissions.delete(pending.childSessionId);
-          this.memoryAdmission.cancel(queued.ticket);
-          this.registry.release(queued.reservation);
-          await this.finishQueuedAdmission(
-            pending.childSessionId,
-            'stopped',
-            'cancelled before start',
-          );
-          const ended = this.registry.get(pending.childSessionId);
-          if (!ended)
-            throw new Error(
-              `Queued child ${pending.childSessionId} was not recorded after cancellation`,
-            );
-          return {
-            ok: true,
-            child: this.snapshotOf(ended),
-            requestedSessionId: pending.childSessionId,
-            followed: false,
-            alreadyEnded: false,
-          };
-        }
+      const id = pending.childSessionId;
+      const admission = this.admissions.get(id);
+      if (!admission || (!admission.returnedQueued && pending.startup?.kind !== 'queued'))
+        return this.startingStopRefusal(pending);
+      this.cancelAdmission(admission, 'cancelled before start');
+      if (!(await waitForChildStart(this.pendingStarts.get(id))))
+        return this.startingStopRefusal(pending, true);
+      const ended = this.registry.get(id) ?? admission.terminal;
+      if (ended?.terminalStatus) {
+        return {
+          ok: true,
+          child: this.snapshotOf(ended),
+          requestedSessionId: id,
+          followed: false,
+          alreadyEnded: false,
+        };
       }
-      if (!continueToLiveStop) return this.startingStopRefusal(pending);
+      if (!ended) return this.startingStopRefusal(pending, true);
     }
     const owned = this.resolveOwned(
       query.callerSessionId,
@@ -1783,7 +1821,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       const id = rawId.trim();
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      const child = this.registry.get(id);
+      const child = this.registry.get(id) ?? this.startupRecords.get(id);
       if (!child) {
         skipped.push({ childSessionId: id, reason: 'unknown-child' });
         continue;
@@ -1797,8 +1835,10 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
       // A runtime or a retire window means a succession can still be in
       // flight: its revert needs this record (TASK_2026_932 review M2).
+      const startup = this.startupRows.get(child.childSessionId)?.state;
       if (
         !child.terminalStatus ||
+        (startup !== undefined && startup.kind !== 'failed') ||
         this.runtimes.has(child.childSessionId) ||
         this.retiring.has(child.childSessionId)
       ) {
@@ -1824,11 +1864,15 @@ export class SessionSpawnerService implements ISessionSpawner {
       (a, b) => (startOrder.get(a) ?? 0) - (startOrder.get(b) ?? 0),
     );
     const cleared: string[] = [];
+    let clearedStartup = false;
     for (const childSessionId of orderedToClear) {
+      const durable = this.startupRecords.has(childSessionId);
       if (this.registry.removeEnded(childSessionId)) {
         cleared.push(childSessionId);
+        clearedStartup ||= durable;
       }
     }
+    if (clearedStartup) this.startStore?.saveAfterClear([...this.startupRecords.values()]);
     this.log(
       `cleared ${cleared.length} finished child session(s) for ${caller} (skipped ${skipped.length})`,
     );
@@ -1846,8 +1890,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       .live()
       .filter(
         (child) =>
-          key === undefined ||
-          normalizeWorkspaceRoot(child.workspaceRoot) === key,
+          !this.startupRows.has(child.childSessionId) &&
+          (key === undefined || normalizeWorkspaceRoot(child.workspaceRoot) === key),
       )
       .map((child) => this.descriptorOf(child));
   }
@@ -1884,19 +1928,9 @@ export class SessionSpawnerService implements ISessionSpawner {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const [id, queued] of this.queuedAdmissions) {
-      if (!queued.ticket.isPending()) {
-        queued.cancelled = 'cancelled before start: host disposed';
-        continue;
-      }
-      this.memoryAdmission.cancel(queued.ticket);
-      this.registry.release(queued.reservation);
-      void this.finishQueuedAdmission(
-        id,
-        'stopped',
-        'cancelled before start: host disposed',
-      );
-    }
+    for (const admission of this.admissions.values())
+      this.cancelAdmission(admission, 'cancelled before start: host disposed');
+    this.startupListeners.clear();
     for (const release of this.disposers.splice(0)) release();
     for (const child of this.registry.live()) {
       const runtime = this.runtimes.get(child.childSessionId);
@@ -2050,30 +2084,13 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private onSessionEnd(payload: SessionEndPayload): void {
-    for (const [id, queued] of this.queuedAdmissions) {
-      const record = this.registry.get(id);
-      const pending =
-        this.registry
-          .pendingOf([payload.sessionId])
-          .find((child) => child.childSessionId === id) ??
-        (record &&
-        (record.parentSessionId === payload.sessionId ||
-          record.parentSdkSessionId === payload.sessionId)
-          ? record
-          : undefined);
-      if (!pending) continue;
-      if (!queued.ticket.isPending()) {
-        queued.cancelled = 'cancelled before start: parent session ended';
-        continue;
-      }
-      this.queuedAdmissions.delete(id);
-      this.memoryAdmission.cancel(queued.ticket);
-      this.registry.release(queued.reservation);
-      void this.finishQueuedAdmission(
-        id,
-        'stopped',
-        'cancelled before start: parent session ended',
-      );
+    for (const [id, admission] of this.admissions) {
+      const record = this.startupRecords.get(id);
+      if (
+        record && (admission.returnedQueued || record.startup?.kind === 'queued') &&
+        (record.parentSessionId === payload.sessionId || record.parentSdkSessionId === payload.sessionId)
+      )
+        this.cancelAdmission(admission, 'cancelled before start: parent session ended');
     }
     const child = this.registry.get(payload.sessionId);
     if (!child) return;
@@ -2497,7 +2514,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           ...(child.rollback ? { rollback: child.rollback } : {}),
           ...(!child.sdkSessionId &&
           child.endReason &&
-          /before start/i.test(child.endReason)
+          (child.startup?.kind === 'failed' || /before start/i.test(child.endReason))
             ? { neverStartedReason: child.endReason }
             : {}),
           ...(child.succeededBy ? { succeededBy: child.succeededBy } : {}),
@@ -2680,8 +2697,10 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private statusOf(child: SessionChildRecord): SessionChildStatus {
     if (child.terminalStatus) return child.terminalStatus;
-    if (this.queuedAdmissions.get(child.childSessionId)?.ticket.isPending())
-      return 'queued';
+    const startup = this.startupRecords.get(child.childSessionId)?.startup;
+    if (startup?.kind === 'queued' || startup?.kind === 'reconciliation-required')
+      return startup.kind;
+    if (startup?.kind === 'provisioning') return 'starting';
     if (child.paused) return 'paused';
     if (child.pendingPermission) return 'awaiting-permission';
     const phase = this.phaseOf(child);
@@ -2696,6 +2715,114 @@ export class SessionSpawnerService implements ISessionSpawner {
         return this.hasRunningLane(child) ? 'waiting' : 'idle';
       default:
         return 'starting';
+    }
+  }
+
+  listStartup(workspaceRoot: string): SessionChildStartupSnapshot {
+    const key = normalizeWorkspaceRoot(workspaceRoot);
+    return {
+      revision: this.startupRevision,
+      rows: [...this.startupRows.values()].filter(
+        (row) => normalizeWorkspaceRoot(row.workspaceRoot) === key,
+      ),
+    };
+  }
+
+  onStartupChanged(listener: (update: SessionChildStartupUpdate) => void): () => void {
+    this.startupListeners.add(listener);
+    return () => { this.startupListeners.delete(listener); };
+  }
+
+  async cancelQueuedStart(
+    workspaceRoot: string,
+    childSessionId: string,
+  ): Promise<SessionChildStartupCancelResult> {
+    const row = this.startupRows.get(childSessionId);
+    if (
+      this.disposed || !SessionId.safeParse(childSessionId) ||
+      !workspaceRoot || !isPathWithinRoots(workspaceRoot, this.workspace.getWorkspaceFolders())
+    ) return { kind: 'unavailable' };
+    const record = row ?? this.registry.get(childSessionId);
+    if (!record || normalizeWorkspaceRoot(record.workspaceRoot) !== normalizeWorkspaceRoot(workspaceRoot))
+      return { kind: 'unavailable' };
+    const admission = this.admissions.get(childSessionId);
+    if (!admission || admission.cancelled || row?.state.kind !== 'queued')
+      return { kind: 'already-advanced' };
+    this.cancelAdmission(admission, 'cancelled before start');
+    return { kind: 'cancelled' };
+  }
+
+  private cancelAdmission(admission: StartAdmission, reason: string): void {
+    if (admission.cancelled) return;
+    admission.cancelled = reason;
+    admission.controller.abort();
+    this.slotAdmission.cancel(admission.slot);
+    this.memoryAdmission.cancel(admission.memory);
+  }
+
+  private restoreStartupHistory(): void {
+    const records = this.startStore?.load() ?? [];
+    let changed = false;
+    for (const record of records) {
+      if (!record.startup) continue;
+      const state: SessionChildStartupState =
+        record.terminalStatus || record.startup.kind === 'reconciliation-required'
+          ? record.startup
+          : {
+              kind: 'reconciliation-required',
+              detail: 'The host shut down before this start settled. Verify the worktree and branch before retrying.',
+            };
+      changed ||= state !== record.startup;
+      const restored = { ...record, startup: state };
+      this.registry.restoreStartup(restored);
+      this.startupRecords.set(record.childSessionId, restored);
+      this.startupRows.set(record.childSessionId, this.startupRow(restored, state));
+    }
+    if (changed) void this.saveStartup();
+  }
+
+  private startupRow(record: SessionChildRecord, state: SessionChildStartupState): SessionChildStartupRow {
+    const { childSessionId, workspaceRoot, label, branch, startedAt } = record;
+    return { revision: ++this.startupRevision, childSessionId, workspaceRoot, label, branch, startedAt, state };
+  }
+
+  private saveStartup(): Promise<void> {
+    return this.startStore?.save([...this.startupRecords.values()]) ?? Promise.resolve();
+  }
+
+  private setStartup(record: SessionChildRecord, state: SessionChildStartupState): Promise<void> {
+    const updated = { ...record, startup: state };
+    const row = this.startupRow(updated, state);
+    // Reload terminal records in completion order so pruning retains the same history.
+    if (record.terminalStatus) this.startupRecords.delete(record.childSessionId);
+    this.startupRecords.set(record.childSessionId, updated);
+    this.startupRows.set(record.childSessionId, row);
+    this.registry.updatePending(updated);
+    const saved = this.saveStartup();
+    this.publishStartup({ kind: 'changed', row });
+    return saved;
+  }
+
+  private removeStartup(childSessionId: string): Promise<void> {
+    const row = this.startupRows.get(childSessionId);
+    if (!row) return Promise.resolve();
+    this.startupRows.delete(childSessionId);
+    this.startupRecords.delete(childSessionId);
+    const saved = this.saveStartup();
+    this.publishStartup({
+      kind: 'removed', revision: ++this.startupRevision, workspaceRoot: row.workspaceRoot, childSessionId,
+    });
+    return saved;
+  }
+
+  private publishStartup(update: SessionChildStartupUpdate): void {
+    for (const listener of this.startupListeners) {
+      try {
+        listener(update);
+      } catch (error: unknown) {
+        // degradation-audit: reported - observers cannot interfere with startup.
+        this.log(`child-start observer failed: ${errorMessage(error)}`);
+      }
     }
   }
 
@@ -2856,15 +2983,15 @@ export class SessionSpawnerService implements ISessionSpawner {
         ? latest.childSessionId
         : record.succeededBy;
     const outcome = childOutcomeOf(record, latestSuccessorId);
+    const startup = this.startupRecords.get(record.childSessionId)?.startup ?? record.startup;
     return {
       ...(snapshot as Omit<
         SessionChildSnapshot,
         'status' | 'heldCompletion' | 'outcome'
       >),
       status: this.statusOf(record),
-      ...(this.queuedAdmissions.get(record.childSessionId)?.ticket.isPending()
-        ? { waitingForMemory: true }
-        : {}),
+      ...(startup ? { startup } : {}),
+      ...(startup?.kind === 'queued' && startup.reason === 'memory' ? { waitingForMemory: true } : {}),
       ...(held
         ? {
             heldCompletion: {

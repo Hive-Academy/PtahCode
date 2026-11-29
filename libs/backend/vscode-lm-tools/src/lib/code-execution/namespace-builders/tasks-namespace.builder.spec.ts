@@ -271,6 +271,7 @@ describe('ptah_task_create — metadata reaches the writer', () => {
         duplicates: ['TASK_2026_310'],
         relatesTo: ['TASK_2026_311'],
       }),
+      expect.objectContaining({ requestId: expect.any(String) }),
     );
   });
 
@@ -1310,5 +1311,44 @@ describe('ptah_task_list — r2 cursor contract', () => {
 
     expect(next.ok).toBe(true);
     expect(next.tasks.map((row) => row['id'])).toEqual(['TASK_2026_001']);
+  });
+});
+
+
+describe('ptah_task_create deadlines', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('returns the generated request ID and readiness phase when index startup stalls', async () => {
+    const { tasks, writer, index } = build();
+    index.ensureStarted.mockImplementation(() => new Promise(() => undefined));
+    const pending = tasks.create({ title: 'Cold index', type: 'FEATURE' });
+    await jest.runAllTimersAsync();
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      code: 'TASK_CREATE_TIMEOUT',
+      phase: 'readiness',
+      outcome: 'no-claim',
+      requestId: expect.stringMatching(/^req_/),
+    });
+    expect(writer.create).not.toHaveBeenCalled();
+  });
+
+  it('preserves the supplied request ID and writer timeout details', async () => {
+    const { tasks, writer } = build();
+    const requestId = 'create-retry';
+    const deadlineMs = Date.now() + 1;
+    writer.create.mockResolvedValueOnce({
+      success: false,
+      requestId,
+      error: { code: 'TASK_CREATE_TIMEOUT', message: 'Timed out', phase: 'localScan', deadlineMs, outcome: 'no-claim' },
+    });
+    await expect(tasks.create({ title: 'Scan timeout', type: 'FEATURE', requestId }))
+      .resolves.toMatchObject({ ok: false, code: 'TASK_CREATE_TIMEOUT', phase: 'localScan', deadlineMs, requestId, outcome: 'no-claim' });
+    expect(writer.create).toHaveBeenCalledWith(
+      ROOT,
+      { title: 'Scan timeout', type: 'FEATURE' },
+      expect.objectContaining({ requestId, preClaimDeadlineMs: expect.any(Number), responseDeadlineMs: expect.any(Number) }),
+    );
   });
 });

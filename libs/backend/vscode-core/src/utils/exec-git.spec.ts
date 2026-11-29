@@ -946,9 +946,17 @@ describe('git process supervision', () => {
     process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
     resetGitProcessGateForTests();
 
-    const first = execGit(['status'], WS, { ...BG, timeoutMs: 20 });
+    const beforeSpawn = jest.fn();
+    const onSpawn = jest.fn();
+    const onClose = jest.fn();
+    const first = execGit(['status'], WS, {
+      ...BG, timeoutMs: 20, beforeSpawn, onSpawn, onClose,
+    });
     await expect(first).rejects.toThrow('git status timed out after 20ms');
     await expectTerminated(held[0]);
+    expect(beforeSpawn).toHaveBeenCalledTimes(1);
+    expect(onSpawn).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
 
     const second = execGit(['rev-parse', 'HEAD'], WS, BG);
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -957,6 +965,7 @@ describe('git process supervision', () => {
 
     held[0].emit('close', null);
     await drain();
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(mockSpawn).toHaveBeenCalledTimes(2);
 
     held[1].emit('close', 0);

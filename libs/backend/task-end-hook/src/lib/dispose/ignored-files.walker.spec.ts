@@ -32,6 +32,37 @@ describe('isAllowListed', () => {
 });
 
 describe('walkIgnored', () => {
+  it('counts junctions or symlinks reported as directories without surveying their targets', async () => {
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-ignored-target-'));
+    const sentinel = path.join(target, 'sentinel');
+    const topLink = path.join(root, 'top-link');
+    const nestedLink = path.join(root, 'build', 'nested-link');
+    const type = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      fs.writeFileSync(sentinel, 'preserve me');
+      fs.mkdirSync(path.dirname(nestedLink));
+      fs.symlinkSync(target, topLink, type);
+      fs.symlinkSync(target, nestedLink, type);
+      const result = await walkIgnored(root, [
+        { relPath: 'top-link', isDirectory: true },
+        { relPath: 'build', isDirectory: true },
+      ], CAPS);
+      expect(result).toEqual({ kind: 'ok', files: [
+        { relPath: 'top-link', bytes: fs.lstatSync(topLink).size },
+        { relPath: 'build/nested-link', bytes: fs.lstatSync(nestedLink).size },
+      ] });
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('preserve me');
+    } finally {
+      for (const link of [topLink, nestedLink]) {
+        if (!fs.lstatSync(link, { throwIfNoEntry: false })) continue;
+        if (type === 'junction') fs.rmdirSync(link);
+        else fs.unlinkSync(link);
+      }
+      fs.rmSync(sentinel, { force: true });
+      fs.rmdirSync(target);
+    }
+  });
+
   it('lists ignored files and descends only into non-allow-listed directories', async () => {
     write('top.log', 'abc');
     write('build/sub/b.bin', '12345');

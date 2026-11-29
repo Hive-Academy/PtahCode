@@ -1,0 +1,432 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  parseWorktreeList,
+  type GitWorktreeInfo,
+} from '@ptah-extension/shared';
+import { DEFAULT_GIT_TIMEOUT_MS, execGit, type ExecGitOptions } from './exec-git';
+import type { GitWriteRunner } from '../services/git/git-write-lock';
+import { readProcessStartTime } from './process-start-time';
+
+export function worktreePathKey(value: string): string {
+  const normalized = path.resolve(value);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+export function isMissing(error: unknown): boolean {
+  return hasErrorCode(error, 'ENOENT');
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === code
+  );
+}
+
+export async function gitWorktreeCommonDir(
+  root: string,
+  run: GitWriteRunner,
+): Promise<string> {
+  const result = await run(['rev-parse', '--git-common-dir'], root, {
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+  if (result.exitCode !== 0 || !result.stdout.trim()) {
+    throw new Error(
+      result.stderr.trim() || 'Cannot resolve the Git common directory',
+    );
+  }
+  return fs.realpath(path.resolve(root, result.stdout.trim()));
+}
+
+export async function readManagedWorktrees(
+  root: string,
+  run: GitWriteRunner,
+): Promise<GitWorktreeInfo[]> {
+  const result = await run(['worktree', 'list', '--porcelain', '-z'], root, {
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+  if (result.exitCode !== 0)
+    throw new Error(
+      result.stderr.trim() || 'Cannot verify worktree registrations',
+    );
+  const entries = parseWorktreeList(result.stdout);
+  if (!entries.length)
+    throw new Error('Git reported no worktree registrations');
+  return entries;
+}
+
+function ownerIsDead(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return hasErrorCode(error, 'ESRCH');
+  }
+}
+
+const ticketPattern = /^(choosing|\d+)-(\d+)-(\d+)-([a-f0-9-]+)$/;
+const processIdentityPrefix = '000';
+
+function startTimeKey(startTime: string): string {
+  const hash = createHash('sha256').update(startTime).digest('hex');
+  return processIdentityPrefix + BigInt(`0x${hash}`).toString(10);
+}
+
+async function queueEntries(queue: string, localIdentity: string) {
+  const entries = await fs.readdir(queue);
+  const live = [];
+  for (const name of entries) {
+    const match = ticketPattern.exec(name);
+    if (!match) continue;
+    const pid = Number(match[2]);
+    const dead = ownerIsDead(pid);
+    const currentTicket = match[3].startsWith(processIdentityPrefix);
+    const startTime = dead || !currentTicket ? undefined
+      : pid === process.pid ? localIdentity : await readProcessStartTime(pid);
+    const reused = startTime && startTimeKey(startTime) !== match[3];
+    if (dead || reused) {
+      await fs.unlink(path.join(queue, name)).catch((error: unknown) => {
+        if (!isMissing(error)) throw error;
+      });
+    } else {
+      live.push({
+        name,
+        ticket: match[1] === 'choosing' ? null : Number(match[1]),
+        id: match[4],
+      });
+    }
+  }
+  return live;
+}
+
+/** Serialize managed mutations across hosts sharing a Git common directory. */
+export async function withWorktreeMutationLease<T>(
+  root: string,
+  operation: (commonDir: string) => Promise<T>,
+  run: GitWriteRunner = execGit,
+  signal?: AbortSignal,
+): Promise<T> {
+  signal?.throwIfAborted();
+  const commonDir = await gitWorktreeCommonDir(root, run);
+  const queue = path.join(commonDir, 'ptah-worktree.lock');
+  await fs.mkdir(queue, { recursive: true });
+  if (!(await fs.lstat(queue)).isDirectory()) {
+    throw new Error(`Expected a directory for the worktree lease: ${queue}`);
+  }
+  const id = randomUUID();
+  const startTime = await readProcessStartTime(process.pid);
+  if (!startTime) throw new Error('Cannot establish worktree lease owner identity');
+  const identity = `${process.pid}-${startTimeKey(startTime)}-${id}`;
+  let entry = path.join(queue, `choosing-${identity}`);
+  await fs.writeFile(entry, '', { flag: 'wx' });
+  try {
+    const entries = await queueEntries(queue, startTime);
+    // Publish intent before choosing a number. Other holders wait for that
+    // choice, and a later arrival sees all already-published ticket numbers.
+    const number =
+      entries.reduce(
+        (highest, { ticket }) => Math.max(highest, ticket ?? 0),
+        0,
+      ) + 1;
+    const published = path.join(queue, `${number}-${identity}`);
+    await fs.rename(entry, published);
+    entry = published;
+    while (true) {
+      const waiting = await queueEntries(queue, startTime);
+      signal?.throwIfAborted();
+      if (
+        !waiting.some(
+          ({ ticket, id: other }) =>
+            other !== id &&
+            (ticket === null ||
+              ticket < number ||
+              (ticket === number && other < id)),
+        )
+      ) {
+        return await operation(commonDir);
+      }
+      await delay(50, undefined, { signal });
+    }
+  } finally {
+    await fs.unlink(entry);
+  }
+}
+
+export interface ManagedCheckout {
+  readonly root: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly baseSha: string;
+}
+
+interface CheckoutJournal extends ManagedCheckout {
+  readonly attempt?: string;
+  readonly phase?: 'prepared' | 'spawning' | 'closed';
+  readonly process?: { readonly pid: number; readonly startTime: string };
+}
+
+function pendingCheckoutPath(commonDir: string, worktreePath: string): string {
+  const key = createHash('sha256')
+    .update(worktreePathKey(worktreePath))
+    .digest('hex');
+  return path.join(commonDir, 'ptah-worktree.lock', `checkout-${key}.json`);
+}
+
+export async function readPendingWorktreeCheckout(
+  commonDir: string,
+  worktreePath: string,
+): Promise<CheckoutJournal | undefined> {
+  try {
+    const record: unknown = JSON.parse(
+      await fs.readFile(pendingCheckoutPath(commonDir, worktreePath), 'utf8'),
+    );
+    if (
+      typeof record === 'object' &&
+      record !== null &&
+      'root' in record &&
+      typeof record.root === 'string' &&
+      'worktreePath' in record &&
+      typeof record.worktreePath === 'string' &&
+      'branch' in record &&
+      typeof record.branch === 'string' &&
+      'baseSha' in record &&
+      typeof record.baseSha === 'string' &&
+      worktreePathKey(record.worktreePath) === worktreePathKey(worktreePath)
+    ) {
+      return {
+        root: record.root,
+        worktreePath: record.worktreePath,
+        branch: record.branch,
+        baseSha: record.baseSha,
+        attempt: 'attempt' in record && typeof record.attempt === 'string' ? record.attempt : undefined,
+        phase: 'phase' in record &&
+          (record.phase === 'prepared' || record.phase === 'spawning' || record.phase === 'closed')
+          ? record.phase : undefined,
+        process: 'process' in record && record.process &&
+          typeof record.process === 'object' &&
+          'pid' in record.process && typeof record.process.pid === 'number' &&
+          'startTime' in record.process && typeof record.process.startTime === 'string'
+          ? { pid: record.process.pid, startTime: record.process.startTime }
+          : undefined,
+      };
+    }
+    throw new Error(`Invalid pending checkout record for ${worktreePath}`);
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
+  }
+}
+
+/** Persist intent before Git runs so timeouts and host restarts preserve ownership. */
+export async function recordPendingWorktreeCheckout(
+  commonDir: string,
+  checkout: ManagedCheckout,
+  run: GitWriteRunner = execGit,
+): Promise<Pick<ExecGitOptions, 'beforeSpawn' | 'onSpawn' | 'onClose'>> {
+  const directory = path.join(commonDir, 'ptah-worktree.lock');
+  const destination = pendingCheckoutPath(commonDir, checkout.worktreePath);
+  for (const name of await fs.readdir(directory)) {
+    if (
+      !/^checkout-[a-f0-9]{64}\.json$/.test(name) ||
+      name === path.basename(destination)
+    )
+      continue;
+    const candidate: unknown = JSON.parse(
+      await fs.readFile(path.join(directory, name), 'utf8'),
+    );
+    if (
+      typeof candidate !== 'object' ||
+      candidate === null ||
+      !('worktreePath' in candidate) ||
+      typeof candidate.worktreePath !== 'string'
+    ) {
+      throw new Error(`Invalid checkout record: ${name}`);
+    }
+    const prior = await readPendingWorktreeCheckout(
+      commonDir,
+      candidate.worktreePath,
+    );
+    const outcome = prior && await reconcilePendingWorktreeCheckout(
+      commonDir, checkout.root, candidate.worktreePath, run,
+    );
+    if (!outcome || outcome.kind === 'liveness-unknown' ||
+      (outcome.kind === 'incomplete' && prior?.branch === checkout.branch)) {
+      throw new Error(
+        `Another checkout requires reconciliation: ${candidate.worktreePath}`,
+      );
+    }
+  }
+  const attempt = randomUUID();
+  const initial: CheckoutJournal = { ...checkout, attempt, phase: 'prepared' };
+  await fs.writeFile(destination, JSON.stringify(initial), { flag: 'wx' });
+  let journal = initial;
+  const update = (fields: Partial<CheckoutJournal>): void => {
+    const current: unknown = JSON.parse(readFileSync(destination, 'utf8'));
+    if (!current || typeof current !== 'object' ||
+      !('attempt' in current) || current.attempt !== attempt) return;
+    const next = { ...journal, ...fields };
+    const temporary = `${destination}.${attempt}.tmp`;
+    writeFileSync(temporary, JSON.stringify(next), { flag: 'wx' });
+    try {
+      renameSync(temporary, destination);
+      journal = next;
+    } catch (error) {
+      unlinkSync(temporary);
+      throw error;
+    }
+  };
+  const observe = (fields: Partial<CheckoutJournal>): void => {
+    try {
+      update(fields);
+    } catch {
+      // An interrupted observation leaves the persisted spawn fence in place.
+    }
+  };
+  return {
+    beforeSpawn: () => update({ phase: 'spawning' }),
+    onSpawn: (pid) => {
+      void readProcessStartTime(pid).then((startTime) => {
+        if (startTime) observe({ process: { pid, startTime } });
+      });
+    },
+    onClose: () => observe({ phase: 'closed' }),
+  };
+}
+
+export type ManagedCheckoutReconciliation =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'complete' | 'incomplete' | 'liveness-unknown'; readonly checkout: ManagedCheckout };
+
+/** Inspect an intent while holding the repository mutation lease. */
+export async function reconcilePendingWorktreeCheckout(
+  commonDir: string,
+  root: string,
+  worktreePath: string,
+  run: GitWriteRunner,
+): Promise<ManagedCheckoutReconciliation> {
+  const journal = await readPendingWorktreeCheckout(commonDir, worktreePath);
+  if (!journal) return { kind: 'absent' };
+  const checkout = { ...journal, root };
+  if (journal.phase === 'prepared') {
+    await clearPendingWorktreeCheckout(commonDir, worktreePath);
+    return { kind: 'absent' };
+  }
+  if (journal.phase === 'spawning') {
+    const owner = journal.process;
+    if (!owner) return { kind: 'liveness-unknown', checkout };
+    if (!ownerIsDead(owner.pid)) {
+      const startTime = await readProcessStartTime(owner.pid);
+      if (!startTime || startTime === owner.startTime)
+        return { kind: 'liveness-unknown', checkout };
+    }
+    // A missing parent alone does not prove Git's checkout writers exited.
+    // Completion additionally requires that Git released its initialization
+    // lock and produced a verified index and working tree.
+  }
+  if (await isManagedCheckoutComplete(checkout, run).catch(() => false)) {
+    return { kind: 'complete', checkout };
+  }
+  return {
+    kind: journal.phase === 'closed' ? 'incomplete' : 'liveness-unknown',
+    checkout,
+  };
+}
+
+export async function clearPendingWorktreeCheckout(
+  commonDir: string,
+  worktreePath: string,
+): Promise<void> {
+  await fs.unlink(pendingCheckoutPath(commonDir, worktreePath));
+}
+
+/** A locked or unprobeable checkout remains unresolved even when its HEAD matches. */
+export async function isManagedCheckoutComplete(
+  checkout: ManagedCheckout,
+  run: GitWriteRunner,
+): Promise<boolean> {
+  const { root, worktreePath, branch, baseSha } = checkout;
+  const entries = await readManagedWorktrees(root, run);
+  const entry = entries
+    .slice(1)
+    .find(
+      ({ path: registered }) =>
+        worktreePathKey(registered) === worktreePathKey(worktreePath),
+    );
+  if (
+    !entry ||
+    entry.locked ||
+    entry.branch !== branch ||
+    entry.head !== baseSha.slice(0, 8)
+  )
+    return false;
+  if (
+    worktreePathKey(await fs.realpath(worktreePath)) !==
+    worktreePathKey(worktreePath)
+  )
+    return false;
+  const [expectedCommon, actualCommon] = await Promise.all([
+    gitWorktreeCommonDir(root, run),
+    gitWorktreeCommonDir(worktreePath, run),
+  ]);
+  if (worktreePathKey(expectedCommon) !== worktreePathKey(actualCommon))
+    return false;
+  const options = { timeoutMs: DEFAULT_GIT_TIMEOUT_MS };
+  const ref = await run(
+    ['symbolic-ref', '--quiet', 'HEAD'],
+    worktreePath,
+    options,
+  );
+  if (ref.exitCode !== 0 || ref.stdout.trim() !== `refs/heads/${branch}`)
+    return false;
+  const head = await run(
+    ['rev-parse', '--verify', 'HEAD'],
+    worktreePath,
+    options,
+  );
+  if (head.exitCode !== 0 || head.stdout.trim() !== baseSha) return false;
+  const admin = await run(
+    ['rev-parse', '--absolute-git-dir'],
+    worktreePath,
+    options,
+  );
+  if (admin.exitCode !== 0 || !admin.stdout.trim()) return false;
+  const indexPath = path.join(await fs.realpath(admin.stdout.trim()), 'index');
+  const relative = path.relative(
+    path.join(expectedCommon, 'worktrees'),
+    indexPath,
+  );
+  if (relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    return false;
+  if (!(await fs.lstat(indexPath)).isFile()) return false;
+  const lockedIndex = await fs
+    .lstat(`${indexPath}.lock`)
+    .catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    });
+  if (lockedIndex) return false;
+  const index = await run(
+    ['--no-optional-locks', 'diff', '--cached', '--quiet', baseSha, '--'],
+    worktreePath,
+    options,
+  );
+  if (index.exitCode !== 0) return false;
+  const files = await run(
+    [
+      '--no-optional-locks',
+      'diff-files',
+      '--quiet',
+      '--ignore-submodules',
+      '--',
+    ],
+    worktreePath,
+    options,
+  );
+  return files.exitCode === 0;
+}

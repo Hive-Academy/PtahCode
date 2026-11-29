@@ -582,6 +582,27 @@ describe('SessionChildRegistry', () => {
       expect(registry.get('p1')).toBeDefined();
     });
 
+    it('retains a failed registered startup while releasing its live slot and allowing history clear', () => {
+      const registry = new SessionChildRegistry();
+      const released = jest.fn();
+      const removed = jest.fn();
+      registry.onSlotReleased(released);
+      registry.onRemoved(removed);
+      const child = addChild(registry, 'p1');
+      const rollback = [{ step: 'delete-branch', ok: false }] as const;
+      registry.finishPending('p1', 'failed', 'disk full', {
+        ...child,
+        startup: { kind: 'failed', detail: 'disk full', refusal: 'worktree-failed', rollback },
+      }, rollback);
+      expect(registry.childrenOf([PARENT])).toMatchObject([
+        { childSessionId: 'p1', terminalStatus: 'failed', rollback },
+      ]);
+      expect(registry.liveCount()).toBe(0);
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(registry.removeEnded('p1')).toBe(true);
+      expect(removed).toHaveBeenCalledWith('p1');
+    });
+
     it('removes a pending start and refuses a duplicate id', () => {
       const registry = new SessionChildRegistry();
       registry.addPending(record('p1'));

@@ -28,6 +28,7 @@ import type {
   Logger,
   RpcHandler,
   SentryService,
+  WebviewManager,
 } from '@ptah-extension/vscode-core';
 import { ZodError } from 'zod';
 
@@ -39,11 +40,11 @@ import {
 } from '@ptah-extension/vscode-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 
-import type { ISessionAttachmentGuard } from '@ptah-extension/platform-core';
+import type { ISessionAttachmentGuard, IWorkspaceProvider } from '@ptah-extension/platform-core';
 
 import type { SdkPermissionHandler } from '@ptah-extension/agent-sdk';
-import type { ISessionSpawner } from '@ptah-extension/cli-agent-runtime';
-import type { AgentSessionOpenedPayload, ChatStartResult } from '@ptah-extension/shared';
+import type { ISessionSpawner, SessionChildStartupUpdate } from '@ptah-extension/cli-agent-runtime';
+import { MESSAGE_TYPES, type AgentSessionOpenedPayload, type ChatStartResult } from '@ptah-extension/shared';
 
 import { ChatRpcHandlers } from './chat-rpc.handlers';
 import type { ChatPtahCliService } from '../chat/ptah-cli/chat-ptah-cli.service';
@@ -95,6 +96,8 @@ function buildSuite(
     attached?: boolean;
     spawner?: ISessionSpawner;
     followUpQueue?: FollowUpQueueStub;
+    workspace?: Pick<IWorkspaceProvider, 'getWorkspaceFolders' | 'getWorkspaceRoot'>;
+    webviewManager?: Pick<WebviewManager, 'broadcastMessage'>;
   } = {},
 ): Suite {
   const logger = createMockLogger();
@@ -157,6 +160,8 @@ function buildSuite(
     opts.spawner ?? null,
     null,
     opts.followUpQueue ?? null,
+    opts.workspace,
+    opts.webviewManager,
   );
 
   return {
@@ -273,6 +278,7 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       'chat:pending-questions',
       'chat:running-agents',
       'chat:agent-sessions',
+      'chat:cancel-queued-start',
       'agent:backgroundList',
       'chat:carry-over-check',
       'chat:carry-over',
@@ -635,6 +641,60 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
 
       expect(spawner.listUiDescriptors).toHaveBeenCalledWith('/repo');
       expect(result).toEqual({ sessions: [child] });
+    });
+
+    const workspace = {
+      getWorkspaceFolders: () => ['/repo', '/other'],
+      getWorkspaceRoot: () => '/repo',
+    };
+
+    it('lists startup rows only for a scoped, authorized workspace', async () => {
+      const startup = { revision: 1, rows: [] };
+      const listStartup = jest.fn().mockReturnValue(startup);
+      const spawner = { ...spawnerReturning([child]), listStartup };
+      const suite = buildSuite({ spawner, workspace });
+      suite.handlers.register();
+      const list = getHandler(suite.rpc, 'chat:agent-sessions');
+
+      await expect(list({ workspaceRoot: '/repo' })).resolves.toEqual({ sessions: [child], startup });
+      await expect(list({ workspaceRoot: '/outside' })).resolves.toEqual({ sessions: [] });
+      await expect(list({})).resolves.toEqual({ sessions: [child] });
+      expect(listStartup.mock.calls).toEqual([['/repo']]);
+    });
+
+    it('publishes authorized startup updates and releases the subscription', () => {
+      const unsubscribe = jest.fn();
+      const onStartupChanged = jest.fn<() => void, [(update: SessionChildStartupUpdate) => void]>()
+        .mockReturnValue(unsubscribe);
+      const spawner = { ...spawnerReturning([]), onStartupChanged };
+      const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+      const suite = buildSuite({ spawner, workspace, webviewManager: { broadcastMessage } });
+      suite.handlers.register();
+      const [[publish]] = onStartupChanged.mock.calls;
+      const update: SessionChildStartupUpdate = {
+        kind: 'removed', workspaceRoot: '/repo', childSessionId: TAB_UUID, revision: 2,
+      };
+      publish(update);
+      publish({ ...update, workspaceRoot: '/outside' });
+      expect(broadcastMessage.mock.calls).toEqual([[MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, update]]);
+      suite.handlers.dispose();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates cancel input and active workspace, and preserves the atomic race outcome', async () => {
+      const cancelQueuedStart = jest.fn().mockResolvedValue({ kind: 'already-advanced' });
+      const spawner = { ...spawnerReturning([]), cancelQueuedStart };
+      const suite = buildSuite({ spawner, workspace });
+      suite.handlers.register();
+      const cancel = getHandler(suite.rpc, 'chat:cancel-queued-start');
+
+      await expect(cancel({ workspaceRoot: '/repo', childSessionId: 'malformed' }))
+        .rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      await expect(cancel({ workspaceRoot: '/other', childSessionId: TAB_UUID }))
+        .resolves.toEqual({ kind: 'unavailable' });
+      await expect(cancel({ workspaceRoot: '/repo', childSessionId: TAB_UUID }))
+        .resolves.toEqual({ kind: 'already-advanced' });
+      expect(cancelQueuedStart.mock.calls).toEqual([['/repo', TAB_UUID]]);
     });
 
     it('lists every live child when no workspace root is given', async () => {

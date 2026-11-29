@@ -301,6 +301,8 @@ describe('ReviewCommandRunner', () => {
         ['fetch', '--no-tags', 'origin', '+refs/pull/123/head'],
         ['worktree', 'prune'],
         ['worktree', 'list', '--porcelain'],
+        ['worktree', 'list', '--porcelain', '-z'],
+        ['rev-parse', '--git-common-dir'],
       ];
       const rejected = [
         ['cat-file', '-e', 'a'.repeat(40)],
@@ -313,7 +315,9 @@ describe('ReviewCommandRunner', () => {
         ['fetch', '--no-tags', 'origin', '+refs/pull/1/head:refs/x'],
         ['worktree', 'prune', '--expire', 'now'],
         ['worktree', 'list'],
-        ['worktree', 'list', '--porcelain', '-z'],
+        ['rev-parse', '--git-dir'],
+        ['rev-parse', '--git-common-dir', 'HEAD'],
+        ['worktree', 'list', '--porcelain', '-z', '--verbose'],
         ['worktree', 'list', '--verbose'],
         ['status'],
         ['checkout', 'main'],

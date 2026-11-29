@@ -206,6 +206,7 @@ export const MESSAGE_TYPES = {
    * that missed the push adopts live children through `chat:agent-sessions`.
    */
   AGENT_SESSION_OPENED: 'agentSession:opened',
+  AGENT_SESSION_STARTUP_CHANGED: 'agentSession:startupChanged',
   /**
    * Backend → Frontend: a session handed its work off with
    * `ptah_session_handoff` and the new top-level session's tab should open

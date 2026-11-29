@@ -1,13 +1,25 @@
 import { createHash } from 'node:crypto';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import type { RepoIdentity } from '@ptah-extension/review-contracts';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  inspectWorktreeNodeModules,
+  readManagedWorktrees,
+  TOKENS,
+  unlinkWorktreeNodeModules,
+  withWorktreeMutationLease,
+  worktreePathKey,
+  type ExecGitResult,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import {
   type IReviewCommandRunner, type IReviewContextFiles, REVIEW_CONTEXT_TOKENS,
   ReviewRelativePathSchema, ReviewShaSchema,
 } from './review-context.ports';
+import { REVIEW_CORE_TOKENS } from '../../di/tokens';
+import type { IReviewRepository } from '../persistence/review-repository.interface';
 import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
 
 const AttemptIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
@@ -42,6 +54,8 @@ export class ReviewWorktreeService {
     @inject(REVIEW_CONTEXT_TOKENS.COMMAND_RUNNER) private readonly commands: IReviewCommandRunner,
     @inject(REVIEW_CONTEXT_TOKENS.FILES) private readonly files: IReviewContextFiles,
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
+    @inject(REVIEW_CORE_TOKENS.REVIEW_REPOSITORY)
+    private readonly attempts?: Pick<IReviewRepository, 'getAttempt'>,
   ) {}
 
   async create(repo: RepoIdentity, repoRoot: string, attemptsRoot: string, attemptId: string, headInput: unknown, prNumber: number, signal?: AbortSignal): Promise<ReviewAttemptPaths> {
@@ -52,55 +66,131 @@ export class ReviewWorktreeService {
     const root = resolve(attemptsRoot, id);
     const paths = { root, src: resolve(root, 'src'), out: resolve(root, 'out'), meta: resolve(root, 'meta') };
     if (!insideRoot(attemptsRoot, root) || !insideRoot(root, paths.src)) throw new Error('Attempt path escapes root');
-    if (await this.files.exists(root)) {
-      if (await this.files.exists(paths.src)) {
-        const removed = await this.commands.run(repo, 'git', ['worktree', 'remove', '--force', paths.src], repoRoot, GitTimeoutMs);
-        if (removed.timedOut) throw new ReviewGitTimeoutError();
-        if (removed.exitCode !== 0 || removed.unavailable) throw new Error('Stale review worktree removal failed');
+    return withWorktreeMutationLease(repoRoot, async () => {
+      if (await this.files.exists(root)) {
+        if (await this.files.exists(paths.src)) {
+          await this.removeSource(repo, repoRoot, paths.src, GitTimeoutMs);
+        }
+        await this.pruneWorktrees(repo, repoRoot);
+        await this.files.remove(root);
       }
-      const pruned = await this.commands.run(repo, 'git', ['worktree', 'prune'], repoRoot, GitTimeoutMs);
-      if (pruned.timedOut) throw new ReviewGitTimeoutError();
-      if (pruned.exitCode !== 0 || pruned.unavailable) throw new Error('Stale review worktree prune failed');
-      await this.files.remove(root);
-    }
-    const headRef = `${headSha}^{commit}`;
-    let present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
-    if (present.timedOut) throw new ReviewGitTimeoutError();
-    if (present.exitCode !== 0 || present.unavailable) {
-      const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
-      if (fetched.timedOut) throw new ReviewGitTimeoutError();
-      present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
+      const headRef = `${headSha}^{commit}`;
+      let present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
       if (present.timedOut) throw new ReviewGitTimeoutError();
-      if (present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
-    }
-    await this.files.mkdir(root);
+      if (present.exitCode !== 0 || present.unavailable) {
+        const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
+        if (fetched.timedOut) throw new ReviewGitTimeoutError();
+        present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
+        if (present.timedOut) throw new ReviewGitTimeoutError();
+        if (present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
+      }
+      await this.files.mkdir(root);
+      try {
+        const added = await this.commands.run(repo, 'git', ['worktree', 'add', '--detach', paths.src, headSha], repoRoot, WorktreeTimeoutMs, signal);
+        if (added.timedOut) throw new ReviewGitTimeoutError();
+        if (added.exitCode !== 0 || added.unavailable) throw new ReviewGitWorktreeError(added.stderr);
+        const actual = await this.git(repo, paths.src, ['rev-parse', 'HEAD'], false, signal);
+        if (actual.trim().toLowerCase() !== headSha) throw new Error('Detached worktree HEAD differs from PR head');
+        const detached = await this.git(repo, paths.src, ['symbolic-ref', '-q', 'HEAD'], true, signal);
+        if (detached.trim()) throw new Error('Review worktree is attached to a branch');
+        await this.files.mkdir(paths.out);
+        await this.files.mkdir(paths.meta);
+        return paths;
+      } catch (error: unknown) {
+        if (error instanceof ReviewGitTimeoutError) throw error;
+        await this.cleanupAttempt(repo, repoRoot, paths).catch((cleanupError: unknown) => {
+          // degradation-audit: reported — preserve the original Git failure and log cleanup failure.
+          this.logger.error('Review worktree cleanup failed', cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)));
+        });
+        throw error;
+      }
+    }, this.managedGit(repo), signal);
+  }
+
+  private managedGit(repo: RepoIdentity) {
+    return async (args: string[], cwd: string): Promise<ExecGitResult> => {
+      const result = await this.commands.run(repo, 'git', args, cwd, GitTimeoutMs);
+      if (result.timedOut) throw new ReviewGitTimeoutError();
+      if (result.unavailable || result.exitCode === null) throw new Error('Git unavailable for review worktree operation');
+      return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
+    };
+  }
+
+  /** Called under the repository lease. */
+  private async removeSource(repo: RepoIdentity, repoRoot: string, src: string, timeout: number): Promise<void> {
+    const run = this.managedGit(repo);
+    const dependencyPath = resolve(src, 'node_modules');
+    const leaf = await lstat(dependencyPath).catch((error: unknown) => {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    let unlinked = false;
     try {
-      const added = await this.commands.run(repo, 'git', ['worktree', 'add', '--detach', paths.src, headSha], repoRoot, WorktreeTimeoutMs, signal);
-      if (added.timedOut) throw new ReviewGitTimeoutError();
-      if (added.exitCode !== 0 || added.unavailable) throw new ReviewGitWorktreeError(added.stderr);
-      const actual = await this.git(repo, paths.src, ['rev-parse', 'HEAD'], false, signal);
-      if (actual.trim().toLowerCase() !== headSha) throw new Error('Detached worktree HEAD differs from PR head');
-      const detached = await this.git(repo, paths.src, ['symbolic-ref', '-q', 'HEAD'], true, signal);
-      if (detached.trim()) throw new Error('Review worktree is attached to a branch');
-      await this.files.mkdir(paths.out);
-      await this.files.mkdir(paths.meta);
-      return paths;
-    } catch (error: unknown) {
-      await this.cleanupFailedCreate(repo, repoRoot, paths).catch((cleanupError: unknown) => {
-        // degradation-audit: reported — preserve the original Git failure and log cleanup failure.
-        this.logger.error('Review worktree cleanup failed', cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)));
-      });
+      if (leaf?.isDirectory() && !leaf.isSymbolicLink()) {
+        await this.verifyOwnedDependencies(repo, repoRoot, src, dependencyPath, run);
+        const current = await lstat(dependencyPath);
+        if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== leaf.dev || current.ino !== leaf.ino) {
+          throw new Error('Review dependency directory changed before Git removal');
+        }
+      } else {
+        const link = await unlinkWorktreeNodeModules(repoRoot, src, run);
+        unlinked = link.status === 'removed';
+        const checked = await inspectWorktreeNodeModules(repoRoot, src, run);
+        if (checked.status !== 'absent') throw new Error('Review dependency link reappeared before Git removal');
+      }
+      const result = await this.commands.run(repo, 'git', ['worktree', 'remove', '--force', src], repoRoot, timeout);
+      if (result.timedOut) throw new ReviewGitTimeoutError();
+      if (result.unavailable || result.exitCode !== 0 || await this.files.exists(src)) {
+        throw new Error('Review source removal failed');
+      }
+    } catch (error) {
+      if (unlinked) this.logger.error(
+        'Review dependency link removed before worktree removal failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
       throw error;
     }
   }
 
-  private async cleanupFailedCreate(repo: RepoIdentity, repoRoot: string, paths: ReviewAttemptPaths): Promise<void> {
-    try {
-      await this.commands.run(repo, 'git', ['worktree', 'remove', '--force', paths.src], repoRoot, GitTimeoutMs);
-    } finally {
-      try { await this.files.remove(paths.root); }
-      finally { await this.commands.run(repo, 'git', ['worktree', 'prune'], repoRoot, GitTimeoutMs); }
+  private async verifyOwnedDependencies(
+    repo: RepoIdentity, repoRoot: string, src: string, dependencies: string,
+    run: ReturnType<ReviewWorktreeService['managedGit']>,
+  ): Promise<void> {
+    const attemptId = AttemptIdSchema.parse(basename(dirname(src)));
+    const attempt = await this.attempts?.getAttempt(attemptId);
+    const repoId = `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}`;
+    const registered = await readManagedWorktrees(repoRoot, run);
+    const sourceKey = worktreePathKey(src);
+    const entry = registered.find(candidate => worktreePathKey(candidate.path) === sourceKey);
+    if (!attempt || attempt.attemptId !== attemptId || attempt.repoId !== repoId ||
+        !entry || entry.isMain || entry.isBare || entry.locked || entry.prunable ||
+        entry.branch !== 'HEAD (detached)' ||
+        registered.some(candidate => worktreePathKey(candidate.path) !== sourceKey &&
+          insideRoot(sourceKey, worktreePathKey(candidate.path)))) {
+      throw new Error('Cannot verify ownership of review dependency directory');
     }
+    const head = await this.git(repo, src, ['rev-parse', 'HEAD']);
+    if (head.trim().toLowerCase() !== attempt.headSha.toLowerCase())
+      throw new Error('Review worktree HEAD differs from the registered attempt');
+
+    for (let current = dependencies; ; current = dirname(current)) {
+      const entry = await lstat(current);
+      if (!entry.isDirectory() || entry.isSymbolicLink())
+        throw new Error('Review dependency directory has a linked or non-directory path component');
+      if (dirname(current) === current) break;
+    }
+    const [realSource, realDependencies] = await Promise.all([realpath(src), realpath(dependencies)]);
+    if (worktreePathKey(realSource) !== sourceKey ||
+        worktreePathKey(realDependencies) !== worktreePathKey(dependencies) ||
+        !insideRoot(realSource, realDependencies) || realSource === realDependencies) {
+      throw new Error('Review dependency directory escapes the canonical scratch worktree');
+    }
+  }
+
+  private async cleanupAttempt(repo: RepoIdentity, repoRoot: string, paths: ReviewAttemptPaths): Promise<void> {
+    if (await this.files.exists(paths.src)) await this.removeSource(repo, repoRoot, paths.src, GitTimeoutMs);
+    await this.pruneWorktrees(repo, repoRoot);
+    await this.files.remove(paths.root);
   }
 
   async snapshot(repo: RepoIdentity, src: string, expectedSha: string, signal?: AbortSignal): Promise<ReviewSourceSnapshot> {
@@ -135,10 +225,8 @@ export class ReviewWorktreeService {
   }
 
   async cleanup(repo: RepoIdentity, repoRoot: string, paths: ReviewAttemptPaths): Promise<void> {
-    if (!insideRoot(paths.root, paths.src)) throw new Error('Invalid cleanup path');
-    const result = await this.commands.run(repo, 'git', ['worktree', 'remove', '--force', paths.src], repoRoot, GitTimeoutMs);
-    if (result.exitCode !== 0 && await this.files.exists(paths.src)) throw new Error('Review worktree removal failed');
-    await this.files.remove(paths.root);
+    if (resolve(paths.src) !== resolve(paths.root, 'src')) throw new Error('Invalid cleanup path');
+    await withWorktreeMutationLease(repoRoot, () => this.cleanupAttempt(repo, repoRoot, paths), this.managedGit(repo));
   }
 
   /**
@@ -150,12 +238,11 @@ export class ReviewWorktreeService {
     const root = resolve(attemptsRoot, AttemptIdSchema.parse(attemptId));
     const src = resolve(root, 'src');
     if (!insideRoot(attemptsRoot, root) || !insideRoot(root, src)) throw new Error('Attempt path escapes root');
-    if (!await this.files.exists(src)) return false;
-    // Deleting several GB of installed dependencies can outlast the 60 s Git timeout.
-    const removed = await this.commands.run(repo, 'git', ['worktree', 'remove', '--force', src], repoRoot, WorktreeTimeoutMs);
-    if (removed.timedOut) throw new ReviewGitTimeoutError();
-    if (await this.files.exists(src)) throw new Error('Review source removal failed');
-    return true;
+    return withWorktreeMutationLease(repoRoot, async () => {
+      if (!await this.files.exists(src)) return false;
+      await this.removeSource(repo, repoRoot, src, WorktreeTimeoutMs);
+      return true;
+    }, this.managedGit(repo));
   }
 
   /** Attempt IDs that still have a `src/` worktree registered under `attemptsRoot`. */
@@ -175,6 +262,10 @@ export class ReviewWorktreeService {
 
   /** Drops worktree records whose directory is gone. */
   async prune(repo: RepoIdentity, repoRoot: string): Promise<void> {
+    await withWorktreeMutationLease(repoRoot, () => this.pruneWorktrees(repo, repoRoot), this.managedGit(repo));
+  }
+
+  private async pruneWorktrees(repo: RepoIdentity, repoRoot: string): Promise<void> {
     const pruned = await this.commands.run(repo, 'git', ['worktree', 'prune'], repoRoot, GitTimeoutMs);
     if (pruned.timedOut) throw new ReviewGitTimeoutError();
     if (pruned.exitCode !== 0 || pruned.unavailable) throw new Error('Git worktree prune failed');

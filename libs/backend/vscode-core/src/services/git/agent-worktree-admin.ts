@@ -10,6 +10,10 @@ import {
   DEFAULT_GIT_TIMEOUT_MS,
   WORKTREE_GIT_TIMEOUT_MS,
 } from '../../utils/exec-git';
+import {
+  addManagedWorktree,
+  removeManagedWorktree,
+} from '../../utils/worktree-node-modules';
 import { resolveWorktreePath } from '../../utils/worktree-path';
 import type { GitRepoWriteLock, GitWriteRunner } from './git-write-lock';
 import { assertSafeRef } from './git-ref-guard';
@@ -40,15 +44,6 @@ export interface AddWorktreeRequest {
  */
 function escapeIgnorePattern(literal: string): string {
   return literal.replace(/[\\*?[]/g, (c) => `\\${c}`);
-}
-
-/**
- * Case- and separator-folded path for comparing a caller's worktree path with
- * the one `git worktree list` prints (forward slashes on every platform).
- */
-function comparablePath(p: string): string {
-  const folded = p.replace(/\\/g, '/').replace(/\/+$/, '');
-  return process.platform === 'win32' ? folded.toLowerCase() : folded;
 }
 
 /**
@@ -111,30 +106,18 @@ export class AgentWorktreeAdmin {
         params.path,
       );
 
-      // `-b` binds the branch as its value; `--end-of-options` keeps the
-      // positional path and branch from being read as options.
-      const args = ['worktree', 'add'];
-      if (params.createBranch) {
-        args.push('-b', params.branch, '--end-of-options', worktreePath);
-      } else {
-        args.push('--end-of-options', worktreePath, params.branch);
-      }
-
-      const { exitCode, stderr } = await this.deps.exec(args, workspacePath, {
-        timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-      });
-      if (exitCode !== 0) {
-        // `--end-of-options` arrived in git 2.24; older git rejects it.
-        if (/unknown option .end-of-options'/.test(stderr)) {
-          return {
-            success: false,
-            error: 'Git 2.24 or later is required for this action.',
-          };
-        }
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to add worktree',
-        };
+      const link = await addManagedWorktree(
+        workspacePath,
+        worktreePath,
+        params.branch,
+        params.createBranch ?? false,
+        this.deps.exec,
+      );
+      if (link.status === 'source-absent') {
+        this.deps.logger.info(
+          '[GitInfoService] skipped dependency link because the primary checkout has no node_modules',
+          { worktreePath },
+        );
       }
 
       if (this.isUnderAgentDir(workspacePath, worktreePath)) {
@@ -148,7 +131,12 @@ export class AgentWorktreeAdmin {
         branch: params.branch,
         error: message,
       });
-      return { success: false, error: message };
+      return {
+        success: false,
+        error: /unknown option .end-of-options'/.test(message)
+          ? 'Git 2.24 or later is required for this action.'
+          : message,
+      };
     }
   }
 
@@ -158,35 +146,12 @@ export class AgentWorktreeAdmin {
     force?: boolean,
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      if (force) {
-        const locked = await this.findLocked(workspacePath, worktreePath);
-        if (locked) {
-          this.deps.logger.warn(
-            '[GitInfoService] removeWorktree refused a forced removal of a locked worktree',
-            { workspacePath, worktreePath, lockReason: locked.lockReason },
-          );
-          return {
-            success: false,
-            error: locked.lockReason
-              ? `Worktree is locked (${locked.lockReason}); unlock it before removing it.`
-              : 'Worktree is locked; unlock it before removing it.',
-          };
-        }
-      }
-
-      const args = ['worktree', 'remove'];
-      if (force) args.push('--force');
-      args.push('--', worktreePath);
-
-      const { exitCode, stderr } = await this.deps.exec(args, workspacePath, {
-        timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-      });
-      if (exitCode !== 0) {
-        return {
-          success: false,
-          error: stderr.trim() || 'Failed to remove worktree',
-        };
-      }
+      await removeManagedWorktree(
+        workspacePath,
+        worktreePath,
+        force ?? false,
+        this.deps.exec,
+      );
       return { success: true };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -310,18 +275,6 @@ export class AgentWorktreeAdmin {
       relative !== '..' &&
       !relative.startsWith(`..${path.sep}`) &&
       !path.isAbsolute(relative)
-    );
-  }
-
-  /** The listed worktree at `worktreePath`, when git reports it locked. */
-  private async findLocked(
-    workspacePath: string,
-    worktreePath: string,
-  ): Promise<GitWorktreeInfo | undefined> {
-    const target = comparablePath(path.resolve(workspacePath, worktreePath));
-    const worktrees = await this.list(workspacePath);
-    return worktrees.find(
-      (wt) => wt.locked === true && comparablePath(wt.path) === target,
     );
   }
 }

@@ -37,7 +37,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import { z } from 'zod';
-import { existsSync, realpathSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { isAbsolute, normalize } from 'node:path';
 import { execGit, WORKTREE_GIT_TIMEOUT_MS } from '@ptah-extension/vscode-core';
 import { buildTaskCloseOutNamespace, type TaskCloseOutDeps, type TaskCloseOutNamespace } from './task-close-out.namespace';
@@ -103,9 +103,24 @@ export interface TaskSpecWriterLike {
       duplicates?: readonly string[];
       relatesTo?: readonly string[];
     },
+    options: {
+      requestId: string;
+      preClaimDeadlineMs: number;
+      responseDeadlineMs: number;
+    },
   ): Promise<
-    | { success: true; task: TaskSpecSummary }
-    | { success: false; error: { code: string; message: string } }
+    | { success: true; task: TaskSpecSummary; requestId: string }
+    | {
+        success: false;
+        requestId: string;
+        error: {
+          code: string;
+          message: string;
+          phase?: string;
+          deadlineMs?: number;
+          outcome?: 'no-claim' | 'unknown';
+        };
+      }
   >;
   /**
    * The single metadata write. `update` routes through this for STATUS too, so
@@ -155,6 +170,9 @@ export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
   getWriter: () => TaskSpecWriterLike | undefined;
   getIndex: () => TaskSpecIndexLike | undefined;
   getWorkspaceRoot: () => string;
+  logger?: TaskCloseOutDeps['logger'] & {
+    info?(message: string, metadata?: Record<string, unknown>): void;
+  };
   /**
    * The task-end run reader. Optional: only the Electron host registers the
    * hook, so VS Code and the CLI engine build this namespace without it, and
@@ -187,9 +205,16 @@ const taskIdSchema = TaskIdRefSchema;
 const worktreePathSchema = z.string().trim().min(1).refine(isAbsolute, {
   message: 'worktreePath must be an absolute path',
 });
+const createRequestIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 
 export const TaskCreateArgsSchema = z.object({
   worktreePath: worktreePathSchema.optional(),
+  requestId: createRequestIdSchema.optional(),
   title: z.string().min(1),
   type: typeEnum,
   description: z.string().optional(),
@@ -315,8 +340,16 @@ type TaskListCursor = z.infer<typeof TaskListCursorSchema>;
 // ---------------------------------------------------------------------------
 
 export type TaskMutationResult =
-  | { ok: true; task: TaskSpecSummary; note?: string }
-  | { ok: false; error: string; code?: string };
+  | { ok: true; task: TaskSpecSummary; note?: string; requestId?: string }
+  | {
+      ok: false;
+      error: string;
+      code?: string;
+      requestId?: string;
+      phase?: string;
+      deadlineMs?: number;
+      outcome?: 'no-claim' | 'unknown';
+    };
 
 /**
  * The relations a task did not author, plus its child rollup.
@@ -695,6 +728,53 @@ function toSummaryRow(task: TaskSpecSummary): TaskListSummaryRow {
   };
 }
 
+const TASK_CREATE_PRE_CLAIM_BUDGET_MS = 10_000;
+const TASK_CREATE_RESPONSE_BUDGET_MS = 15_000;
+
+interface TaskCreateReadinessContext {
+  readonly requestId: string;
+  readonly preClaimDeadlineMs: number;
+}
+
+function readinessTimeout(context: TaskCreateReadinessContext): Error {
+  const error = new Error(
+    'Task create timed out during readiness; no task folder was claimed.',
+  );
+  error.name = 'TASK_CREATE_TIMEOUT';
+  Object.assign(error, {
+    code: 'TASK_CREATE_TIMEOUT',
+    phase: 'readiness',
+    deadlineMs: context.preClaimDeadlineMs,
+    outcome: 'no-claim',
+  });
+  return error;
+}
+
+function isReadinessTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string }).code === 'TASK_CREATE_TIMEOUT'
+  );
+}
+
+async function withinReadinessDeadline<T>(
+  context: TaskCreateReadinessContext,
+  run: () => Promise<T>,
+): Promise<T> {
+  const remaining = context.preClaimDeadlineMs - Date.now();
+  if (remaining <= 0) throw readinessTimeout(context);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(readinessTimeout(context)), remaining);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([run(), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function buildTasksNamespace(
   deps: TasksNamespaceDependencies,
 ): TasksNamespace {
@@ -703,58 +783,171 @@ export function buildTasksNamespace(
    * missing. Warming the index here (rather than per-method) keeps the derived
    * board in step with a write the agent is about to make.
    */
-  const ready = async (worktreePath?: string): Promise<
+  type ReadyResult =
     | {
         ok: true;
         root: string;
         writer?: TaskSpecWriterLike;
         index?: TaskSpecIndexLike;
       }
-    | { ok: false; error: string }
-  > => {
-    const workspaceRoot = deps.getWorkspaceRoot();
-    if (!workspaceRoot) {
-      return { ok: false, error: 'No workspace is open.' };
+    | {
+        ok: false;
+        error: string;
+        code?: string;
+        phase?: string;
+        deadlineMs?: number;
+        outcome?: 'no-claim';
+      };
+
+  const logReadinessPhase = (
+    context: TaskCreateReadinessContext,
+    event: 'start' | 'end',
+    started: number,
+    outcome?: 'ok' | 'timeout' | 'error',
+  ): void => {
+    try {
+      const now = Date.now();
+      deps.logger?.info?.('[tasks] task create phase', {
+        requestId: context.requestId,
+        phase: 'readiness',
+        event,
+        startedAt: new Date(started).toISOString(),
+        endedAt: event === 'end' ? new Date(now).toISOString() : undefined,
+        durationMs: event === 'end' ? now - started : undefined,
+        deadlineMs: context.preClaimDeadlineMs,
+        outcome,
+      });
+    } catch {
+      // Phase tracing is diagnostic and must not change task creation.
     }
-    let root = workspaceRoot;
-    if (worktreePath !== undefined) {
-      try {
-        const canonical = (value: string): string => {
-          const resolved = normalize(realpathSync(value));
-          return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-        };
-        const requested = canonical(worktreePath);
-        if (requested !== canonical(workspaceRoot)) {
-          const result = await execGit(
-            ['worktree', 'list', '--porcelain', '-z'],
-            workspaceRoot,
-            { timeoutMs: WORKTREE_GIT_TIMEOUT_MS },
-          );
-          if (result.exitCode !== 0) {
-            return { ok: false, error: 'Cannot validate worktreePath: git worktree list failed.' };
+  };
+
+  const ready = async (
+    worktreePath?: string,
+    createContext?: TaskCreateReadinessContext,
+  ): Promise<ReadyResult> => {
+    const run = async (): Promise<ReadyResult> => {
+      const workspaceRoot = deps.getWorkspaceRoot();
+      if (!workspaceRoot) {
+        return { ok: false, error: 'No workspace is open.' };
+      }
+      let root = workspaceRoot;
+      if (worktreePath !== undefined) {
+        try {
+          const canonical = async (value: string): Promise<string> => {
+            if (createContext && Date.now() >= createContext.preClaimDeadlineMs) {
+              throw readinessTimeout(createContext);
+            }
+            const resolved = normalize(await realpath(value));
+            return process.platform === 'win32'
+              ? resolved.toLowerCase()
+              : resolved;
+          };
+          const requested = await canonical(worktreePath);
+          if (requested !== await canonical(workspaceRoot)) {
+            const remaining = createContext
+              ? createContext.preClaimDeadlineMs - Date.now()
+              : WORKTREE_GIT_TIMEOUT_MS;
+            if (remaining <= 0) {
+              if (createContext) throw readinessTimeout(createContext);
+            }
+            const result = await execGit(
+              ['worktree', 'list', '--porcelain', '-z'],
+              workspaceRoot,
+              {
+                timeoutMs: Math.max(
+                  1,
+                  Math.min(WORKTREE_GIT_TIMEOUT_MS, remaining),
+                ),
+                queueDeadline: createContext?.preClaimDeadlineMs,
+              },
+            );
+            if (result.exitCode !== 0) {
+              return {
+                ok: false,
+                error:
+                  'Cannot validate worktreePath: git worktree list failed.',
+              };
+            }
+            let registered = false;
+            for (const entry of parseWorktreeList(result.stdout)) {
+              const candidate = await canonical(entry.path).catch((error: unknown) => {
+                if (isReadinessTimeout(error)) throw error;
+                return undefined;
+              });
+              if (candidate === requested) {
+                registered = true;
+                break;
+              }
+            }
+            if (!registered) {
+              return {
+                ok: false,
+                error:
+                  'worktreePath must be the workspace root or a registered git worktree of this repository.',
+              };
+            }
           }
-          const registered = parseWorktreeList(result.stdout).some(
-            (entry) => existsSync(entry.path) && canonical(entry.path) === requested,
-          );
-          if (!registered) {
-            return { ok: false, error: 'worktreePath must be the workspace root or a registered git worktree of this repository.' };
+          root = worktreePath;
+        } catch (error: unknown) {
+          if (isReadinessTimeout(error)) throw error;
+          if (
+            createContext && error instanceof Error && 'code' in error &&
+            (error.code === 'GIT_TIMEOUT' || error.code === 'GIT_QUEUE_DEADLINE')
+          ) {
+            throw readinessTimeout(createContext);
           }
+          return { ok: false, error: `Invalid worktreePath: ${failure(error)}` };
         }
-        root = worktreePath;
-      } catch (error: unknown) {
-        return { ok: false, error: `Invalid worktreePath: ${failure(error)}` };
       }
-    }
-    const index = deps.getIndex();
-    if (index) {
-      try {
-        await index.ensureStarted(root);
-      } catch {
-        // A cold index is not a reason to refuse a write — the file is the
-        // source of truth and the writer notifies the index itself.
+      if (createContext && Date.now() >= createContext.preClaimDeadlineMs) {
+        throw readinessTimeout(createContext);
       }
+      const index = deps.getIndex();
+      if (index) {
+        try {
+          await index.ensureStarted(root);
+        } catch (error: unknown) {
+          if (isReadinessTimeout(error)) throw error;
+          // A cold index is not a reason to refuse a write — the file is the
+          // source of truth and the writer notifies the index itself.
+        }
+      }
+      return { ok: true, root, writer: deps.getWriter(), index };
+    };
+
+    if (!createContext) return run();
+    const started = Date.now();
+    logReadinessPhase(createContext, 'start', started);
+    try {
+      const result = await withinReadinessDeadline(createContext, run);
+      logReadinessPhase(
+        createContext,
+        'end',
+        started,
+        result.ok ? 'ok' : 'error',
+      );
+      return result;
+    } catch (error: unknown) {
+      const timedOut = isReadinessTimeout(error);
+      logReadinessPhase(
+        createContext,
+        'end',
+        started,
+        timedOut ? 'timeout' : 'error',
+      );
+      if (timedOut) {
+        return {
+          ok: false,
+          error: failure(error),
+          code: 'TASK_CREATE_TIMEOUT',
+          phase: 'readiness',
+          deadlineMs: createContext.preClaimDeadlineMs,
+          outcome: 'no-claim',
+        };
+      }
+      return { ok: false, error: failure(error) };
     }
-    return { ok: true, root, writer: deps.getWriter(), index };
   };
 
   const failure = (error: unknown): string =>
@@ -791,34 +984,66 @@ export function buildTasksNamespace(
           code: 'INVALID_ARGS',
         };
       }
-      const context = await ready(parsed.data.worktreePath);
-      if (!context.ok) return { ok: false, error: context.error };
+      const requestId =
+        parsed.data.requestId ?? `req_${randomBytes(16).toString('hex')}`;
+      const now = Date.now();
+      const preClaimDeadlineMs = now + TASK_CREATE_PRE_CLAIM_BUDGET_MS;
+      const responseDeadlineMs = now + TASK_CREATE_RESPONSE_BUDGET_MS;
+      const context = await ready(parsed.data.worktreePath, {
+        requestId,
+        preClaimDeadlineMs,
+      });
+      if (!context.ok) {
+        return {
+          ok: false,
+          error: context.error,
+          code: context.code,
+          requestId,
+          phase: context.phase,
+          deadlineMs: context.deadlineMs,
+          outcome: context.outcome,
+        };
+      }
       if (!context.writer) {
         return {
           ok: false,
           error: 'Task specs are not available on this runtime.',
+          requestId,
         };
       }
       try {
-        const { worktreePath: _worktreePath, ...input } = parsed.data;
-        const result = await context.writer.create(context.root, input);
+        const {
+          worktreePath: _worktreePath,
+          requestId: _requestId,
+          ...input
+        } = parsed.data;
+        const result = await context.writer.create(context.root, input, {
+          requestId,
+          preClaimDeadlineMs,
+          responseDeadlineMs,
+        });
         if (!result.success) {
           return {
             ok: false,
             error: result.error.message,
             code: result.error.code,
+            requestId: result.requestId ?? requestId,
+            phase: result.error.phase,
+            deadlineMs: result.error.deadlineMs,
+            outcome: result.error.outcome,
           };
         }
         return {
           ok: true,
           task: result.task,
+          requestId: result.requestId ?? requestId,
           note:
             `Folder created with a metadata-only carrier. Write the background, ` +
             `plan and discussion to ${CONTEXT_FILE} in the same folder — never ` +
             `into the carrier.`,
         };
       } catch (error: unknown) {
-        return { ok: false, error: failure(error) };
+        return { ok: false, error: failure(error), requestId };
       }
     },
 

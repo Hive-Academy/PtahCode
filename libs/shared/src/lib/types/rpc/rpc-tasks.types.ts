@@ -212,7 +212,9 @@ export interface TasksCreateResult {
       | 'TASK_FOLDER_EXISTS'
       | 'WRITE_FAILED'
       | 'INVALID_PARAMS'
-      | 'ID_ALLOCATION_EXHAUSTED';
+      | 'ID_ALLOCATION_EXHAUSTED'
+      | 'TASK_CREATE_TIMEOUT'
+      | 'TASK_CREATE_OUTCOME_UNKNOWN';
     message: string;
   };
 }

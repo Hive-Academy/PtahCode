@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { EffortLevel } from '../ai-provider.types';
 
 /**
@@ -44,3 +45,50 @@ export interface AgentSessionOpenedPayload {
   readonly modelSource?: ChildSettingSource;
   readonly effortSource?: ChildSettingSource;
 }
+
+const startupRevision = z.number().int().nonnegative();
+const startupIdentity = {
+  revision: startupRevision,
+  childSessionId: z.string().uuid(),
+  workspaceRoot: z.string().min(1),
+};
+const rollback = z.array(z.object({
+  step: z.string(),
+  ok: z.boolean(),
+  detail: z.string().optional(),
+  phase: z.string().optional(),
+  status: z.enum(['done', 'failed', 'skipped']).optional(),
+  resource: z.string().optional(),
+})).readonly().optional();
+
+const startupRow = z.object({
+  ...startupIdentity,
+  label: z.string(),
+  branch: z.string(),
+  startedAt: z.string(),
+  state: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('queued'), reason: z.enum(['memory', 'slot']), detail: z.string() }),
+    z.object({ kind: z.literal('provisioning'), stage: z.enum(['routing', 'checkout', 'provider']) }),
+    z.object({ kind: z.literal('failed'), detail: z.string(), refusal: z.string(), rollback }),
+    z.object({
+      kind: z.literal('reconciliation-required'),
+      detail: z.string(),
+      worktree: z.object({ branch: z.string(), worktreePath: z.string(), baseSha: z.string() }).optional(),
+      rollback,
+    }),
+  ]),
+});
+
+export type AgentSessionStartupRow = Readonly<z.infer<typeof startupRow>>;
+
+export interface AgentSessionStartupSnapshot {
+  readonly revision: number;
+  readonly rows: readonly AgentSessionStartupRow[];
+}
+
+export const agentSessionStartupUpdateSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('changed'), row: startupRow }),
+  z.object({ kind: z.literal('removed'), ...startupIdentity }),
+]);
+
+export type AgentSessionStartupUpdate = z.infer<typeof agentSessionStartupUpdateSchema>;

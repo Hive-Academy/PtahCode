@@ -551,6 +551,12 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
 };
 
 export interface ExecGitOptions {
+  /** Persist a managed mutation fence before a Git child may be started. */
+  beforeSpawn?: () => void;
+  /** Observe the PID once the spawning thread reports it. */
+  onSpawn?: (pid: number) => void;
+  /** Observe closure of the Git child and its inherited output pipes. */
+  onClose?: () => void;
   timeoutMs?: number;
   /** Absolute wall-clock time at which a queued call is no longer useful. */
   queueDeadline?: number;
@@ -817,6 +823,7 @@ function runGitChild(
     }
     let child: GitChildHandle;
     try {
+      options?.beforeSpawn?.();
       child = spawnGitChild(
         args,
         cwd,
@@ -839,6 +846,11 @@ function runGitChild(
     let exitNotified = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
 
+    if (options?.onSpawn) {
+      void child.whenSpawned.then((pid) => {
+        if (pid !== undefined) options.onSpawn?.(pid);
+      });
+    }
     if (options?.priority === 'background') {
       void child.whenSpawned.then((pid) => lowerProcessPriority(pid, exited));
     }
@@ -1006,6 +1018,7 @@ function runGitChild(
 
     child.onClose((code: number | null) => {
       exited = true;
+      options?.onClose?.();
       if (graceTimer) clearTimeout(graceTimer);
       release();
       notifyExit(); // `close` without a prior `exit` still counts, once

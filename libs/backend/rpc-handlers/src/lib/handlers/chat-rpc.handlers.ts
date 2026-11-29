@@ -28,17 +28,21 @@
  * registration order is documented in `../chat/di.ts`.
  */
 
+import { isAbsolute } from 'node:path';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
   RpcHandler,
   RpcUserError,
   TOKENS,
+  type WebviewManager,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
+  isPathWithinRoots,
   type ISessionAttachmentGuard,
+  type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
   ModelNotAvailableError,
@@ -48,6 +52,8 @@ import {
 import {
   CLI_AGENT_RUNTIME_TOKENS,
   type ISessionSpawner,
+  type SessionChildStartupSnapshot,
+  type SessionChildStartupUpdate,
 } from '@ptah-extension/cli-agent-runtime';
 import type {
   ChatStartParams,
@@ -62,6 +68,8 @@ import type {
   ChatRunningAgentsResult,
   ChatAgentSessionsParams,
   ChatAgentSessionsResult,
+  ChatCancelQueuedStartParams,
+  ChatCancelQueuedStartResult,
   ChatResumeParams,
   ChatResumeResult,
   ChatHistoryPageParams,
@@ -83,6 +91,8 @@ import type {
 import {
   HistoryCursorInvalidError,
   HistoryCursorStaleError,
+  MESSAGE_TYPES,
+  SessionId,
 } from '@ptah-extension/shared';
 
 import { CHAT_TOKENS } from '../chat/tokens';
@@ -122,6 +132,10 @@ function isFailedRpcResult(
   );
 }
 
+function isWorkspacePath(value: unknown): value is string {
+  return typeof value === 'string' && !value.includes('\0') && isAbsolute(value);
+}
+
 /**
  * RPC handlers for chat operations (SDK-based).
  *
@@ -141,6 +155,7 @@ export class ChatRpcHandlers {
     'chat:pending-questions',
     'chat:running-agents',
     'chat:agent-sessions',
+    'chat:cancel-queued-start',
     'agent:backgroundList',
     'chat:carry-over-check',
     'chat:carry-over',
@@ -148,6 +163,8 @@ export class ChatRpcHandlers {
     'chat:queued-withdraw',
     'chat:queued-steer',
   ] as const satisfies readonly RpcMethodName[];
+
+  private unsubscribeStartup?: () => void;
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -185,6 +202,10 @@ export class ChatRpcHandlers {
       ChatFollowUpQueueService,
       'list' | 'receipt' | 'receiptErrorCode' | 'isCommitted' | 'abandonPending' | 'withdraw' | 'steer'
     > | null = null,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspace?: Pick<IWorkspaceProvider, 'getWorkspaceFolders' | 'getWorkspaceRoot'>,
+    @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
+    private readonly webviewManager?: Pick<WebviewManager, 'broadcastMessage'>,
   ) {}
 
   /**
@@ -405,23 +426,51 @@ export class ChatRpcHandlers {
         // not an object is a malformed request, never an unfiltered read.
         if (
           params !== undefined &&
-          (typeof params !== 'object' || params === null)
+          (typeof params !== 'object' || params === null || Array.isArray(params))
         ) {
           throw new RpcUserError('params must be an object', 'INVALID_PARAMS');
         }
         const workspaceRoot = params?.workspaceRoot;
-        if (workspaceRoot !== undefined && typeof workspaceRoot !== 'string') {
-          throw new RpcUserError(
-            'workspaceRoot must be a string',
-            'INVALID_PARAMS',
-          );
+        if (workspaceRoot !== undefined && !isWorkspacePath(workspaceRoot)) {
+          throw new RpcUserError('Invalid workspaceRoot', 'INVALID_PARAMS');
         }
         if (!this.sessionSpawner) return { sessions: [] };
+        if (workspaceRoot && this.workspace && !this.isOpenWorkspacePath(workspaceRoot)) {
+          return { sessions: [] };
+        }
+        const startup: SessionChildStartupSnapshot | undefined =
+          workspaceRoot && this.workspace
+            ? this.sessionSpawner.listStartup?.(workspaceRoot)
+            : undefined;
         return {
           sessions: [...this.sessionSpawner.listUiDescriptors(workspaceRoot)],
+          ...(startup && { startup }),
         };
       },
     );
+    this.wire<ChatCancelQueuedStartParams, ChatCancelQueuedStartResult>(
+      'chat:cancel-queued-start',
+      'registerCancelQueuedStart',
+      async (params) => {
+        if (!params || typeof params !== 'object' || Array.isArray(params) ||
+            !isWorkspacePath(params.workspaceRoot) || typeof params.childSessionId !== 'string' ||
+            !SessionId.safeParse(params.childSessionId)) {
+          throw new RpcUserError('Invalid queued start cancellation request', 'INVALID_PARAMS');
+        }
+        const activeRoot = this.workspace?.getWorkspaceRoot();
+        const { workspaceRoot, childSessionId } = params;
+        if (!activeRoot || !this.isOpenWorkspacePath(workspaceRoot) ||
+            !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
+            !isPathWithinRoots(activeRoot, [workspaceRoot])) {
+          return { kind: 'unavailable' };
+        }
+        return this.sessionSpawner?.cancelQueuedStart?.(workspaceRoot, childSessionId)
+          ?? { kind: 'unavailable' };
+      },
+    );
+    this.unsubscribeStartup ??= this.webviewManager
+      ? this.sessionSpawner?.onStartupChanged?.((update) => this.publishStartupUpdate(update))
+      : undefined;
     this.wire<
       { sessionId?: string },
       {
@@ -472,6 +521,7 @@ export class ChatRpcHandlers {
         'chat:pending-questions',
         'chat:running-agents',
         'chat:agent-sessions',
+        'chat:cancel-queued-start',
         'agent:backgroundList',
         'agent:backgroundStop',
         'chat:carry-over-check',
@@ -481,6 +531,23 @@ export class ChatRpcHandlers {
         'chat:queued-steer',
       ],
     });
+  }
+
+  dispose(): void {
+    this.unsubscribeStartup?.();
+    this.unsubscribeStartup = undefined;
+  }
+
+  private isOpenWorkspacePath(workspaceRoot: string): boolean {
+    return isPathWithinRoots(workspaceRoot, this.workspace?.getWorkspaceFolders() ?? []);
+  }
+
+  private publishStartupUpdate(update: SessionChildStartupUpdate): void {
+    const workspaceRoot = update.kind === 'changed' ? update.row.workspaceRoot : update.workspaceRoot;
+    if (!this.isOpenWorkspacePath(workspaceRoot)) return;
+    void this.webviewManager
+      ?.broadcastMessage(MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED, update)
+      .catch((error: unknown) => this.logger.warn('Failed to deliver session startup update', { error }));
   }
 
   /**

@@ -78,6 +78,7 @@ interface ExecCall {
   args: string[];
   cwd: string;
   timeoutMs: number | undefined;
+  queueDeadline: number | undefined;
   spawner: IProcessSpawner | undefined;
 }
 
@@ -95,6 +96,7 @@ function fakeExec(outcomes: Partial<Record<string, Outcome>>) {
       args,
       cwd,
       timeoutMs: options?.timeoutMs,
+      queueDeadline: options?.queueDeadline,
       spawner: options?.spawner,
     });
     const outcome = outcomes[args[0]] ?? { exitCode: 0 };
@@ -656,5 +658,98 @@ describe('GitTaskFolderVisibility — DI wiring', () => {
     expect(
       (resolved as unknown as { spawner: unknown }).spawner,
     ).toBe(spawner);
+  });
+});
+
+
+describe('GitTaskFolderVisibility create deadlines', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const options = () => ({
+    requestId: 'visibility-trace',
+    preClaimDeadlineMs: Date.now() + 100,
+  });
+
+  it('forwards queue and execution budgets, traces the refresh and reuses it while warm', async () => {
+    const { service, calls, logger } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: LS_TREE },
+    });
+    const budget = options();
+    const names = await service.listBeyondWorkspace(ROOT, budget);
+    expect(names).toContain('TASK_2026_401_11aa');
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call).toMatchObject({ queueDeadline: budget.preClaimDeadlineMs, timeoutMs: 100 });
+    }
+    for (const event of ['start', 'end']) {
+      expect(logger.info).toHaveBeenCalledWith(
+        '[task-specs] task create phase',
+        expect.objectContaining({
+          requestId: budget.requestId,
+          phase: 'gitDiscovery',
+          event,
+          deadlineMs: budget.preClaimDeadlineMs,
+        }),
+      );
+    }
+    expect(await service.listBeyondWorkspace(ROOT, options())).toEqual(names);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('names a stalled Git discovery phase', async () => {
+    const service = new GitTaskFolderVisibility(
+      createMockFileSystemProvider(), makeLogger(), null, null,
+      () => new Promise(() => undefined),
+    );
+    const pending = expect(service.listBeyondWorkspace(ROOT, options()))
+      .rejects.toMatchObject({ code: 'TASK_CREATE_TIMEOUT', phase: 'gitDiscovery' });
+    await jest.runAllTimersAsync();
+    await pending;
+  });
+
+  it('reads the existing tracking ref when a cold-cache fetch exceeds its budget', async () => {
+    const service = new GitTaskFolderVisibility(
+      createMockFileSystemProvider(), makeLogger(), null, null,
+      ([command]) => command === 'fetch'
+        ? new Promise(() => undefined)
+        : Promise.resolve({
+            exitCode: 0, stderr: '',
+            stdout: command === 'worktree' ? WORKTREE_LIST : LS_TREE,
+          }),
+    );
+    const pending = service.listBeyondWorkspace(ROOT, {
+      ...options(),
+      preClaimDeadlineMs: Date.now() + FETCH_TIMEOUT_MS + 100,
+    });
+    await jest.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS);
+    await expect(pending).resolves.toContain('TASK_2026_401_11aa');
+  });
+
+  it('returns a typed failure when the fetch exhausts the overall deadline', async () => {
+    const service = new GitTaskFolderVisibility(
+      createMockFileSystemProvider(), makeLogger(), null, null,
+      ([command]) => command === 'fetch'
+        ? new Promise(() => undefined)
+        : Promise.resolve({ exitCode: 0, stderr: '', stdout: WORKTREE_LIST }),
+    );
+    const pending = expect(service.listBeyondWorkspace(ROOT, options()))
+      .rejects.toMatchObject({ code: 'TASK_CREATE_TIMEOUT', phase: 'gitFetch' });
+    await jest.runAllTimersAsync();
+    await pending;
+  });
+
+  it('names a stalled sibling read and does not cache a partial snapshot', async () => {
+    const { service, fs, calls } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    fs.readDirectory.mockImplementationOnce(() => new Promise(() => undefined));
+    const pending = expect(service.listBeyondWorkspace(ROOT, options()))
+      .rejects.toMatchObject({ code: 'TASK_CREATE_TIMEOUT', phase: 'siblingScan' });
+    await jest.runAllTimersAsync();
+    await pending;
+
+    await expect(service.listBeyondWorkspace(ROOT, options()))
+      .resolves.toContain('TASK_2026_310_c0de');
+    expect(calls.filter(({ args }) => args[0] === 'worktree')).toHaveLength(2);
   });
 });

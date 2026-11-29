@@ -3,6 +3,24 @@ import 'reflect-metadata';
 jest.mock('@ptah-extension/vscode-core', () => ({
   ...jest.requireActual<object>('@ptah-extension/vscode-core'),
   execGit: jest.fn(),
+  withWorktreeMutationLease: jest.fn(
+    async (
+      _root: string,
+      body: (dir: string) => Promise<unknown>,
+      _run: unknown,
+      signal?: AbortSignal,
+    ) => {
+      signal?.throwIfAborted();
+      return body('common-dir');
+    },
+  ),
+  readManagedWorktrees: jest.fn(),
+  readPendingWorktreeCheckout: jest.fn(),
+  recordPendingWorktreeCheckout: jest.fn(),
+  clearPendingWorktreeCheckout: jest.fn(),
+  linkWorktreeNodeModules: jest.fn(),
+  unlinkWorktreeNodeModules: jest.fn(),
+  reconcilePendingWorktreeCheckout: jest.fn(),
 }));
 
 jest.mock('node:fs', () => {
@@ -17,9 +35,16 @@ import { promises as fs } from 'node:fs';
 import { join } from 'path';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
 import {
+  DEFAULT_GIT_TIMEOUT_MS,
   WORKTREE_GIT_TIMEOUT_MS,
+  reconcilePendingWorktreeCheckout,
+  readManagedWorktrees,
+  readPendingWorktreeCheckout,
+  unlinkWorktreeNodeModules,
+  linkWorktreeNodeModules,
   execGit,
   resolveWorktreePath,
+  withWorktreeMutationLease,
 } from '@ptah-extension/vscode-core';
 import { ChildWorktreeProvisioner } from './child-worktree.provisioner';
 
@@ -27,6 +52,7 @@ const ROOT = join('/', 'repo');
 const BRANCH = 'feat/child-1';
 const SHA = 'a'.repeat(40);
 const WORKTREE = resolveWorktreePath(ROOT, BRANCH);
+const CHECKOUT = { root: ROOT, branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA };
 
 const execGitMock = execGit as jest.MockedFunction<typeof execGit>;
 const lstatMock = fs.lstat as unknown as jest.Mock;
@@ -77,11 +103,69 @@ const HAPPY: Record<string, GitReply[]> = {
 
 beforeEach(() => {
   execGitMock.mockReset();
+  jest.mocked(readManagedWorktrees).mockReset().mockResolvedValue([]);
+  jest
+    .mocked(readPendingWorktreeCheckout)
+    .mockReset()
+    .mockResolvedValue(undefined);
+  jest.mocked(reconcilePendingWorktreeCheckout).mockReset().mockResolvedValue({ kind: 'absent' });
+  jest
+    .mocked(linkWorktreeNodeModules)
+    .mockResolvedValue({ status: 'source-absent', linkPath: WORKTREE });
+  jest
+    .mocked(unlinkWorktreeNodeModules)
+    .mockResolvedValue({ status: 'absent', linkPath: WORKTREE });
   lstatMock.mockReset().mockRejectedValue(enoent());
   realpathMock.mockReset().mockImplementation(async (p: string) => p);
 });
 
 describe('ChildWorktreeProvisioner.create', () => {
+  it('reports lease acquisition once before Git checkout preflight starts', async () => {
+    scriptGit(structuredClone(HAPPY));
+    const onLeaseAcquired = jest.fn();
+    const { provisioner } = makeProvisioner();
+    await expect(
+      provisioner.create(ROOT, BRANCH, undefined, undefined, onLeaseAcquired),
+    ).resolves.toMatchObject({ ok: true });
+    expect(onLeaseAcquired).toHaveBeenCalledTimes(1);
+    const leaseCall =
+      jest.mocked(withWorktreeMutationLease).mock.invocationCallOrder.at(-1) ??
+      0;
+    const callbackCall = onLeaseAcquired.mock.invocationCallOrder[0];
+    expect(callbackCall).toBeGreaterThan(leaseCall);
+    expect(callbackCall).toBeLessThan(execGitMock.mock.invocationCallOrder[0]);
+  });
+
+  it('does not report lease acquisition if cancelled before acquiring it', async () => {
+    const onLeaseAcquired = jest.fn();
+    const { provisioner } = makeProvisioner();
+    await expect(
+      provisioner.create(
+        ROOT,
+        BRANCH,
+        undefined,
+        AbortSignal.abort(),
+        onLeaseAcquired,
+      ),
+    ).resolves.toMatchObject({ ok: false });
+    expect(onLeaseAcquired).not.toHaveBeenCalled();
+    expect(execGitMock).not.toHaveBeenCalled();
+  });
+
+  it('logs and contains an exception in the lease callback', async () => {
+    scriptGit(structuredClone(HAPPY));
+    const { provisioner, output } = makeProvisioner();
+    const onLeaseAcquired = jest.fn(() => {
+      throw new Error('callback failed');
+    });
+    await expect(
+      provisioner.create(ROOT, BRANCH, undefined, undefined, onLeaseAcquired),
+    ).resolves.toMatchObject({ ok: true });
+    expect(output.appendLine).toHaveBeenCalledWith(
+      expect.stringContaining('callback failed'),
+    );
+  });
+
   it('verifies an attached branch and never rolls its worktree back', async () => {
     scriptGit({
       'symbolic-ref --quiet --short HEAD': [
@@ -113,9 +197,11 @@ describe('ChildWorktreeProvisioner.create', () => {
       ok: false,
       refusal: 'branch-exists',
     });
-    expect(gitCalls()).not.toContain(expect.stringContaining('worktree remove'));
+    expect(gitCalls()).not.toContain(
+      expect.stringContaining('worktree remove'),
+    );
   });
-  it('runs the six steps as argument arrays and returns the worktree', async () => {
+  it('uses argument arrays and links before returning the worktree', async () => {
     scriptGit(structuredClone(HAPPY));
     const { provisioner } = makeProvisioner();
 
@@ -137,9 +223,14 @@ describe('ChildWorktreeProvisioner.create', () => {
       'rev-parse --verify --quiet HEAD^{commit}',
       `worktree add -b ${BRANCH} ${WORKTREE} ${SHA}`,
     ]);
-    for (const [, cwd, options] of execGitMock.mock.calls) {
+    for (const [args, cwd, options] of execGitMock.mock.calls) {
       expect(cwd).toBe(ROOT);
-      expect(options).toEqual({ timeoutMs: WORKTREE_GIT_TIMEOUT_MS });
+      expect(options).toEqual({
+        timeoutMs:
+          args[0] === 'worktree'
+            ? WORKTREE_GIT_TIMEOUT_MS
+            : DEFAULT_GIT_TIMEOUT_MS,
+      });
     }
   });
 
@@ -151,7 +242,7 @@ describe('ChildWorktreeProvisioner.create', () => {
     await provisioner.create(ROOT, BRANCH);
 
     for (const [, , options] of execGitMock.mock.calls) {
-      expect(options).toEqual({ timeoutMs: WORKTREE_GIT_TIMEOUT_MS, spawner });
+      expect(options).toMatchObject({ spawner });
     }
   });
 
@@ -242,84 +333,90 @@ describe('ChildWorktreeProvisioner.create', () => {
     expect(gitCalls().some((c) => c.startsWith('worktree'))).toBe(false);
   });
 
-  it('reports git stderr and rolls back only what the failed add left (step 5)', async () => {
+  it('reports Git stderr and conditionally deletes an owned ref when no checkout exists', async () => {
     scriptGit({
       ...structuredClone(HAPPY),
-      // step 2 says absent; the post-failure check finds the branch.
-      'rev-parse --verify --quiet refs/heads/': [
-        { exitCode: 1 },
-        { exitCode: 0 },
-      ],
-      'worktree add': [{ exitCode: 128, stderr: 'fatal: disk full\n' }],
-      'branch -D': [{ exitCode: 0 }],
-    });
-    // Absent before the add, absent after it: no directory to remove.
-    const { provisioner } = makeProvisioner();
-
-    const result = await provisioner.create(ROOT, BRANCH);
-
-    expect(result).toEqual({
-      ok: false,
-      refusal: 'worktree-failed',
-      detail: 'fatal: disk full',
-      rollback: [{ step: 'delete-branch', ok: true }],
-    });
-    expect(gitCalls()).not.toContain(`worktree remove --force ${WORKTREE}`);
-  });
-
-  it('maps a git timeout during the add to worktree-failed with a full rollback', async () => {
-    scriptGit({
-      ...structuredClone(HAPPY),
-      'rev-parse --verify --quiet refs/heads/': [
-        { exitCode: 1 },
-        { exitCode: 0 },
-      ],
-      'worktree add': [new Error('git worktree timed out after 300000ms')],
-    });
-    lstatMock
-      .mockRejectedValueOnce(enoent()) // step 4: absent
-      .mockResolvedValueOnce({}); // after the timeout: partially created
-    const { provisioner } = makeProvisioner();
-
-    const result = await provisioner.create(ROOT, BRANCH);
-
-    expect(result).toEqual({
-      ok: false,
-      refusal: 'worktree-failed',
-      detail: 'git worktree timed out after 300000ms',
-      rollback: [
-        { step: 'remove-worktree', ok: true },
-        { step: 'delete-branch', ok: true },
-      ],
-    });
-  });
-
-  it('rolls back and refuses a worktree that resolves outside the root (step 6)', async () => {
-    realpathMock.mockImplementation(async (p: string) =>
-      p === WORKTREE ? join('/', 'elsewhere', 'wt') : p,
-    );
-    lstatMock
-      .mockRejectedValueOnce(enoent()) // step 4
-      .mockResolvedValueOnce({}); // rollback: directory exists
-    scriptGit({
-      ...structuredClone(HAPPY),
-      'rev-parse --verify --quiet refs/heads/': [
-        { exitCode: 1 },
-        { exitCode: 0 },
-      ],
+      'worktree add': [{ exitCode: 128, stderr: 'fatal: disk full' }],
+      'show-ref --verify --hash': [{ exitCode: 0, stdout: SHA }],
     });
     const { provisioner } = makeProvisioner();
-
     const result = await provisioner.create(ROOT, BRANCH);
-
     expect(result).toMatchObject({
       ok: false,
-      refusal: 'worktree-outside-workspace',
+      detail: 'fatal: disk full',
       rollback: [
-        { step: 'remove-worktree', ok: true },
-        { step: 'delete-branch', ok: true },
+        { phase: 'remove', status: 'skipped' },
+        { phase: 'branch', status: 'done' },
       ],
     });
+    expect(gitCalls()).toContain(`update-ref -d refs/heads/${BRANCH} ${SHA}`);
+  });
+
+  it('preserves an unknown checkout and reconciles a retry without adding again', async () => {
+    scriptGit({
+      ...structuredClone(HAPPY),
+      'check-ref-format': [
+        { exitCode: 0, stdout: BRANCH },
+        { exitCode: 0, stdout: BRANCH },
+      ],
+      'worktree add': [new Error('git worktree timed out')],
+    });
+    const { provisioner } = makeProvisioner();
+    const result = await provisioner.create(ROOT, BRANCH);
+    expect(result).toMatchObject({
+      ok: false,
+      reconciliationRequired: {
+        branch: BRANCH,
+        worktreePath: WORKTREE,
+        baseSha: SHA,
+      },
+    });
+    jest.mocked(reconcilePendingWorktreeCheckout).mockResolvedValue({
+      kind: 'complete', checkout: CHECKOUT,
+    });
+    await expect(provisioner.create(ROOT, BRANCH)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(
+      gitCalls().filter((call) => call.startsWith('worktree add')),
+    ).toHaveLength(1);
+    expect(gitCalls().some((call) => call.startsWith('worktree remove'))).toBe(
+      false,
+    );
+  });
+
+  it('keeps an already complete checkout after the add rejects', async () => {
+    scriptGit({
+      ...structuredClone(HAPPY),
+      'worktree add': [new Error('git worktree timed out')],
+    });
+    jest.mocked(reconcilePendingWorktreeCheckout)
+      .mockResolvedValueOnce({ kind: 'absent' })
+      .mockResolvedValueOnce({ kind: 'complete', checkout: CHECKOUT });
+    const { provisioner } = makeProvisioner();
+    await expect(provisioner.create(ROOT, BRANCH)).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(linkWorktreeNodeModules).toHaveBeenCalledWith(
+      ROOT,
+      WORKTREE,
+      expect.any(Function),
+    );
+  });
+
+  it('refuses a swapped path without attempting recursive removal', async () => {
+    scriptGit(structuredClone(HAPPY));
+    realpathMock.mockImplementation(async (p: string) =>
+      p === WORKTREE ? join('/', 'elsewhere') : p,
+    );
+    const { provisioner } = makeProvisioner();
+    await expect(provisioner.create(ROOT, BRANCH)).resolves.toMatchObject({
+      ok: false,
+      reconciliationRequired: { worktreePath: WORKTREE },
+    });
+    expect(gitCalls().some((call) => call.startsWith('worktree remove'))).toBe(
+      false,
+    );
   });
 
   it('returns worktree-failed when git cannot run at all, without throwing', async () => {
@@ -335,42 +432,28 @@ describe('ChildWorktreeProvisioner.create', () => {
 });
 
 describe('ChildWorktreeProvisioner.rollback', () => {
-  const worktree = {
-    root: ROOT,
-    branch: BRANCH,
-    worktreePath: WORKTREE,
-    baseSha: SHA,
-  };
-
-  it('removes the worktree, then deletes the branch', async () => {
-    scriptGit({});
-    const { provisioner } = makeProvisioner();
-
-    await expect(provisioner.rollback(worktree)).resolves.toEqual([
-      { step: 'remove-worktree', ok: true },
-      { step: 'delete-branch', ok: true },
-    ]);
-    expect(gitCalls()).toEqual([
-      `worktree remove --force ${WORKTREE}`,
-      `branch -D ${BRANCH}`,
-    ]);
-  });
-
-  it('runs every step and reports each failure without throwing', async () => {
+  it('preserves a changed branch and reports why removal stopped', async () => {
     scriptGit({
-      'worktree remove': [new Error('locked')],
-      'branch -D': [{ exitCode: 1, stderr: 'error: branch not found' }],
+      'show-ref --verify --hash': [{ exitCode: 0, stdout: 'b'.repeat(40) }],
     });
-    const { provisioner, output } = makeProvisioner();
-
-    await expect(provisioner.rollback(worktree)).resolves.toEqual([
-      { step: 'remove-worktree', ok: false, detail: 'locked' },
-      { step: 'delete-branch', ok: false, detail: 'error: branch not found' },
+    const { provisioner } = makeProvisioner();
+    const worktree = {
+      root: ROOT,
+      branch: BRANCH,
+      worktreePath: WORKTREE,
+      baseSha: SHA,
+      owned: true,
+    };
+    await expect(provisioner.rollback(worktree)).resolves.toMatchObject([
+      {
+        phase: 'remove',
+        status: 'failed',
+        detail: expect.stringContaining('Ref changed'),
+      },
+      { phase: 'branch', status: 'skipped' },
     ]);
-    expect(output.appendLine).toHaveBeenCalledWith(
-      expect.stringContaining(
-        '[ChildWorktreeProvisioner] rollback remove-worktree failed',
-      ),
+    expect(gitCalls().some((call) => call.startsWith('update-ref'))).toBe(
+      false,
     );
   });
 });

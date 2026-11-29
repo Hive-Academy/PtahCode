@@ -50,6 +50,7 @@ import {
 import { SkeletonBlockComponent } from '@ptah-extension/chat-ui';
 import type { WorkflowKind } from '@ptah-extension/chat-types';
 import type { ChatSessionSummary } from '@ptah-extension/shared';
+import { AgentSessionAdoptionService } from '../../../services/agent-session-adoption.service';
 import { ChatStore } from '../../../services/chat.store';
 import { SessionDisplayUtils } from '../../../services/session-display-utils.service';
 import { PreviousSessionsDialogService } from '../../../services/session-list/previous-sessions-dialog.service';
@@ -297,7 +298,8 @@ export class PreviousSessionsModalComponent {
   private opening = false;
   private destroyed = false;
 
-  constructor() {
+  // eslint-disable-next-line @angular-eslint/prefer-inject -- This component uses constructor injection per the task guidelines.
+  constructor(protected readonly agentSessions: AgentSessionAdoptionService) {
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
       this.pendingStatus?.destroy();

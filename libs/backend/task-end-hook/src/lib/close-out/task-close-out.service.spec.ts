@@ -156,6 +156,33 @@ describe('TaskCloseOutService', () => {
     expect(cleanup.removeWorktree).not.toHaveBeenCalled();
   });
 
+  it('journals a failed removal after unlink and deletes the branch only after a safe manual retry', async () => {
+    const store = new Store();
+    const harvest = { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) };
+    const reason = 'Dependency link removed, but Git worktree removal failed';
+    const cleanup: GitCleanupPort = {
+      inspectTaskWorktree: jest.fn().mockResolvedValue({ kind: 'ok', value: {
+        canonicalPath: '/repo/task', branch: 'task', clean: true, branchMergedIntoMain: true,
+      } }),
+      removeWorktree: jest.fn().mockResolvedValueOnce({ kind: 'failed', reason })
+        .mockResolvedValueOnce({ kind: 'ok', value: undefined }),
+      deleteBranch: jest.fn().mockResolvedValue({ kind: 'ok', value: undefined }),
+    };
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() }, harvest, cleanup, logger());
+    const first = await service.run({ ...input, autoRemoveMergedWorktreeAndBranch: true });
+    expect(first.steps.find(step => step.step === 'worktree')).toMatchObject({
+      state: 'failed', reason: 'git-failed',
+    });
+    expect(cleanup.deleteBranch).not.toHaveBeenCalled();
+
+    const retry = await service.cleanupCompleted(first.runId, true);
+    expect(retry?.steps.find(step => step.step === 'worktree')?.state).toBe('ok');
+    expect(retry?.steps.find(step => step.step === 'branch')?.state).toBe('ok');
+    expect(cleanup.removeWorktree).toHaveBeenCalledTimes(2);
+    expect(cleanup.deleteBranch).toHaveBeenCalledTimes(1);
+    expect(harvest.harvestTask).toHaveBeenCalledTimes(1);
+  });
+
   it('continues branch cleanup when the worktree was already removed', async () => {
     const store = new Store();
     const cleanup: GitCleanupPort = {

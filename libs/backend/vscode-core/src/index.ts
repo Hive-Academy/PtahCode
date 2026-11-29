@@ -96,6 +96,25 @@ export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export { GitInfoService } from './services/git-info.service';
 export type { CommonDirRead, WorktreeListRead } from './services/git/git-probe-outcome';
+export {
+  addManagedWorktree,
+  inspectWorktreeNodeModules,
+  linkWorktreeNodeModules,
+  removeManagedWorktree,
+  unlinkWorktreeNodeModules,
+} from './utils/worktree-node-modules';
+export type { WorktreeNodeModulesState } from './utils/worktree-node-modules';
+export {
+  clearPendingWorktreeCheckout,
+  isManagedCheckoutComplete,
+  readManagedWorktrees,
+  readPendingWorktreeCheckout,
+  reconcilePendingWorktreeCheckout,
+  recordPendingWorktreeCheckout,
+  withWorktreeMutationLease,
+  worktreePathKey,
+} from './utils/worktree-mutation';
+export type { ManagedCheckout } from './utils/worktree-mutation';
 export type {
   WorktreeFileReader,
   DiffFileRequest,
@@ -111,6 +130,7 @@ export {
   execGit,
   configureGitProcessGate,
   GitOutputLimitError,
+  GitQueueDeadlineError,
   DEFAULT_GIT_TIMEOUT_MS,
   WORKTREE_GIT_TIMEOUT_MS,
   DEFAULT_GIT_MAX_OUTPUT_BYTES,

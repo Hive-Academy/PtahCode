@@ -181,6 +181,22 @@ export class SessionChildRegistry {
    * child that has no worktree or tab yet; {@link add} replaces the entry.
    */
   private readonly pending = new Map<string, SessionChildRecord>();
+  private readonly slotListeners = new Set<() => void>();
+  private readonly removalListeners = new Set<(id: string) => void>();
+
+  onSlotReleased(listener: () => void): () => void {
+    this.slotListeners.add(listener);
+    return () => { this.slotListeners.delete(listener); };
+  }
+
+  onRemoved(listener: (id: string) => void): () => void {
+    this.removalListeners.add(listener);
+    return () => { this.removalListeners.delete(listener); };
+  }
+
+  private slotReleased(): void {
+    for (const listener of this.slotListeners) listener();
+  }
 
   /**
    * Claim one slot synchronously, or `null` when `max` is already taken by
@@ -199,7 +215,7 @@ export class SessionChildRegistry {
 
   /** Give back a reservation that did not become a child. Idempotent. */
   release(reservation: SessionChildReservation): void {
-    this.reservations.delete(reservation.id);
+    if (this.reservations.delete(reservation.id)) this.slotReleased();
   }
 
   /**
@@ -254,16 +270,52 @@ export class SessionChildRegistry {
     return this.pending.delete(childSessionId);
   }
 
+  updatePending(record: SessionChildRecord): void {
+    if (this.pending.has(record.childSessionId))
+      this.pending.set(record.childSessionId, record);
+  }
+
+  restoreStartup(record: SessionChildRecord): void {
+    if (!record.terminalStatus) {
+      this.addPending(record);
+      return;
+    }
+    this.records.set(record.childSessionId, record);
+    this.endedOrder.push(record.childSessionId);
+    this.pruneEnded();
+  }
+
   /** Preserve an admission that ended before provisioning for status/history. */
-  finishPending(childSessionId: string, status: SessionChildTerminalStatus, reason: string,
-    fallback?: SessionChildRecord, rollback?: readonly SessionChildRollbackStep[]): SessionChildRecord | undefined {
+  finishPending(
+    childSessionId: string,
+    status: SessionChildTerminalStatus,
+    reason: string,
+    fallback?: SessionChildRecord,
+    rollback?: readonly SessionChildRollbackStep[],
+  ): SessionChildRecord | undefined {
     const current = this.records.get(childSessionId);
-    if (current) return this.markEnded(childSessionId, status, reason);
+    if (current) {
+      if (current.terminalStatus) return current;
+      this.replace({
+        ...current,
+        startedAt: fallback?.startedAt ?? current.startedAt,
+        startup: fallback?.startup,
+        rollback,
+      });
+      return this.markEnded(childSessionId, status, reason);
+    }
     const pending = this.pending.get(childSessionId) ?? fallback;
     if (!pending) return undefined;
     this.pending.delete(childSessionId);
-    const ended: SessionChildRecord = { ...pending, ...(rollback ? { rollback } : {}), waitingForMemory: false, terminalStatus: status,
-      endedAt: new Date().toISOString(), endReason: reason };
+    const ended: SessionChildRecord = {
+      ...pending,
+      ...(fallback?.startup ? { startup: fallback.startup } : {}),
+      ...(rollback ? { rollback } : {}),
+      waitingForMemory: false,
+      terminalStatus: status,
+      endedAt: new Date().toISOString(),
+      endReason: reason,
+    };
     this.records.set(childSessionId, ended);
     this.endedOrder.push(childSessionId);
     this.pruneEnded();
@@ -286,6 +338,8 @@ export class SessionChildRegistry {
     if (record.sdkSessionId) this.bySdkId.delete(record.sdkSessionId);
     const index = this.endedOrder.indexOf(childSessionId);
     if (index >= 0) this.endedOrder.splice(index, 1);
+    for (const listener of this.removalListeners) listener(childSessionId);
+    if (!record.terminalStatus) this.slotReleased();
     return true;
   }
 
@@ -562,6 +616,7 @@ export class SessionChildRegistry {
     const ended = this.replace(next);
     this.endedOrder.push(childSessionId);
     this.pruneEnded();
+    this.slotReleased();
     return ended;
   }
 
@@ -666,11 +721,7 @@ export class SessionChildRegistry {
     const excess = this.endedOrder.length - Math.max(keep, 0);
     if (excess <= 0) return;
     for (const id of this.endedOrder.splice(0, excess)) {
-      const record = this.records.get(id);
-      if (!record) continue;
-      this.records.delete(id);
-      this.storedPathKeys.delete(id);
-      if (record.sdkSessionId) this.bySdkId.delete(record.sdkSessionId);
+      this.remove(id);
     }
   }
 

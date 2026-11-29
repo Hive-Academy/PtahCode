@@ -28,10 +28,7 @@
  *     byte-for-byte intact.
  */
 import * as path from 'path';
-import {
-  createMockFileSystemProvider,
-  type MockFileSystemProvider,
-} from '@ptah-extension/platform-core/testing';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { NoOpTaskIndexNotifier } from './task-index.port';
@@ -195,5 +192,66 @@ describe('TaskWriterService.create — concurrent allocation cannot clobber (TAS
     expect(created.task.id).toMatch(
       new RegExp(`^TASK_${YEAR}_002_[0-9a-f]{4}$`),
     );
+  });
+});
+
+
+describe('TaskWriterService.create deadlines and request identity', () => {
+  const input = { title: 'Retryable create', type: 'FEATURE' } as const;
+  const options = (requestId: string) => ({
+    requestId,
+    preClaimDeadlineMs: Date.now() + 100,
+    responseDeadlineMs: Date.now() + 200,
+  });
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('times out a stalled visibility read before claiming and can retry the same request', async () => {
+    const listBeyondWorkspace = jest.fn()
+      .mockImplementationOnce(() => new Promise(() => undefined))
+      .mockResolvedValue([]);
+    const { writer, fs } = makeWriter({ listBeyondWorkspace });
+
+    const pending = writer.create(ROOT, input, options('visibility-retry'));
+    await jest.advanceTimersByTimeAsync(100);
+    await expect(pending).resolves.toMatchObject({
+      success: false,
+      requestId: 'visibility-retry',
+      error: { code: 'TASK_CREATE_TIMEOUT', phase: 'visibility', outcome: 'no-claim' },
+    });
+    expect(fs.createDirectoryExclusive).not.toHaveBeenCalled();
+
+    await expect(writer.create(ROOT, input, options('visibility-retry')))
+      .resolves.toMatchObject({ success: true, requestId: 'visibility-retry' });
+    expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the original claim phase to a retry and reconciles one carrier', async () => {
+    const { writer, fs } = makeWriter();
+    const claim = fs.createDirectoryExclusive.getMockImplementation();
+    if (!claim) throw new Error('Missing exclusive claim implementation');
+    fs.createDirectoryExclusive.mockImplementationOnce(async (folder) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      await claim(folder);
+    });
+
+    const first = writer.create(ROOT, input, options('claim-retry'));
+    await jest.advanceTimersByTimeAsync(200);
+    const unknown = {
+      success: false,
+      requestId: 'claim-retry',
+      error: { code: 'TASK_CREATE_OUTCOME_UNKNOWN', phase: 'claim', outcome: 'unknown' },
+    };
+    await expect(first).resolves.toMatchObject(unknown);
+    const second = writer.create(ROOT, input, options('claim-retry'));
+    await jest.advanceTimersByTimeAsync(200);
+    await expect(second).resolves.toMatchObject(unknown);
+    await jest.advanceTimersByTimeAsync(100);
+
+    await expect(writer.create(ROOT, input, options('claim-retry')))
+      .resolves.toMatchObject({ success: true, requestId: 'claim-retry' });
+    expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(1);
+    expect(fs.writeFile).toHaveBeenCalledTimes(1);
   });
 });

@@ -122,6 +122,68 @@ export type ExecGitFn = (
   options?: ExecGitOptions,
 ) => Promise<ExecGitResult>;
 
+/** Create-only deadline and correlation data. Ordinary scans are unchanged. */
+export interface TaskVisibilityCreateOptions {
+  readonly requestId: string;
+  readonly preClaimDeadlineMs: number;
+}
+
+const TASK_VISIBILITY_TIMEOUT = 'TASK_CREATE_TIMEOUT';
+
+function visibilityTimeout(
+  options: TaskVisibilityCreateOptions,
+  phase: string,
+): Error {
+  const error = new Error(
+    `Task create timed out during ${phase}; no task folder was claimed.`,
+  );
+  error.name = TASK_VISIBILITY_TIMEOUT;
+  Object.assign(error, {
+    code: TASK_VISIBILITY_TIMEOUT,
+    phase,
+    deadlineMs: options.preClaimDeadlineMs,
+    outcome: 'no-claim',
+  });
+  return error;
+}
+
+function isVisibilityTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === TASK_VISIBILITY_TIMEOUT &&
+    (error as Error & { code?: string }).code === TASK_VISIBILITY_TIMEOUT
+  );
+}
+
+/** Bound a create-specific wait even when the collaborator ignores Git options. */
+async function withinVisibilityDeadline<T>(
+  options: TaskVisibilityCreateOptions | undefined,
+  phase: string,
+  wait: () => Promise<T>,
+  optionalBudgetMs?: number,
+): Promise<T> {
+  if (!options) return wait();
+  const remaining = options.preClaimDeadlineMs - Date.now();
+  if (remaining <= 0) throw visibilityTimeout(options, phase);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(
+        optionalBudgetMs !== undefined && optionalBudgetMs < remaining
+          ? new Error(`Optional ${phase} budget expired`)
+          : visibilityTimeout(options, phase),
+      ),
+      Math.min(remaining, optionalBudgetMs ?? remaining),
+    );
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([wait(), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Every degradation this service can report.
  *
@@ -204,6 +266,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
 
   async listBeyondWorkspace(
     workspaceRoot: string,
+    options?: TaskVisibilityCreateOptions,
   ): Promise<readonly string[]> {
     const root = normalizeWorkspaceRoot(workspaceRoot);
 
@@ -212,9 +275,11 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       return cached.names;
     }
     const running = this.inFlight.get(root);
-    if (running) return running;
+    if (running) {
+      return withinVisibilityDeadline(options, 'visibility', () => running);
+    }
 
-    const scan = this.scanBeyondWorkspace(root);
+    const scan = this.scanBeyondWorkspace(root, options);
     this.inFlight.set(root, scan);
     try {
       return await scan;
@@ -223,11 +288,14 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     }
   }
 
-  private async scanBeyondWorkspace(root: string): Promise<readonly string[]> {
+  private async scanBeyondWorkspace(
+    root: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<readonly string[]> {
     const started = performance.now();
 
     const names = new Set<string>();
-    const specDirs = await this.worktreeSpecDirs(root);
+    const specDirs = await this.worktreeSpecDirs(root, options);
     const discoveryMs = performance.now() - started;
     let siblingScanMs = 0;
     let fetchMs = 0;
@@ -241,27 +309,40 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       const siblings = specDirs.filter(
         (dir) => path.relative(path.resolve(dir), ownSpecs) !== '',
       );
-      const siblingScan = (async () => {
+      const siblingScan = this.tracePhase(options, 'siblingScan', async () => {
         const siblingStarted = performance.now();
         try {
           return await mapWithConcurrency(
-            siblings, SCAN_CONCURRENCY, (dir) => this.scanSpecsDir(dir),
+            siblings,
+            SCAN_CONCURRENCY,
+            (dir) => this.scanSpecsDir(dir, options),
           );
         } finally {
           siblingScanMs = performance.now() - siblingStarted;
         }
-      })();
+      });
       const remoteScan = (async () => {
         // A failed fetch still leaves a usable (if stale) origin/main.
         const fetchStarted = performance.now();
-        try { await this.fetchOriginMain(root); }
-        finally { fetchMs = performance.now() - fetchStarted; }
+        try {
+          await this.fetchOriginMain(root, options);
+        } finally {
+          fetchMs = performance.now() - fetchStarted;
+        }
         const treeStarted = performance.now();
-        try { return await this.remoteSpecFolderNames(root); }
-        finally { lsTreeMs = performance.now() - treeStarted; }
+        try {
+          return await this.remoteSpecFolderNames(root, options);
+        } finally {
+          lsTreeMs = performance.now() - treeStarted;
+        }
       })();
-      const [siblingNames, remoteNames] = await Promise.all([siblingScan, remoteScan]);
-      for (const group of siblingNames) for (const name of group) names.add(name);
+      const [siblingNames, remoteNames] = await Promise.all([
+        siblingScan,
+        remoteScan,
+      ]);
+      for (const group of siblingNames) {
+        for (const name of group) names.add(name);
+      }
       for (const name of remoteNames) names.add(name);
     }
 
@@ -269,13 +350,65 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     this.cache.set(root, { at: Date.now(), names: result });
     const totalMs = performance.now() - started;
     const metrics = {
-      gitDiscoveryMs: Math.round(discoveryMs), siblingScanMs: Math.round(siblingScanMs),
-      fetchMs: Math.round(fetchMs), lsTreeMs: Math.round(lsTreeMs),
-      totalMs: Math.round(totalMs), siblings: specDirs?.length ?? 0, folders: names.size,
+      gitDiscoveryMs: Math.round(discoveryMs),
+      siblingScanMs: Math.round(siblingScanMs),
+      fetchMs: Math.round(fetchMs),
+      lsTreeMs: Math.round(lsTreeMs),
+      totalMs: Math.round(totalMs),
+      siblings: specDirs?.length ?? 0,
+      folders: names.size,
       scanConcurrency: SCAN_CONCURRENCY,
     };
     this.logTiming(totalMs, metrics);
     return result;
+  }
+
+  private async tracePhase<T>(
+    options: TaskVisibilityCreateOptions | undefined,
+    phase: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    if (!options) return run();
+    const started = Date.now();
+    this.logPhase(options, phase, 'start', started);
+    try {
+      const result = await run();
+      this.logPhase(options, phase, 'end', started, 'ok');
+      return result;
+    } catch (error: unknown) {
+      this.logPhase(
+        options,
+        phase,
+        'end',
+        started,
+        isVisibilityTimeout(error) ? 'timeout' : 'error',
+      );
+      throw error;
+    }
+  }
+
+  private logPhase(
+    options: TaskVisibilityCreateOptions,
+    phase: string,
+    event: 'start' | 'end',
+    started: number,
+    outcome?: 'ok' | 'timeout' | 'error',
+  ): void {
+    try {
+      const now = Date.now();
+      this.logger.info('[task-specs] task create phase', {
+        requestId: options.requestId,
+        phase,
+        event,
+        startedAt: new Date(started).toISOString(),
+        endedAt: event === 'end' ? new Date(now).toISOString() : undefined,
+        durationMs: event === 'end' ? now - started : undefined,
+        deadlineMs: options.preClaimDeadlineMs,
+        outcome,
+      });
+    } catch {
+      // Phase tracing is diagnostic and must not change task creation.
+    }
   }
 
   /** Diagnostic only: a log failure must not reject a task create. */
@@ -284,7 +417,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       if (totalMs >= 2000) this.logger.warn('[task-specs] visibility timing', metrics);
       else if (totalMs >= 250) this.logger.info('[task-specs] visibility timing', metrics);
       else this.logger.debug('[task-specs] visibility timing', metrics);
-    } catch (_error: unknown) {
+    } catch {
       // degradation-audit: optional-capability — the timing line is diagnostic;
       // the logger itself failed, so there is no channel to report it on.
     }
@@ -294,95 +427,161 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
    * @returns the sibling `.ptah/specs` directories, or `null` when git could
    *   not answer at all — which is also the signal to skip the remote steps.
    */
-  private async worktreeSpecDirs(root: string): Promise<string[] | null> {
-    try {
-      const result = await this.exec(
-        ['worktree', 'list', '--porcelain'],
-        root,
-        this.gitOptions(DEFAULT_GIT_TIMEOUT_MS),
-      );
-      if (result.exitCode === 0) return specDirsFromWorktreeList(result.stdout);
-      this.degrade(
-        'task-visibility.worktree-list-failed',
-        'Could not list git worktrees; task ids see this checkout only.',
-        `exit ${result.exitCode}: ${result.stderr.trim()}`,
-      );
-      return null;
-    } catch (error: unknown) {
-      // degradation-audit: reported — task-visibility.worktree-list-failed; git
-      // is absent or this workspace is not a repository, so no cross-checkout
-      // view exists and allocation falls back to the local folder scan.
-      this.degrade(
-        'task-visibility.worktree-list-failed',
-        'Could not list git worktrees; task ids see this checkout only.',
-        describe(error),
-      );
-      return null;
-    }
+  private async worktreeSpecDirs(
+    root: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<string[] | null> {
+    return this.tracePhase(options, 'gitDiscovery', async () => {
+      try {
+        const result = await withinVisibilityDeadline(
+          options,
+          'gitDiscovery',
+          () =>
+            this.exec(
+              ['worktree', 'list', '--porcelain'],
+              root,
+              this.gitOptions(DEFAULT_GIT_TIMEOUT_MS, options, 'gitDiscovery'),
+            ),
+        );
+        if (result.exitCode === 0) return specDirsFromWorktreeList(result.stdout);
+        this.degrade(
+          'task-visibility.worktree-list-failed',
+          'Could not list git worktrees; task ids see this checkout only.',
+          `exit ${result.exitCode}: ${result.stderr.trim()}`,
+        );
+        return null;
+      } catch (error: unknown) {
+        if (isVisibilityTimeout(error)) throw error;
+        if (
+          options && error instanceof Error && 'code' in error &&
+          (error.code === 'GIT_QUEUE_DEADLINE' || error.code === 'GIT_TIMEOUT')
+        ) {
+          throw visibilityTimeout(options, 'gitDiscovery');
+        }
+        // degradation-audit: reported — task-visibility.worktree-list-failed; git
+        // is absent or this workspace is not a repository, so no cross-checkout
+        // view exists and allocation falls back to the local folder scan.
+        this.degrade(
+          'task-visibility.worktree-list-failed',
+          'Could not list git worktrees; task ids see this checkout only.',
+          describe(error),
+        );
+        return null;
+      }
+    });
   }
 
   /** Best effort — the caller continues against the stale ref either way. */
-  private async fetchOriginMain(root: string): Promise<void> {
-    try {
-      const result = await this.exec(
-        ['fetch', '--quiet', 'origin', 'main'],
-        root,
-        this.gitOptions(FETCH_TIMEOUT_MS),
-      );
-      if (result.exitCode === 0) return;
-      this.degrade(
-        'task-visibility.fetch-failed',
-        'Could not refresh origin/main; reading the task folders it last pointed at.',
-        `exit ${result.exitCode}: ${result.stderr.trim()}`,
-      );
-    } catch (error: unknown) {
-      // degradation-audit: reported — task-visibility.fetch-failed; offline, no
-      // `origin`, or a credential prompt timed the fetch out. The `ls-tree`
-      // that follows still reads the ref this checkout already has.
-      this.degrade(
-        'task-visibility.fetch-failed',
-        'Could not refresh origin/main; reading the task folders it last pointed at.',
-        describe(error),
-      );
-    }
+  private async fetchOriginMain(
+    root: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<void> {
+    return this.tracePhase(options, 'gitFetch', async () => {
+      try {
+        const git = this.gitOptions(FETCH_TIMEOUT_MS, options, 'gitFetch');
+        const signal = options ? AbortSignal.timeout(git.timeoutMs ?? FETCH_TIMEOUT_MS) : undefined;
+        const result = await withinVisibilityDeadline(
+          options,
+          'gitFetch',
+          () =>
+            this.exec(
+              ['fetch', '--quiet', 'origin', 'main'],
+              root,
+              { ...git, signal },
+            ),
+          FETCH_TIMEOUT_MS,
+        );
+        if (result.exitCode === 0) return;
+        this.degrade(
+          'task-visibility.fetch-failed',
+          'Could not refresh origin/main; reading the task folders it last pointed at.',
+          `exit ${result.exitCode}: ${result.stderr.trim()}`,
+        );
+      } catch (error: unknown) {
+        if (isVisibilityTimeout(error)) throw error;
+        if (options && Date.now() >= options.preClaimDeadlineMs) {
+          throw visibilityTimeout(options, 'gitFetch');
+        }
+        // degradation-audit: reported — task-visibility.fetch-failed; offline, no
+        // `origin`, or a credential prompt timed the fetch out. The `ls-tree`
+        // that follows still reads the ref this checkout already has.
+        this.degrade(
+          'task-visibility.fetch-failed',
+          'Could not refresh origin/main; reading the task folders it last pointed at.',
+          describe(error),
+        );
+      }
+    });
   }
 
-  private async remoteSpecFolderNames(root: string): Promise<string[]> {
-    try {
-      const result = await this.exec(
-        ['ls-tree', '--name-only', '-z', 'origin/main', '.ptah/specs/'],
-        root,
-        this.gitOptions(DEFAULT_GIT_TIMEOUT_MS),
-      );
-      if (result.exitCode === 0) return specFolderNamesFromLsTree(result.stdout);
-      this.degrade(
-        'task-visibility.ls-tree-failed',
-        'Could not read the task folders on origin/main.',
-        `exit ${result.exitCode}: ${result.stderr.trim()}`,
-      );
-      return [];
-    } catch (error: unknown) {
-      // degradation-audit: reported — task-visibility.ls-tree-failed; there is
-      // no `origin/main` ref in this repository, so the remote half of the
-      // union contributes nothing and allocation uses the worktrees alone.
-      this.degrade(
-        'task-visibility.ls-tree-failed',
-        'Could not read the task folders on origin/main.',
-        describe(error),
-      );
-      return [];
-    }
+  private async remoteSpecFolderNames(
+    root: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<string[]> {
+    return this.tracePhase(options, 'gitTree', async () => {
+      try {
+        const result = await withinVisibilityDeadline(
+          options,
+          'gitTree',
+          () =>
+            this.exec(
+              ['ls-tree', '--name-only', '-z', 'origin/main', '.ptah/specs/'],
+              root,
+              this.gitOptions(DEFAULT_GIT_TIMEOUT_MS, options, 'gitTree'),
+            ),
+        );
+        if (result.exitCode === 0) {
+          return specFolderNamesFromLsTree(result.stdout);
+        }
+        this.degrade(
+          'task-visibility.ls-tree-failed',
+          'Could not read the task folders on origin/main.',
+          `exit ${result.exitCode}: ${result.stderr.trim()}`,
+        );
+        return [];
+      } catch (error: unknown) {
+        if (isVisibilityTimeout(error)) throw error;
+        if (
+          options && error instanceof Error && 'code' in error &&
+          (error.code === 'GIT_QUEUE_DEADLINE' || error.code === 'GIT_TIMEOUT')
+        ) {
+          throw visibilityTimeout(options, 'gitTree');
+        }
+        // degradation-audit: reported — task-visibility.ls-tree-failed; there is
+        // no `origin/main` ref in this repository, so the remote half of the
+        // union contributes nothing and allocation uses the worktrees alone.
+        this.degrade(
+          'task-visibility.ls-tree-failed',
+          'Could not read the task folders on origin/main.',
+          describe(error),
+        );
+        return [];
+      }
+    });
   }
 
   /** One worktree's `.ptah/specs`. A failure isolates to that worktree. */
-  private async scanSpecsDir(specsDir: string): Promise<string[]> {
+  private async scanSpecsDir(
+    specsDir: string,
+    options?: TaskVisibilityCreateOptions,
+  ): Promise<string[]> {
     try {
-      if (!(await this.fs.exists(specsDir))) return [];
-      const entries = await this.fs.readDirectory(specsDir);
+      const present = await withinVisibilityDeadline(
+        options,
+        'siblingScan',
+        () => this.fs.exists(specsDir),
+      );
+      if (!present) return [];
+      const entries = await withinVisibilityDeadline(
+        options,
+        'siblingScan',
+        () => this.fs.readDirectory(specsDir),
+      );
       return entries
         .filter((entry) => entry.type === FileType.Directory)
         .map((entry) => entry.name);
     } catch (error: unknown) {
+      if (isVisibilityTimeout(error)) throw error;
       // degradation-audit: reported — task-visibility.worktree-scan-failed; a
       // listed-but-deleted worktree or an unreadable directory contributes
       // nothing while every other worktree in the list is unaffected.
@@ -395,8 +594,23 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     }
   }
 
-  private gitOptions(timeoutMs: number): ExecGitOptions {
-    return { timeoutMs, spawner: this.spawner ?? undefined };
+  private gitOptions(
+    timeoutMs: number,
+    options?: TaskVisibilityCreateOptions,
+    phase = 'visibility',
+  ): ExecGitOptions {
+    if (!options) {
+      return { timeoutMs, spawner: this.spawner ?? undefined };
+    }
+    const remaining = options.preClaimDeadlineMs - Date.now();
+    if (remaining <= 0) throw visibilityTimeout(options, phase);
+    return {
+      timeoutMs: Math.max(1, Math.min(timeoutMs, remaining)),
+      queueDeadline: phase === 'gitFetch'
+        ? Math.min(options.preClaimDeadlineMs, Date.now() + FETCH_TIMEOUT_MS)
+        : options.preClaimDeadlineMs,
+      spawner: this.spawner ?? undefined,
+    };
   }
 
   /**
