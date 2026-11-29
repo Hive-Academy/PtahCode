@@ -499,11 +499,10 @@ describe('CodexLaneEvents', () => {
       message: 'Bearer secret\nraw subprocess output',
       retryable: false,
     };
-    expect(map({ type: 'error', error }).segments).toEqual([
-      { type: 'error', content: 'Codex reported a runtime error.' },
-    ]);
+    expect(map({ type: 'error', error }).segments).toEqual([]);
+    expect(map({ type: 'error', error }).segments).toEqual([]);
     expect(map({ type: 'terminal', status: 'failed', error })).toEqual({
-      segments: [],
+      segments: [{ type: 'error', content: 'Codex reported a runtime error.' }],
       terminal: 'failed',
     });
     expect(
@@ -522,11 +521,19 @@ describe('CodexLaneEvents', () => {
         resetsAt: observedAt + 2 * 60 * 60 * 1000,
       },
     };
-    const [segment] = mapper()({
+    const map = mapper();
+    expect(
+      map({
+        type: 'error',
+        error: { code: 'turnError', message: 'turn failed', retryable: false },
+      }).segments,
+    ).toEqual([]);
+    const [segment, ...otherSegments] = map({
       type: 'terminal',
       status: 'failed',
       error,
     }).segments;
+    expect(otherSegments).toEqual([]);
     expect(segment?.content).toMatch(
       /^Codex usage limit reached\. Try again at /,
     );
@@ -552,6 +559,38 @@ describe('CodexLaneEvents', () => {
     expect(later).toEqual([
       { type: 'error', content: 'Codex usage limit reached.' },
     ]);
+  });
+
+  it('classifies a same-minute reset with unknown retry time', () => {
+    const observedAt = Date.UTC(2026, 0, 1, 12, 0, 5);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(observedAt);
+    try {
+      const { segments } = mapper()({
+        type: 'terminal',
+        status: 'failed',
+        error: {
+          code: 'turnError',
+          message: 'turn failed',
+          retryable: false,
+          limitReached: {
+            reachedType: 'usage_limit_exceeded',
+            resetsAt: observedAt + 15_000,
+          },
+        },
+      });
+      expect(segments).toEqual([
+        { type: 'error', content: 'Codex usage limit reached.' },
+      ]);
+      const classified = classifyLaneLimit({
+        cliOrProvider: 'codex',
+        texts: segments.map(({ content }) => content),
+        observedAt,
+      });
+      expect(classified?.pattern).toBe('codex-usage-limit');
+      expect(classified?.resetsAt).toBeUndefined();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it.each([

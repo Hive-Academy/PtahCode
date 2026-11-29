@@ -35,7 +35,7 @@ export class CodexLaneEvents {
   private usage?: CodexReportedUsage;
   private usageModelId?: string;
   private pendingTerminal = false;
-  private errorEmitted = false;
+  private sawError = false;
 
   constructor(private readonly identity: CodexLaneTurnIdentity) {}
 
@@ -265,13 +265,19 @@ export class CodexLaneEvents {
             }
           : { segments: [] };
       case 'error':
-        return { segments: this.error() };
+        // The terminal can supply a more specific quota error for this turn.
+        this.sawError = true;
+        return { segments: [] };
       case 'subagentActivity':
         // Native Codex subagent cards render in the chat UI, not in lane output.
         return { segments: [] };
       case 'terminal': {
         this.terminal = true;
         const usage = event.usage ?? this.usage;
+        const segments: CliOutputSegment[] =
+          this.sawError || event.error || event.status === 'failed'
+            ? this.error(event.error?.limitReached)
+            : [];
         if (
           event.status === 'completed' &&
           (usage === undefined ||
@@ -283,7 +289,7 @@ export class CodexLaneEvents {
             usage.outputTokens < 0)
         ) {
           this.pendingTerminal = true;
-          return { segments: [], awaitingUsage: true };
+          return { segments, awaitingUsage: true };
         }
         const telemetry = completedTurnTelemetry({
           ...turnIdentity({
@@ -294,10 +300,6 @@ export class CodexLaneEvents {
           }),
           usage: usage ? laneUsage(usage) : undefined,
         });
-        const segments: CliOutputSegment[] =
-          event.error || event.status === 'failed'
-            ? this.error(event.error?.limitReached)
-            : [];
         if (
           usage !== undefined &&
           Number.isSafeInteger(usage.inputTokens) &&
@@ -328,16 +330,17 @@ export class CodexLaneEvents {
     readonly reachedType: string;
     readonly resetsAt?: number;
   }): CliOutputSegment[] {
-    if (this.errorEmitted) return [];
-    this.errorEmitted = true;
     // No vendor payload, error code, credentials or subprocess output crosses here.
     if (limitReached) {
       // Worded for the shared lane-limit classifier (`/usage limit/`, `try again at`),
       // so the lane's limit hit reaches the plan-limit ledger. The clock-only retry
       // hint is given only within 24 h; a later reset would land on the wrong day.
       const ms = limitReached.resetsAt;
+      const now = Date.now();
       const soon =
-        ms !== undefined && ms > Date.now() && ms - Date.now() < 86_400_000;
+        ms !== undefined &&
+        Math.floor(ms / 60_000) > Math.floor(now / 60_000) &&
+        ms - now < 86_400_000;
       const retry = soon
         ? ` Try again at ${new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`
         : '';

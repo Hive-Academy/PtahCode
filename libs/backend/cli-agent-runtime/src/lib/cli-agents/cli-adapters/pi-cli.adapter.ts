@@ -130,18 +130,11 @@ const PI_PROVIDER_ENV_KEYS = [
   'OPENROUTER_API_KEY',
 ] as const;
 
-/**
- * `pi auth check --provider <id>` candidate ids, derived from
- * PI_PROVIDER_ENV_KEYS. Pi documents no "list signed-in providers" command,
- * so `ensureTokensFresh` (which runs standalone, with no chosen model/provider
- * in scope) has to guess at this id namespace — the same lowercase
- * `provider/model` form Pi's `--model` flag and `--list-models` table already
- * use elsewhere in this adapter. An id Pi does not recognise answers
- * `invalid` (exit 2), which `checkProviderAuth` folds into `'unknown'` rather
- * than a false `'not-ready'`, so a wrong guess can never read as "signed out".
- */
+/** Common provider IDs accepted by `pi auth check --provider <id>`. */
 const PI_PROVIDER_CANDIDATES = PI_PROVIDER_ENV_KEYS.map((key) =>
-  key.replace(/_API_KEY$/, '').toLowerCase(),
+  key === 'GEMINI_API_KEY'
+    ? 'google'
+    : key.replace(/_API_KEY$/, '').toLowerCase(),
 );
 
 /** Bound on one `pi auth check --provider <id>` probe (run in parallel per candidate). */
@@ -478,9 +471,8 @@ export class PiCliAdapter implements CliAdapter {
    *  - otherwise a known provider API-key env var    -> signed in (true);
    *    Pi can read some providers straight from the environment, which
    *    `auth check` may not reflect.
-   *  - if any probe is unknown, stay optimistic (true). This includes
-   *    unsupported commands and probe failures.
-   *  - if every probe is not-ready and no env var covers it, return false.
+   *  - otherwise auth is unknown: the shortlist cannot rule out other providers.
+   *    Keep unknown usable under the adapter's boolean contract.
    */
   async ensureTokensFresh(): Promise<boolean> {
     const binaryPath = (await resolveCliPath('pi')) ?? 'pi';
@@ -495,13 +487,10 @@ export class PiCliAdapter implements CliAdapter {
     if (PI_PROVIDER_ENV_KEYS.some((key) => !!process.env[key])) {
       return true;
     }
-    if (results.some((result) => result === 'unknown')) {
-      this.logger?.debug(
-        '[PiCliAdapter] pi auth check unknown for at least one provider; assuming signed in',
-      );
-      return true;
-    }
-    return false;
+    this.logger?.debug(
+      '[PiCliAdapter] pi auth status unknown after checking common providers',
+    );
+    return true;
   }
 
   /**

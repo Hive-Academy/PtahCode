@@ -59,6 +59,10 @@ export function registerElectronCodexReadinessAndLogin(
         codexAuth: c.resolve<ICodexAuthService>(
           AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,
         ),
+        onSignedIn: (codexHome) =>
+          electronCodexAccountProbe(container, logger).clearCache(
+            electronCodexAccountHome({ CODEX_HOME: codexHome }),
+          ),
         spawner: c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
         userInteraction: c.resolve<IUserInteraction>(
           PLATFORM_TOKENS.USER_INTERACTION,

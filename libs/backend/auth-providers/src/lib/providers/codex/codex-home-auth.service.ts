@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { watch, existsSync, type FSWatcher } from 'node:fs';
 import { join, dirname, basename, resolve } from 'node:path';
+import { parse, type TomlTable } from 'smol-toml';
 import { z } from 'zod';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { IDisposable } from '@ptah-extension/platform-core';
@@ -194,34 +195,30 @@ class HomeAuthState implements ICodexAuthService {
   }
 
   async getAccountUsageEligibility(): Promise<CodexUsageEligibility> {
-    let config: string;
+    let config: TomlTable;
     try {
-      config = await readFile(join(this.home, 'config.toml'), 'utf-8');
+      config = parse(await readFile(join(this.home, 'config.toml'), 'utf-8'));
     } catch {
       // degradation-audit: optional-capability - let App Server decide when
-      // the local config is absent or unreadable.
+      // the local config is absent, unreadable or cannot be parsed.
       return 'supported';
     }
-    // Only the root provider settings apply here. App Server resolves the
-    // effective configuration, including profiles and overrides.
-    for (const line of config.split(/\r?\n/)) {
-      if (/^\s*\[/.test(line)) break;
-      const setting =
-        /^\s*["']?(model_provider|openai_base_url|chatgpt_base_url)["']?\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(
-          line,
-        );
-      if (!setting) continue;
-      const [, key, basic, literal] = setting;
-      const value = basic ?? literal;
-      if (!value) continue;
-      if (key === 'model_provider' && value === 'openai') continue;
-      if (
-        key === 'openai_base_url' &&
-        value.replace(/\/$/, '') === 'https://api.openai.com/v1'
-      )
-        continue;
+    // App Server resolves the effective configuration, including profiles.
+    const { model_provider, openai_base_url, chatgpt_base_url } = config;
+    if (
+      typeof model_provider === 'string' &&
+      model_provider &&
+      model_provider !== 'openai'
+    )
       return 'unsupported-config';
-    }
+    if (
+      typeof openai_base_url === 'string' &&
+      openai_base_url &&
+      openai_base_url.replace(/\/$/, '') !== 'https://api.openai.com/v1'
+    )
+      return 'unsupported-config';
+    if (typeof chatgpt_base_url === 'string' && chatgpt_base_url)
+      return 'unsupported-config';
     return 'supported';
   }
 

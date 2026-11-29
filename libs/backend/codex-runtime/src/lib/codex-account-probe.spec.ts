@@ -303,35 +303,44 @@ describe('CodexAccountProbe', () => {
     expect(create).toHaveBeenLastCalledWith(home, expect.anything(), updated);
   });
 
-  it('keeps the newer flight cached when the older account read finishes last', async () => {
-    const older = fakeProcess();
-    const newer = fakeProcess();
-    let finishOlder!: () => void;
-    const olderRead = new Promise((resolve) => {
-      finishOlder = () => resolve({ account: null, requiresOpenaiAuth: true });
-    });
-    jest
-      .mocked(older.process.request)
-      .mockImplementation(
-        (() => olderRead) as CodexAccountProbeProcess['request'],
-      );
-    const create = jest
-      .fn(() => newer.process)
-      .mockReturnValueOnce(older.process);
-    const probe = new CodexAccountProbe(create);
+  it.each(['refresh', 'invalidate', 'quota'] as const)(
+    'keeps the newer %s result after an older flight finishes',
+    async (mode) => {
+      const older = fakeProcess();
+      const newer = fakeProcess();
+      let finishOlder!: () => void;
+      const olderRead = new Promise((resolve) => {
+        finishOlder = () =>
+          resolve({ account: null, requiresOpenaiAuth: true });
+      });
+      jest
+        .mocked(older.process.request)
+        .mockImplementation(
+          (() => olderRead) as CodexAccountProbeProcess['request'],
+        );
+      const create = jest
+        .fn(() => newer.process)
+        .mockReturnValueOnce(older.process);
+      const probe = new CodexAccountProbe(create);
 
-    const first = probe.probe(home);
-    const second = await probe.probe(home, { includeQuota: true });
-    finishOlder();
+      const first = probe.probe(home);
+      if (mode === 'invalidate') probe.clearCache(home);
+      const includeQuota = mode === 'quota';
+      const second = await probe.probe(home, {
+        includeQuota,
+        refresh: mode === 'refresh',
+      });
+      finishOlder();
 
-    await expect(first).resolves.toMatchObject({ status: 'signed-out' });
-    expect(second).toMatchObject({
-      status: 'signed-in',
-      quota: expect.anything(),
-    });
-    expect(await probe.probe(home, { includeQuota: true })).toBe(second);
-    expect(create).toHaveBeenCalledTimes(2);
-  });
+      await expect(first).resolves.toMatchObject({ status: 'signed-out' });
+      expect(second).toMatchObject({
+        status: 'signed-in',
+        ...(includeQuota ? { quota: expect.anything() } : {}),
+      });
+      expect(await probe.probe(home, { includeQuota })).toBe(second);
+      expect(create).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('publishes during teardown and starts a new read on refresh', async () => {
     const older = fakeProcess({

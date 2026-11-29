@@ -205,6 +205,9 @@ describe('CodexHomeAuthService', () => {
 
   it.each([
     ['model_provider = "custom"', 'unsupported-config'],
+    [String.raw`model_provider = "open\u0061i"`, 'supported'],
+    [String.raw`model_provider = "cust\U0000006Fm"`, 'unsupported-config'],
+    [String.raw`model_provider = 'open\u0061i'`, 'unsupported-config'],
     [
       "openai_base_url = 'https://proxy.example/v1' # custom",
       'unsupported-config',

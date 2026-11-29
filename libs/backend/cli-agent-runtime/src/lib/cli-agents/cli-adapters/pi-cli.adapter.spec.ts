@@ -1062,9 +1062,16 @@ describe('PiCliAdapter (RPC mode)', () => {
       'XAI_API_KEY',
       'OPENROUTER_API_KEY',
     ];
-    const PROVIDERS = ENV_KEYS.map((k) =>
-      k.replace(/_API_KEY$/, '').toLowerCase(),
-    );
+    const PROVIDERS = [
+      'anthropic',
+      'openai',
+      'deepseek',
+      'google',
+      'mistral',
+      'groq',
+      'xai',
+      'openrouter',
+    ];
     const savedEnv: Record<string, string | undefined> = {};
 
     /** Resolve `pi auth check --provider <id>` with a per-provider exit code. */
@@ -1112,11 +1119,11 @@ describe('PiCliAdapter (RPC mode)', () => {
       expect(await adapter.ensureTokensFresh()).toBe(true);
     });
 
-    it('returns false when every check is not-ready and no env var is set', async () => {
+    it('keeps auth unknown when every shortlisted provider is not-ready', async () => {
       authCheckExits(
         Object.fromEntries(PROVIDERS.map((provider) => [provider, 1])),
       );
-      expect(await adapter.ensureTokensFresh()).toBe(false);
+      expect(await adapter.ensureTokensFresh()).toBe(true);
     });
 
     it('returns true from an env var when checks are not-ready', async () => {
@@ -1160,7 +1167,7 @@ describe('PiCliAdapter (RPC mode)', () => {
     });
 
     it('treats exit 2, other exit codes and timeouts (null) as unknown', async () => {
-      authCheckExits({ anthropic: 2, openai: 127, gemini: null });
+      authCheckExits({ anthropic: 2, openai: 127, google: null });
       // Every provider unknown (no exit 1 anywhere) -> optimistic true.
       expect(await adapter.ensureTokensFresh()).toBe(true);
     });
@@ -1174,7 +1181,9 @@ describe('PiCliAdapter (RPC mode)', () => {
       );
       expect(await loggedAdapter.ensureTokensFresh()).toBe(true);
       expect(logger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('unknown for at least one provider'),
+        expect.stringContaining(
+          'auth status unknown after checking common providers',
+        ),
       );
     });
 

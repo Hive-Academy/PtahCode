@@ -44,7 +44,7 @@ export type CodexAccountProbeResult = {
 export interface CodexAccountProbeOptions {
   /** Also read `account/rateLimits/read` when the account is signed in. */
   readonly includeQuota?: boolean;
-  /** Skip the cached answer and ask the App Server again. */
+  /** Start a new App Server read even if a cached answer or flight exists. */
   readonly refresh?: boolean;
   /** Use the executable already resolved by the caller. */
   readonly executable?: CodexExecutableSource;
@@ -173,7 +173,8 @@ export class CodexAccountProbe {
     )
       return cached;
     const flight = state.flight;
-    if (flight && (flight.includeQuota || !includeQuota)) return flight.promise;
+    if (!options.refresh && flight && (flight.includeQuota || !includeQuota))
+      return flight.promise;
 
     const sequence = ++homeState.sequence;
     const publish = (result: CodexAccountProbeResult): void => {
