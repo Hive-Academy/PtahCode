@@ -2158,6 +2158,8 @@ export class AgentProcessManager {
           });
       }
       tracked.finalizeMcpAttachment = (): void => {
+        // A confirmed handshake stays confirmed after the probe record expires.
+        if (tracked.info.mcpAttachment === 'attached') return;
         if (probe.get(agentId, port)) clearWarning();
         else warnUnattached('lane-exited-before-handshake');
       };

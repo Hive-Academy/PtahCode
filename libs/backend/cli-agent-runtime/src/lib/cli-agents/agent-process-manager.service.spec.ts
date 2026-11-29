@@ -1789,6 +1789,41 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(signal.mcpAttachmentWarning).toContain('(lane-exited-before-handshake)');
     });
 
+    it('keeps a confirmed attachment when the probe record expires before exit', async () => {
+      const entry = { agentId: '', port: 51821, method: 'initialize' as const, time: 0 };
+      let recorded = true;
+      const probe: import('./mcp-attachment-probe.port').IMcpAttachmentProbe = {
+        get: (agentId) => (recorded ? { ...entry, agentId } : undefined),
+        waitFor: (agentId) => Promise.resolve({ ...entry, agentId }),
+      };
+      const harness = createManager({
+        logger, cliDetection,
+        workspaceProvider: createMockWorkspaceProvider(),
+        reasoningSettings: { effort: { get: reasoningEffortGet } },
+        harnessPreflight: null,
+        mcpServerStatus: { getPort: getMcpPort },
+        attachmentProbe: probe,
+      });
+      const controls = createMockSdkHandle();
+      const result = await harness.manager.spawnFromSdkHandle(controls.handle, {
+        task: 'Use tools',
+        cli: 'ptah-cli',
+        workingDirectory: '/workspace/root',
+        expectsMcp: true,
+        mcpPort: 51821,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(harness.manager.getStatus(result.agentId)).toMatchObject({ mcpAttachment: 'attached' });
+      recorded = false;
+      controls.resolve(0);
+      await controls.handle.done;
+      await Promise.resolve();
+      const signal = harness.laneCompletion.signal.mock.calls[0][0];
+      expect(signal.mcpAttachment).toBe('attached');
+      expect(signal.mcpAttachmentWarning).toBeUndefined();
+    });
+
     it('warns before a lane exits when credential issuance fails', async () => {
       getMcpPort.mockReturnValue(51821);
       mcpCredentials.issue.mockReturnValue(undefined);
