@@ -88,7 +88,15 @@ export function residentFromPsBody(
   );
 }
 
-function labelMatches(label: string | undefined, requested: string): boolean {
+/**
+ * True when an Ollama label (`/api/ps` or `/api/tags` `name`/`model`) names
+ * the requested model: an exact match, or an untagged request against its
+ * `:latest` label.
+ */
+export function labelMatches(
+  label: string | undefined,
+  requested: string,
+): boolean {
   if (label === undefined || requested.length === 0) return false;
   if (label === requested) return true;
   // Ollama resolves an untagged name to `:latest`, never to another tag.
