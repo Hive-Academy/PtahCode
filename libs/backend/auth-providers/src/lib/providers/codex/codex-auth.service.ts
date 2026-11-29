@@ -46,15 +46,6 @@ export class CodexAuthService implements ICodexAuthService {
   isAuthenticated() {
     return this.owner.isAuthenticated(this.home);
   }
-  getHeaders() {
-    return this.delegate.getHeaders();
-  }
-  getApiEndpoint() {
-    return this.delegate.getApiEndpoint();
-  }
-  listModels() {
-    return this.delegate.listModels();
-  }
   getTokenStatus() {
     return this.delegate.getTokenStatus();
   }
@@ -64,21 +55,17 @@ export class CodexAuthService implements ICodexAuthService {
   clearCache(): void {
     this.delegate.clearCache();
   }
-  ensureTokensFresh() {
-    return this.owner.ensureTokensFresh(this.home);
-  }
   startWatchingAuthFile(): void {
     if (this.subscription) {
       this.delegate.startWatchingAuthFile();
       return;
     }
-    this.subscription = this.owner.watch(this.home, (event) => {
-      // Legacy consumers historically receive external changes only.
-      if (event.kind !== 'refreshed')
-        this.events.emitAuthFileChanged({
-          providerId: 'openai-codex',
-          timestamp: Date.now(),
-        });
+    this.subscription = this.owner.watch(this.home, () => {
+      // Every event is an external change: Ptah never writes auth.json.
+      this.events.emitAuthFileChanged({
+        providerId: 'openai-codex',
+        timestamp: Date.now(),
+      });
     });
   }
   stopWatchingAuthFile(): void {

@@ -112,13 +112,20 @@ function harness(
     probe,
     codexAccountUsage,
     codexHome,
-    { getStatus: async () => {
-      if (options.kimiStatusFails) throw new Error(SECRET);
-      return options.kimiStatus ?? {
-        cliDetected: false, loggedIn: false, stale: false,
-        hasApiKey: false, credentialSource: 'none',
-      };
-    } },
+    {
+      getStatus: async () => {
+        if (options.kimiStatusFails) throw new Error(SECRET);
+        return (
+          options.kimiStatus ?? {
+            cliDetected: false,
+            loggedIn: false,
+            stale: false,
+            hasApiKey: false,
+            credentialSource: 'none',
+          }
+        );
+      },
+    },
   );
   return {
     resolver,
@@ -430,15 +437,23 @@ describe('ProviderOwnerResolver', () => {
 
   it('uses the Kimi CLI login owner for a placeholder lane and shared route', async () => {
     const status: KimiCodeAuthStatus = {
-      cliDetected: true, loggedIn: true, stale: false,
-      hasApiKey: false, credentialSource: 'cli-login',
+      cliDetected: true,
+      loggedIn: true,
+      stale: false,
+      hasApiKey: false,
+      credentialSource: 'cli-login',
     };
     const { resolver } = harness({
       keys: { 'ptahCli.kimi-1': KIMI_CODE_PROXY_TOKEN_PLACEHOLDER },
       kimiStatus: status,
     });
-    const expected = cliStoreOwnerKey('kimi-code', new KimiCodeHomeResolver().path);
-    expect((await resolver.ownerForPtahCli('kimi-1', 'kimi-code')).key).toBe(expected);
+    const expected = cliStoreOwnerKey(
+      'kimi-code',
+      new KimiCodeHomeResolver().path,
+    );
+    expect((await resolver.ownerForPtahCli('kimi-1', 'kimi-code')).key).toBe(
+      expected,
+    );
     expect((await resolver.ownerForKimiCode()).key).toBe(expected);
   });
 
@@ -446,19 +461,28 @@ describe('ProviderOwnerResolver', () => {
     const { resolver } = harness({
       keys: { 'kimi-code': SECRET },
       kimiStatus: {
-        cliDetected: false, loggedIn: false, stale: false,
-        hasApiKey: true, credentialSource: 'api-key',
+        cliDetected: false,
+        loggedIn: false,
+        stale: false,
+        hasApiKey: true,
+        credentialSource: 'api-key',
       },
     });
-    expect((await resolver.ownerForPtahCli('kimi-1', 'kimi-code')).key)
-      .toBe(credentialOwnerKey('kimi-code', SECRET));
+    expect((await resolver.ownerForPtahCli('kimi-1', 'kimi-code')).key).toBe(
+      credentialOwnerKey('kimi-code', SECRET),
+    );
   });
 
   it('keeps failed Kimi slot and status reads unknown', async () => {
     const failedSlot = harness({ keyReadFails: true });
-    expect((await failedSlot.resolver.ownerForPtahCli('kimi-1', 'kimi-code')).identityKind).toBe('unknown');
+    expect(
+      (await failedSlot.resolver.ownerForPtahCli('kimi-1', 'kimi-code'))
+        .identityKind,
+    ).toBe('unknown');
     const failedStatus = harness({ kimiStatusFails: true });
-    expect((await failedStatus.resolver.ownerForKimiCode()).identityKind).toBe('unknown');
+    expect((await failedStatus.resolver.ownerForKimiCode()).identityKind).toBe(
+      'unknown',
+    );
   });
 
   it('bills an Ollama Cloud Ptah CLI agent to the shared ollama-cloud provider key, not its sign-in placeholder slot', async () => {
@@ -609,20 +633,17 @@ describe('ProviderOwnerResolver', () => {
       }
     });
 
-    it('bills the Go subscription when a Go key exists and no model is named', () => {
+    // Ptah no longer reads OpenCode's own credential store, so a Go key there
+    // cannot select the Go owner; lanes bill the OpenCode CLI store instead.
+    it('bills the OpenCode store even when the CLI store holds a Go key', () => {
       process.env['OPENCODE_AUTH_CONTENT'] = GO_AUTH;
-      const owner = harness().resolver.ownerForOpenCode();
-      expect(owner.key).toBe(cliStoreOwnerKey('opencode-go', dataDir()));
-      expect(owner.label).toBe('OpenCode CLI login');
+      const { resolver } = harness();
+      const store = cliStoreOwnerKey('opencode', dataDir());
+      const owner = resolver.ownerForOpenCode();
+      expect(owner.key).toBe(store);
       expectRestorable(owner);
       expect(JSON.stringify(owner)).not.toContain('go-key');
-    });
-
-    it('bills the Go subscription for an opencode-go model with a Go key', () => {
-      process.env['OPENCODE_AUTH_CONTENT'] = GO_AUTH;
-      expect(
-        harness().resolver.ownerForOpenCode('opencode-go/kimi-k2').key,
-      ).toBe(cliStoreOwnerKey('opencode-go', dataDir()));
+      expect(resolver.ownerForOpenCode('opencode-go/kimi-k2').key).toBe(store);
     });
 
     it('bills the OpenCode store for a Zen or third-party model even with a Go key', () => {
@@ -642,12 +663,12 @@ describe('ProviderOwnerResolver', () => {
       expect(resolver.ownerForOpenCode('opencode-go/kimi-k2').key).toBe(store);
     });
 
-    it('reads the Go key from auth.json in the shared data directory', () => {
+    it('does not read the Go key from auth.json in the shared data directory', () => {
       const h = harness({ fileContent: GO_AUTH });
       expect(h.resolver.ownerForOpenCode().key).toBe(
-        cliStoreOwnerKey('opencode-go', dataDir()),
+        cliStoreOwnerKey('opencode', dataDir()),
       );
-      expect(h.readFile).toHaveBeenCalledWith(
+      expect(h.readFile).not.toHaveBeenCalledWith(
         join(dataDir(), 'auth.json'),
         'utf8',
       );
@@ -826,12 +847,17 @@ describe('ProviderOwnerResolver', () => {
       const { resolver, getProviderKey } = harness({
         route: { providerId: 'kimi-code', routeKind: 'proxy' },
         kimiStatus: {
-          cliDetected: true, loggedIn: true, stale: false,
-          hasApiKey: false, credentialSource: 'cli-login',
+          cliDetected: true,
+          loggedIn: true,
+          stale: false,
+          hasApiKey: false,
+          credentialSource: 'cli-login',
         },
       });
       const owner = await resolver.ownerForSession('kimi-session');
-      expect(owner.key).toBe(cliStoreOwnerKey('kimi-code', new KimiCodeHomeResolver().path));
+      expect(owner.key).toBe(
+        cliStoreOwnerKey('kimi-code', new KimiCodeHomeResolver().path),
+      );
       expect(owner.identityKind).toBe('cli-store');
       expect(getProviderKey).not.toHaveBeenCalled();
     });
@@ -841,8 +867,11 @@ describe('ProviderOwnerResolver', () => {
         route: { providerId: 'kimi-code', routeKind: 'proxy' },
         keys: { 'kimi-code': SECRET },
         kimiStatus: {
-          cliDetected: false, loggedIn: false, stale: false,
-          hasApiKey: true, credentialSource: 'api-key',
+          cliDetected: false,
+          loggedIn: false,
+          stale: false,
+          hasApiKey: true,
+          credentialSource: 'api-key',
         },
       });
       const owner = await resolver.ownerForSession('kimi-session');
