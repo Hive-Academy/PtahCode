@@ -761,4 +761,63 @@ describe('System One admission and token measurement', () => {
     expect(logger.debug).toHaveBeenCalledTimes(1);
     expect(rates.rate('target')).toBeCloseTo(100 / 1.5);
   });
+
+  it('reports a guard skip as not sent, with the guard reason and no rate sample', async () => {
+    const { metrics, rates, logger } = admissionTest(2000);
+    const decide = jest.fn(
+      async (): Promise<SystemOneCallResult> => ({
+        ok: false,
+        cause: 'model-cold',
+        detail: 'load backoff active',
+        notFound: false,
+        skipped: 'backoff',
+      }),
+    );
+    const offered = new Map([['implement', []]]);
+
+    const outcome = await callSystemOne(
+      { decide },
+      PAYLOAD,
+      offered,
+      [],
+      metrics,
+    );
+
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({
+      sent: false,
+      succeeded: false,
+      requestCause: 'model-cold',
+      requestReason: 'guard:backoff',
+      notFoundDetail: null,
+      inputTokens: null,
+    });
+    expect(outcome.offered.size).toBe(0);
+    expect(rates.rate('target')).toBeUndefined();
+    expect(logger.debug).not.toHaveBeenCalled();
+    // The target reservation is released for the next request.
+    expect(rates.tryStart('target')).toBe(true);
+  });
+
+  it('keeps an unreachable guard skip as an unreachable, unsent request', async () => {
+    const outcome = await callSystemOne(
+      {
+        decide: async () => ({
+          ok: false,
+          cause: 'unreachable',
+          detail: 'endpoint did not answer',
+          notFound: false,
+          skipped: 'unreachable',
+        }),
+      },
+      PAYLOAD,
+      new Map(),
+      [],
+    );
+    expect(outcome).toMatchObject({
+      sent: false,
+      requestCause: 'unreachable',
+      requestReason: 'guard:unreachable',
+    });
+  });
 });

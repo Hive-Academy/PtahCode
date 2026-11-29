@@ -3,9 +3,18 @@ import {
   createMockStateStorage,
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
+import { systemOneClientOptions } from '../pipeline/model-refine';
+import { PassThroughDecisionGuard } from './__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-caller';
+import type {
+  DecisionGuardDecision,
+  DecisionGuardRequest,
+} from './decision-guard';
 import { DecisionModelConfig } from './decision-model.config';
-import type { SystemOneClientOptions } from './system-one.client';
+import type {
+  SystemOneCallResult,
+  SystemOneClientOptions,
+} from './system-one.client';
 
 it.each([-1, NaN, Infinity])(
   'clamps invalid decision budget %s for both transports',
@@ -215,4 +224,325 @@ it('honors budget.maxTimeoutMs for System One transport and admission while pres
   expect(seen[1].timeoutMs).toBe(19_750);
   await extendedDispatch.caller.decide(payload, 25_000);
   expect(seen[2].timeoutMs).toBe(20_000);
+});
+
+describe('DecisionCaller with a decision guard (CE-W2, D34)', () => {
+  /** Records every admit request; answers with the decision it is given. */
+  class FakeGuard extends PassThroughDecisionGuard {
+    readonly requests: DecisionGuardRequest[] = [];
+
+    constructor(private readonly decision: DecisionGuardDecision) {
+      super();
+    }
+
+    override async admit(
+      request: DecisionGuardRequest,
+    ): Promise<DecisionGuardDecision> {
+      this.requests.push(request);
+      return this.decision;
+    }
+  }
+
+  const SEND: DecisionGuardDecision = {
+    kind: 'send',
+    ticket: { key: 'http://localhost:11434|d3:4b', loads: false },
+    budgetMs: 2_500,
+  };
+
+  const opened = {
+    kind: 'system-one' as const,
+    selection: { kind: 'ollama' as const, model: 'd3:4b' },
+    target: {
+      baseUrl: 'http://localhost:11434',
+      model: 'd3:4b',
+      locality: 'local' as const,
+      probe: 'daemon' as const,
+      timeoutMs: 3_000,
+      timeoutExplicit: false,
+    },
+    provider: 'ollama' as const,
+  };
+
+  const payload = {
+    state: { request: 'classify', availableExecutors: {}, pastOutcomes: {} },
+    questions: {},
+  };
+
+  const success: SystemOneCallResult = {
+    ok: true,
+    result: { model: 'd3:4b', answers: {} },
+  };
+
+  function harness(
+    guard: PassThroughDecisionGuard | undefined,
+    decide: () => Promise<SystemOneCallResult> = async () => success,
+  ) {
+    const logger = {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    };
+    const seen: SystemOneClientOptions[] = [];
+    const caller = new DecisionCaller({
+      config: new DecisionModelConfig(
+        createMockWorkspaceProvider(),
+        createMockSecretStorage(),
+        createMockStateStorage(),
+        logger,
+      ),
+      logger,
+      ...(guard === undefined ? {} : { guard }),
+      seams: {
+        systemOne: (options) => {
+          seen.push(options);
+          return { decide };
+        },
+      },
+    });
+    return { caller, seen, logger };
+  }
+
+  function budgetDispatch(
+    caller: DecisionCaller,
+    signal: AbortSignal = new AbortController().signal,
+  ) {
+    const dispatch = caller.dispatchFor(opened, {
+      signal,
+      remainingMs: () => 10_000,
+    });
+    if (dispatch.kind !== 'system-one') throw new Error('expected System One');
+    return dispatch.caller;
+  }
+
+  it.each([
+    ['model-cold', 'model-cold'],
+    ['backoff', 'model-cold'],
+    ['low-memory', 'model-cold'],
+    ['unclassified', 'model-cold'],
+    ['unreachable', 'unreachable'],
+  ] as const)(
+    'a %s skip returns a typed %s failure and sends no request',
+    async (skipCause, cause) => {
+      const guard = new FakeGuard({
+        kind: 'skip',
+        cause: skipCause,
+        detail: 'guard said no',
+      });
+      const { caller, seen } = harness(guard);
+
+      const result = await budgetDispatch(caller).decide(payload);
+
+      expect(result).toEqual({
+        ok: false,
+        cause,
+        detail: 'guard said no',
+        notFound: false,
+        skipped: skipCause,
+      });
+      expect(seen).toHaveLength(0);
+      expect(guard.settlements).toHaveLength(0);
+    },
+  );
+
+  it('a send uses the guard budget and no client residency probe (budget path)', async () => {
+    const guard = new FakeGuard(SEND);
+    const { caller, seen } = harness(guard);
+    const abort = new AbortController();
+
+    await expect(
+      budgetDispatch(caller, abort.signal).decide(payload, 4_000),
+    ).resolves.toEqual(success);
+
+    expect(guard.requests).toHaveLength(1);
+    expect(guard.requests[0]).toMatchObject({
+      selection: opened.selection,
+      target: opened.target,
+      warmMs: 3_000,
+      coldMs: undefined,
+      signal: abort.signal,
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].timeoutMs).toBe(2_500);
+    expect(seen[0].coldTimeoutMs).toBeUndefined();
+    expect(guard.settlements).toEqual([
+      { ticket: SEND.ticket, outcome: 'succeeded' },
+    ]);
+  });
+
+  it('a send without a budget asks with the load budget and sends the guard budget', async () => {
+    const loads: DecisionGuardDecision = {
+      kind: 'send',
+      ticket: { key: 'k', loads: true },
+      budgetMs: 60_000,
+    };
+    const guard = new FakeGuard(loads);
+    const { caller, seen } = harness(guard);
+    const dispatch = caller.dispatchFor(opened);
+    if (dispatch.kind !== 'system-one') throw new Error('expected System One');
+
+    await dispatch.caller.decide(payload);
+
+    const defaults = systemOneClientOptions(opened.target);
+    expect(defaults.coldTimeoutMs).toBeDefined();
+    expect(guard.requests[0]).toMatchObject({
+      warmMs: 3_000,
+      coldMs: defaults.coldTimeoutMs,
+    });
+    expect(guard.requests[0].signal).toBeUndefined();
+    expect(seen).toHaveLength(1);
+    expect(seen[0].timeoutMs).toBe(60_000);
+    expect(seen[0].coldTimeoutMs).toBeUndefined();
+    expect(guard.settlements).toEqual([
+      { ticket: loads.ticket, outcome: 'succeeded' },
+    ]);
+  });
+
+  it.each([
+    ['provider-error', 'failed'],
+    ['bad-output', 'failed'],
+    ['unreachable', 'failed'],
+    ['timeout', 'aborted'],
+  ] as const)(
+    'a %s client failure settles the ticket once as %s',
+    async (cause, outcome) => {
+      const guard = new FakeGuard(SEND);
+      const failure: SystemOneCallResult = {
+        ok: false,
+        cause,
+        detail: 'nope',
+        notFound: false,
+      };
+      const { caller } = harness(guard, async () => failure);
+
+      await expect(budgetDispatch(caller).decide(payload)).resolves.toBe(
+        failure,
+      );
+
+      expect(guard.settlements).toEqual([{ ticket: SEND.ticket, outcome }]);
+    },
+  );
+
+  it('an aborted route signal settles the ticket once as aborted', async () => {
+    const guard = new FakeGuard(SEND);
+    const abort = new AbortController();
+    const { caller } = harness(guard, async () => {
+      abort.abort();
+      return {
+        ok: false,
+        cause: 'unreachable',
+        detail: 'aborted',
+        notFound: false,
+      };
+    });
+
+    await budgetDispatch(caller, abort.signal).decide(payload);
+
+    expect(guard.settlements).toEqual([
+      { ticket: SEND.ticket, outcome: 'aborted' },
+    ]);
+  });
+
+  it('a thrown request error still settles the ticket once as failed', async () => {
+    const guard = new FakeGuard(SEND);
+    const { caller } = harness(guard, async () => {
+      throw new Error('socket exploded');
+    });
+
+    await expect(budgetDispatch(caller).decide(payload)).rejects.toThrow(
+      'socket exploded',
+    );
+
+    expect(guard.settlements).toEqual([
+      { ticket: SEND.ticket, outcome: 'failed' },
+    ]);
+  });
+
+  it('a thrown abort error settles the ticket once as aborted', async () => {
+    const guard = new FakeGuard(SEND);
+    const abort = new AbortController();
+    const { caller } = harness(guard, async () => {
+      abort.abort();
+      throw new DOMException('aborted', 'AbortError');
+    });
+
+    await expect(
+      budgetDispatch(caller, abort.signal).decide(payload),
+    ).rejects.toThrow('aborted');
+
+    expect(guard.settlements).toEqual([
+      { ticket: SEND.ticket, outcome: 'aborted' },
+    ]);
+  });
+
+  it('a client factory that throws still settles the ticket once', async () => {
+    const guard = new FakeGuard(SEND);
+    const logger = {
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    };
+    const caller = new DecisionCaller({
+      config: new DecisionModelConfig(
+        createMockWorkspaceProvider(),
+        createMockSecretStorage(),
+        createMockStateStorage(),
+        logger,
+      ),
+      logger,
+      guard,
+      seams: {
+        systemOne: () => {
+          throw new Error('client could not be built');
+        },
+      },
+    });
+
+    await expect(budgetDispatch(caller).decide(payload)).rejects.toThrow(
+      'client could not be built',
+    );
+
+    expect(guard.settlements).toEqual([
+      { ticket: SEND.ticket, outcome: 'failed' },
+    ]);
+  });
+
+  it('settles each request of a reused dispatch exactly once', async () => {
+    const guard = new FakeGuard(SEND);
+    const { caller, seen } = harness(guard);
+    const dispatched = budgetDispatch(caller);
+
+    await dispatched.decide(payload);
+    await dispatched.decide(payload);
+
+    expect(seen).toHaveLength(2);
+    expect(guard.requests).toHaveLength(2);
+    expect(guard.settlements.map((entry) => entry.outcome)).toEqual([
+      'succeeded',
+      'succeeded',
+    ]);
+  });
+
+  it('without a guard keeps today’s path and logs once per caller', async () => {
+    const { caller, seen, logger } = harness(undefined);
+
+    const plain = caller.dispatchFor(opened);
+    if (plain.kind !== 'system-one') throw new Error('expected System One');
+    await plain.caller.decide(payload);
+    await budgetDispatch(caller).decide(payload, 4_000);
+
+    const defaults = systemOneClientOptions(opened.target);
+    // Non-budget path: the client keeps its own residency probe budget.
+    expect(seen[0]).toEqual(defaults);
+    // Budget path: unchanged cap and no cold budget.
+    expect(seen[1].timeoutMs).toBe(3_000);
+    expect(seen[1].coldTimeoutMs).toBeUndefined();
+    expect(logger.debug).toHaveBeenCalledTimes(1);
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[lane-routing] decision guard is not registered; decision requests are not admission-checked',
+    );
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
 });
