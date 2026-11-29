@@ -8,6 +8,7 @@ import {
   type CliDetectionResult,
 } from '@ptah-extension/shared';
 
+import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
 import type { StructuredDecisionCompleter } from './decision-model/structured-decision.port';
 import type { SystemOneFetch } from './decision-model/system-one.client';
@@ -102,6 +103,7 @@ function harness(options: {
     },
   };
   const service = new RouteDecideService({
+    guard: passThroughGuard(),
     config: configFor(options.selection, options.config),
     matrix: {
       load: async () => {
@@ -122,9 +124,6 @@ function harness(options: {
       ? { structured: options.structured }
       : {}),
     seams: {
-      residencyFetch: async () => ({
-        ok: true, status: 200, text: async () => '{"models":[{"name":"nimble:latest"}]}',
-      }),
       systemOne: (clientOptions) => {
         seen.push(clientOptions);
         return options.seams?.systemOne?.(clientOptions) ?? caller;

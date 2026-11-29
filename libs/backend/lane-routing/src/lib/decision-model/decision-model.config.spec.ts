@@ -13,6 +13,7 @@ import {
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { DECISION_REQUEST_TIMEOUT_REMOTE_MS } from '../routing-constants';
 import { DecisionModelConfig } from './decision-model.config';
+import { DecisionGuard } from './decision-guard';
 import {
   DECISION_MODEL_JEV_SECRET_KEY,
   DECISION_MODEL_RECHECK_WINDOW_MS,
@@ -103,6 +104,7 @@ interface HarnessOptions {
   readonly secrets?: Record<string, string>;
   readonly structured?: StructuredDecisionCompleter;
   readonly probeTimeoutMs?: number;
+  readonly guard?: Pick<DecisionGuard, 'probeStatus'>;
 }
 
 interface Harness {
@@ -140,9 +142,61 @@ function harness(options: HarnessOptions = {}): Harness {
       now: () => clock.now,
       probeTimeoutMs: options.probeTimeoutMs,
     },
+    options.guard,
   );
   return { config, server, storage, secrets, workspace, logger, clock };
 }
+
+describe('routing status on the decision-model row', () => {
+  const custom = { kind: 'custom', model: 'nimble', baseUrl: 'https://models.example' };
+  const structured = { kind: 'structured', providerId: 'ollama', model: 'nimble' };
+  const cloud = { kind: 'ollama-cloud', model: 'nimble' };
+  const tags = { status: 200, body: '{"models":[{"name":"nimble","size":100}]}' };
+
+  it.each([
+    { selection: OLLAMA, expected: 'loaded', resident: true },
+    { selection: OLLAMA, expected: 'cold' },
+    { selection: OLLAMA, expected: 'cannot-load', free: 1 },
+    { selection: OLLAMA, expected: 'cold', baseUrl: 'http://gpu-box:11434', free: 1 },
+    { selection: OLLAMA, expected: 'unreachable', offline: true },
+    { selection: custom, expected: 'reachable' },
+    { selection: custom, expected: 'unreachable', offline: true },
+    { selection: OLLAMA, expected: 'unknown', throws: true },
+    { selection: OLLAMA, expected: undefined, noGuard: true },
+    { selection: { kind: 'unset' }, expected: undefined },
+    { selection: { kind: 'jev' }, expected: 'unavailable' },
+    { selection: structured, expected: 'configured' },
+    { selection: cloud, expected: 'reachable' },
+    { selection: cloud, expected: 'unreachable', offline: true },
+  ])('$selection.kind reports $expected', async (fixture) => {
+    const server = fakeServer({
+      [VERSION_PATH]: fixture.offline ? 'network-error' : VERSION_OK,
+      [SYSTEM_ONE_PATH]: fixture.offline ? 'network-error' : MODEL_REQUIRED,
+      '/api/ps': fixture.selection === custom ? GO_NOT_FOUND : {
+        status: 200,
+        body: JSON.stringify({ models: fixture.resident ? [{ name: 'nimble' }] : [] }),
+      },
+      '/api/tags': tags,
+      '/v1/models': fixture.offline ? 'network-error' : { status: 401, body: '' },
+    });
+    const fetch = jest.fn(server.fetch);
+    const guard = new DecisionGuard(fakeLogger(), { fetch, freeMemoryBytes: () => fixture.free ?? 1000 });
+    if (fixture.throws) jest.spyOn(guard, 'probeStatus').mockRejectedValue(new Error('offline'));
+    const h = harness({
+      selection: fixture.selection,
+      baseUrl: fixture.baseUrl,
+      structured: { isReady: async () => true, complete: jest.fn() },
+      fetch,
+      guard: fixture.noGuard ? undefined : guard,
+    });
+    const row = await h.config.getStatus();
+    if (fixture.expected === undefined) expect(row).not.toHaveProperty('routingStatus');
+    else expect(row.routingStatus?.kind).toBe(fixture.expected);
+    for (const [, init] of fetch.mock.calls) {
+      if (init?.method === 'POST') expect(JSON.parse(init.body ?? 'null')).toEqual({});
+    }
+  });
+});
 
 /** A new instance over the same settings and storage: an application restart. */
 function restart(

@@ -4,6 +4,7 @@ import { By } from '@angular/platform-browser';
 import { ClaudeRpcService, ProvidersSettingsStateService } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import { PTAH_CLOCK, type PtahClock } from '@ptah-extension/ui';
+import type { RoutingBadgeState } from '../providers/decision-model-row.view';
 import { evidence, ratings } from './decision-matrix-dashboard.fixtures';
 import { DecisionMatrixPageComponent } from './decision-matrix-page.component';
 import { HostRoutingSettingComponent } from './host-routing-setting.component';
@@ -17,6 +18,7 @@ import { PerformanceRoutingSettingComponent } from './performance-routing-settin
 })
 class HostRoutingStub {
   readonly modelConfiguredChange = output<boolean | null>();
+  readonly routingBadgeChange = output<RoutingBadgeState>();
 }
 @Component({
   selector: 'ptah-performance-routing-setting',
@@ -112,6 +114,25 @@ describe('DecisionMatrixPageComponent', () => {
     fixture.componentInstance.back.subscribe(back);
     click('Context management');
     expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows each reported routing state even when configuration changes', async () => {
+    await settle();
+    const host = fixture.debugElement.query(By.directive(HostRoutingStub)).injector.get(HostRoutingStub);
+    const badge = root().querySelector('.header-actions [ptahBadge]');
+    const cases = [
+      ['off', 'Off'], ['loaded', 'Loaded'], ['cold', 'Cold \u2014 not loaded'],
+      ['cannot-load', 'Cannot load'], ['reachable', 'Reachable'], ['unreachable', 'Unreachable'],
+      ['configured', 'Configured'], ['unavailable', 'Unavailable'], ['unknown', 'Unknown'],
+    ] as const satisfies ReadonlyArray<readonly [RoutingBadgeState, string]>;
+    for (const [state, label] of cases) {
+      host.routingBadgeChange.emit(state);
+      fixture.detectChanges();
+      expect(badge?.textContent?.trim()).toBe(`Routing model: ${label}`);
+    }
+    host.modelConfiguredChange.emit(true);
+    fixture.detectChanges();
+    expect(badge?.textContent?.trim()).toBe('Routing model: Unknown');
   });
 
   it('keeps selection and provenance accessible across score sources', async () => {

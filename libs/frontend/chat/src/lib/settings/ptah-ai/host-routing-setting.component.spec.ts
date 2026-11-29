@@ -9,6 +9,7 @@ import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { isDisabledControl } from '../feedback/busy-disabled.testing';
 import { HostRoutingSettingComponent } from './host-routing-setting.component';
+import type { RoutingBadgeState } from '../providers/decision-model-row.view';
 
 const KEY = 'agentOrchestration.hostRouting';
 const TIMEOUT = { timeout: 5_000 };
@@ -77,10 +78,16 @@ describe('HostRoutingSettingComponent', () => {
       fixture.detectChanges();
     }
   }
-  async function create(onModelConfigured?: (configured: boolean | null) => void): Promise<void> {
+  async function create(
+    onBadge?: (badge: RoutingBadgeState) => void,
+    onConfigured?: (configured: boolean | null) => void,
+  ): Promise<void> {
     fixture = TestBed.createComponent(HostRoutingSettingComponent);
-    if (onModelConfigured) {
-      fixture.componentInstance.modelConfiguredChange.subscribe(onModelConfigured);
+    if (onConfigured) {
+      fixture.componentInstance.modelConfiguredChange.subscribe(onConfigured);
+    }
+    if (onBadge) {
+      fixture.componentInstance.routingBadgeChange.subscribe(onBadge);
     }
     fixture.detectChanges();
     await settle();
@@ -149,13 +156,53 @@ describe('HostRoutingSettingComponent', () => {
     expect(host.call.mock.calls.filter(([method]) => method === 'agent:getConfig')).toHaveLength(2);
   });
 
-  it('shows a stored false as off while reporting that the model is configured', async () => {
+  it('updates the computed badge and label after the status is retried', async () => {
+    host.readFails = true;
+    const onBadge = jest.fn();
+    await create(onBadge);
+    expect(fixture.componentInstance.routingBadge()).toBe('unknown');
+    host.readFails = false;
+    host.decisionModel = {
+      ...MODEL_SET, locality: 'remote',
+      routingStatus: { kind: 'cold', target: 'ollama-daemon', backoffRemainingMs: null },
+    };
+    byTestId('host-routing-retry')?.click();
+    await settle();
+    expect(onBadge).toHaveBeenLastCalledWith('cold');
+    expect(fixture.componentInstance.routingBadgeLabel()).toBe('Cold — not loaded');
+    toggle()?.click();
+    await settle();
+    expect(onBadge).toHaveBeenLastCalledWith('off');
+    expect(fixture.componentInstance.routingBadgeLabel()).toBe('Off');
+  });
+
+  it('reports off for a disabled setting with a configured model', async () => {
     host.stored = false;
-    const modelConfigured = jest.fn();
-    await create(modelConfigured);
+    const onBadge = jest.fn();
+    const onConfigured = jest.fn();
+    await create(onBadge, onConfigured);
+    expect(onConfigured.mock.calls).toEqual([[true]]);
     expect(toggle()?.checked).toBe(false);
     expect(toggle()?.disabled).toBe(false);
-    expect(modelConfigured).toHaveBeenCalledWith(true);
+    expect(onBadge).toHaveBeenCalledWith('off');
+  });
+
+  it.each([
+    [MODEL_UNSET, false],
+    [{ ...MODEL_UNSET, state: 'unreachable' }, null],
+    [undefined, null],
+    [{ ...MODEL_SET, routingStatus: 'malformed' }, true],
+  ] as const)('preserves the configured output for model row %#', async (model, expected) => {
+    host.decisionModel = model;
+    const onConfigured = jest.fn();
+    await create(undefined, onConfigured);
+    expect(onConfigured.mock.calls).toEqual([[expected]]);
+    if (expected === true) {
+      expect(fixture.componentInstance.routingBadge()).toBe('unknown');
+      toggle()?.click();
+      await settle();
+      expect(onConfigured).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('turns routing off and on again, persisting each change and showing the read-back value', async () => {

@@ -12,6 +12,8 @@ export const LANE_ROUTING_TOKENS = {
   CHILD_SETTING_ROUTER: Symbol.for('LaneRoutingChildSettingRouter'),
   /** Lib-owned decision-model caller and optional skill ranking service. */
   DECISION_CALLER: Symbol.for('LaneRoutingDecisionCaller'),
+  /** Lib-owned guard shared by every decision-model caller (one per container). */
+  DECISION_GUARD: Symbol.for('LaneRoutingDecisionGuard'),
   SKILL_RANKING_CALLER: Symbol.for('LaneRoutingSkillRankingCaller'),
   /** Lib-owned decision-model configuration. */
   DECISION_MODEL_CONFIG: Symbol.for('LaneRoutingDecisionModelConfig'),

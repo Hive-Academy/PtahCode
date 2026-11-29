@@ -210,6 +210,23 @@ export async function gatherRouteCall(input: {
     await flushReadyToolProofTurns();
   }
 
+  const listedPromise = input.choice === true && input.catalog !== undefined
+    ? readCatalogModels(
+        input.catalog,
+        rowSnapshot,
+        input.nowMs,
+        input.listingBudgetMs,
+        input.logger,
+        gatherDeadline,
+      )
+    : listModels(
+        // Without a catalog, on mode keeps today's listing path.
+        input.listing,
+        rowSnapshot,
+        input.listingBudgetMs,
+        input.logger,
+        gatherDeadline,
+      );
   const [
     limits,
     roles,
@@ -222,26 +239,11 @@ export async function gatherRouteCall(input: {
   ] = await Promise.all([
     readLimits(input.source, rowSnapshot, input.logger, gatherDeadline),
     rolesPromise,
-    input.choice === true && input.catalog !== undefined
-      ? readCatalogModels(
-          input.catalog,
-          rowSnapshot,
-          input.nowMs,
-          input.listingBudgetMs,
-          input.logger,
-          gatherDeadline,
-        )
-      : listModels(
-          // Without a catalog, on mode keeps today's listing path.
-          input.listing,
-          rowSnapshot,
-          input.listingBudgetMs,
-          input.logger,
-          gatherDeadline,
-        ),
+    listedPromise,
     loadMatrix(
       input.matrix,
       rowSnapshot,
+      listedPromise,
       input.nowMs,
       input.logger,
       input.choice,
@@ -647,6 +649,7 @@ function factsFrom(entries: readonly LaneModelEntry[]): LaneModelFacts {
 async function loadMatrix(
   matrix: RouteMatrix,
   rows: readonly CliDetectionResult[],
+  listing: ReturnType<typeof listModels>,
   nowMs: number,
   logger: LaneRoutingLogger,
   choice?: boolean,
@@ -657,15 +660,29 @@ async function loadMatrix(
     subagent: false,
   }));
   outcomeQueries.push({ laneId: SUBAGENT_LANE_ID, subagent: true });
-  const loadInput: MatrixLoadInput = {
-    nowMs,
-    outcomeQueries,
-    ...(choice === true ? { choice: true } : {}),
+  const load = async () => {
+    const { byLaneId } = await listing;
+    const loadInput: MatrixLoadInput = {
+      catalogLanes: rows.map(row => toLaneCandidate(row, null, null)).filter(lane => lane.installed).map(lane => {
+        const models = byLaneId.get(lane.id)?.models ?? [];
+        return {
+          family: lane.family,
+          modelIds: models.map(model => model.id),
+          effortsByModel: new Map(models.flatMap(({ id, efforts }) =>
+            efforts && efforts.provenance !== 'unknown' ? [[id, efforts.supported] as const] : [],
+          )),
+        };
+      }),
+      nowMs,
+      outcomeQueries,
+      ...(choice === true ? { choice: true } : {}),
+    };
+    return matrix.load(loadInput);
   };
   if (deadline !== undefined) {
     const raced = await withinBudget(
       deadline,
-      () => matrix.load(loadInput),
+      load,
       (error) => {
         logger.warn(
           '[lane-routing] capability matrix rejected after deadline',
@@ -685,7 +702,7 @@ async function loadMatrix(
     return neutralSnapshot('unreadable');
   }
   try {
-    return await matrix.load(loadInput);
+    return await load();
   } catch (error: unknown) {
     logger.warn(
       '[lane-routing] capability matrix could not be loaded',

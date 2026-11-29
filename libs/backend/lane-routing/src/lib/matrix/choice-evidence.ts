@@ -18,7 +18,7 @@ import {
   isExcludedFromRates,
 } from './local-derivation';
 import { FAMILY_PROFILE_MODEL, type MatrixProfile, type ValueMatrixCell } from './matrix.types';
-import { buildSeedMatrix } from './seed-matrix';
+import { defaultSeedProfiles } from './seed-layer';
 
 export const ANY_EFFORT = '*';
 export type EffortBucket = ModelEffort | typeof ANY_EFFORT;
@@ -272,7 +272,7 @@ export function deriveChoiceEvidence(
     addDecisionRun(decisions, row, capacity);
   }
 
-  const profiles = seedProfiles ?? buildSeedMatrix(nowMs).profiles;
+  const profiles = seedProfiles ?? defaultSeedProfiles(nowMs);
   const byKey = new Map<string, ChoiceCell>();
   for (const [id, draft] of drafts) {
     const { key, funnel, aggregates, effortNotSent, scoringRuns } = draft;

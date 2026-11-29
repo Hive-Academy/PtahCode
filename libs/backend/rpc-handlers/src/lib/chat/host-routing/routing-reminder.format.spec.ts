@@ -1,129 +1,59 @@
 import 'reflect-metadata';
 
+import { REMINDER_PHASES, type RouteRef } from '@ptah-extension/lane-routing';
 import {
-  PreflightResultSchema,
-  type PreflightResult,
-} from '@ptah-extension/lane-routing';
-
-import {
-  ROUTING_NUDGE_TEXT,
-  ROUTING_REMINDER_MAX_LENGTH,
   formatRoutingReminder,
   formatSurfaceRouteReminder,
+  ROUTING_NUDGE_TEXT,
+  type ReminderLabels,
 } from './routing-reminder.format';
 
-type Answer = PreflightResult['taskType'] | PreflightResult['depth'];
-
-function preflight(
-  overrides: { readonly taskType?: Answer; readonly depth?: Answer } = {},
-): PreflightResult {
-  return PreflightResultSchema.parse({
-    stage: 'pre-flight',
-    taskType: {
-      value: 'FEATURE',
-      source: 'model',
-      confidence: 0.834,
-      fallbackCause: null,
-      modelProposal: null,
-    },
-    depth: {
-      value: 'Full',
-      source: 'model',
-      confidence: 0.7,
-      fallbackCause: null,
-      modelProposal: null,
-    },
-    overallConfidence: 0.7,
-    reasons: [],
-    usage: { requests: 1, inputTokens: 10, outputTokens: 2, costUsd: null },
-    ...overrides,
-  });
+function roster(routeId: string, labels: readonly (string | null)[], lanes: readonly string[]): RouteRef {
+  return {
+    routeId, lanes,
+    phases: REMINDER_PHASES.map(([phaseId, kind], i) => ({ phaseId, kind, laneLabel: labels[i] })),
+  };
 }
 
+const rules: ReminderLabels = {
+  taskType: { value: 'FEATURE', source: 'rules', confidence: null },
+  depth: { value: 'Full', source: 'rules', confidence: null },
+};
+
 describe('formatRoutingReminder', () => {
-  it('formats task type, depth, lanes and subagents', () => {
-    const text = formatRoutingReminder(preflight(), {
-      lanes: ['codex', 'gemini'],
-      subagents: ['backend-developer'],
-    });
-    expect(text).toBe(
-      'Routing: pre-flight taskType=FEATURE (model, 0.83); depth=Full (model, 0.70). ' +
-        'Available lanes: codex, gemini. Available subagents: backend-developer. ' +
-        'Executor choice stays with gate-0.1 at plan approval.',
-    );
-  });
-
-  it('omits absent or empty candidate lists', () => {
-    const text = formatRoutingReminder(preflight(), {
-      lanes: null,
-      subagents: [],
-    });
-    expect(text).not.toContain('Available lanes');
-    expect(text).not.toContain('Available subagents');
-    expect(text).toContain('Executor choice stays with gate-0.1');
-  });
-
-  it('writes undetermined for a skill-table answer without a value and omits a null confidence', () => {
-    const text = formatRoutingReminder(
-      preflight({
-        depth: {
-          value: null,
-          source: 'skill-table',
-          confidence: null,
-          fallbackCause: null,
-          modelProposal: null,
-        },
-      }),
-      { lanes: null, subagents: null },
-    );
-    expect(text).toContain('depth=undetermined (skill-table)');
-  });
-
-  it('returns null when both answers are skill-table fallbacks with a cause', () => {
-    const fallback = {
-      value: null,
-      source: 'skill-table',
-      confidence: null,
-      fallbackCause: 'low-confidence',
-      modelProposal: null,
-    } as const;
-    expect(
-      formatRoutingReminder(
-        preflight({ taskType: fallback, depth: fallback }),
-        { lanes: ['codex'], subagents: null },
-      ),
-    ).toBeNull();
-  });
-
-  it('caps the reminder at 600 characters', () => {
-    const long = Array.from(
-      { length: 40 },
-      (_, i) => `lane-${i}-${'x'.repeat(60)}`,
-    );
-    const text = formatRoutingReminder(preflight(), {
-      lanes: long,
-      subagents: long,
-    });
-    expect(text?.length).toBeLessThanOrEqual(ROUTING_REMINDER_MAX_LENGTH);
-  });
-
-  it('keeps lane reminders free of surface-skill instructions', () => {
-    const text = formatRoutingReminder(preflight(), {
-      lanes: ['codex'],
-      subagents: ['tester'],
-    });
-    expect(text).not.toContain('ptah_artifact_publish');
-    expect(text).not.toContain('ptah-surface-authoring');
-  });
-
-  it('never tells the model to call route_decide', () => {
-    const text = formatRoutingReminder(preflight(), {
-      lanes: ['codex'],
-      subagents: ['tester'],
-    });
-    expect(text).not.toMatch(/route_decide/);
-    expect(ROUTING_NUDGE_TEXT).not.toMatch(/route_decide/);
+  it('formats the six-phase rules example', () => {
+    const lanes = ['codex', 'opencode', 'copilot', 'glm-local'];
+    const text = formatRoutingReminder(rules, roster('rt_7f3a9c', [...lanes, 'codex', null], lanes));
+    expect(text).toBe('Routing: taskType=FEATURE (rules); depth=Full (rules). Use this roster directly: pass route {routeId:"rt_7f3a9c", phaseId} to ptah_agent_spawn. Roster: p1 plan=codex; p2 implement=opencode; p3 review=copilot; p4 research=glm-local; p5 tests=codex; p6 docs=unavailable. Lanes: codex, opencode, copilot, glm-local.');
+    expect(text).toHaveLength(312);
+    expect(text).not.toMatch(/gate-0\.1|route_decide|ptah_artifact_publish|ptah-surface-authoring/);
+    expect(ROUTING_NUDGE_TEXT).not.toContain('route_decide');
     expect(ROUTING_NUDGE_TEXT.startsWith('Routing:')).toBe(true);
+  });
+
+  it('formats the mixed-source example', () => {
+    const labels: ReminderLabels = {
+      taskType: { value: 'BUGFIX', source: 'model', confidence: 0.82 },
+      depth: { value: 'Minimal', source: 'rules', confidence: null },
+    };
+    const route = roster('rt_0c21e4', [
+      'subagent:software-architect', 'codex', 'subagent:code-logic-reviewer', null, 'opencode', null,
+    ], ['codex', 'opencode']);
+    const text = formatRoutingReminder(labels, route);
+    expect(text).toBe('Routing: taskType=BUGFIX (model, 0.82); depth=Minimal (rules). Use this roster directly: pass route {routeId:"rt_0c21e4", phaseId} to ptah_agent_spawn. Roster: p1 plan=subagent:software-architect; p2 implement=codex; p3 review=subagent:code-logic-reviewer; p4 research=unavailable; p5 tests=opencode; p6 docs=unavailable. Lanes: codex, opencode.');
+    expect(text).toHaveLength(345);
+  });
+
+  it('drops only the lane list tail at 600 characters', () => {
+    const lanes = Array.from({ length: 30 }, (_, i) => String(i).padStart(32, 'x'));
+    const text = formatRoutingReminder(rules, roster('rt_7f3a9c', lanes, lanes));
+    expect(text.length).toBeLessThanOrEqual(600);
+    expect(text).toContain(`p6 docs=${lanes[5]}.`);
+    expect(text).toMatch(/ Lanes: .* \+\d+ more\.$/);
+  });
+
+  it('keeps both labels when no roster is available', () => {
+    expect(formatRoutingReminder(rules, null)).toBe('Routing: taskType=FEATURE (rules); depth=Full (rules). No roster available.');
   });
 });
 

@@ -29,6 +29,7 @@ describe('RouteRecordRegistry', () => {
       routeId: 'route-1',
       phaseId: 'implement',
       laneId: 'codex',
+      calibration: null,
       model: 'gpt-5',
       effort: 'high',
       source: 'model',
@@ -39,6 +40,15 @@ describe('RouteRecordRegistry', () => {
     expect(registry.spawnFacts('route-2', 'implement')?.model).toBe('gpt-5-mini');
     expect(registry.spawnFacts('route-2', 'review')).toBeNull();
     expect(registry.spawnFacts('unknown', 'implement')).toBeNull();
+  });
+
+  it('stores supplied calibration including null fields', () => {
+    const registry = new RouteRecordRegistry();
+    const calibration = {
+      taskType: null, depth: 'Partial' as const, proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
+    };
+    registry.store('route', [chosen], null, { calibration });
+    expect(registry.spawnFacts('route', chosen.phaseId)?.calibration).toEqual(calibration);
   });
 
   it('records a decision model only for a proposal and truncates the id to 128 characters', () => {
@@ -62,6 +72,7 @@ describe('RouteRecordRegistry', () => {
 
   it('evicts the oldest inserted route as a unit, even after a lookup', () => {
     const registry = new RouteRecordRegistry();
+    registry.store('pinned', [chosen], null, { sessionId: 'session', calibration: null });
     registry.store('route-0', [chosen, { ...chosen, phaseId: 'review' }], null);
     for (let i = 1; i < ROUTE_RECORD_CAP; i += 1) {
       registry.store(`route-${i}`, [chosen], null);
@@ -70,6 +81,7 @@ describe('RouteRecordRegistry', () => {
 
     registry.store(`route-${ROUTE_RECORD_CAP}`, [chosen], null);
 
+    expect(registry.spawnFacts('pinned', 'implement')).toMatchObject({ calibration: null });
     expect(registry.spawnFacts('route-0', 'implement')).toBeNull();
     expect(registry.spawnFacts('route-0', 'review')).toBeNull();
     expect(registry.spawnFacts('route-1', 'implement')).not.toBeNull();

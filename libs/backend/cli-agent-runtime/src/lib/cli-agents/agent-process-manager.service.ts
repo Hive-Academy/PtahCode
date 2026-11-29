@@ -1158,6 +1158,16 @@ export class AgentProcessManager {
     }
   }
 
+  resumeRecord(resumeSessionId: string, cli?: CliType) {
+    const records = laneRecordsForSession(this.agents.values(), resumeSessionId);
+    const latest = (cli ? records.filter(record => record.info.cli === cli) : records).at(-1)?.info;
+    return latest ? {
+      cli: latest.cli,
+      ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
+      routeFacts: latest.routeFacts ?? null,
+    } : null;
+  }
+
   private async gateResume(
     task: string,
     resumeSessionId: string,
@@ -1424,7 +1434,11 @@ export class AgentProcessManager {
         provenance: laneEffort.provenance,
         disposition: laneEffort.disposition,
       },
-      ...(request.routeFacts ? { routeFacts: request.routeFacts } : {}),
+      ...(request.routeFacts && { routeFacts: {
+        ...request.routeFacts,
+        model: resolvedModel ?? request.routeFacts.model,
+        effort: laneEffort.effort ?? request.routeFacts.effort,
+      } }),
     };
     const laneBudgets =
       cli === 'codex' ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
@@ -1817,7 +1831,11 @@ export class AgentProcessManager {
         ...(meta.model ? { model: meta.model } : {}),
         ...(meta.reasoningEffort ? { reasoningEffort: meta.reasoningEffort } : {}),
         ...(meta.spawnEffort ? { spawnEffort: meta.spawnEffort } : {}),
-        ...(meta.routeFacts ? { routeFacts: meta.routeFacts } : {}),
+        ...(meta.routeFacts && { routeFacts: {
+          ...meta.routeFacts,
+          model: meta.model ?? meta.routeFacts.model,
+          effort: meta.spawnEffort?.sent ?? meta.reasoningEffort ?? meta.routeFacts.effort,
+        } }),
         providerId: sdkHandle.providerId,
         potentialCapabilities: meta.potentialCapabilities,
         effectivePolicy: meta.effectivePolicy,
@@ -2259,6 +2277,7 @@ export class AgentProcessManager {
     );
 
     const spawnResult: SpawnAgentResult = {
+      ...(info.routeFacts && { routing: { facts: info.routeFacts, alternative: null } }),
       agentId,
       cli: info.cli,
       status: 'running',

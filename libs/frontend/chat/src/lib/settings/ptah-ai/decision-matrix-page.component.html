@@ -4,9 +4,8 @@
     Context management
   </button>
   <div class="header-actions">
-    @let configured = routingModelConfigured();
     <span ptahBadge>
-      Routing model: {{ configured === null ? 'Unknown' : configured ? 'On' : 'Off' }}
+      Routing model: {{ routingBadgeLabel() }}
     </span>
     @if (store.updatedAt(); as updatedAt) {
       <span class="muted">Updated <ptah-relative-time [value]="updatedAt" /></span>
@@ -128,7 +127,8 @@
 <div class="routing-grid">
   <section class="ptah-card routing-controls" data-glass-surface="content" aria-labelledby="routing-controls-heading">
     <header class="section-heading"><h2 id="routing-controls-heading">Routing controls</h2></header>
-    <ptah-host-routing-setting (modelConfiguredChange)="routingModelConfigured.set($event)" />
+    <ptah-host-routing-setting (modelConfiguredChange)="routingModelConfigured.set($event)"
+      (routingBadgeChange)="routingBadge.set($event)" />
     <ptah-performance-routing-setting />
     <ptah-lane-rotation-setting />
   </section>

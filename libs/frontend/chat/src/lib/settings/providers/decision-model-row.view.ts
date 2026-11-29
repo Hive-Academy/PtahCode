@@ -344,10 +344,52 @@ function parseSelection(value: unknown): DecisionModelSelectionDto | null {
   return null;
 }
 
+type RoutingStatus = NonNullable<DecisionModelStatusDto['routingStatus']>;
+export type RoutingBadgeState = 'off' | RoutingStatus['kind'];
+
+export const ROUTING_BADGE_LABELS: Readonly<Record<RoutingBadgeState, string>> = {
+  off: 'Off',
+  loaded: 'Loaded',
+  cold: 'Cold — not loaded',
+  'cannot-load': 'Cannot load',
+  reachable: 'Reachable',
+  unreachable: 'Unreachable',
+  configured: 'Configured',
+  unavailable: 'Unavailable',
+  unknown: 'Unknown',
+};
+
+function isRoutingStatus(value: unknown): value is RoutingStatus {
+  if (!isRecord(value)) return false;
+  const { kind, target, backoffRemainingMs } = value;
+  return typeof kind === 'string' && kind !== 'off' &&
+    Object.prototype.hasOwnProperty.call(ROUTING_BADGE_LABELS, kind) &&
+    (target === 'ollama-daemon' || target === 'non-ollama' ||
+      target === 'provider' || target === 'unclassified') &&
+    (kind !== 'cold' || target === 'ollama-daemon') &&
+    (backoffRemainingMs === null || (typeof backoffRemainingMs === 'number' &&
+      Number.isFinite(backoffRemainingMs) && backoffRemainingMs >= 0));
+}
+
+export function routingBadgeOf(status: DecisionModelStatusDto | null): RoutingBadgeState {
+  if (status?.selection.kind === 'unset')
+    return status.state === 'unreachable' ? 'unknown' : 'off';
+  return isRoutingStatus(status?.routingStatus) ? status.routingStatus.kind : 'unknown';
+}
+
 /** Validates `agent:getConfig`'s `decisionModel` before it reaches view state; any other shape is `null` (not read). */
 export function parseDecisionModelStatus(
   value: unknown,
 ): DecisionModelStatusDto | null {
+  const status = parseDecisionModelRowStatus(value);
+  if (!status || !isRecord(value)) return null;
+  const routingStatus = value['routingStatus'];
+  if (routingStatus === undefined) return status;
+  return isRoutingStatus(routingStatus) ? { ...status, routingStatus } : null;
+}
+
+/** Validates the original row fields independently of optional routing diagnostics. */
+export function parseDecisionModelRowStatus(value: unknown): DecisionModelStatusDto | null {
   if (!isRecord(value)) return null;
   const selection = parseSelection(value['selection']);
   const { locality, reportsConfidence, state, detail, apiKeyStored } = value;

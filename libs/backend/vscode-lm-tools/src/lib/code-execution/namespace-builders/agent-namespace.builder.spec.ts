@@ -56,6 +56,7 @@ import {
 } from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { PtahAPI } from '../types';
+import { spawnRouteContext } from '../mcp-core/spawn-route-resolver';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
   agentSpawnTiming,
@@ -76,6 +77,7 @@ import {
 // ---------------------------------------------------------------------------
 
 interface ProcessManagerMock {
+  resumeRecord: jest.Mock;
   spawn: jest.Mock;
   beginSpawn: jest.Mock;
   executeSpawn: jest.Mock;
@@ -104,6 +106,7 @@ const LANE_TOOL_GATE = jest.fn(() => undefined);
 
 function createProcessManager(): ProcessManagerMock {
   return {
+    resumeRecord: jest.fn(),
     spawn: jest.fn(),
     beginSpawn: jest.fn(),
     executeSpawn: jest.fn(),
@@ -832,6 +835,36 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     proposalConfidence: 0.85,
   } satisfies NonNullable<SpawnAgentRequest['routeFacts']>;
 
+  it('returns the resume lookup including source and calibration', async () => {
+    const { deps, mocks } = makeDeps();
+    const record = { cli: 'codex', routeFacts: { ...facts, calibration: {
+      taskType: null, depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
+    } } };
+    mocks.processManager.resumeRecord.mockReturnValueOnce(record).mockReturnValueOnce(null);
+    const namespace = buildAgentNamespace(deps);
+    await expect(namespace.resumeRecord?.('known')).resolves.toEqual(record);
+    await expect(namespace.resumeRecord?.('unknown')).resolves.toBeNull();
+    expect(mocks.processManager.resumeRecord).toHaveBeenCalledWith('known', undefined);
+  });
+
+  it('returns the stamped antigravity model and the resolver alternative', async () => {
+    const { deps, mocks } = makeDeps();
+    const roster = { ...facts, laneId: 'antigravity', calibration: null };
+    const stamped = { ...roster, model: 'saved-opus' };
+    const alternative = { laneId: 'codex', total: 4 };
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a', routing: { facts: stamped, alternative: null },
+    });
+    const namespace = buildAgentNamespace(deps);
+    const request = { task: 't', cli: 'antigravity', route } satisfies SpawnAgentRequest;
+    const result = await spawnRouteContext.run({ facts: roster, alternative }, () => namespace.spawn(request));
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({ routeFacts: roster }));
+    expect(result.routing).toEqual({ facts: stamped, alternative });
+    mocks.processManager.spawn.mockRejectedValue(new Error('refused'));
+    await expect(spawnRouteContext.run({ facts: roster, alternative }, () => namespace.spawn(request)))
+      .rejects.toThrow('refused');
+  });
+
   it('reads route facts at execution and stamps them on a matching system lane', async () => {
     const { deps, mocks } = makeDeps();
     const spawnFacts = jest.fn().mockReturnValue(facts);
@@ -879,7 +912,7 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     const request = { task: 't', cli: 'codex', routeFacts: facts } satisfies SpawnAgentRequest;
 
     namespace.beginSpawn(request);
-    await namespace.spawn(request);
+    expect(await namespace.spawn(request)).not.toHaveProperty('routing');
 
     expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
     expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');

@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  DecisionGuard,
   GateResultSchema,
   RouteDecideService,
   type CandidateTrace,
@@ -503,6 +504,9 @@ describe('handleRouteToolCall', () => {
         roles: async () => [],
       };
       const service = new RouteDecideService({
+        guard: new DecisionGuard({ debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }, {
+          fetch: () => Promise.reject(new Error('unexpected guard probe')),
+        }),
         config: {
           getSelection: () => ({ kind: 'unset' as const }),
         } as unknown as DecisionModelConfig,

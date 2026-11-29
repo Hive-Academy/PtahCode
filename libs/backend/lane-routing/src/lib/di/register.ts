@@ -24,7 +24,11 @@ import type { LaneOutcomeReader } from '@ptah-extension/shared';
 import { LaneCatalogStore } from '../catalog/lane-catalog.store';
 import { DecisionModelCatalog } from '../decision-model/decision-model.catalog';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
-import { DecisionCaller } from '../decision-model/decision-caller';
+import {
+  DecisionCaller,
+  type DecisionCallerDependencies,
+} from '../decision-model/decision-caller';
+import { DecisionGuard } from '../decision-model/decision-guard';
 import { SkillRankingCallerService } from '../decision-model/skill-ranking-caller.service';
 import type { StructuredDecisionCompleter } from '../decision-model/structured-decision.port';
 import { RoutingEvidenceService } from '../evidence/routing-evidence.service';
@@ -34,7 +38,10 @@ import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { CapabilityMatrixStore } from '../matrix/capability-matrix.store';
 import { RotationStore } from '../ranking/rotation.store';
-import { RouteDecideService } from '../route-decide.service';
+import {
+  RouteDecideService,
+  type RouteDecideDependencies,
+} from '../route-decide.service';
 import { HostRoutingSetting } from '../scope/host-routing-setting';
 import { LaneRotationSetting } from '../scope/lane-rotation-setting';
 import { PerformanceRoutingSetting } from '../scope/performance-routing-setting';
@@ -67,6 +74,16 @@ export function registerLaneRoutingServices(
   logger: LaneRoutingLogger,
 ): void {
   container.registerInstance(LANE_ROUTING_TOKENS.LOGGER, logger);
+  // One guard per container: its per-model admission state must be shared by
+  // every DecisionCaller below. Building it makes no network request.
+  container.register(LANE_ROUTING_TOKENS.DECISION_GUARD, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new DecisionGuard(
+          c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
+        ),
+    ),
+  });
   container.register(LANE_ROUTING_TOKENS.DECISION_CALLER, {
     useFactory: instanceCachingFactory((c) => {
       const structured = optional<StructuredDecisionCompleter>(
@@ -86,6 +103,7 @@ export function registerLaneRoutingServices(
             'ptah',
             'agentOrchestration.decisionModelPrefillTokensPerSecond',
           ),
+        guard: c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         ...(structured !== undefined ? { structured } : {}),
       });
     }),
@@ -111,6 +129,7 @@ export function registerLaneRoutingServices(
             c,
             LANE_ROUTING_TOKENS.STRUCTURED_DECISION,
           ),
+          c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         ),
     ),
   });
@@ -154,6 +173,8 @@ export function registerLaneRoutingServices(
         c.resolve<IStateStorage>(PLATFORM_TOKENS.STATE_STORAGE),
         c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
         structured,
+        undefined,
+        c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
       );
     }),
   });
@@ -195,6 +216,7 @@ export function registerLaneRoutingServices(
         setting: c.resolve<HostRoutingSetting>(
           LANE_ROUTING_TOKENS.HOST_ROUTING_SETTING,
         ),
+        guard: c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         ...(structured !== undefined ? { structured } : {}),
       });
     }),
@@ -261,7 +283,11 @@ export function registerLaneRoutingServices(
       const workspace = c.resolve<IWorkspaceProvider>(
         PLATFORM_TOKENS.WORKSPACE_PROVIDER,
       );
-      return new RouteDecideService({
+      // `RouteDecideService` passes its whole dependency object to its
+      // `DecisionCaller`, so the guard reaches it from here. The intersection
+      // keeps the guard typed until `RouteDecideDependencies` declares it.
+      const deps: RouteDecideDependencies &
+        Pick<DecisionCallerDependencies, 'guard'> = {
         readPrefillTokensPerSecond: () =>
           workspace.getConfiguration<unknown>(
             'ptah',
@@ -290,6 +316,7 @@ export function registerLaneRoutingServices(
         reuse: c.resolve<PreflightReuseCache>(
           LANE_ROUTING_TOKENS.PREFLIGHT_REUSE_CACHE,
         ),
+        guard: c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         ...(listing !== undefined
           ? {
               listing,
@@ -302,7 +329,8 @@ export function registerLaneRoutingServices(
         ...(phaseDefinitionReader !== undefined
           ? { phaseDefinitionReader }
           : {}),
-      });
+      };
+      return new RouteDecideService(deps);
     }),
   });
 
@@ -313,6 +341,7 @@ export function registerLaneRoutingServices(
         LANE_ROUTING_TOKENS.STRUCTURED_DECISION,
       );
       return new DecisionModelFailureClassifier({
+        guard: c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         config: c.resolve<DecisionModelConfig>(
           LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG,
         ),
@@ -333,6 +362,7 @@ export function registerLaneRoutingServices(
           LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG,
         ),
         logger: c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
+        guard: c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         ...(structured !== undefined ? { structured } : {}),
       });
     }),

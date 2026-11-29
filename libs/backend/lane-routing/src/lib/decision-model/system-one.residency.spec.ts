@@ -1,4 +1,5 @@
 import {
+  labelMatches,
   ollamaPsUrl,
   residentFromPsBody,
   selectRequestBudgetMs,
@@ -67,5 +68,17 @@ describe('decision-model residency', () => {
       null,
     );
     expect(residentFromPsBody(JSON.stringify({}), 'nimble')).toBeNull();
+  });
+
+  it('matches a label exactly or an untagged request to its :latest label', () => {
+    expect(labelMatches('nimble:latest', 'nimble')).toBe(true);
+    expect(labelMatches('nimble:latest', 'nimble:latest')).toBe(true);
+    expect(labelMatches('nimble', 'nimble')).toBe(true);
+    expect(labelMatches('nimble:v1', 'nimble:v1')).toBe(true);
+    expect(labelMatches('nimble:v1', 'nimble')).toBe(false);
+    expect(labelMatches('nimble:latest', 'nimble:v1')).toBe(false);
+    expect(labelMatches('nimble-mini:latest', 'nimble')).toBe(false);
+    expect(labelMatches(undefined, 'nimble')).toBe(false);
+    expect(labelMatches('nimble:latest', '')).toBe(false);
   });
 });
