@@ -1,7 +1,7 @@
 import { LANE_DEFAULT_MODEL, type LaneOutcomeSummary } from '@ptah-extension/shared';
 import { GateResultSchema, type ModelEffort } from '../contracts/route-decide-result.schema';
 import { deriveChoiceEvidence } from '../matrix/choice-evidence';
-import { FAMILY_PROFILE_MODEL, type ValueMatrixCell } from '../matrix/matrix.types';
+import { FAMILY_PROFILE_MODEL, type MatrixProfile, type ValueMatrixCell } from '../matrix/matrix.types';
 import { NEUTRAL_SCORE } from '../routing-constants';
 import type { LaneCandidate } from './candidate.types';
 import type { ChoiceInput } from './choice.types';
@@ -284,7 +284,27 @@ describe('model and effort choices', () => {
       ...runs(40, { family: 'z-ai', model: 'glm-5', verdict: 'failed' }),
       ...runs(40, { family: 'z-ai', model: 'unseeded' }),
     ];
-    const sampled = { ...input, choice: choice(rows) };
+    // The blend prior comes from the seed profiles the store passes. Pass the
+    // same glm-5 seed-80 profile, so the blend does not use the packaged default.
+    const glm5Seed: readonly MatrixProfile[] = [{
+      family: 'z-ai',
+      model: 'glm-5',
+      cells: {
+        implement: {
+          kind: 'value', score: 80, source: 'seed', asOf: '2026-10-01',
+          stale: false, sourceRef: 'test benchmark', note: 'Blend fixture',
+        },
+        plan: { kind: 'unknown' },
+        review: { kind: 'unknown' },
+        research: { kind: 'unknown' },
+        tests: { kind: 'unknown' },
+        docs: { kind: 'unknown' },
+      },
+    }];
+    const sampled = {
+      ...input,
+      choice: choice(rows, { evidence: deriveChoiceEvidence(rows, NOW, glm5Seed) }),
+    };
     expect(score(sampled, 'implement', priors)).toMatchObject({
       score: 16, total: 16, parts: { prior: 16, priorSource: 'seed', learned: 0, sampleCount: 40 },
     });

@@ -2,11 +2,28 @@ import { LANE_DEFAULT_MODEL, type LaneOutcomeSummary } from '@ptah-extension/sha
 import { OUTCOME_WINDOW_MS } from '../routing-constants';
 import { ANY_EFFORT, deriveChoiceEvidence, type ChoiceKey } from './choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL, deriveLocalMatrix } from './local-derivation';
-import { FAMILY_PROFILE_MODEL } from './matrix.types';
+import { FAMILY_PROFILE_MODEL, type MatrixProfile } from './matrix.types';
 import { outcomeFiguresFrom } from './outcome-figures';
 import { buildSeedMatrix } from './seed-matrix';
 
 const NOW = Date.parse('2026-10-15T00:00:00.000Z');
+
+const GLM5_SEED: readonly MatrixProfile[] = [{
+  family: 'z-ai',
+  model: 'glm-5',
+  cells: {
+    implement: {
+      kind: 'value', score: 80, source: 'seed', asOf: '2026-10-01',
+      stale: false, sourceRef: 'test benchmark', note: 'Blend fixture',
+    },
+    plan: { kind: 'unknown' },
+    review: { kind: 'unknown' },
+    research: { kind: 'unknown' },
+    tests: { kind: 'unknown' },
+    docs: { kind: 'unknown' },
+  },
+}];
+
 const KEY: ChoiceKey = {
   family: 'z-ai',
   model: 'glm-5',
@@ -151,8 +168,8 @@ describe('deriveChoiceEvidence', () => {
     const evidence = deriveChoiceEvidence([
       ...scoringRows.map((summary) => ({ ...summary, effort: 'high' })),
       row('quota', { verdict: 'failed', failureClass: 'usage-limit', finalReview: 'rejected' }),
-    ], NOW);
-    const legacy = deriveLocalMatrix(scoringRows, NOW).profiles[0]?.cells.implement;
+    ], NOW, GLM5_SEED);
+    const legacy = deriveLocalMatrix(scoringRows, NOW, GLM5_SEED).profiles[0]?.cells.implement;
     expect(legacy).toEqual({
       kind: 'value', score: 75, source: 'local',
       asOf: new Date(NOW - 1).toISOString(), stale: false, sampleCount: 3,
@@ -163,7 +180,7 @@ describe('deriveChoiceEvidence', () => {
     const withoutRates = deriveChoiceEvidence([
       row('only-capacity', { verdict: 'failed', failureClass: 'auth' }),
       row('only-unverified', { verdict: 'unverified' }),
-    ], NOW);
+    ], NOW, GLM5_SEED);
     expect(withoutRates.cell(KEY)?.funnel.spawned).toBe(2);
     expect(withoutRates.cell(KEY)?.local).toBeUndefined();
   });

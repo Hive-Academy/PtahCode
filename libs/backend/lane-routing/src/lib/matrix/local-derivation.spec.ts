@@ -9,6 +9,7 @@ import {
   FAMILY_PROFILE_MODEL,
   type CapabilityMatrix,
   type MatrixCell,
+  type MatrixProfile,
   type ValueMatrixCell,
 } from './matrix.types';
 import { AUTOMATIC_MATRIX_MODEL, deriveLocalMatrix, isCapacityFailure, isExcludedFromRates } from './local-derivation';
@@ -52,6 +53,23 @@ describe('capacity and open reviews', () => {
 });
 
 const NOW = Date.parse('2026-10-15T00:00:00.000Z');
+
+const GLM5_SEED: readonly MatrixProfile[] = [{
+  family: 'z-ai',
+  model: 'glm-5',
+  cells: {
+    implement: {
+      kind: 'value', score: 80, source: 'seed', asOf: '2026-10-01',
+      stale: false, sourceRef: 'test benchmark', note: 'Blend fixture',
+    },
+    plan: { kind: 'unknown' },
+    review: { kind: 'unknown' },
+    research: { kind: 'unknown' },
+    tests: { kind: 'unknown' },
+    docs: { kind: 'unknown' },
+  },
+}];
+
 const SINCE = NOW - OUTCOME_WINDOW_MS;
 
 function summary(
@@ -136,7 +154,7 @@ describe('deriveLocalMatrix', () => {
   // other key blends with the neutral prior 50.
 
   it('blends one seeded failure toward the prior 80 (Req 8)', () => {
-    const matrix = deriveLocalMatrix(runs(1, { verdict: 'failed' }), NOW);
+    const matrix = deriveLocalMatrix(runs(1, { verdict: 'failed' }), NOW, GLM5_SEED);
     expect(CapabilityMatrixSchema.safeParse(matrix).success).toBe(true);
     const cell = valueAt(matrix, 'z-ai', 'glm-5');
     expect(cell).toEqual({
@@ -152,7 +170,7 @@ describe('deriveLocalMatrix', () => {
 
   it('blends five seeded failures toward the prior 80', () => {
     const cell = valueAt(
-      deriveLocalMatrix(runs(5, { verdict: 'failed' }), NOW),
+      deriveLocalMatrix(runs(5, { verdict: 'failed' }), NOW, GLM5_SEED),
       'z-ai',
       'glm-5',
     );
@@ -162,7 +180,7 @@ describe('deriveLocalMatrix', () => {
 
   it('blends fifty seeded failures toward the prior 80', () => {
     const cell = valueAt(
-      deriveLocalMatrix(runs(50, { verdict: 'failed' }), NOW),
+      deriveLocalMatrix(runs(50, { verdict: 'failed' }), NOW, GLM5_SEED),
       'z-ai',
       'glm-5',
     );
@@ -256,7 +274,7 @@ describe('deriveLocalMatrix', () => {
 
   it('uses only the blended review rate when no delivery verdict exists', () => {
     const rows = runs(5, { verdict: 'unverified', finalReview: 'approved' });
-    const cell = valueAt(deriveLocalMatrix(rows, NOW), 'z-ai', 'glm-5');
+    const cell = valueAt(deriveLocalMatrix(rows, NOW, GLM5_SEED), 'z-ai', 'glm-5');
     // Review 5/5 with prior 80: round((500 + 800) / 15).
     expect(cell.score).toBe(87);
     expect(cell.sampleCount).toBe(5);
@@ -274,7 +292,7 @@ describe('deriveLocalMatrix', () => {
         endedAt: NOW - (5 - index) * 1000,
       }),
     );
-    const cell = valueAt(deriveLocalMatrix(rows, NOW), 'z-ai', 'glm-5');
+    const cell = valueAt(deriveLocalMatrix(rows, NOW, GLM5_SEED), 'z-ai', 'glm-5');
     // Delivery 4/5 and review 2/5, each blended with 80, mean to 73.
     expect(cell.score).toBe(73);
     expect(cell.sampleCount).toBe(5);
@@ -306,9 +324,9 @@ describe('deriveLocalMatrix', () => {
       ...runs(5, { verdict: 'unverified', prefix: 'open' }),
       ...runs(5, { prefix: 'old', endedAt: SINCE - 5_000 }),
     ];
-    expect(deriveLocalMatrix(ignored, NOW).profiles).toEqual([]);
+    expect(deriveLocalMatrix(ignored, NOW, GLM5_SEED).profiles).toEqual([]);
     const inside = runs(5, { prefix: 'in', endedAt: SINCE });
-    expect(valueAt(deriveLocalMatrix(inside, NOW), 'z-ai', 'glm-5').score).toBe(
+    expect(valueAt(deriveLocalMatrix(inside, NOW, GLM5_SEED), 'z-ai', 'glm-5').score).toBe(
       87,
     );
   });
@@ -319,7 +337,7 @@ describe('deriveLocalMatrix', () => {
       ...runs(3, { family: 'codex', prefix: 'b' }),
       ...runs(3, { taskKind: 'plan', prefix: 'c' }),
     ];
-    const matrix = deriveLocalMatrix(split, NOW);
+    const matrix = deriveLocalMatrix(split, NOW, GLM5_SEED);
     expect(matrix.profiles).toHaveLength(2);
     // z-ai/glm-5 implement, prior 80: round((300 + 800) / 13).
     expect(valueAt(matrix, 'z-ai', 'glm-5').score).toBe(85);
@@ -378,17 +396,18 @@ describe('deriveLocalMatrix', () => {
       endedAt: NOW - 8_000,
     });
     const rest = runs(4, { prefix: 'rest', endedAt: NOW - 7_000 });
-    const forward = deriveLocalMatrix([...rest, older, newer], NOW);
+    const forward = deriveLocalMatrix([...rest, older, newer], NOW, GLM5_SEED);
     const backward = deriveLocalMatrix(
       [newer, ...[...rest].reverse(), older],
       NOW,
+      GLM5_SEED,
     );
     expect(backward).toEqual(forward);
     expect(valueAt(forward, 'z-ai', 'glm-5')).toMatchObject({
       score: 87,
       sampleCount: 5,
     });
-    expect(deriveLocalMatrix([...rest, older, newer], NOW)).toEqual(forward);
+    expect(deriveLocalMatrix([...rest, older, newer], NOW, GLM5_SEED)).toEqual(forward);
   });
 
   it('rejects a non-finite clock', () => {

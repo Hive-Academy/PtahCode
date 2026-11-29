@@ -14,7 +14,9 @@ import {
   STALENESS_AGE_MS,
 } from '../routing-constants';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
-import * as seedMatrix from './seed-matrix';
+import { isStale } from './seed-source';
+import { CAPABILITY_SEED_ASSET } from './seed/capability-seed.asset';
+import { parseSeedDocument } from './seed-document';
 import {
   FAMILY_PROFILE_MODEL,
   type MatrixCell,
@@ -38,7 +40,22 @@ const HOME = join('C:', 'ptah-home');
 const USER_PATH = capabilityMatrixUserPath(HOME);
 const VIEW_PATH = capabilityMatrixViewPath(HOME);
 const NOW = Date.parse('2026-10-15T00:00:00.000Z');
-const { SEED_NOTE, SEED_SOURCE_REF, isStale } = seedMatrix;
+const SEED_PATH = join(HOME, 'routing', 'capability-seed.json');
+const SEED_NOTE = 'Test benchmark result';
+const SEED_SOURCE_REF = 'https://example.test/benchmark';
+
+function seedFixture(score = 80, effort?: 'high') {
+  const key = { sourceId: 'test', benchmarkModel: 'GLM-5', benchmarkEffort: effort ?? null };
+  return {
+    schemaVersion: 1,
+    rows: [{
+      ...key, sourceRef: SEED_SOURCE_REF, sourceRow: effort ?? 'model', taskKind: 'implement',
+      asOf: '2026-02-17', fetchedAt: '2026-02-18', note: SEED_NOTE,
+      licenseId: 'NOASSERTION', value: { score },
+    }],
+    aliases: [{ ...key, evidenceRef: SEED_SOURCE_REF, targets: [{ family: 'z-ai', model: 'glm-5', effort }] }],
+  };
+}
 
 function coded(message: string, code: string): Error {
   const error = new Error(message);
@@ -268,6 +285,7 @@ function harness(
   warnings: string[];
 } {
   const files = new MemoryFiles();
+  files.files.set(join(options.home ?? HOME, 'routing', 'capability-seed.json'), JSON.stringify(seedFixture()));
   const { logger, warnings } = warningsOf();
   const store = new CapabilityMatrixStore({
     fileSystem: files,
@@ -413,60 +431,50 @@ describe('CapabilityMatrixStore', () => {
   });
 
   it('resolves pair profiles before model-wide profiles in each layer and excludes them from the view', async () => {
-    const seed = seedMatrix.buildSeedMatrix(NOW);
-    const [modelSeed] = seed.profiles;
-    if (modelSeed === undefined) throw new Error('expected a model seed');
-    const highSeed: MatrixProfile = {
-      ...modelSeed,
-      effort: 'high',
-      cells: { ...modelSeed.cells, implement: { ...valueCell(modelSeed.cells.implement), score: 95 } },
-    };
-    const seedSpy = jest.spyOn(seedMatrix, 'buildSeedMatrix')
-      .mockReturnValue({ ...seed, profiles: [modelSeed, highSeed] });
+    const { store, files } = harness();
+    const base = seedFixture();
+    const high = seedFixture(95, 'high');
+    files.files.set(SEED_PATH, JSON.stringify({
+      ...base, rows: [...base.rows, ...high.rows], aliases: [...base.aliases, ...high.aliases],
+    }));
+    writeUser(files, [
+      profile('z-ai', 'glm-5', { implement: userCell(42), plan: userCell(73) }),
+      { ...profile('z-ai', 'glm-5', { implement: userCell(64) }), effort: 'high' },
+      { ...profile('z-ai', 'glm-5', { implement: userCell(35) }), effort: 'low' },
+      { ...profile('z-ai', 'effort-only', { implement: userCell(71) }), effort: 'high' },
+    ]);
 
-    try {
-      const { store, files } = harness();
-      writeUser(files, [
-        profile('z-ai', 'glm-5', { implement: userCell(42), plan: userCell(73) }),
-        { ...profile('z-ai', 'glm-5', { implement: userCell(64) }), effort: 'high' },
-        { ...profile('z-ai', 'glm-5', { implement: userCell(35) }), effort: 'low' },
-        { ...profile('z-ai', 'effort-only', { implement: userCell(71) }), effort: 'high' },
-      ]);
-
-      const off = await load(store);
-      const before = files.files.get(VIEW_PATH);
-      const on = await store.load({ nowMs: NOW, outcomeQueries: [], choice: true });
-      expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'high')?.layers).toMatchObject({
-        user: { score: 64 },
-        seed: { score: 95 },
-      });
-      expect(on.resolvePair?.('z-ai', 'glm-5', 'plan', 'high')?.layers).toMatchObject({
-        user: { score: 73 },
-      });
-      expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'low')?.layers).toMatchObject({
-        user: { score: 35 },
-        seed: { score: 80 },
-      });
-      expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'medium')?.layers).toMatchObject({
-        user: { score: 42 },
-        seed: { score: 80 },
-      });
-      expect(on.resolvePair?.('z-ai', 'effort-only', 'implement', 'high')).toMatchObject({
-        score: 71,
-        profileModel: 'effort-only',
-      });
-      expect(on.resolve('z-ai', 'effort-only', 'implement').noProfile).toBe(true);
-      const ordinary = on.resolve('z-ai', 'glm-5', 'implement');
-      expect(ordinary.layers).toMatchObject({ user: { score: 42 }, seed: { score: 80 } });
-      expect(off.resolve('z-ai', 'glm-5', 'implement')).toEqual(ordinary);
-      expect(files.files.get(VIEW_PATH)).toBe(before);
-      const view = await store.readMergedView();
-      expect(view.profiles.map(({ model }) => model)).toEqual(['glm-5']);
-      expect(view.profiles[0]?.cells.implement).toMatchObject({ source: 'user', score: 42 });
-      expect(on.evidence?.cells()).toEqual([]);
-    } finally {
-      seedSpy.mockRestore();
-    }
+    const off = await load(store);
+    const before = files.files.get(VIEW_PATH);
+    const on = await store.load({ nowMs: NOW, outcomeQueries: [], choice: true });
+    expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'high')?.layers).toMatchObject({
+      user: { score: 64 },
+      seed: { score: 95 },
+    });
+    expect(on.resolvePair?.('z-ai', 'glm-5', 'plan', 'high')?.layers).toMatchObject({
+      user: { score: 73 },
+    });
+    expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'low')?.layers).toMatchObject({
+      user: { score: 35 },
+      seed: { score: 80 },
+    });
+    expect(on.resolvePair?.('z-ai', 'glm-5', 'implement', 'medium')?.layers).toMatchObject({
+      user: { score: 42 },
+      seed: { score: 80 },
+    });
+    expect(on.resolvePair?.('z-ai', 'effort-only', 'implement', 'high')).toMatchObject({
+      score: 71,
+      profileModel: 'effort-only',
+    });
+    expect(on.resolve('z-ai', 'effort-only', 'implement').noProfile).toBe(true);
+    const ordinary = on.resolve('z-ai', 'glm-5', 'implement');
+    expect(ordinary.layers).toMatchObject({ user: { score: 42 }, seed: { score: 80 } });
+    expect(off.resolve('z-ai', 'glm-5', 'implement')).toEqual(ordinary);
+    expect(files.files.get(VIEW_PATH)).toBe(before);
+    const view = await store.readMergedView();
+    expect(view.profiles.map(({ model }) => model)).toEqual(['glm-5']);
+    expect(view.profiles[0]?.cells.implement).toMatchObject({ source: 'user', score: 42 });
+    expect(on.evidence?.cells()).toEqual([]);
   });
 
   it('replaces the seed with blended local cells (Req 6.6, Req 8)', async () => {
@@ -910,6 +918,41 @@ describe('CapabilityMatrixStore', () => {
     expect(
       doubled.calls.every((call) => call.sinceMs === NOW - OUTCOME_WINDOW_MS),
     ).toBe(true);
+  });
+
+  it('reloads valid seed rows and counts rejected entries', async () => {
+    const { store, files, warnings } = harness();
+    for (const score of [31, 65]) {
+      const seed = seedFixture(score);
+      files.files.set(SEED_PATH, JSON.stringify({ ...seed, rows: [...seed.rows, {}, null] }));
+      const snapshot = await load(store);
+      expect(snapshot.resolve('z-ai', 'glm-5', 'implement').score).toBe(score);
+      expect(snapshot.reasons).toContain('seed-invalid: capability-seed.json invalidRow=2');
+      expect(snapshot.reasons.some(reason => reason.includes('rows[1]'))).toBe(true);
+    }
+    expect(warnings.filter(message => message.includes('seed-invalid:'))).toHaveLength(1);
+  });
+
+  it('uses the packaged asset for missing and wholly invalid seed files', async () => {
+    const { files, store } = harness();
+    const packaged = parseSeedDocument(CAPABILITY_SEED_ASSET, 'asset', NOW);
+    const profile = packaged.matrix.profiles[0];
+    if (!profile) throw new Error('expected packaged profile');
+    const taskKinds: readonly OutcomeTaskKind[] = ['implement', 'review', 'research', 'plan', 'docs'];
+    const task = taskKinds.find(kind => profile.cells[kind].kind === 'value');
+    if (!task) throw new Error('expected packaged score');
+    const resolvePackaged = (snapshot: CapabilityMatrixSnapshot) => profile.effort
+      ? snapshot.resolvePair?.(profile.family, profile.model, task, profile.effort)?.cell
+      : snapshot.resolve(profile.family, profile.model, task).cell;
+    const input = { nowMs: NOW, outcomeQueries: [], choice: true };
+    files.files.delete(SEED_PATH);
+    const missing = await store.load(input);
+    expect(missing.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);
+    expect(resolvePackaged(missing)).toEqual(profile.cells[task]);
+    files.files.set(SEED_PATH, '{');
+    const invalid = await store.load(input);
+    expect(invalid.reasons).toContain('seed-invalid: capability-seed.json unparseable JSON');
+    expect(resolvePackaged(invalid)).toEqual(profile.cells[task]);
   });
 
   it('keeps the seed when the user file is missing or unreadable', async () => {
