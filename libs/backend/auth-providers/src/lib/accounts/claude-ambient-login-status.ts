@@ -65,8 +65,14 @@ class Caller {
   private settled = false;
   private readonly timer: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly resolve: (status: ProviderAmbientClaudeStatus) => void) {
-    this.timer = setTimeout(() => this.answer(UNKNOWN_TIMEOUT), AMBIENT_READ_DEADLINE_MS);
+  constructor(
+    private readonly resolve: (status: ProviderAmbientClaudeStatus) => void,
+    onDeadline: () => void,
+  ) {
+    this.timer = setTimeout(() => {
+      onDeadline();
+      this.answer(UNKNOWN_TIMEOUT);
+    }, AMBIENT_READ_DEADLINE_MS);
   }
 
   answer(status: ProviderAmbientClaudeStatus): void {
@@ -131,7 +137,15 @@ export class ClaudeAmbientLoginStatusReader {
     if (!options.refresh && last && this.host.now() - last.completedAt < AMBIENT_STATUS_FRESH_MS) {
       return Promise.resolve(last.status);
     }
-    return new Promise(resolve => this.enqueue(key, options.refresh === true, new Caller(resolve)));
+    return new Promise(resolve => {
+      const caller = new Caller(resolve, () => {
+        this.logger.warn('[auth-providers] Ambient Claude status read reached its deadline.');
+        if (options.refresh && last?.status.state === 'connected' && this.lastAttempt.get(key) === last) {
+          this.lastAttempt.set(key, { ...last, status: UNKNOWN_TIMEOUT });
+        }
+      });
+      this.enqueue(key, options.refresh === true, caller);
+    });
   }
 
   /** Aborts the active attempt, answers queued callers and disposes every retained receipt. */
@@ -177,7 +191,13 @@ export class ClaudeAmbientLoginStatusReader {
     const env = ambientProbeEnv(this.host.env());
     const key = this.keyOf(env);
     if (this.hasUnclosedReceipt()) {
-      const blocked = this.blockedByUnclosedChild(key);
+      const last = this.lastAttempt.get(key);
+      const blocked: ProviderAmbientClaudeStatus = Object.freeze({
+        state: 'unknown', reason: 'timeout', checkedAt: last?.status.checkedAt ?? null,
+      });
+      if (last?.status.state === 'connected') {
+        this.lastAttempt.set(key, { ...last, status: blocked });
+      }
       callers.forEach(caller => caller.answer(blocked));
       return;
     }
@@ -194,6 +214,13 @@ export class ClaudeAmbientLoginStatusReader {
     let outcome: AmbientOutcome;
     try {
       outcome = await this.attempt(attempt.env, signal);
+      if (!attempt.obsolete && outcome.state === 'unknown') {
+        if (outcome.reason === 'unreadable') {
+          this.logger.warn('[auth-providers] Ambient Claude status probe returned unreadable evidence.');
+        } else if (outcome.reason === 'timeout') {
+          this.logger.warn('[auth-providers] Ambient Claude status probe reached its deadline.');
+        }
+      }
     } catch {
       // degradation-audit: reported - an unexpected failure inside a started attempt is answered as unreadable and logged with fixed text.
       this.logger.warn('[auth-providers] Ambient Claude status attempt failed unexpectedly.');
@@ -250,12 +277,6 @@ export class ClaudeAmbientLoginStatusReader {
   /** Earlier completed attempt for `key`, unchanged, or `unknown/timeout` without a timestamp. */
   private blocked(key: string): ProviderAmbientClaudeStatus {
     return this.lastAttempt.get(key)?.status ?? UNKNOWN_TIMEOUT;
-  }
-
-  private blockedByUnclosedChild(key: string): ProviderAmbientClaudeStatus {
-    const last = this.lastAttempt.get(key)?.status;
-    if (last?.state === 'connected' || last?.state === 'signed-out') return last;
-    return { state: 'unknown', reason: 'timeout', checkedAt: last?.checkedAt ?? null };
   }
 
   private currentKey(): string {

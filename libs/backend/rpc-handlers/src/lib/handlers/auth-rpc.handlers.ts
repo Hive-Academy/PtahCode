@@ -33,6 +33,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { SdkAdapterEvents } from '@ptah-extension/agent-sdk';
 import {
+  ClaudeAmbientLoginStatusReader,
   ProviderModelsService,
   ActiveProviderResolver,
   DraftVerificationService,
@@ -165,13 +166,15 @@ export class AuthRpcHandlers {
     /** Null unless the host admits provider-session profiles (`registerChatServices` default). */
     @inject(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, { isOptional: true })
     private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
+    @inject(ClaudeAmbientLoginStatusReader, { isOptional: true })
+    ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
   ) {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
       draftVerification,
       copilotAuth,
       codexAuth,
-      cliDetector,
+      ambientLogin,
       readProviderKey: (id) => authSecretsService.getProviderKey(id),
       ...(providerSessionAuth ? { providerSessionAuth } : {}),
       logger,
@@ -213,6 +216,7 @@ export class AuthRpcHandlers {
       scopeResolver,
       connectionChecks,
       statusCache: this.statusCache,
+      ambientLogin,
       invalidateAuthStatusCache,
       modelResolver,
     });

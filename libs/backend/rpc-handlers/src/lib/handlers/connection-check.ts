@@ -10,7 +10,7 @@
  * - Custom entries run the same round trip as `provider:testCustomEntry`
  *   (`probeCustomProvider` with the stored key), so both write one verdict.
  * - Sign-in and CLI connections (Copilot, Codex, Claude CLI) are checked by
- *   their existing token read or CLI detection. No request is made, so they
+ *   their existing token read or CLI authentication status. No model request is made, so they
  *   record `latencyMs: null`.
  * - Provider-session connections (Antigravity) answer from the host's
  *   provider-session auth status row (install and sign-in, read from disk).
@@ -34,8 +34,8 @@
  */
 
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { ClaudeCliDetector } from '@ptah-extension/agent-sdk';
 import type {
+  ClaudeAmbientLoginStatusReader,
   CopilotAuthService,
   DraftVerificationService,
   ICodexAuthService,
@@ -98,7 +98,7 @@ export interface ConnectionCheckerDeps {
   readonly draftVerification: Pick<DraftVerificationService, 'verify'>;
   readonly copilotAuth: Pick<CopilotAuthService, 'isAuthenticated'>;
   readonly codexAuth: Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>;
-  readonly cliDetector: Pick<ClaudeCliDetector, 'performHealthCheck'>;
+  readonly ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>;
   /** The provider-session auth rows; absent on a host that admits no profile. */
   readonly providerSessionAuth?: Pick<ProviderSessionAuthStatusProbe, 'probe'>;
   /** Stored key of a custom entry, for its probe (`IAuthSecretsService.getProviderKey`). */
@@ -208,10 +208,14 @@ export class ConnectionChecker {
           ? verified(null)
           : failedCheck('signed-out');
       }
-      case 'claude-cli':
-        return (await this.deps.cliDetector.performHealthCheck()).available
-          ? verified(null)
-          : failedCheck('not-installed');
+      case 'claude-cli': {
+        const status = await this.deps.ambientLogin?.read({ refresh: true });
+        if (status?.state === 'connected') return verified(null);
+        if (status?.state === 'signed-out') return failedCheck('signed-out');
+        if (status?.reason === 'cli-missing') return failedCheck('not-installed');
+        if (status?.reason === 'timeout') return failedCheck('timeout');
+        return failedCheck('unclassified');
+      }
       case 'provider-session':
         return this.probeProviderSession(providerId);
     }

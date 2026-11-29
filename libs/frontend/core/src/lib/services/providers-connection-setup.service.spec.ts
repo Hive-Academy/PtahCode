@@ -1067,7 +1067,7 @@ describe('ProvidersConnectionSetupService', () => {
         });
         hooks = {
           ...hooks,
-          refreshRoute: async () => void order.push('refreshRoute'),
+          refreshRoute: jest.fn(async () => void order.push('refreshRoute')),
         };
         await service.checkConnection(providerId, hooks);
         expect(call).toHaveBeenCalledWith(
@@ -1076,6 +1076,9 @@ describe('ProvidersConnectionSetupService', () => {
           { timeout: 35000 },
         );
         expect(order).toEqual(['check', 'refreshRoute']);
+        expect(hooks.refreshRoute).toHaveBeenCalledWith(
+          ...(providerId === 'claude-cli' ? [false] : []),
+        );
         expect(service.connectionCheck()).toEqual({
           providerId,
           status: 'done',

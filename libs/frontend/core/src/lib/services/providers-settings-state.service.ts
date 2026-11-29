@@ -349,11 +349,9 @@ export class ProvidersSettingsStateService {
     };
   }
 
-  async refreshRoute(): Promise<void> {
+  async refreshRoute(refresh = true): Promise<void> {
     await this.read(this.routeStore, async () => {
-      const result = await this.require('auth:getEffectiveRoute', {
-        refresh: true,
-      });
+      const result = await this.require('auth:getEffectiveRoute', { refresh });
       return {
         route: result.route,
         ready: result.ready,
@@ -1150,7 +1148,7 @@ export class ProvidersSettingsStateService {
     writeScopes: (key) => this.writeScopes(key),
     commit: this.commitHooks,
     refreshConnections: () => this.refreshConnections(),
-    refreshRoute: () => this.refreshRoute(),
+    refreshRoute: (refresh) => this.refreshRoute(refresh),
     route: () => this.route(),
     refreshAuthStatus: () => this.authState.refreshAuthStatus(),
   };

@@ -171,9 +171,11 @@ export class ReadyConnectionStepPage {
   protected readonly settingsWord = computed(() =>
     readyStripSettingsWord(this.flags.flag().ready, false),
   );
-  protected readonly chosenReady = computed(
-    () => this.store.chosen().readiness?.state === 'ready',
-  );
+  protected readonly chosenReady = computed(() => {
+    const readiness = this.store.chosen().readiness;
+    // ACP checks sign-in at session open, including after onboarding.
+    return readiness?.state === 'ready' || readiness?.authenticationCheckedOnOpen === true;
+  });
   private readonly options = inject(CONNECTION_OPTION_LIST);
   /** One grid column per option, up to three. */
   protected readonly columns = computed(() =>
@@ -241,11 +243,13 @@ export class ReadyConnectionStepPage {
     const message =
       view.state === 'ready'
         ? `${name} is ready.`
-        : view.state === 'missing'
-          ? `${name} is still not installed.`
-          : view.state === 'signed-out' || view.state === 'stale'
-            ? `${name} is still not signed in.`
-            : `Ptah still could not check ${name}.`;
+        : view.state === 'unverified'
+          ? `${name} sign-in has not been verified.`
+          : view.state === 'missing'
+            ? `${name} is still not installed.`
+            : view.state === 'signed-out' || view.state === 'stale'
+              ? `${name} is still not signed in.`
+              : `Ptah still could not check ${name}.`;
     this.announcer.announce(message);
   }
 

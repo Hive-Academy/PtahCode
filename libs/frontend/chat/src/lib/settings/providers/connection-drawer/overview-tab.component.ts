@@ -102,7 +102,7 @@ export function overviewCheckApplies(status: OverviewConnectionStatus, check: Co
 export function overviewCheckedStatus(base: OverviewStatus, status: OverviewConnectionStatus,
   check: ConnectionCheckRecord | null): OverviewStatus {
   if (!check || !overviewCheckApplies(status, check)) return base;
-  if (check.reason === 'authentication-deferred') return { label: 'CLI ready', tone: 'neutral' };
+  if (check.reason === 'authentication-deferred') return { label: 'Not verified', tone: 'neutral' };
   if (check.status !== 'verified') return { label: 'Check failed', tone: 'error' };
   const label = status === 'active' || base.label === 'Active for main agent' ? 'Active for main agent' : 'Connected & verified';
   const latency = check.latencyMs;

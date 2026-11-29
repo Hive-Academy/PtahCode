@@ -74,7 +74,7 @@ export interface ProvidersConnectionSetupHooks {
   readonly commit: ProvidersCommitHooks;
   /** Re-read after an external sign-in, in parallel. */
   refreshConnections(): Promise<void>;
-  refreshRoute(): Promise<void>;
+  refreshRoute(refresh?: boolean): Promise<void>;
   /** Effective main-agent route; removing a custom connection checks its driver. */
   route(): ProvidersSettingsSection<ProvidersEffectiveRoute>;
   /** Refreshes the shared auth-state signals after a confirmed main-agent change. */
@@ -176,8 +176,13 @@ export class ProvidersConnectionSetupService {
       // `require()` throws a fixed message; the host's error text never enters state.
       status = 'failed';
     }
-    // Re-read before publishing, so "Checking…" lasts until the recorded result can be shown.
-    await hooks.refreshRoute();
+    // A completed Claude check already refreshed the shared login reader.
+    // Keep the spinner until the route carries that result.
+    if (providerId === 'claude-cli' && status === 'done') {
+      await hooks.refreshRoute(false);
+    } else {
+      await hooks.refreshRoute();
+    }
     if (generation === this.checkGeneration)
       this.checkState.set({ providerId, status, scopeKey });
   }
@@ -224,7 +229,7 @@ export class ProvidersConnectionSetupService {
           if (generation !== this.externalAuthGeneration)
             throw new Error('Superseded sign-in');
           const row = result.providerSessionStatus?.[sessionProfile];
-          const signedIn = row?.installed === true && row.authenticated;
+          const signedIn = row?.installed === true && row.authenticated && !row.authenticationCheckedOnOpen;
           return {
             ...empty,
             signInState: signedIn ? 'signed-in' : 'idle',
@@ -232,7 +237,7 @@ export class ProvidersConnectionSetupService {
             message: signedIn
               ? SIGN_IN_DETECTED
               : row?.authenticationCheckedOnOpen
-                ? 'CLI ready (sign-in checked by ACP on open).'
+                ? 'Sign-in not verified. ACP checks it when a session opens.'
                 : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
           };
         },
@@ -306,7 +311,12 @@ export class ProvidersConnectionSetupService {
           const result = await this.require('auth:copilotLogin', {}, 310000);
           if (!result.success) throw new Error('Sign-in unavailable');
         }
-        const result = await this.require('auth:getAuthStatus', { providerId });
+        const [result, claudeLogin] = await Promise.all([
+          this.require('auth:getAuthStatus', { providerId }),
+          providerId === 'claude-cli'
+            ? this.require('provider:getAmbientClaudeStatus', { provider: 'claude', refresh: true })
+            : undefined,
+        ]);
         if (generation !== this.externalAuthGeneration)
           throw new Error('Superseded sign-in');
         const signedIn =
@@ -314,7 +324,7 @@ export class ProvidersConnectionSetupService {
             ? result.copilotAuthenticated === true
             : providerId === 'openai-codex'
               ? result.codexAuthenticated === true && !result.codexTokenStale
-              : false;
+              : claudeLogin?.ok === true && claudeLogin.status.state === 'connected';
         return {
           ...empty,
           signInState: signedIn ? 'signed-in' : 'idle',

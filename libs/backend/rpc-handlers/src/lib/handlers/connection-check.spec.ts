@@ -14,6 +14,7 @@ import {
 import type {
   AuthVerifyDraftConnectionParams,
   AuthVerifyDraftConnectionResult,
+  ProviderAmbientClaudeStatus,
 } from '@ptah-extension/shared';
 import { DraftVerificationService } from '@ptah-extension/auth-providers';
 import type { InternalQueryService } from '@ptah-extension/agent-sdk';
@@ -70,7 +71,7 @@ function makeChecker(
     verify?: jest.Mock;
     copilot?: boolean;
     codex?: { authenticated: boolean; stale: boolean };
-    cli?: boolean;
+    claudeStatus?: ProviderAmbientClaudeStatus;
     providerSessionAuth?: { probe: jest.Mock };
   } = {},
 ) {
@@ -86,11 +87,9 @@ function makeChecker(
     ),
     clearCache: jest.fn(),
   };
-  const cliDetector = {
-    performHealthCheck: jest.fn(async () => ({
-      available: overrides.cli ?? true,
-      lastCheck: 0,
-    })),
+  const ambientLogin = {
+    read: jest.fn(async (): Promise<ProviderAmbientClaudeStatus> =>
+      overrides.claudeStatus ?? { state: 'connected', checkedAt: null }),
   };
   const readProviderKey = jest.fn(async () => KEY);
   const checker = new ConnectionChecker({
@@ -98,7 +97,7 @@ function makeChecker(
     draftVerification: { verify } as never,
     copilotAuth: copilotAuth as never,
     codexAuth: codexAuth as never,
-    cliDetector: cliDetector as never,
+    ambientLogin,
     readProviderKey,
     ...(overrides.providerSessionAuth
       ? { providerSessionAuth: overrides.providerSessionAuth }
@@ -113,7 +112,7 @@ function makeChecker(
     verify,
     copilotAuth,
     codexAuth,
-    cliDetector,
+    ambientLogin,
   };
 }
 
@@ -433,7 +432,6 @@ describe('ConnectionChecker — no stored key (real DraftVerificationService)', 
       draftVerification,
       copilotAuth: { isAuthenticated: jest.fn() } as never,
       codexAuth: { getTokenStatus: jest.fn(), clearCache: jest.fn() } as never,
-      cliDetector: { performHealthCheck: jest.fn() } as never,
       readProviderKey: jest.fn(),
       logger: createMockLogger() as unknown as Logger,
     });
@@ -492,26 +490,22 @@ describe('ConnectionChecker — sign-in and CLI connections (no request, latency
     });
   });
 
-  it('Claude CLI: detected → verified; missing → not-installed', async () => {
-    expect(
-      await makeChecker({ cli: true }).checker.check(
-        'claude-cli',
-        'claude-cli',
-      ),
-    ).toMatchObject({
-      status: 'verified',
+  it.each([
+    [{ state: 'connected' }, 'verified', null],
+    [{ state: 'signed-out' }, 'failed', 'signed-out'],
+    [{ state: 'unknown', reason: 'cli-missing' }, 'failed', 'not-installed'],
+    [{ state: 'unknown', reason: 'unreadable' }, 'failed', 'unclassified'],
+    [{ state: 'unknown', reason: 'timeout' }, 'failed', 'timeout'],
+  ] as const)('Claude CLI status %j records %s (%s)', async (status, verdict, reason) => {
+    const { checker, ambientLogin } = makeChecker({
+      claudeStatus: { ...status, checkedAt: null },
+    });
+    expect(await checker.check('claude-cli', 'claude-cli')).toMatchObject({
+      status: verdict,
+      reason,
       latencyMs: null,
     });
-    expect(
-      await makeChecker({ cli: false }).checker.check(
-        'claude-cli',
-        'claude-cli',
-      ),
-    ).toMatchObject({
-      status: 'failed',
-      reason: 'not-installed',
-      latencyMs: null,
-    });
+    expect(ambientLogin.read).toHaveBeenCalledWith({ refresh: true });
   });
 
   it('never calls the provider probe for these connections', async () => {
