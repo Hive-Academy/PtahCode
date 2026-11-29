@@ -236,9 +236,9 @@ export class GrokCliAdapter implements CliAdapter {
     });
   }
 
-  /** ACP reports authentication requirements when opening the session. */
+  /** Authentication is unverified until ACP opens the session. */
   async ensureTokensFresh(): Promise<boolean> {
-    return true;
+    return false;
   }
 
   /**

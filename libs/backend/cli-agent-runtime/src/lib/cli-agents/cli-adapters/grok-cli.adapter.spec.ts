@@ -407,8 +407,8 @@ describe('GrokCliAdapter', () => {
     });
   });
 
-  it('defers sign-in readiness to ACP without reading a credential file', async () => {
-    await expect(adapter.ensureTokensFresh()).resolves.toBe(true);
+  it('leaves Grok sign-in to ACP on open', async () => {
+    await expect(adapter.ensureTokensFresh()).resolves.toBe(false);
     expect(mockReadFile).not.toHaveBeenCalled();
     expect(mockSpawnCli).not.toHaveBeenCalled();
   });

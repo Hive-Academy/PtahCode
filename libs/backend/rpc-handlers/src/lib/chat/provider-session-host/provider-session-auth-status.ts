@@ -16,12 +16,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 /** The lane-adapter surface the probe reads; never refreshes a credential. */
 export interface ProviderSessionAuthLane {
   detect(): Promise<Pick<CliDetectionResult, 'installed' | 'version'>>;
-  /**
-   * Whether the CLI's own stored sign-in is usable (Antigravity reads its
-   * keyring entry or an environment credential). A lane without a credential
-   * reader omits it: an installed CLI then counts as signed in, and a missing
-   * sign-in surfaces as `auth-required` on open.
-   */
+  /** Reports sign-in for profiles with a separate authentication check. */
   ensureTokensFresh?(): Promise<boolean>;
 }
 
@@ -54,12 +49,12 @@ export function createProviderSessionAuthStatusProbe(deps: {
       const detection = await lane.detect();
       if (!detection.installed)
         return { installed: false, authenticated: false, signInHint };
-      const authenticated = lane.ensureTokensFresh
-        ? await lane.ensureTokensFresh()
-        : true;
+      const checksOnOpen = profile === 'antigravity' || profile === 'grok';
+      const authenticated = checksOnOpen ? false : await lane.ensureTokensFresh?.() ?? true;
       return {
         installed: true,
         authenticated,
+        ...(checksOnOpen && { authenticationCheckedOnOpen: true }),
         ...(detection.version ? { version: detection.version } : {}),
         signInHint,
       };

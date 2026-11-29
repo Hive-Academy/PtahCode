@@ -61,7 +61,7 @@ export const ANTIGRAVITY_CLI_TIMEOUT_MS =
 export const ANTIGRAVITY_CLI_MAX_CONSECUTIVE_KILLS = 3;
 /** Wait after the first and the second kill in a row. */
 export const ANTIGRAVITY_CLI_KILL_BACKOFF_MS: readonly number[] = [30_000, 120_000];
-/** A manual refresh starts a new run only when the last run ended this long ago. */
+/** Minimum time since the latest process start or close to accept a manual refresh. */
 export const ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS = 10_000;
 /**
  * How long one successful reading is reused. Kept short: agy exposes no
@@ -326,6 +326,16 @@ let lastRunAt = 0;
 /** Failure backoff for each CLI store. */
 const backoff = new Map<string, { readonly until: number; readonly reading: AntigravityUsageReading }>();
 
+interface StoreRead {
+  readonly controller: AbortController;
+  readonly refresh: boolean;
+  readonly promise: Promise<AntigravityUsageReading>;
+  waiters: number;
+}
+
+// The active read's identity is also its store generation.
+const storeReads = new Map<string, StoreRead>();
+
 export function resetAntigravityCliUsageForTests(): void {
   disabledBy = undefined;
   killStreak = 0;
@@ -333,6 +343,7 @@ export function resetAntigravityCliUsageForTests(): void {
   killRetryAt = 0;
   lastRunAt = 0;
   backoff.clear();
+  storeReads.clear();
 }
 
 export interface AntigravityCliUsageOptions {
@@ -341,8 +352,8 @@ export interface AntigravityCliUsageOptions {
   readonly refresh?: boolean;
   readonly onRefreshInvalidated?: () => void;
   /**
-   * Cancels the run itself (its owner went away), not only this caller's
-   * wait. The stop it causes is not counted as a kill.
+   * Ends this caller's wait when its owner goes away. The run stops if no
+   * other caller is waiting.
    */
   readonly runSignal?: AbortSignal;
   readonly logger?: Logger;
@@ -427,43 +438,73 @@ export async function readAntigravityCliUsage(
 ): Promise<AntigravityUsageReading> {
   const now = options.now ?? Date.now;
   const key = options.ownerKey;
-  // A billing trip is final. A manual refresh may pass a kill backoff or a
-  // kill-disable, but not faster than one run per refresh gap.
+  const waitSignal = signal && options.runSignal
+    ? AbortSignal.any([signal, options.runSignal]) : signal ?? options.runSignal;
+  const unavailable = () => runnerFailure('cli-unavailable');
+  if (waitSignal?.aborted) return unavailable();
   if (disabledBy === 'billed') return disabledReading();
-  const mayRetry = options.refresh === true && now() - lastRunAt >= ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS;
+
+  const previous = storeReads.get(key);
+  const mayRetry = options.refresh === true && !previous?.refresh
+    && now() - lastRunAt >= ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS;
+  if (!mayRetry && previous && !previous.controller.signal.aborted) {
+    return waitForStoreRead(previous, waitSignal);
+  }
   if (disabledBy === 'killed' && !mayRetry) return disabledReading();
-  // The kill sets its own retry time: it holds for a caller that stopped waiting too.
   if (killRetryAt > now() && !mayRetry) return cliFailure('cli-timeout', 'cli-timeout');
   const held = backoff.get(key);
   if (held && held.until > now() && !mayRetry) return held.reading;
-  if (mayRetry && !signal?.aborted && !options.runSignal?.aborted) {
+
+  const controller = new AbortController();
+  const isCurrentGeneration = () => storeReads.get(key) === flight;
+  const promise = Promise.resolve().then(async () => {
+    // The runner holds its source slot until the previous child settles.
+    if (previous) await Promise.allSettled([previous.promise]);
+    if (!isCurrentGeneration() || controller.signal.aborted) return unavailable();
+    const killsBefore = killsSeen;
+    const { cancelled, ...reading } = await readOnce(controller.signal, options, now, mayRetry, isCurrentGeneration);
+    if (!isCurrentGeneration()) return unavailable();
+    if (cancelled || controller.signal.aborted) return reading;
+    const cause = reading.sourceFailures?.[0]?.cause;
+    if (reading.status === 'available' || cause === 'cli-disabled' || cause === 'cli-busy'
+      || killsSeen !== killsBefore) backoff.delete(key);
+    else backoff.set(key, { until: now() + backoffFor(reading), reading });
+    return reading;
+  }).finally(() => {
+    if (isCurrentGeneration()) storeReads.delete(key);
+  });
+  const flight: StoreRead = { controller, refresh: mayRetry, promise, waiters: 0 };
+  storeReads.set(key, flight);
+  const waiting = waitForStoreRead(flight, waitSignal);
+  if (mayRetry) {
     invalidateFallbackUsage('antigravity', key);
     backoff.delete(key);
+    previous?.controller.abort();
     options.onRefreshInvalidated?.();
   }
-  const killsBefore = killsSeen;
-  const { cancelled, ...reading } = await readOnce(signal, options, now, mayRetry);
-  const cause = reading.sourceFailures?.[0]?.cause;
-  // No backoff for a success, the breaker, a run still owned by another
-  // caller, a caller that stopped waiting (its run goes on and settles).
-  // A read that ended in a kill is held by `killRetryAt`, not by this map.
-  // A caller that stopped waiting leaves the map alone: the shared run records
-  // its own failure (see `parse`), and the abort reading is not a failure of agy.
-  // A run cancelled by its owner is not a failure of agy either, also for a
-  // read that joined it.
-  if (cancelled || signal?.aborted || options.runSignal?.aborted) return reading;
-  if (reading.status === 'available' || cause === 'cli-disabled' || cause === 'cli-busy'
-    || killsSeen !== killsBefore)
-    backoff.delete(key);
-  else backoff.set(key, { until: now() + backoffFor(reading), reading });
-  return reading;
+  return waiting;
+}
+
+function waitForStoreRead(flight: StoreRead, signal: AbortSignal | undefined): Promise<AntigravityUsageReading> {
+  flight.waiters += 1;
+  if (!signal) return flight.promise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      flight.waiters -= 1;
+      if (flight.waiters === 0) flight.controller.abort();
+      else resolve(runnerFailure('cli-unavailable'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void flight.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
 async function readOnce(
-  signal: AbortSignal | undefined,
+  runSignal: AbortSignal,
   options: AntigravityCliUsageOptions,
   now: () => number,
   mayRetry: boolean,
+  isCurrentGeneration: () => boolean,
 ): Promise<AntigravityUsageReading & { readonly cancelled?: true }> {
   const { logger } = options;
   const key = options.ownerKey;
@@ -471,7 +512,7 @@ async function readOnce(
   const executables = options.executables ?? antigravityCliCandidates(options.env);
   if (executables.length === 0) return cliFailure('cli-not-found', 'cli-not-found');
   const inner = createAntigravityCliExecutor(antigravityCliEnv(options.env ?? process.env),
-    (_stdout, cause) => { if (cause !== 'cancel') recordKill(logger, now); },
+    (_stdout, cause) => { if (cause !== 'cancel' && isCurrentGeneration()) recordKill(logger, now); },
     options.spawnProcess, options.killTree, () => trip('billed', logger));
   const executor: FallbackExecutor = { start: (executable, args, cwd) => {
     lastRunAt = now();
@@ -482,6 +523,7 @@ async function readOnce(
   } };
   let failure: FallbackReason | undefined;
   for (const executable of executables) {
+    if (runSignal.aborted) return { ...runnerFailure('cli-unavailable'), cancelled: true };
     if (blocked()) return disabledReading();
     if (killRetryAt > now() && !mayRetry) return cliFailure('cli-timeout', 'cli-timeout');
     const result = await runFallbackUsage({
@@ -493,12 +535,11 @@ async function readOnce(
       cacheFailures: false,
       // A parsed failure (agy error reply) is not a reading: the source backoff holds it, so a refresh can run again.
       cacheable: (output) => output.kind === 'windows',
-      // Trip inside the shared flight: a caller that stopped waiting never
-      // sees the billed result, but the flight still parses and caches it.
+      // Billing evidence remains actionable even after invalidation.
       parse: (run: string, observedAt: number) => {
         const parsed = parseAgyUsageOutput(run, observedAt);
         if (parsed.kind === 'billed') trip('billed', logger);
-        else {
+        else if (isCurrentGeneration() && !runSignal.aborted) {
           // A failed reply holds back the next run even when the caller that
           // started it stopped waiting.
           if (parsed.kind === 'failed') {
@@ -516,7 +557,7 @@ async function readOnce(
         }
         return parsed;
       },
-      signal, runSignal: options.runSignal, now, logger,
+      runSignal, now, logger,
     });
     if (result.ok) {
       const output = result.value;
@@ -537,13 +578,13 @@ async function readOnce(
 
 /**
  * Start the shared quota read before launching ACP, off the session's critical
- * path. `signal` is the session's teardown: when it aborts, the run is stopped
- * and its temporary directory removed; an already-aborted signal starts nothing.
+ * path. Session teardown releases its wait. The last waiter stops the run
+ * and its temporary directory is removed when the child closes.
  */
 export function prewarmAntigravityCliUsage(logger?: Logger, signal?: AbortSignal): void {
   if (signal?.aborted) return;
   const ownerKey = antigravityCliStoreOwnerKey();
-  void readAntigravityCliUsage(signal, { ownerKey, logger, runSignal: signal }).catch((error: unknown) => {
+  void readAntigravityCliUsage(signal, { ownerKey, logger }).catch((error: unknown) => {
     logger?.debug('[PlanUsage] Antigravity quota warmup failed', {
       reason: error instanceof Error ? error.name : 'unknown',
     });

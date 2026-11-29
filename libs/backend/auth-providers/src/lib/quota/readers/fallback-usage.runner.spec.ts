@@ -169,6 +169,15 @@ describe('fallback runner', () => {
     const answer = await first;
     expect(await h.run({ ...opts, now: () => 101 })).toEqual(answer);
   });
+  it('joins a pending flight even when bypassing the settled cache', async () => {
+    const h = harness();
+    const opts = { sourceId: `bypass-pending-${++serial}` };
+    const first = h.run(opts);
+    const joined = h.run({ ...opts, bypassCache: true });
+    h.resolve('valid');
+    expect(await joined).toEqual(await first);
+    expect(h.executor.start).toHaveBeenCalledTimes(1);
+  });
   it('drops the cached reading and runs again when the caller bypasses the cache', async () => {
     const h = harness();
     const opts = { sourceId: `bypass-${++serial}`, now: () => 100 };

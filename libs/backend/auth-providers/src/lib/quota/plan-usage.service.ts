@@ -155,6 +155,8 @@ interface Flight {
   cancellable: number;
   /** A caller without a signal joined, so the read is never cancelled. */
   pinned: boolean;
+  replacement?: Flight;
+  readonly redirect: (replacement: Flight) => void;
 }
 
 @injectable()
@@ -363,6 +365,8 @@ export class PlanUsageService {
     const read = refresh && normaliseOwnerProviderId(target.providerId) === 'antigravity'
       ? Promise.resolve().then(startRead)
       : startRead();
+    let redirect: Flight['redirect'] = () => undefined;
+    const replaced = new Promise<Flight>((resolve) => { redirect = resolve; });
     const flight: Flight = {
       key,
       ownerKey: target.ownerRef.key,
@@ -370,7 +374,10 @@ export class PlanUsageService {
       controller,
       cancellable: 0,
       pinned: false,
-      promise: read.finally(() => this.release(flight)),
+      redirect,
+      promise: Promise.race([read, replaced])
+        .then((result) => 'promise' in result ? result.promise : result)
+        .finally(() => this.release(flight)),
     };
     this.flights.set(flight.key, flight);
     return flight;
@@ -402,11 +409,13 @@ export class PlanUsageService {
       };
       const onAbort = () =>
         finish(() => {
-          flight.cancellable -= 1;
-          if (flight.cancellable === 0 && !flight.pinned) {
+          let active = flight;
+          while (active.replacement) active = active.replacement;
+          active.cancellable -= 1;
+          if (active.cancellable === 0 && !active.pinned) {
             // A caller arriving now starts a fresh read, not this doomed one.
-            this.release(flight);
-            flight.controller.abort();
+            this.release(active);
+            active.controller.abort();
           }
           reject(abortError());
         });
@@ -533,11 +542,17 @@ export class PlanUsageService {
   }
 
   private invalidateAntigravityReading(owner: QuotaOwnerRef, sequence: number): void {
+    const replacement = [...this.flights.values()].find((flight) => flight.sequence === sequence);
+    if (!replacement) return;
     this.cache.delete(owner.key);
     this.failingSince.delete(owner.key);
     for (const flight of this.flights.values()) {
       if (flight.ownerKey === owner.key && flight.sequence < sequence) {
         this.flights.delete(flight.key);
+        flight.replacement = replacement;
+        flight.redirect(replacement);
+        replacement.cancellable += flight.cancellable;
+        replacement.pinned ||= flight.pinned;
         flight.controller.abort();
       }
     }

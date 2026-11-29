@@ -52,8 +52,8 @@ export interface FallbackRequest<T> {
   /** Decides per value whether a successful run is reused for `cacheMs`; default: always. */
   readonly cacheable?: (value: T) => boolean;
   /**
-   * Drops the cached reading for this key instead of serving it, so the run
-   * answers anew and a failed run cannot fall back to the older reading.
+   * Drops the settled cache entry for this key. A pending flight for the
+   * same key is still joined.
    */
   readonly bypassCache?: boolean;
   readonly executor: FallbackExecutor;

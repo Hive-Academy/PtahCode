@@ -286,9 +286,9 @@ export class AntigravityCliAdapter implements CliAdapter {
     }
   }
 
-  /** ACP reports authentication requirements when opening the session. */
+  /** Authentication is unverified until ACP opens the session. */
   async ensureTokensFresh(): Promise<boolean> {
-    return true;
+    return false;
   }
 
   /** Every lane runs on `agy acp`, so the manifest is the ACP lane's. */

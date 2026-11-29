@@ -215,10 +215,11 @@ describe('readAntigravityCliUsage', () => {
     const caller = new AbortController();
     const pending = readAntigravityCliUsage(caller.signal, options());
     for (let i = 0; i < 20 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
+    const joined = readAntigravityCliUsage(undefined, options());
     caller.abort();
     await pending;
     release?.();
-    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    await expect(joined).resolves.toMatchObject({ statusReason: 'cli-exit-error' });
     expect(await readAntigravityCliUsage(undefined, options())).toMatchObject({ statusReason: 'cli-exit-error' });
     expect(spawnProcess).toHaveBeenCalledTimes(1);
   });
@@ -240,10 +241,11 @@ describe('readAntigravityCliUsage', () => {
       const caller = new AbortController();
       const pending = readAntigravityCliUsage(caller.signal, options({ refresh: true }));
       for (let i = 0; i < 20 && !release; i++) await Promise.resolve();
+      const joined = readAntigravityCliUsage(undefined, options());
       caller.abort();
       await pending;
       release?.();
-      await jest.advanceTimersByTimeAsync(10);
+      await expect(joined).resolves.toMatchObject({ status: 'available' });
       expect((await readAntigravityCliUsage(undefined, options())).status).toBe('available');
       expect(spawnProcess).toHaveBeenCalledTimes(2);
     } finally { jest.useRealTimers(); }
@@ -352,15 +354,16 @@ describe('readAntigravityCliUsage', () => {
       expect(spawnProcess).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps the kill backoff when the caller stopped waiting before the kill', async () => {
+    it('keeps the kill backoff when another caller waits through the timeout', async () => {
       const { options, spawnProcess } = harness([hang, answer(antigravityUsageJsonFixture())]);
       const caller = new AbortController();
       const pending = readAntigravityCliUsage(caller.signal, options());
       await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_TIMEOUT_MS - 1_000);
+      const joined = readAntigravityCliUsage(undefined, options());
       caller.abort();
       await pending;
       await jest.advanceTimersByTimeAsync(2_000);
-      // The run was killed after its caller left; the next read must not spawn at once.
+      await expect(joined).resolves.toMatchObject({ statusReason: 'cli-timeout' });
       expect(await readAntigravityCliUsage(undefined, options()))
         .toMatchObject({ statusReason: 'cli-timeout' });
       expect(spawnProcess).toHaveBeenCalledTimes(1);
@@ -380,7 +383,7 @@ describe('readAntigravityCliUsage', () => {
       expect(spawnProcess).toHaveBeenCalledTimes(ANTIGRAVITY_CLI_MAX_CONSECUTIVE_KILLS + 1);
     });
 
-    it('re-enables the source when a refresh run answers after its caller stopped waiting', async () => {
+    it('re-enables the source when a joined caller receives the refresh answer', async () => {
       const slowGood: Behaviour = (child) => { setTimeout(() => {
         child.stdout.emit('data', Buffer.from(JSON.stringify(antigravityUsageJsonFixture())));
         close(child, 0);
@@ -393,10 +396,11 @@ describe('readAntigravityCliUsage', () => {
       const caller = new AbortController();
       const pending = readAntigravityCliUsage(caller.signal, options({ refresh: true }));
       await jest.advanceTimersByTimeAsync(500);
+      const joined = readAntigravityCliUsage(undefined, options());
       caller.abort();
       await pending;
       await jest.advanceTimersByTimeAsync(2_000);
-      // The run settled with a good answer after its caller left: no refresh needed now.
+      await expect(joined).resolves.toMatchObject({ status: 'available' });
       expect((await readAntigravityCliUsage(undefined, options())).status).toBe('available');
       expect(spawnProcess).toHaveBeenCalledTimes(ANTIGRAVITY_CLI_MAX_CONSECUTIVE_KILLS + 1);
     });
@@ -430,29 +434,6 @@ describe('readAntigravityCliUsage', () => {
     const { options, spawnProcess } = harness([answer(antigravityUsageJsonFixture({ num_turns: 1 }))]);
     await readAntigravityCliUsage(undefined, options());
     expect(await readAntigravityCliUsage(undefined, options({ refresh: true })))
-      .toMatchObject({ sourceFailures: [{ cause: 'cli-disabled' }] });
-    expect(spawnProcess).toHaveBeenCalledTimes(1);
-  });
-
-  it('trips the breaker inside the shared run when its caller stopped waiting', async () => {
-    let release: (() => void) | undefined;
-    const late: Behaviour = (child) => {
-      release = () => {
-        child.stdout.emit('data', Buffer.from(JSON.stringify(antigravityUsageJsonFixture({ num_turns: 1 }))));
-        close(child, 0);
-      };
-    };
-    const { options, spawnProcess } = harness([late]);
-    const caller = new AbortController();
-    const pending = readAntigravityCliUsage(caller.signal, options());
-    for (let i = 0; i < 20 && !release; i++) await new Promise((resolve) => setImmediate(resolve));
-    expect(spawnProcess).toHaveBeenCalledTimes(1);
-    caller.abort();
-    await pending;
-    release?.();
-    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
-    // The billed run settled after its caller left; the breaker is still tripped.
-    expect(await readAntigravityCliUsage(undefined, options({ ownerKey: 'antigravity#cli-store:after' })))
       .toMatchObject({ sourceFailures: [{ cause: 'cli-disabled' }] });
     expect(spawnProcess).toHaveBeenCalledTimes(1);
   });
@@ -509,6 +490,57 @@ describe('readAntigravityCliUsage', () => {
   describe('a manual refresh and the cached reading', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
+
+    it('runs an accepted refresh after the invalidated child settles', async () => {
+      const { options, spawnProcess, killTree } = harness([hang, answer(antigravityUsageJsonFixture())]);
+      const prewarm = readAntigravityCliUsage(undefined, options());
+      await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS + 1);
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+      const refresh = readAntigravityCliUsage(undefined, options({ refresh: true }));
+      await jest.advanceTimersByTimeAsync(0);
+      await expect(prewarm).resolves.toMatchObject({ statusReason: 'cli-unavailable' });
+      await expect(refresh).resolves.toMatchObject({ status: 'available' });
+      expect(killTree).toHaveBeenCalledWith(4242);
+      expect(spawnProcess).toHaveBeenCalledTimes(2);
+    });
+
+    it('honors billing evidence from a child stopped by refresh invalidation', async () => {
+      const { options, spawnProcess, killTree } = harness([(child) => {
+        killTree.mockImplementationOnce(async () => {
+          child.stdout.emit('data', Buffer.from(JSON.stringify({ num_turns: 1, usage: { input_tokens: 5 } })));
+          close(child, null);
+        });
+      }]);
+      const prewarm = readAntigravityCliUsage(undefined, options());
+      await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS + 1);
+      const refresh = readAntigravityCliUsage(undefined, options({ refresh: true }));
+      await jest.advanceTimersByTimeAsync(0);
+      await prewarm;
+      await expect(refresh).resolves.toMatchObject({ sourceFailures: [{ cause: 'cli-disabled' }] });
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not restore backoff when an invalidated child returns an unparseable reply', async () => {
+      let closeWithBadReply: () => void = () => undefined;
+      const { options, spawnProcess } = harness([(child) => {
+        closeWithBadReply = () => {
+          child.stdout.emit('data', Buffer.from('malformed reply'));
+          close(child, 0);
+        };
+      }, answer(antigravityUsageJsonFixture())]);
+      const prewarm = readAntigravityCliUsage(undefined, options());
+      await jest.advanceTimersByTimeAsync(ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS + 1);
+      // Queue the parse continuation before invalidation, then cancel the refresh
+      // so a successful replacement cannot obscure stale backoff.
+      closeWithBadReply();
+      const caller = new AbortController();
+      const refresh = readAntigravityCliUsage(caller.signal, options({ refresh: true }));
+      caller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      await Promise.all([prewarm, refresh]);
+      await expect(readAntigravityCliUsage(undefined, options())).resolves.toMatchObject({ status: 'available' });
+      expect(spawnProcess).toHaveBeenCalledTimes(2);
+    });
 
     it('bypasses the cached reading past the refresh gap, and reuses it inside the gap', async () => {
       const { options, spawnProcess } = harness([answer(antigravityUsageJsonFixture())]);
@@ -574,8 +606,7 @@ describe('readAntigravityCliUsage', () => {
       const { options, spawnProcess, killTree, temporaryCwd, logger } =
         harness([hang, answer(antigravityUsageJsonFixture())]);
       const owner = new AbortController();
-      // The options prewarmAntigravityCliUsage passes: the teardown signal ends the wait and the run.
-      const pending = readAntigravityCliUsage(owner.signal, options({ runSignal: owner.signal }));
+      const pending = readAntigravityCliUsage(owner.signal, options());
       await started(spawnProcess);
       owner.abort();
       expect(await pending).toMatchObject({ statusReason: 'cli-unavailable' });
@@ -604,23 +635,23 @@ describe('readAntigravityCliUsage', () => {
       expect(spawnProcess).toHaveBeenCalledTimes(1);
     });
 
-    it('releases a joined read before cancelled directory preparation finishes', async () => {
+    it('keeps directory preparation alive for a joined reader after prewarm teardown', async () => {
       const { options, spawnProcess, temporaryCwd } = harness([answer(antigravityUsageJsonFixture())]);
       let finishCreation: (cwd: string) => void = () => undefined;
       temporaryCwd.create.mockImplementationOnce(() =>
         new Promise((resolve) => { finishCreation = resolve; }));
       const owner = new AbortController();
-      const prewarm = readAntigravityCliUsage(owner.signal, options({ runSignal: owner.signal }));
+      const prewarm = readAntigravityCliUsage(owner.signal, options());
       const joined = readAntigravityCliUsage(undefined, options());
-      owner.abort();
-      await prewarm;
-      expect(await joined).toMatchObject({ statusReason: 'cli-unavailable' });
-      expect(spawnProcess).not.toHaveBeenCalled();
-      expect((await readAntigravityCliUsage(undefined, options())).status).toBe('available');
-      expect(spawnProcess).toHaveBeenCalledTimes(1);
-      finishCreation('late-agy-usage-cwd');
       await settle();
-      expect(temporaryCwd.remove).toHaveBeenCalledWith('late-agy-usage-cwd');
+      owner.abort();
+      await expect(prewarm).resolves.toMatchObject({ statusReason: 'cli-unavailable' });
+      expect(spawnProcess).not.toHaveBeenCalled();
+      finishCreation('shared-agy-usage-cwd');
+      await expect(joined).resolves.toMatchObject({ status: 'available' });
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+      await settle();
+      expect(temporaryCwd.remove).toHaveBeenCalledWith('shared-agy-usage-cwd');
     });
 
     it('trips the breaker for billing output delivered after abort and before close', async () => {
@@ -633,9 +664,8 @@ describe('readAntigravityCliUsage', () => {
       const owner = new AbortController();
       const prewarm = readAntigravityCliUsage(owner.signal, options({ runSignal: owner.signal }));
       await started(spawnProcess);
-      const joined = readAntigravityCliUsage(undefined, options());
       owner.abort();
-      await Promise.all([prewarm, joined]);
+      await prewarm;
       expect(await readAntigravityCliUsage(undefined, options({ refresh: true })))
         .toMatchObject({ sourceFailures: [{ cause: 'cli-disabled' }] });
       expect(spawnProcess).toHaveBeenCalledTimes(1);
@@ -661,20 +691,21 @@ describe('readAntigravityCliUsage', () => {
       }
     });
 
-    it('does not back off a read that joined the cancelled run', async () => {
-      const { options, spawnProcess } = harness([hang, answer(antigravityUsageJsonFixture())]);
+    it('keeps the shared child alive when the prewarm caller cancels', async () => {
+      let finish: () => void = () => undefined;
+      const { options, spawnProcess, killTree } = harness([(child) => {
+        finish = () => answer(antigravityUsageJsonFixture())(child);
+      }]);
       const owner = new AbortController();
       const prewarm = readAntigravityCliUsage(owner.signal, options({ runSignal: owner.signal }));
       await started(spawnProcess);
       const joined = readAntigravityCliUsage(undefined, options());
       owner.abort();
-      await prewarm;
-      // Accepted limitation: the joined read gets one unavailable result ...
-      expect(await joined).toMatchObject({ statusReason: 'cli-unavailable' });
-      await settle();
-      // ... but is not held by a failure or kill backoff.
-      expect((await readAntigravityCliUsage(undefined, options())).status).toBe('available');
-      expect(spawnProcess).toHaveBeenCalledTimes(2);
+      await expect(prewarm).resolves.toMatchObject({ statusReason: 'cli-unavailable' });
+      expect(killTree).not.toHaveBeenCalled();
+      finish();
+      await expect(joined).resolves.toMatchObject({ status: 'available' });
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
     });
   });
 });

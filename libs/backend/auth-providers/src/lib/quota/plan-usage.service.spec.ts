@@ -1576,7 +1576,7 @@ describe('service disposal of fallback runs', () => {
 });
 
 describe('Antigravity refresh invalidation', () => {
-  it('evicts the previous login and fences an earlier read after a failed refresh', async () => {
+  it('returns the replacement snapshot to superseded callers and fences the previous login', async () => {
     resetAntigravityCliUsageForTests();
     const h = harness();
     const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'refresh-synthetic'));
@@ -1594,11 +1594,18 @@ describe('Antigravity refresh invalidation', () => {
     expect((await h.service.getOwnerSnapshot(target)).windows.length).toBeGreaterThan(0);
     h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
     const pending = h.service.getOwnerSnapshot(target);
-    const superseded = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    const caller = new AbortController();
+    const cancellable = h.service.getOwnerSnapshot(target, { signal: caller.signal });
+    const cancelled = expect(cancellable).rejects.toMatchObject({ name: 'AbortError' });
     const failed = { status: 'service-unavailable', statusReason: 'cli-not-found', windows: [] };
-    expect(await h.service.getOwnerSnapshot(target, { refresh: true })).toMatchObject(failed);
+    const refresh = h.service.getOwnerSnapshot(target, { refresh: true });
+    await Promise.resolve();
+    caller.abort();
+    await cancelled;
+    expect(await refresh).toMatchObject(failed);
+    expect(await pending).toEqual(await refresh);
     earlier.resolve(available);
-    await superseded;
+    await Promise.resolve();
     expect(await h.service.getOwnerSnapshot(target)).toMatchObject(failed);
     expect(h.ledger.snapshotFor(ownerRef.key)?.windows ?? []).toEqual([]);
   });

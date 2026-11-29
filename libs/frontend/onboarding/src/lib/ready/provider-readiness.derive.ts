@@ -33,6 +33,7 @@ export interface ProviderReadinessView {
   readonly path: string | null;
   readonly version: string | null;
   readonly source: 'installed' | 'bundled' | null;
+  readonly authenticationCheckedOnOpen?: true;
 }
 
 export interface ClaudeReadinessInputs {
@@ -143,6 +144,10 @@ export function deriveProviderSessionReadiness(
   if (input.readFailed || !row) return view(provider, 'error', null, null, null, 'local', 'binary');
   const version = row.version ?? null;
   if (!row.installed) return view(provider, 'missing');
+  if (row.authenticationCheckedOnOpen) return {
+    ...view(provider, 'ready', null, version, 'installed'),
+    authenticationCheckedOnOpen: true,
+  };
   return row.authenticated
     ? view(provider, 'ready', null, version, 'installed')
     : view(provider, 'signed-out', null, version, 'installed');

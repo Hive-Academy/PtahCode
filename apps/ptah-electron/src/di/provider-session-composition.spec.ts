@@ -155,7 +155,8 @@ describe('Electron provider-session composition', () => {
     expect(rows.antigravity).toEqual(
       expect.objectContaining({
         installed: true,
-        authenticated: true,
+        authenticated: false,
+        authenticationCheckedOnOpen: true,
         version: '1.2.3',
         signInHint: expect.any(String),
       }),
@@ -165,19 +166,21 @@ describe('Electron provider-session composition', () => {
     await h.scope.dispose();
   });
 
-  it('reports the adapter sign-in read at probe time', async () => {
+  it('leaves the Antigravity sign-in check to ACP on open', async () => {
     const h = harness();
     const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, input());
     binding.register();
     const probe = h.scope.resolve<ProviderSessionAuthStatusProbe>(
       CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
     );
-    // Added after binding: the lane is read per probe, not captured.
-    Object.assign(h.adapter, { ensureTokensFresh: jest.fn(async () => false) });
+    const ensureTokensFresh = jest.fn(async () => true);
+    Object.assign(h.adapter, { ensureTokensFresh });
     expect((await probe.probe()).antigravity).toMatchObject({
       installed: true,
       authenticated: false,
+      authenticationCheckedOnOpen: true,
     });
+    expect(ensureTokensFresh).not.toHaveBeenCalled();
     await binding.dispose();
     await h.scope.dispose();
   });

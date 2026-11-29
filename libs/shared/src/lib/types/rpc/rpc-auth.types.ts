@@ -414,6 +414,8 @@ export interface AuthGetAuthStatusResponse {
 export interface ProviderSessionAuthStatus {
   readonly installed: boolean;
   readonly authenticated: boolean;
+  /** The CLI is ready; ACP checks authentication when it opens a session. */
+  readonly authenticationCheckedOnOpen?: true;
   readonly version?: string;
   /** User-facing instruction for signing in (for example a CLI command). */
   readonly signInHint: string;
@@ -472,11 +474,12 @@ export interface EffectiveRouteProvider {
 }
 
 /**
- * Why a connection check failed: the draft-probe reasons, plus the two
+ * Why a connection check failed: the draft-probe reasons, plus the
  * verdicts of connections that sign in or run a local CLI.
  */
 export type ConnectionCheckFailureReason =
   | ProbeFailureReason
+  | 'authentication-deferred' // ACP checks sign-in when the session opens
   | 'signed-out' // Copilot / Codex: no valid sign-in
   | 'not-installed'; // Claude CLI: not detected
 
