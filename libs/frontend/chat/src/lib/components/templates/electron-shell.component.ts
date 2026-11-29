@@ -809,7 +809,7 @@ export class ElectronShellComponent {
   protected readonly setupAttentionCount = computed(
     () => this.setupEntry?.attentionCount() ?? 0,
   );
-  /** Setup runs still running; drives the tab's pulsing dot. */
+  /** Setup runs still running; drives the Setup button's pulsing dot. */
   protected readonly setupRunningCount = computed(
     () => this.setupEntry?.runningCount() ?? 0,
   );

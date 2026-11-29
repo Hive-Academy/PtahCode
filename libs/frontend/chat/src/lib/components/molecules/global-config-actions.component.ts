@@ -44,7 +44,7 @@ import {
     @for (item of items; track item.id) {
       <button
         type="button"
-        class="relative"
+        [class.setup-hub-button]="item.id === 'onboarding'"
         ptahIconButton
         [label]="item.id === 'onboarding' ? setupLabel() : item.label"
         [attr.data-test]="'config-menu-item-' + (item.testId ?? item.id)"
@@ -82,11 +82,33 @@ import {
     :host {
       display: contents;
     }
+    /* The ptahIconButton base rule clips its content (overflow: hidden at
+       id-level specificity, ptah-button.css). The Setup hints sit on the
+       button edge, so this rule must outrank it to let them show. */
+    button.btn.setup-hub-button[data-ptah-button]:is(.btn, #ptah-button) {
+      overflow: visible;
+    }
     .setup-attention-badge {
       position: absolute;
-      top: -0.125rem;
-      right: -0.125rem;
+      top: -0.25rem;
+      right: -0.25rem;
       pointer-events: none;
+      /* The soft badge tint is translucent: layer it over the navbar surface
+         so the wrench strokes do not show through the count. */
+      background-image: linear-gradient(
+        color-mix(
+          in oklch,
+          var(--_ink) var(--ptah-badge-fill-mix),
+          transparent
+        ),
+        color-mix(in oklch, var(--_ink) var(--ptah-badge-fill-mix), transparent)
+      );
+      background-color: var(--surface-1);
+      border-color: color-mix(
+        in oklch,
+        var(--_ink) var(--ptah-badge-edge-mix),
+        transparent
+      );
     }
     /* Setup running hint (TASK_2026_2330). Same pulse as the ptah-status run
        glyph: compositor properties only, off under reduced motion. */

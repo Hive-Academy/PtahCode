@@ -3,7 +3,7 @@
  * The button sits in the global config actions after the navbar reorder.
  *
  * Pins plan component 5 and the revision-1 review contracts:
- *   - the tab names the attention count in its aria-label
+ *   - the Setup button names the attention count in its aria-label
  *     ("Setup: 2 runs need attention") and shows it as an aria-hidden hint
  *     badge, the same pattern as the Machines approvals badge (D11);
  *   - while a run is running, a small dot pulses opacity/transform only;
@@ -67,7 +67,7 @@ class OnboardingRootTestComponent {}
 })
 class OnboardingSkillsTestComponent {}
 
-describe('ElectronShellComponent Setup tab badge', () => {
+describe('ElectronShellComponent Setup button badge', () => {
   let fixture: ComponentFixture<ElectronShellComponent>;
   const layoutStub = {
     hasWorkspaceFolders: signal(true),
@@ -103,7 +103,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
     return fixture.nativeElement as HTMLElement;
   }
 
-  function setupTab(): HTMLButtonElement | null {
+  function setupButton(): HTMLButtonElement | null {
     return shell().querySelector<HTMLButtonElement>(
       '[data-test="config-menu-item-setup-hub"]',
     );
@@ -212,6 +212,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
     entryStub.openSetup.mockReset().mockResolvedValue('navigated');
     appStateStub.currentView.set('chat');
     appStateStub.openConfigurationSurface.set(null);
+    layoutStub.hasWorkspaceFolders.set(true);
     await mount();
   });
 
@@ -220,17 +221,17 @@ describe('ElectronShellComponent Setup tab badge', () => {
   describe('attention badge and label', () => {
     it('shows no badge and keeps the plain label while nothing needs attention', () => {
       expect(attentionBadge()).toBeNull();
-      expect(setupTab()!.getAttribute('aria-label')).toBe('Setup');
+      expect(setupButton()!.getAttribute('aria-label')).toBe('Setup');
     });
 
-    it('names the attention count in the tab label and shows it as a hint', () => {
+    it('names the attention count in the button label and shows it as a hint', () => {
       entryStub.attentionCount.set(2);
       fixture.detectChanges();
       const badge = attentionBadge()!;
       expect(badge.textContent?.trim()).toBe('2');
       expect(badge.getAttribute('aria-hidden')).toBe('true');
       expect(badge.tagName).toBe('SPAN');
-      expect(setupTab()!.getAttribute('aria-label')).toBe(
+      expect(setupButton()!.getAttribute('aria-label')).toBe(
         'Setup: 2 runs need attention',
       );
     });
@@ -239,7 +240,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
       entryStub.attentionCount.set(1);
       fixture.detectChanges();
       expect(attentionBadge()!.textContent?.trim()).toBe('1');
-      expect(setupTab()!.getAttribute('aria-label')).toBe(
+      expect(setupButton()!.getAttribute('aria-label')).toBe(
         'Setup: 1 run needs attention',
       );
     });
@@ -266,16 +267,32 @@ describe('ElectronShellComponent Setup tab badge', () => {
 
   describe('openSetupHub delegation', () => {
     it('opens the active run through the entry port', async () => {
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       expect(entryStub.openSetup).toHaveBeenCalledTimes(1);
       expect(appStateStub.setCurrentView).not.toHaveBeenCalled();
       expect(surfaceRouterStub.navigateToSurface).not.toHaveBeenCalled();
     });
 
+    it('shows the hints and opens Setup through the entry port without a workspace folder', async () => {
+      layoutStub.hasWorkspaceFolders.set(false);
+      entryStub.attentionCount.set(1);
+      entryStub.runningCount.set(1);
+      fixture.detectChanges();
+      expect(setupButton()!.getAttribute('aria-label')).toBe(
+        'Setup: 1 run needs attention',
+      );
+      expect(attentionBadge()).not.toBeNull();
+      expect(runningDot()).not.toBeNull();
+      setupButton()!.click();
+      await fixture.whenStable();
+      expect(entryStub.openSetup).toHaveBeenCalledTimes(1);
+      expect(appStateStub.setCurrentView).not.toHaveBeenCalled();
+    });
+
     it('does not act on an already-there outcome', async () => {
       entryStub.openSetup.mockResolvedValueOnce('already-there');
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       expect(appStateStub.setCurrentView).not.toHaveBeenCalled();
       expect(surfaceRouterStub.navigateToSurface).not.toHaveBeenCalled();
@@ -289,7 +306,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
           resolveSetup = done;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
       // The user clicks Machines while the Setup navigation is still
       // pending. The newer navigation owns the screen; the superseded Setup
       // request must not override it with a Home fallback.
@@ -303,7 +320,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
 
     it('falls back to the bare onboarding root when the port fails', async () => {
       entryStub.openSetup.mockResolvedValueOnce('failed');
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       expect(surfaceRouterStub.navigateToSurface).toHaveBeenCalledWith(
         'onboarding',
@@ -313,7 +330,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
 
     it('routes a rejected port call through the same failure fallback', async () => {
       entryStub.openSetup.mockRejectedValueOnce(new Error('port broke'));
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       expect(surfaceRouterStub.navigateToSurface).toHaveBeenCalledWith(
         'onboarding',
@@ -325,7 +342,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
       entryStub.openSetup.mockImplementationOnce(() => {
         throw new Error('sync throw');
       });
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       expect(surfaceRouterStub.navigateToSurface).toHaveBeenCalledWith(
         'onboarding',
@@ -340,10 +357,10 @@ describe('ElectronShellComponent Setup tab badge', () => {
           resolveFirst = done;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
       // A second Setup click supersedes the first and succeeds.
       entryStub.openSetup.mockResolvedValueOnce('navigated');
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       // The first click's late failure is stale; it must not reach Home.
       resolveFirst('failed');
@@ -362,7 +379,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
           rejectSetup = reject;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
 
       // The user clicks Machines, and that newer navigation settles.
       machinesTab()!.click();
@@ -390,7 +407,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
           resolveSetup = done;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
 
       machinesTab()!.click();
       await router.navigateByUrl('/machines');
@@ -408,7 +425,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
     it('falls back to the bare onboarding view when the token is absent', async () => {
       TestBed.resetTestingModule();
       await mount({ withEntry: false });
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
       expect(entryStub.openSetup).not.toHaveBeenCalled();
       expect(appStateStub.setCurrentView).toHaveBeenCalledWith('onboarding');
@@ -422,7 +439,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
       appStateStub.currentView.set('onboarding');
       fixture.detectChanges();
 
-      setupTab()?.click();
+      setupButton()?.click();
       await fixture.whenStable();
 
       expect(router.url).toBe('/onboarding');
@@ -440,7 +457,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
           rejectSetup = reject;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
 
       // The global config actions navigate without any shell tab handler.
       await router.navigateByUrl('/settings');
@@ -468,7 +485,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
           resolveSetup = resolve;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
 
       // Settings -> Machines -> Settings restores the URL seen at the click.
       await router.navigateByUrl('/machines');
@@ -488,7 +505,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
           resolveSetup = resolve;
         }),
       );
-      setupTab()!.click();
+      setupButton()!.click();
 
       // A host SWITCH_VIEW goes straight to app state.
       appStateStub.currentView.set('settings');
@@ -506,7 +523,7 @@ describe('ElectronShellComponent Setup tab badge', () => {
       expect(router.url).toBe('/onboarding/analyze/skills');
 
       entryStub.openSetup.mockResolvedValueOnce('failed');
-      setupTab()!.click();
+      setupButton()!.click();
       await fixture.whenStable();
 
       // `setCurrentView('onboarding')` alone is a no-op on a Setup child
