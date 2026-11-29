@@ -95,7 +95,7 @@ function sourceOf(decide: jest.Mock): RouteCandidateSource {
 
 function locator(options: {
   readonly registered: boolean;
-  readonly service?: Pick<RouteDecideService, 'decide'>;
+  readonly service?: Partial<Pick<RouteDecideService, 'decide' | 'spawnFacts' | 'rankForSpawn'>>;
 }): {
   readonly container: RouteServiceLocator;
   readonly isRegistered: jest.Mock;
@@ -413,5 +413,50 @@ describe('route namespace dispatch context and limit errors', () => {
     const rows = [cliRow('codex'), cliRow('grok'), cliRow('ptah-cli', 'glm')];
     await expect(source.limitEvidence?.(rows)).rejects.toBe(failure);
     await expect(source.limits(rows)).rejects.toBe(failure);
+  });
+});
+
+
+describe('spawn routing namespace', () => {
+  it('leaves spawn routing unavailable when the service is unregistered', () => {
+    const { container, resolve } = locator({ registered: false });
+    const namespace = buildRouteNamespace({ agent: agent(), hasIDECapabilities: false, container });
+    expect(namespace.rankForSpawn).toBeUndefined();
+    expect(namespace.spawnFacts).toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('ranks with the host candidate source', async () => {
+    const result = { kind: 'unavailable', reason: 'no eligible lane' } as const;
+    const rankForSpawn = jest.fn().mockResolvedValue(result);
+    const rows = [cliRow('codex')];
+    const host = agent({ list: jest.fn().mockResolvedValue(rows) });
+    const namespace = buildRouteNamespace({
+      agent: host, hasIDECapabilities: false,
+      container: locator({ registered: true, service: { rankForSpawn } }).container,
+    });
+    const input = { task: 'implement', callerSessionId: 'caller', calibration: null };
+    await expect(namespace.rankForSpawn?.(input)).resolves.toBe(result);
+    expect(rankForSpawn).toHaveBeenCalledWith(input, expect.any(Object));
+    const source = sourceOf(rankForSpawn);
+    await expect(source.rows()).resolves.toEqual(rows);
+    await source.limits(rows);
+    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true });
+  });
+
+  it('reads recorded facts without listing lanes', () => {
+    const facts = {
+      routeId: 'r', phaseId: 'p', laneId: 'codex', model: 'default', effort: 'medium',
+      source: 'ranking', decisionModel: null, proposalConfidence: null,
+    } as const;
+    const spawnFacts = jest.fn(() => facts);
+    const host = agent();
+    const namespace = buildRouteNamespace({
+      agent: host, hasIDECapabilities: false,
+      container: locator({ registered: true, service: { spawnFacts } }).container,
+    });
+    expect(namespace.spawnFacts?.('r', 'p')).toBe(facts);
+    expect(spawnFacts).toHaveBeenCalledWith('r', 'p');
+    expect(host.list).not.toHaveBeenCalled();
   });
 });

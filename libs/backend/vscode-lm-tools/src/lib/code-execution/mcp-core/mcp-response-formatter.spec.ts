@@ -2395,3 +2395,30 @@ describe('mcp-response-formatter › browser tools', () => {
     expect(out).toMatch(/Recording.*Inactive/);
   });
 });
+
+describe('formatAgentSpawn compact routing', () => {
+  const result = {
+    agentId: 'agent-1' as import('@ptah-extension/shared').SpawnAgentResult['agentId'],
+    cli: 'codex', status: 'running', startedAt: '2026-01-01',
+  } as const;
+  const facts = {
+    routeId: 'r1', phaseId: 'p1', source: 'pin', laneId: 'codex', model: 'model',
+    effort: 'high', decisionModel: null, proposalConfidence: null,
+  } as const;
+
+  it.each([
+    [{ laneId: 'cursor', total: 71 }, 'cursor (71)'],
+    [null, 'none'],
+  ] as const)('prints exactly three routing lines for %o', async (alternative, expected) => {
+    const { formatAgentSpawn } = await import('./mcp-response-formatter');
+    const output = formatAgentSpawn({ ...result, routing: { facts, alternative } });
+    expect(output.split('\n').map(line => line.trim()).filter(line => /^(Routing|Route|Alternative):/.test(line)))
+      .toEqual(['Routing: pin', 'Route: r1/p1', `Alternative: ${expected}`]);
+    expect(output).not.toMatch(/candidates|trace|disposition|score/i);
+  });
+
+  it('omits routing lines without a summary', async () => {
+    const { formatAgentSpawn } = await import('./mcp-response-formatter');
+    expect(formatAgentSpawn(result)).not.toMatch(/Routing:|Route:|Alternative:/);
+  });
+});
