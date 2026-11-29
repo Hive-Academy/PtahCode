@@ -21,6 +21,7 @@ import {
   type HostRoutingSetting,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
+import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import type { CliDetectionResult as CandidateRow } from '@ptah-extension/shared';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -91,15 +92,17 @@ export function buildRouteCandidateSource(
   agent: RouteAgent,
   readListDeps?: () => EffectiveToolListDependencies | null,
   childSession?: { canStart(): SessionChildEligibility },
+  now: () => number = Date.now,
 ): RouteCandidateSource {
   const rowsById = new Map<string, CandidateRow>();
   const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows) => {
-    const listed = await agent.limits?.(rows);
+    const listed = await agent.limits?.(rows, { allowCliFallback: true });
     if (listed === undefined) return null;
     const map = new Map<string, LimitEvidence>();
+    const checkedAt = now();
     for (const entry of listed) {
       map.set(limitKey(entry.row), {
-        state: entry.state.state,
+        state: effectiveLaneState(entry, checkedAt),
         lookup: entry.lookup,
         status: entry.snapshot?.status ?? null,
         readAt: entry.snapshot?.readAt ?? null,
