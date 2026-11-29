@@ -36,9 +36,9 @@ import { killProcessTree } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { PlanLimitStatusReason, PlanLimitWindow } from '@ptah-extension/shared';
 import {
-  runFallbackUsage,
+  invalidateFallbackUsage, runFallbackUsage,
   type FallbackExecutor,
-  type FallbackReason,
+  type FallbackReason, type FallbackStopCause,
 } from './fallback-usage.runner';
 import { FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS } from './fallback-usage.constants';
 import { antigravityCliStoreOwnerKey } from '../provider-owner.resolver';
@@ -67,6 +67,10 @@ export const ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS = 10_000;
  * How long one successful reading is reused. Kept short: agy exposes no
  * account identity to check, so after an agy account switch that the CLI
  * store does not show, the previous account's windows can show this long.
+ * A manual refresh drops the cached reading and runs agy again, so it never
+ * shows the older account's windows, also when that run fails. A refresh
+ * inside {@link ANTIGRAVITY_CLI_REFRESH_MIN_GAP_MS} of the last run is paced
+ * like a normal read and may still be served from the cache.
  */
 export const ANTIGRAVITY_CLI_CACHE_MS = 60_000;
 /** stdout kept per run; more is treated as a run that did not answer like `/usage`. */
@@ -236,9 +240,10 @@ export type AgySpawn = (executable: string, args: string[], options: SpawnOption
  */
 export function createAntigravityCliExecutor(
   env: NodeJS.ProcessEnv,
-  onKill: (partialStdout: string) => void,
+  onKill: (partialStdout: string, cause?: FallbackStopCause) => void,
   spawnProcess: AgySpawn = spawn,
   killTree: (pid: number) => Promise<void> = (pid) => killProcessTree(pid, 'SIGKILL'),
+  onBillingEvidence?: () => void,
 ): FallbackExecutor {
   return { start(executable, args, cwd) {
     const child = spawnProcess(executable, [...args], { shell: false, windowsHide: true,
@@ -251,22 +256,30 @@ export function createAntigravityCliExecutor(
     let killReported = false;
     // A run stopped for too much output is a parse failure, not a slow run.
     let overflowed = false;
-    const reportKill = (): void => {
+    const inspectBilling = (): void => {
+      if (onBillingEvidence && killedRunShowsBilling(stdout)) onBillingEvidence();
+    };
+    const reportKill = (cause?: FallbackStopCause): void => {
+      inspectBilling();
       if (killReported || overflowed) return;
       killReported = true;
-      onKill(stdout);
+      onKill(stdout, cause);
     };
     const result = new Promise<string>((resolve, reject) => {
       child.stdout?.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > ANTIGRAVITY_CLI_MAX_STDOUT_BYTES) {
+        const remaining = ANTIGRAVITY_CLI_MAX_STDOUT_BYTES - size;
+        if (remaining > 0) stdout += chunk.subarray(0, remaining).toString('utf8');
+        size += Math.min(chunk.length, remaining);
+        if (chunk.length > remaining) {
           overflowed = true;
           reject(new Error('output-cap'));
         }
-        else stdout += chunk.toString('utf8');
       });
       child.on('error', reject);
-      child.on('close', (code: number | null) => resolve(JSON.stringify({ exitCode: code, stdout })));
+      child.on('close', (code: number | null) => {
+        inspectBilling();
+        resolve(JSON.stringify({ exitCode: code, stdout }));
+      });
     });
     child.once('exit', () => { exited = true; });
     const closed = new Promise<void>((resolve) => child.once('close', () => {
@@ -277,10 +290,10 @@ export function createAntigravityCliExecutor(
     // A spawn that failed (agy not found) has no pid and never ran: no kill counts.
     return {
       pid, result, closed, exited: () => exited, isClosed: () => closedFully,
-      kill: () => { if (pid) reportKill(); child.kill(); },
-      killTree: async () => {
+      kill: (cause) => { if (pid) reportKill(cause); child.kill(); },
+      killTree: async (cause) => {
         if (!pid) return;
-        reportKill();
+        reportKill(cause);
         await killTree(pid);
       },
     };
@@ -326,6 +339,12 @@ export interface AntigravityCliUsageOptions {
   readonly ownerKey: string;
   /** A manual refresh: may start a run through a kill backoff or a kill-disable. */
   readonly refresh?: boolean;
+  readonly onRefreshInvalidated?: () => void;
+  /**
+   * Cancels the run itself (its owner went away), not only this caller's
+   * wait. The stop it causes is not counted as a kill.
+   */
+  readonly runSignal?: AbortSignal;
   readonly logger?: Logger;
   readonly now?: () => number;
   readonly env?: NodeJS.ProcessEnv;
@@ -370,11 +389,8 @@ function trip(cause: 'billed', logger: Logger | undefined): void {
  * Without billing evidence the kill backs off and counts; the source stops
  * only after {@link ANTIGRAVITY_CLI_MAX_CONSECUTIVE_KILLS} kills in a row.
  */
-function recordKill(partialStdout: string, logger: Logger | undefined, now: () => number): void {
-  if (killedRunShowsBilling(partialStdout)) {
-    trip('billed', logger);
-    return;
-  }
+function recordKill(logger: Logger | undefined, now: () => number): void {
+  if (disabledBy === 'billed') return;
   killStreak += 1;
   killsSeen += 1;
   killRetryAt = now() + killBackoffMs();
@@ -420,15 +436,22 @@ export async function readAntigravityCliUsage(
   if (killRetryAt > now() && !mayRetry) return cliFailure('cli-timeout', 'cli-timeout');
   const held = backoff.get(key);
   if (held && held.until > now() && !mayRetry) return held.reading;
+  if (mayRetry && !signal?.aborted && !options.runSignal?.aborted) {
+    invalidateFallbackUsage('antigravity', key);
+    backoff.delete(key);
+    options.onRefreshInvalidated?.();
+  }
   const killsBefore = killsSeen;
-  const reading = await readOnce(signal, options, now, mayRetry);
+  const { cancelled, ...reading } = await readOnce(signal, options, now, mayRetry);
   const cause = reading.sourceFailures?.[0]?.cause;
   // No backoff for a success, the breaker, a run still owned by another
   // caller, a caller that stopped waiting (its run goes on and settles).
   // A read that ended in a kill is held by `killRetryAt`, not by this map.
   // A caller that stopped waiting leaves the map alone: the shared run records
   // its own failure (see `parse`), and the abort reading is not a failure of agy.
-  if (signal?.aborted) return reading;
+  // A run cancelled by its owner is not a failure of agy either, also for a
+  // read that joined it.
+  if (cancelled || signal?.aborted || options.runSignal?.aborted) return reading;
   if (reading.status === 'available' || cause === 'cli-disabled' || cause === 'cli-busy'
     || killsSeen !== killsBefore)
     backoff.delete(key);
@@ -441,14 +464,15 @@ async function readOnce(
   options: AntigravityCliUsageOptions,
   now: () => number,
   mayRetry: boolean,
-): Promise<AntigravityUsageReading> {
+): Promise<AntigravityUsageReading & { readonly cancelled?: true }> {
   const { logger } = options;
   const key = options.ownerKey;
   const blocked = (): boolean => disabledBy === 'billed' || (disabledBy === 'killed' && !mayRetry);
   const executables = options.executables ?? antigravityCliCandidates(options.env);
   if (executables.length === 0) return cliFailure('cli-not-found', 'cli-not-found');
   const inner = createAntigravityCliExecutor(antigravityCliEnv(options.env ?? process.env),
-    (partialStdout) => recordKill(partialStdout, logger, now), options.spawnProcess, options.killTree);
+    (_stdout, cause) => { if (cause !== 'cancel') recordKill(logger, now); },
+    options.spawnProcess, options.killTree, () => trip('billed', logger));
   const executor: FallbackExecutor = { start: (executable, args, cwd) => {
     lastRunAt = now();
     const handle = inner.start(executable, args, cwd);
@@ -492,7 +516,7 @@ async function readOnce(
         }
         return parsed;
       },
-      signal, now, logger,
+      signal, runSignal: options.runSignal, now, logger,
     });
     if (result.ok) {
       const output = result.value;
@@ -504,16 +528,22 @@ async function readOnce(
       return { status: 'available', fetchedAt: result.readAt, windowSetEstablished: true,
         windows: output.windows, source: 'cli-command', readAt: result.readAt };
     }
+    if (result.cancelled) return { ...runnerFailure(result.reason), cancelled: true };
     if (result.reason !== 'cli-not-found') return runnerFailure(result.reason);
     failure = result.reason;
   }
   return runnerFailure(failure ?? 'cli-not-found');
 }
 
-/** Start the shared quota read before launching ACP, off the session's critical path. */
-export function prewarmAntigravityCliUsage(logger?: Logger): void {
+/**
+ * Start the shared quota read before launching ACP, off the session's critical
+ * path. `signal` is the session's teardown: when it aborts, the run is stopped
+ * and its temporary directory removed; an already-aborted signal starts nothing.
+ */
+export function prewarmAntigravityCliUsage(logger?: Logger, signal?: AbortSignal): void {
+  if (signal?.aborted) return;
   const ownerKey = antigravityCliStoreOwnerKey();
-  void readAntigravityCliUsage(undefined, { ownerKey, logger }).catch((error: unknown) => {
+  void readAntigravityCliUsage(signal, { ownerKey, logger, runSignal: signal }).catch((error: unknown) => {
     logger?.debug('[PlanUsage] Antigravity quota warmup failed', {
       reason: error instanceof Error ? error.name : 'unknown',
     });
@@ -521,13 +551,13 @@ export function prewarmAntigravityCliUsage(logger?: Logger): void {
 }
 
 export function createAntigravityCliUsageReader(logger: Logger, now: () => number = Date.now): PlanUsageReader {
-  return async ({ target, signal, refresh }) => {
+  return async ({ target, signal, refresh, onRefreshInvalidated }) => {
     const ownerKey = antigravityCliStoreOwnerKey();
     if (target.ownerRef.identityKind === 'account' || target.ownerRef.identityKind === 'credential' ||
       (target.ownerRef.identityKind === 'cli-store' && target.ownerRef.key !== ownerKey)) {
       return { status: 'service-unavailable', windows: [], windowSetEstablished: false, sourceInvalid: true };
     }
-    const reading = await readAntigravityCliUsage(signal, { ownerKey, logger, now, refresh });
+    const reading = await readAntigravityCliUsage(signal, { ownerKey, logger, now, refresh, onRefreshInvalidated });
     for (const failure of reading.sourceFailures ?? []) {
       logger.debug('[PlanUsage] Antigravity usage source failed', failure);
     }

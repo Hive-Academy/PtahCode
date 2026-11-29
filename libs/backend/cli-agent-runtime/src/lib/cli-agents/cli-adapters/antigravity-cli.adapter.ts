@@ -75,6 +75,19 @@ function isAgyEffort(value: string | undefined): value is AgyEffort {
 
 const AGY_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/;
 
+/**
+ * Aborts the usage prewarm when the lane is aborted. The listener fires at
+ * most once and goes with the lane's signal, so a lane that ends without an
+ * abort leaves the finished prewarm alone.
+ */
+function linkPrewarmToLane(lane: AbortSignal, prewarm: AbortController): void {
+  if (lane.aborted) {
+    prewarm.abort();
+    return;
+  }
+  lane.addEventListener('abort', () => prewarm.abort(), { once: true });
+}
+
 /** How long the ids of the last successful `agy models` read stay current. */
 const AGY_MODEL_IDS_FRESH_MS = 10 * 60_000;
 
@@ -367,35 +380,47 @@ export class AntigravityCliAdapter implements CliAdapter {
       antigravityAcpManifest(this.roleChannel),
       options,
     );
-    prewarmAntigravityCliUsage(this.logger);
+    // The usage prewarm lives as long as the lane: aborting the lane handle
+    // (CLI Engine teardown kills through it) or failing to create it stops
+    // the `agy /usage` run too.
+    const prewarm = new AbortController();
+    prewarmAntigravityCliUsage(this.logger, prewarm.signal);
     this.logger?.info('[AntigravityCliAdapter] lane runs on agy acp', {
       agentId: options.agentId,
     });
-    const model = options.model
-      ? agyModelId(
-          options.model,
-          await this.currentModelIds(binary),
-          this.logger,
-          isAgyEffort(options.reasoningEffort) ? options.reasoningEffort : undefined,
-        )
-      : undefined;
-    return createProviderSessionLaneHandle({
-      profile: antigravityAcpProfile,
-      options: {
-        ...options,
-        model,
-        autoApprove: antigravitySkipsPermissions(options),
-      },
-      command: binary,
-      spawner: this.spawner,
-      // Without a spawner or a seam factory the lane handle reports the
-      // missing spawner; a wrapped factory would hide that.
-      transportFactory:
-        this.spawner || this.acp.transportFactory
-          ? withAgyConptyNoiseFilter(this.acp.transportFactory)
-          : undefined,
-      logger: this.logger,
-    });
+    let handle: SdkHandle;
+    try {
+      const model = options.model
+        ? agyModelId(
+            options.model,
+            await this.currentModelIds(binary),
+            this.logger,
+            isAgyEffort(options.reasoningEffort) ? options.reasoningEffort : undefined,
+          )
+        : undefined;
+      handle = createProviderSessionLaneHandle({
+        profile: antigravityAcpProfile,
+        options: {
+          ...options,
+          model,
+          autoApprove: antigravitySkipsPermissions(options),
+        },
+        command: binary,
+        spawner: this.spawner,
+        // Without a spawner or a seam factory the lane handle reports the
+        // missing spawner; a wrapped factory would hide that.
+        transportFactory:
+          this.spawner || this.acp.transportFactory
+            ? withAgyConptyNoiseFilter(this.acp.transportFactory)
+            : undefined,
+        logger: this.logger,
+      });
+    } catch (error: unknown) {
+      prewarm.abort();
+      throw error;
+    }
+    linkPrewarmToLane(handle.abort.signal, prewarm);
+    return handle;
   }
 
   parseOutput(raw: string): string {

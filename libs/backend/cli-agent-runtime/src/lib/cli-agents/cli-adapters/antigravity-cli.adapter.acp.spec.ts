@@ -36,6 +36,21 @@ jest.mock('@ptah-extension/auth-providers', () => ({
   prewarmAntigravityCliUsage: jest.fn(),
 }));
 
+/** Delegates to the real lane handle; a spec can make one creation throw. */
+const mockCreateLaneHandle = jest.fn();
+jest.mock('./provider-session/provider-session-lane-handle', () => {
+  const actual = jest.requireActual<
+    typeof import('./provider-session/provider-session-lane-handle')
+  >('./provider-session/provider-session-lane-handle');
+  mockCreateLaneHandle.mockImplementation(actual.createProviderSessionLaneHandle);
+  return {
+    ...actual,
+    createProviderSessionLaneHandle: (
+      ...args: Parameters<typeof actual.createProviderSessionLaneHandle>
+    ) => mockCreateLaneHandle(...args),
+  };
+});
+
 jest.mock('./cli-adapter.utils', () => {
   const actual = jest.requireActual<typeof import('./cli-adapter.utils')>(
     './cli-adapter.utils',
@@ -603,6 +618,30 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       lane.stream.find((event) => event.eventType === 'message_complete'),
     ).toMatchObject({ model: 'gemini-3.8-flash-low' });
     lane.handle.abort.abort();
+  });
+
+  /** The signal the lane passed to the usage prewarm. */
+  function prewarmSignal(): AbortSignal {
+    const calls = jest.mocked(prewarmAntigravityCliUsage).mock.calls;
+    const signal = calls[calls.length - 1]?.[1];
+    if (!signal) throw new Error('the lane passed no prewarm signal');
+    return signal;
+  }
+
+  it('stops the usage prewarm when the lane handle is aborted', async () => {
+    const lane = await startLane(TOOL_USE, () => 'hold');
+    const signal = prewarmSignal();
+    expect(signal.aborted).toBe(false);
+    lane.handle.abort.abort();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('stops the usage prewarm when the lane handle cannot be created', async () => {
+    mockCreateLaneHandle.mockImplementationOnce(() => {
+      throw new Error('lane handle refused');
+    });
+    await expect(startLane(TOOL_USE, () => 'result')).rejects.toThrow('lane handle refused');
+    expect(prewarmSignal().aborted).toBe(true);
   });
 
   it('sends a retired saved id as a live id of the closest base', async () => {

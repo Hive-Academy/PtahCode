@@ -71,6 +71,8 @@ export interface PlanUsageReadRequest {
   readonly credential?: PlanSecret;
   readonly refresh: boolean;
   readonly allowCliFallback?: boolean;
+  /** Called when the source discards its pre-refresh account readings. */
+  readonly onRefreshInvalidated?: () => void;
   /**
    * Local CLI accounting range expressed as OpenCode's `--days` value.
    * `0` means today. Omitted leaves the CLI's default aggregation intact.

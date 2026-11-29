@@ -126,6 +126,7 @@ export type PlanUsageLedger = Pick<
   | 'clearProviderOwnerEvidence'
   | 'clearOwnerEvidenceByPattern'
   | 'removeProviderWindowEvidence'
+  | 'removeAntigravityCliWindowEvidence'
 >;
 /** The credential surface the service reads secrets through. */
 export type PlanUsageCredentials = Pick<PlanCredentialSource, 'resolve'>;
@@ -147,6 +148,7 @@ interface CachedReading {
 interface Flight {
   readonly key: string;
   readonly ownerKey: string;
+  readonly sequence: number;
   readonly promise: Promise<PlanLimitOwnerSnapshot>;
   readonly controller: AbortController;
   /** Callers with a signal still waiting. */
@@ -317,7 +319,12 @@ export class PlanUsageService {
       : !cached ? 'empty'
       : options.allowCliFallback && cached.reading.status !== 'available' ? 'cli-fallback'
       : 'expired';
-    const joining = this.flights.has(flightKey(target) + (options.allowCliFallback ? ':cli' : ''));
+    const keyForFlight = flightKey(target) + (options.allowCliFallback ? ':cli' : '');
+    const antigravity = normaliseOwnerProviderId(target.providerId) === 'antigravity';
+    const refreshKey = keyForFlight + ':refresh';
+    const active = (antigravity ? this.flights.get(refreshKey) : undefined) ??
+      (!(antigravity && options.refresh) ? this.flights.get(keyForFlight) : undefined);
+    const joining = active !== undefined;
     if (joining) this.flightJoins += 1;
     else this.flightStarts += 1;
     this.logger.debug('[PlanUsage] owner snapshot request', {
@@ -326,8 +333,8 @@ export class PlanUsageService {
       hits: this.cacheHits, joins: this.flightJoins, starts: this.flightStarts,
     });
     const flight =
-      this.flights.get(flightKey(target) + (options.allowCliFallback ? ':cli' : '')) ??
-      this.startFlight(target, options.refresh === true, options.allowCliFallback === true);
+      active ?? this.startFlight(target, options.refresh === true, options.allowCliFallback === true,
+        antigravity && options.refresh ? refreshKey : keyForFlight);
     return this.join(flight, signal);
   }
 
@@ -348,13 +355,18 @@ export class PlanUsageService {
 
   // ------------------------------------------------------- single flight
 
-  private startFlight(target: PlanOwnerTarget, refresh: boolean, allowCliFallback: boolean): Flight {
+  private startFlight(target: PlanOwnerTarget, refresh: boolean, allowCliFallback: boolean, key: string): Flight {
     const controller = new AbortController();
     const sequence = ++this.nextReadSequence;
-    const read = this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+    // Publish the refresh flight before invalidation can notify ledger listeners.
+    const startRead = () => this.read(target, refresh, controller.signal, allowCliFallback, sequence);
+    const read = refresh && normaliseOwnerProviderId(target.providerId) === 'antigravity'
+      ? Promise.resolve().then(startRead)
+      : startRead();
     const flight: Flight = {
-      key: flightKey(target) + (allowCliFallback ? ':cli' : ''),
+      key,
       ownerKey: target.ownerRef.key,
+      sequence,
       controller,
       cancellable: 0,
       pinned: false,
@@ -424,7 +436,7 @@ export class PlanUsageService {
     }
 
     let credential: PlanSecret | undefined;
-    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code') {
+    if (target.credentialRef && providerId !== 'grok' && providerId !== 'kimi-code' && providerId !== 'antigravity') {
       const resolution = await this.credentials.resolve(target.credentialRef);
       if (resolution.kind === 'unavailable') {
         return this.settle(owner, statusOnly(resolution.status), sequence);
@@ -450,6 +462,9 @@ export class PlanUsageService {
         refresh,
         signal,
         allowCliFallback,
+        ...(providerId === 'antigravity' && refresh && {
+          onRefreshInvalidated: () => this.invalidateAntigravityReading(owner, sequence),
+        }),
         ...(credential && { credential }),
       };
       const localReader = this.localReaders[providerId];
@@ -515,6 +530,18 @@ export class PlanUsageService {
       };
     }
     return this.settle(owner, reading, sequence);
+  }
+
+  private invalidateAntigravityReading(owner: QuotaOwnerRef, sequence: number): void {
+    this.cache.delete(owner.key);
+    this.failingSince.delete(owner.key);
+    for (const flight of this.flights.values()) {
+      if (flight.ownerKey === owner.key && flight.sequence < sequence) {
+        this.flights.delete(flight.key);
+        flight.controller.abort();
+      }
+    }
+    this.ledger.removeAntigravityCliWindowEvidence(owner);
   }
 
   /** Apply the cache and stale rules to one reading. */

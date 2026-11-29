@@ -30,8 +30,12 @@ import {
 } from './provider-owner.resolver';
 import type {
   PlanOwnerTarget,
+  PlanUsageReader,
   PlanUsageReading,
 } from './readers/plan-usage-reader.types';
+import { readAntigravityCliUsage, resetAntigravityCliUsageForTests } from './readers/antigravity-cli-usage.source';
+import { parseAntigravityUsageTsv } from './readers/antigravity-usage.parser';
+import { ANTIGRAVITY_USAGE_FIXTURE } from './readers/antigravity-usage.fixture';
 import { mapClaudePlanUsage } from './readers/claude-plan-usage.reader';
 
 const T0 = Date.UTC(2026, 9, 4, 12, 0, 0);
@@ -1568,6 +1572,35 @@ describe('service disposal of fallback runs', () => {
     expect(killTree).toHaveBeenCalled();
     expect(kill).toHaveBeenCalled();
     await pending;
+  });
+});
+
+describe('Antigravity refresh invalidation', () => {
+  it('evicts the previous login and fences an earlier read after a failed refresh', async () => {
+    resetAntigravityCliUsageForTests();
+    const h = harness();
+    const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'refresh-synthetic'));
+    const target = { providerId: 'antigravity', ownerRef };
+    const windows = parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [];
+    const available: PlanUsageReading = { status: 'available', windowSetEstablished: true, windows };
+    const earlier = deferred<PlanUsageReading>();
+    const reader = jest.fn<ReturnType<PlanUsageReader>, Parameters<PlanUsageReader>>(
+      ({ signal, refresh, onRefreshInvalidated }) => readAntigravityCliUsage(signal, {
+        ownerKey: ownerRef.key, now: h.time, executables: [], refresh, onRefreshInvalidated,
+      }),
+    ).mockResolvedValueOnce(available).mockReturnValueOnce(earlier.promise);
+    (h.service as unknown as { readers: Record<string, PlanUsageReader> }).readers.antigravity = reader;
+
+    expect((await h.service.getOwnerSnapshot(target)).windows.length).toBeGreaterThan(0);
+    h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
+    const pending = h.service.getOwnerSnapshot(target);
+    const superseded = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    const failed = { status: 'service-unavailable', statusReason: 'cli-not-found', windows: [] };
+    expect(await h.service.getOwnerSnapshot(target, { refresh: true })).toMatchObject(failed);
+    earlier.resolve(available);
+    await superseded;
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject(failed);
+    expect(h.ledger.snapshotFor(ownerRef.key)?.windows ?? []).toEqual([]);
   });
 });
 
