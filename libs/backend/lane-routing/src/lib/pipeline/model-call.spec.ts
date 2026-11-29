@@ -3,6 +3,7 @@ import {
   createMockStateStorage,
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
+import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from '../decision-model/decision-caller';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
@@ -613,6 +614,7 @@ describe('System One admission and token measurement', () => {
     const logger = { ...quietLogger(), warn: jest.fn() };
     const seen: SystemOneClientOptions[] = [];
     const caller = new DecisionCaller({
+      guard: passThroughGuard(),
       config: new DecisionModelConfig(
         workspace,
         createMockSecretStorage(),

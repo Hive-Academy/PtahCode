@@ -5,6 +5,7 @@ import {
 } from '@ptah-extension/platform-core/testing';
 
 import { DECISION_MODEL_TIMEOUT_SETTING_KEY } from '@ptah-extension/shared';
+import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import { DecisionGuard } from '../decision-model/decision-guard';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
 import type { DecisionPayload } from '../decision-model/decision-payload';
@@ -68,7 +69,7 @@ function harness(options: {
     config,
     logger,
     setting,
-    guard: options.guardFetch && new DecisionGuard(logger, { fetch: options.guardFetch }),
+    guard: options.guardFetch ? new DecisionGuard(logger, { fetch: options.guardFetch }) : passThroughGuard(),
     seams: {
       systemOne: (clientOptions) => {
         seen.push(clientOptions);

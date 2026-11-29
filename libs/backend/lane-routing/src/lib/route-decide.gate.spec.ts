@@ -1,6 +1,7 @@
 import { container } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { DECISION_MODEL_TIMEOUT_MIN_MS, DECISION_MODEL_TIMEOUT_SETTING_KEY, ROUTING_RULES_SETTING_KEY } from '@ptah-extension/shared';
+import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { registerLaneRoutingServices } from './di/register';
 import { LANE_ROUTING_TOKENS } from './di/tokens';
 import {
@@ -240,7 +241,7 @@ function harness(options: {
     tools,
   };
   const service = new RouteDecideService({
-    guard: options.guard,
+    guard: options.guard ?? passThroughGuard(),
     readPrefillTokensPerSecond: options.readPrefillTokensPerSecond,
     rotationSetting: { isEnabled: () => options.rotate ?? true },
     config: options.config ?? configFor(
@@ -266,7 +267,6 @@ function harness(options: {
       maxRequestBytes: options.seams?.maxRequestBytes,
       now: options.seams?.now,
       monotonicNow: options.seams?.monotonicNow,
-      residencyFetch: options.seams?.residencyFetch ?? warmResidency,
       systemOne: options.realSystemOne ? undefined : (clientOptions) => {
         seen.push(clientOptions);
         if (options.seams?.systemOne !== undefined)
@@ -544,10 +544,10 @@ describe('gate route budget', () => {
   it.each([false, true])('uses only guard residency for pre-flight and gate (resident=%s)', async (resident) => {
     const body = JSON.stringify({ models: resident ? [{ name: 'nimble' }] : [] });
     const guardFetch = jest.fn(fakeFetch({ '/api/ps': { status: 200, body } }));
-    const residencyFetch = jest.fn(warmResidency);
+    const unexpectedFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected probe'));
     for (const args of [{ stage: 'pre-flight', request: 'describe the change' } as const, implement()]) {
       guardFetch.mockClear();
-      const run = harness({ guard: new DecisionGuard(testLogger(), { fetch: guardFetch }), seams: { residencyFetch } });
+      const run = harness({ guard: new DecisionGuard(testLogger(), { fetch: guardFetch }) });
       const result = await run.service.decide(args, run.source);
       const fallbackCause = resident ? null : 'model-cold';
       expect(result).toMatchObject(args.stage === 'pre-flight'
@@ -555,12 +555,13 @@ describe('gate route budget', () => {
         : { roster: [{ fallbackCause }] });
       expect(run.calls).toHaveLength(resident ? 1 : 0);
       expect(guardFetch).toHaveBeenCalledTimes(1);
-      expect(residencyFetch).not.toHaveBeenCalled();
+      expect(unexpectedFetch).not.toHaveBeenCalled();
     }
+    unexpectedFetch.mockRestore();
   });
 
   it.each(['{"models":[]}', '{}'])('skips a local daemon without positive residency (%s)', async (body) => {
-    const run = harness({ seams: { residencyFetch: fakeFetch({ '/api/ps': { status: 200, body } }) } });
+    const run = harness({ guard: new DecisionGuard(testLogger(), { fetch: fakeFetch({ '/api/ps': { status: 200, body } }) }) });
     const result = await run.service.decide(implement(), run.source);
     expect(run.calls).toHaveLength(0);
     expect(result).toMatchObject({ roster: [{ status: 'chosen', source: 'ranking', fallbackCause: 'model-cold' }] });
@@ -577,25 +578,25 @@ describe('gate route budget', () => {
     jest.useFakeTimers();
     try {
       const logger = testLogger();
-      const cancel = jest.fn(async () => undefined);
-      const residencyFetch: SystemOneFetch = async () => {
+      mockTimeout();
+      const residencyFetch: SystemOneFetch = async (_url, init) => {
         if (failure === 'rejection') throw new Error('private endpoint detail');
-        if (failure === 'timeout') return new Promise<never>(() => undefined);
-        return { ok: false, status: 503, body: { cancel }, text: async () => 'private response' };
+        if (failure === 'timeout') return new Promise<never>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('timeout')), { once: true }));
+        return { ok: false, status: 503, text: async () => 'private response' };
       };
-      const run = harness({ logger, seams: { residencyFetch } });
+      const run = harness({ logger, guard: new DecisionGuard(logger, { fetch: residencyFetch }) });
       const pending = run.service.decide(implement(), run.source);
       await jest.advanceTimersByTimeAsync(1500);
       expect(await pending).toMatchObject({ roster: [{ fallbackCause: 'model-cold' }] });
       expect(run.calls).toHaveLength(0);
-      const messages = {
-        rejection: ['[lane-routing] residency probe failed', { name: 'Error' }],
-        'http error': ['[lane-routing] residency probe returned an HTTP error', { status: 503 }],
-        timeout: ['[lane-routing] residency probe timed out'],
-      };
-      expect(logger.debug).toHaveBeenCalledWith(...messages[failure]);
-      expect(cancel).toHaveBeenCalledTimes(failure === 'http error' ? 1 : 0);
+      expect(logger.debug).toHaveBeenCalledWith('[lane-routing] decision guard skipped a request', {
+        model: 'nimble', cause: 'model-cold', detail: 'residency unverifiable',
+      });
+      if (failure !== 'http error') {
+        expect(logger.debug).toHaveBeenCalledWith('[lane-routing] decision guard probe failed', { path: '/api/ps', name: 'Error' });
+      }
     } finally {
+      jest.restoreAllMocks();
       jest.useRealTimers();
     }
   });
@@ -696,14 +697,14 @@ describe('gate route budget', () => {
     }
   });
 
-  it('dispatches a loopback custom target without checking residency', async () => {
-    const residencyFetch = jest.fn(warmResidency);
+  it('checks residency before dispatching a loopback custom target', async () => {
+    const residencyFetch = jest.fn(fakeFetch({ '/api/ps': { status: 200, body: '{"models":[{"name":"custom-model"}]}' } }));
     const run = harness({
       selection: { kind: 'custom', baseUrl: 'http://127.0.0.1:9911', model: 'custom-model' },
-      seams: { residencyFetch },
+      guard: new DecisionGuard(testLogger(), { fetch: residencyFetch }),
     });
     const result = await run.service.decide(implement(), run.source);
-    expect(residencyFetch).not.toHaveBeenCalled();
+    expect(residencyFetch).toHaveBeenCalledTimes(1);
     expect(run.calls).toHaveLength(1);
     expect(result).toMatchObject({ roster: [{ source: 'model', fallbackCause: null }] });
   });
@@ -1647,13 +1648,13 @@ function probeHarness(routes: Record<string, FakeRoute>, logger = testLogger()) 
   const source = candidateSource([...THREE]);
   const rotation = memoryRotation();
   const service = new RouteDecideService({
+    guard: passThroughGuard(),
     config,
     matrix: neutralMatrix(),
     rotation,
     logger,
     listing: listingOf(async () => [{ id: 'listed', provenance: 'reported' }]),
     seams: {
-      residencyFetch: warmResidency,
       systemOne: () => ({
         decide: async (payload) => {
           calls.push(payload);
@@ -1702,6 +1703,7 @@ describe('route decide gate: selection and target come from one snapshot (R1-3)'
     );
     const seen: SystemOneClientOptions[] = [];
     const service = new RouteDecideService({
+      guard: passThroughGuard(),
       config,
       matrix: neutralMatrix(),
       rotation: memoryRotation(),
@@ -1957,6 +1959,7 @@ describe('performance-backed gate routing', () => {
     readonly replyConfidence?: number;
   }): RouteDecideService {
     return new RouteDecideService({
+      guard: passThroughGuard(),
       rotationSetting: { isEnabled: () => false },
       ...(options.performanceRouting !== undefined
         ? { performanceRouting: options.performanceRouting }
@@ -1979,7 +1982,6 @@ describe('performance-backed gate routing', () => {
         listingOf(async () => [{ id: 'listed', provenance: 'reported' }]),
       seams: {
         now: () => 1_000,
-        residencyFetch: warmResidency,
         ...(options.replyConfidence !== undefined
           ? {
               systemOne: () => ({

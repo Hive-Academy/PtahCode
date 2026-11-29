@@ -4,11 +4,12 @@ import {
   createMockWorkspaceProvider,
 } from '@ptah-extension/platform-core/testing';
 import { systemOneClientOptions } from '../pipeline/model-refine';
-import { PassThroughDecisionGuard } from './__fixtures__/pass-through-guard';
+import { passThroughGuard, PassThroughDecisionGuard } from './__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-caller';
-import type {
-  DecisionGuardDecision,
-  DecisionGuardRequest,
+import {
+  DecisionGuard,
+  type DecisionGuardDecision,
+  type DecisionGuardRequest,
 } from './decision-guard';
 import { DecisionModelConfig } from './decision-model.config';
 import type {
@@ -27,6 +28,7 @@ it.each([-1, NaN, Infinity])(
     };
     const seen: SystemOneClientOptions[] = [];
     const caller = new DecisionCaller({
+      guard: passThroughGuard(),
       config: new DecisionModelConfig(
         createMockWorkspaceProvider(),
         createMockSecretStorage(),
@@ -98,6 +100,7 @@ it('exposes configured timeout and honors structured maxTimeoutMs override', () 
     config: { 'ptah.agentOrchestration.decisionModelTimeoutMs': 15_000 },
   });
   const caller = new DecisionCaller({
+    guard: passThroughGuard(),
     config: new DecisionModelConfig(
       workspace,
       createMockSecretStorage(),
@@ -143,6 +146,7 @@ it('exposes configured timeout and honors structured maxTimeoutMs override', () 
   expect(clampedDispatch.timeoutMs).toBe(12_000);
 
   const mockConfigCaller = new DecisionCaller({
+    guard: passThroughGuard(),
     config: {
       getSelection: () => ({ kind: 'unset' }),
     } as unknown as DecisionModelConfig,
@@ -160,6 +164,7 @@ it('honors budget.maxTimeoutMs for System One transport and admission while pres
   };
   const seen: SystemOneClientOptions[] = [];
   const caller = new DecisionCaller({
+    guard: passThroughGuard(),
     config: new DecisionModelConfig(
       createMockWorkspaceProvider(),
       createMockSecretStorage(),
@@ -223,7 +228,15 @@ it('honors budget.maxTimeoutMs for System One transport and admission while pres
   await extendedDispatch.caller.decide(payload);
   expect(seen[1].timeoutMs).toBe(19_750);
   await extendedDispatch.caller.decide(payload, 25_000);
-  expect(seen[2].timeoutMs).toBe(20_000);
+  expect(seen[2].timeoutMs).toBe(19_750);
+  const ampleTime = caller.dispatchFor(opened, {
+    signal: new AbortController().signal,
+    remainingMs: () => 25_000,
+    maxTimeoutMs: 20_000,
+  });
+  if (ampleTime.kind !== 'system-one') throw new Error('expected System One');
+  await ampleTime.caller.decide(payload, 25_000);
+  expect(seen[3].timeoutMs).toBe(20_000);
 });
 
 describe('DecisionCaller with a decision guard (CE-W2, D34)', () => {
@@ -274,7 +287,7 @@ describe('DecisionCaller with a decision guard (CE-W2, D34)', () => {
   };
 
   function harness(
-    guard: PassThroughDecisionGuard | undefined,
+    guard: DecisionGuard,
     decide: () => Promise<SystemOneCallResult> = async () => success,
   ) {
     const logger = {
@@ -292,7 +305,7 @@ describe('DecisionCaller with a decision guard (CE-W2, D34)', () => {
         logger,
       ),
       logger,
-      ...(guard === undefined ? {} : { guard }),
+      guard,
       seams: {
         systemOne: (options) => {
           seen.push(options);
@@ -524,25 +537,37 @@ describe('DecisionCaller with a decision guard (CE-W2, D34)', () => {
     ]);
   });
 
-  it('without a guard keeps today’s path and logs once per caller', async () => {
-    const { caller, seen, logger } = harness(undefined);
+  it.each(['local', 'remote'] as const)(
+    'refuses a cold %s Ollama target with a saved short timeout before POST',
+    async (locality) => {
+      const baseUrl = locality === 'local' ? opened.target.baseUrl : 'https://remote.invalid';
+      const selection = locality === 'local' ? opened.selection : {
+        kind: 'custom' as const, baseUrl, model: opened.target.model,
+      };
+      for (const budgeted of [false, true]) {
+        const probe = jest.fn(async () => new Response('{"models":[]}'));
+        const guard = new DecisionGuard({
+          debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
+        }, { fetch: probe });
+        const post = jest.fn(async () => success);
+        const { caller, seen } = harness(guard, post);
+        const dispatch = caller.dispatchFor({
+          ...opened, selection,
+          target: { ...opened.target, baseUrl, locality, timeoutMs: 15_000, timeoutExplicit: true },
+        }, budgeted ? { remainingMs: () => 15_000, signal: new AbortController().signal } : undefined);
+        if (dispatch.kind !== 'system-one') throw new Error('expected System One');
+        expect(await dispatch.caller.decide(payload)).toMatchObject({ ok: false, cause: 'model-cold' });
+        expect(probe).toHaveBeenCalledWith(expect.stringContaining('/api/ps'), expect.objectContaining({ method: 'GET' }));
+        expect(post).not.toHaveBeenCalled();
+        expect(seen).toHaveLength(0);
+      }
+    },
+  );
+});
 
-    const plain = caller.dispatchFor(opened);
-    if (plain.kind !== 'system-one') throw new Error('expected System One');
-    await plain.caller.decide(payload);
-    await budgetDispatch(caller).decide(payload, 4_000);
-
-    const defaults = systemOneClientOptions(opened.target);
-    // Non-budget path: the client keeps its own residency probe budget.
-    expect(seen[0]).toEqual(defaults);
-    // Budget path: unchanged cap and no cold budget.
-    expect(seen[1].timeoutMs).toBe(3_000);
-    expect(seen[1].coldTimeoutMs).toBeUndefined();
-    expect(logger.debug).toHaveBeenCalledTimes(1);
-    expect(logger.debug).toHaveBeenCalledWith(
-      '[lane-routing] decision guard is not registered; decision requests are not admission-checked',
-    );
-    expect(logger.info).not.toHaveBeenCalled();
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
+it('requires a decision guard at construction', () => {
+  const construct = (config: DecisionModelConfig) =>
+    // @ts-expect-error A caller must receive the admission guard.
+    new DecisionCaller({ config, logger: console });
+  expect(construct).toBeDefined();
 });

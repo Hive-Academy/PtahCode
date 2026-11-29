@@ -35,14 +35,14 @@ export class ChildSettingRouterService {
   constructor(
     config: DecisionModelConfig,
     private readonly logger: LaneRoutingLogger,
-    structured?: StructuredDecisionCompleter,
-    guard?: DecisionGuard,
+    structured: StructuredDecisionCompleter | undefined,
+    guard: DecisionGuard,
   ) {
     this.caller = new DecisionCaller({
       config,
       logger,
       ...(structured ? { structured } : {}),
-      ...(guard ? { guard } : {}),
+      guard,
     });
   }
 

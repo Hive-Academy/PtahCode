@@ -62,3 +62,7 @@ export class PassThroughDecisionGuard extends DecisionGuard {
     };
   }
 }
+
+export function passThroughGuard(): PassThroughDecisionGuard {
+  return new PassThroughDecisionGuard();
+}

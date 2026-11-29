@@ -30,12 +30,7 @@ import type { LaneCatalogRefresher, LaneCatalogSnapshotReader } from './catalog/
 import type { DecisionModelConfig } from './decision-model/decision-model.config';
 import { DecisionCaller, type DecisionCallerDependencies } from './decision-model/decision-caller';
 import type { StructuredDecisionCompleter } from './decision-model/structured-decision.port';
-import type { SystemOneClientOptions, SystemOneFetch } from './decision-model/system-one.client';
-import {
-  ollamaPsUrl,
-  residentFromPsBody,
-  SYSTEM_ONE_RESIDENCY_PROBE_TIMEOUT_MS,
-} from './decision-model/system-one.residency';
+import type { SystemOneClientOptions } from './decision-model/system-one.client';
 import type { LaneModelListing } from './lane-model-listing.port';
 import type { LaneRoutingLogger } from './lane-routing-logger';
 import type { OutcomeFigureLookup } from './matrix/outcome-figures';
@@ -113,7 +108,6 @@ import {
 export interface RouteDecideSeams {
   readonly now?: () => number;
   readonly monotonicNow?: () => number;
-  readonly residencyFetch?: SystemOneFetch;
   readonly maxRequestBytes?: number;
   readonly listingBudgetMs?: number;
   /** Receives the options the default client would use, including the timeout. */
@@ -567,33 +561,6 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     run: (dispatch: ModelDispatch) => Promise<ModelRequestOutcome>,
   ): Promise<ModelRequestOutcome> {
     if (!(deadline.remainingMs() >= DECISION_MODEL_TIMEOUT_MIN_MS)) return emptyOutcome('deadline');
-    if (this.deps.guard === undefined && caller.kind === 'system-one' && caller.target.locality === 'local' && caller.target.probe === 'daemon') {
-      const url = ollamaPsUrl(caller.target.baseUrl);
-      const residency = await withinBudget(
-        capRouteDeadline(deadline, SYSTEM_ONE_RESIDENCY_PROBE_TIMEOUT_MS),
-        async (signal) => {
-          if (url === null) return null;
-          const response: Awaited<ReturnType<SystemOneFetch>> & Partial<Pick<Response, 'body'>> =
-            await (this.deps.seams?.residencyFetch ?? fetch)(url, { method: 'GET', signal });
-          if (!response.ok) {
-            void response.body?.cancel().catch(() => {
-              // degradation-audit: optional-capability - the HTTP failure is logged below.
-            });
-            return { status: response.status };
-          }
-          return residentFromPsBody(await response.text(), caller.target.model);
-        },
-      );
-      if (residency.kind === 'error') {
-        this.deps.logger.debug('[lane-routing] residency probe failed', errorFacts(residency.error));
-      } else if (residency.kind === 'deadline') {
-        this.deps.logger.debug('[lane-routing] residency probe timed out');
-      } else if (typeof residency.value === 'object' && residency.value !== null) {
-        this.deps.logger.debug('[lane-routing] residency probe returned an HTTP error', residency.value);
-      }
-      if (!(deadline.remainingMs() >= DECISION_MODEL_TIMEOUT_MIN_MS)) return emptyOutcome('deadline');
-      if (residency.kind !== 'ok' || residency.value !== true) return emptyOutcome('model-cold');
-    }
 
     let sent = false;
     const configuredTimeoutMs = caller.kind === 'system-one'

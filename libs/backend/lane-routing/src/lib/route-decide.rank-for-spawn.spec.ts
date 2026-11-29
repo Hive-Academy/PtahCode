@@ -1,5 +1,6 @@
 import { createMockSecretStorage, createMockStateStorage, createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type { CliDetectionResult, RouteCalibration } from '@ptah-extension/shared';
+import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-model/decision-caller';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
 import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
@@ -23,6 +24,7 @@ function fixture(atLimit: string[] = [], disabled?: string) {
   const save = jest.fn(async () => ({ persisted: true }));
   const systemOne = jest.fn(() => { throw new Error('unexpected decision model'); });
   const service = new RouteDecideService({
+    guard: passThroughGuard(),
     config, logger, reuse, seams: { systemOne },
     rotation: { load: () => ({ state: emptyRotationState(), reason: null }), save },
     matrix: { load: async () => ({

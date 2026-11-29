@@ -31,11 +31,7 @@ import {
 export interface DecisionCallerDependencies {
   readonly config: DecisionModelConfig;
   readonly logger: LaneRoutingLogger;
-  /**
-   * Shared admission guard (R34, CE2-3). Optional until CE-W7b: when absent,
-   * system-one requests take today's unguarded path and one line is logged.
-   */
-  readonly guard?: DecisionGuard;
+  readonly guard: DecisionGuard;
   readonly structured?: StructuredDecisionCompleter;
   readonly readPrefillTokensPerSecond?: () => unknown;
   readonly seams?: {
@@ -47,7 +43,6 @@ export interface DecisionCallerDependencies {
 /** Opens and dispatches one decision-model request for each routing caller. */
 export class DecisionCaller {
   private readonly rates = new PrefillRateStore();
-  private unguardedNoted = false;
 
   constructor(private readonly deps: DecisionCallerDependencies) {}
 
@@ -183,7 +178,6 @@ export class DecisionCaller {
         ? validBudgetMs(budget.maxTimeoutMs)
         : caller.target.timeoutMs;
     const guard = this.deps.guard;
-    if (guard === undefined) this.noteUnguarded();
     const guardRequest = {
       selection: caller.selection,
       target: caller.target,
@@ -192,26 +186,24 @@ export class DecisionCaller {
       kind: 'system-one',
       caller:
         budget === undefined
-          ? guard === undefined
-            ? factory(defaults)
-            : {
-                decide: (payload) =>
-                  this.guardedDecide(
-                    guard,
-                    {
-                      ...guardRequest,
-                      warmMs: defaults.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS,
-                      coldMs: defaults.coldTimeoutMs,
-                    },
-                    (budgetMs) =>
-                      factory({
-                        ...defaults,
-                        timeoutMs: budgetMs,
-                        // CE2-4: the guard picked the budget; no second residency probe.
-                        coldTimeoutMs: undefined,
-                      }).decide(payload),
-                  ),
-              }
+          ? {
+              decide: (payload) =>
+                this.guardedDecide(
+                  guard,
+                  {
+                    ...guardRequest,
+                    warmMs: defaults.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS,
+                    coldMs: defaults.coldTimeoutMs,
+                  },
+                  (budgetMs) =>
+                    factory({
+                      ...defaults,
+                      timeoutMs: budgetMs,
+                      // CE2-4: the guard picked the budget; no second residency probe.
+                      coldTimeoutMs: undefined,
+                    }).decide(payload),
+                ),
+            }
           : {
               decide: (payload, timeoutCapMs) => {
                 const timeoutMs = Math.min(
@@ -220,13 +212,6 @@ export class DecisionCaller {
                     validBudgetMs(timeoutCapMs ?? budget.remainingMs()),
                   ),
                 );
-                if (guard === undefined) {
-                  return factory({
-                    ...defaults,
-                    timeoutMs,
-                    coldTimeoutMs: undefined,
-                  }).decide(payload);
-                }
                 return this.guardedDecide(
                   guard,
                   {
@@ -297,16 +282,6 @@ export class DecisionCaller {
     } finally {
       guard.settle(decision.ticket, outcome);
     }
-  }
-
-  /** CE2-3 migration: one line per instance until the guard is required (CE-W7b). */
-  private noteUnguarded(): void {
-    if (this.unguardedNoted) return;
-    this.unguardedNoted = true;
-    // debug, not info: the route summary is the only info line for each decision.
-    this.deps.logger.debug(
-      '[lane-routing] decision guard is not registered; decision requests are not admission-checked',
-    );
   }
 
   private configuredPrefillRate(): number | undefined {
