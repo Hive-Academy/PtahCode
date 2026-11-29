@@ -1293,7 +1293,7 @@ describe('SdkAgentAdapter', () => {
 
       // e.g. a save in another VS Code window, or another provider's tile.
       h.events.emitConfigChanged({
-        key: 'ptah.auth.provider.kimi-code',
+        key: 'ptah.auth.provider.z-ai',
         timestamp: Date.now(),
       });
       await flush();
@@ -1343,12 +1343,12 @@ describe('SdkAgentAdapter', () => {
       h.authManager.resolveActiveAuthForPath.mockImplementation(
         (root: string) =>
           root === '/ws/b'
-            ? { authMethod: 'thirdParty', providerId: 'kimi-code' }
+            ? { authMethod: 'thirdParty', providerId: 'z-ai' }
             : { authMethod: 'apiKey', providerId: 'anthropic' },
       );
 
       h.events.emitConfigChanged({
-        key: 'ptah.auth.provider.kimi-code',
+        key: 'ptah.auth.provider.z-ai',
         timestamp: Date.now(),
       });
       await flush();
@@ -2882,14 +2882,14 @@ describe('SdkAgentAdapter', () => {
         abortController: new AbortController(),
       } as ExecuteQueryResult);
       const authEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
-        ANTHROPIC_API_KEY: 'kimi-key',
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_API_KEY: 'z-ai-key',
       };
 
       await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
         sessionConfig: { model: 'default', projectPath: '/ws/b' },
         providerProfile: {
-          providerId: 'kimi-code',
+          providerId: 'z-ai',
           authEnv,
           model: 'kimi-k2.5',
           cliJsPath: '/profile/cli.js',
@@ -2897,7 +2897,7 @@ describe('SdkAgentAdapter', () => {
       });
       expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(
         'sess-1',
-        'kimi-code',
+        'z-ai',
       );
 
       const [, , slashConfig] =

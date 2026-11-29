@@ -90,8 +90,8 @@ export interface SystemCliMatrixRow extends CliMatrixRowBase {
    * from the `provider/model` id, so theirs is null until a model is saved. Null for uninstalled rows.
    */
   readonly provider: string | null;
-  /** Saved delegated model (`''` = CLI default). */
-  readonly model: { readonly key: CliModelSettingKey; readonly value: string };
+  /** Saved delegated model (`''` = CLI default). `key` is null for a CLI without a model setting (Kimi). */
+  readonly model: { readonly key: CliModelSettingKey | null; readonly value: string };
   /** Saved reasoning effort; null for CLIs without an effort setting (Cursor, opencode). */
   readonly effort: {
     readonly key: CliEffortSettingKey;
@@ -208,7 +208,8 @@ export interface CliMatrixSources {
 interface SystemCliSpec {
   readonly name: string;
   readonly provider: string | null;
-  readonly modelKey: CliModelSettingKey;
+  /** Null for a CLI whose model Ptah does not set (Kimi runs on its own `kimi login` default). */
+  readonly modelKey: CliModelSettingKey | null;
   readonly effortKey: CliEffortSettingKey | null;
 }
 
@@ -269,6 +270,12 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
     modelKey: 'grokModel',
     effortKey: 'grokReasoningEffort',
   },
+  kimi: {
+    name: 'Kimi',
+    provider: 'Kimi Code',
+    modelKey: null,
+    effortKey: null,
+  },
 };
 
 /** Labels shared by routing displays without changing persisted executor IDs. */
@@ -301,7 +308,6 @@ const CURSOR_NEEDS_KEY: CliMatrixStatus = {
 
 /** Ollama Cloud runs on `ollama signin` when no key is stored (`PtahCliSummary.hasApiKey`). */
 const SIGN_IN_PROVIDER_ID = 'ollama-cloud';
-const KIMI_CODE_PROVIDER_ID = 'kimi-code';
 const TIERS: readonly Pick<CliTierBadge, 'tier' | 'label'>[] = [
   { tier: 'sonnet', label: 'Sonnet' },
   { tier: 'opus', label: 'Opus' },
@@ -358,7 +364,7 @@ function systemRows(
     const spec = SYSTEM_CLIS[cli];
     const enabled = !disabled.has(cli);
     const installed = detected.installed;
-    const model = orchestration[spec.modelKey] ?? '';
+    const model = spec.modelKey ? (orchestration[spec.modelKey] ?? '') : '';
     const status = !installed
       ? cli === 'cursor'
         ? CURSOR_NEEDS_KEY
@@ -381,7 +387,7 @@ function systemRows(
       status,
       enabled,
       installed,
-      interactive: installed && enabled,
+      interactive: installed && enabled && spec.modelKey !== null,
       version:
         version && !(cli === 'cursor' && version === 'sdk') ? version : null,
       versionLabel:
@@ -405,20 +411,13 @@ function systemRows(
 
 function keyStatus(agent: PtahCliSummary): CliKeyStatus {
   if (agent.hasStoredKey) return { kind: 'key-set', label: 'Key set' };
-  // A key-less Kimi Code instance uses the shared Kimi Code connection (CLI sign-in, then the provider's stored key):
-  // the host reports `hasApiKey` only while that connection is usable.
-  const kimi = agent.providerId === KIMI_CODE_PROVIDER_ID;
   if (agent.hasApiKey) {
     return {
       kind: 'keyless',
-      label: kimi
-        ? 'Kimi Code connection'
-        : agent.providerId === SIGN_IN_PROVIDER_ID
-          ? 'Cloud sign-in'
-          : 'No key needed',
+      label: agent.providerId === SIGN_IN_PROVIDER_ID ? 'Cloud sign-in' : 'No key needed',
     };
   }
-  return { kind: 'missing', label: kimi ? 'Not signed in' : 'No API key' };
+  return { kind: 'missing', label: 'No API key' };
 }
 
 function instanceRow(

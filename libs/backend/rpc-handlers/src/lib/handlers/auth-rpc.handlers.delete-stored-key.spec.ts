@@ -53,10 +53,6 @@ import type {
   AuthDeleteStoredKeyResult,
 } from '@ptah-extension/shared';
 
-import {
-  createFakeKimiCodeAuth,
-  createFakeKimiCodeLogin,
-} from '../../test-utils/kimi-code-fakes';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import { AuthRpcHandlers } from './auth-rpc.handlers';
 
@@ -211,8 +207,6 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
   );
 
-  const kimiCodeAuth = createFakeKimiCodeAuth();
-  const kimiCodeLogin = createFakeKimiCodeLogin();
   const handlers = new AuthRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -222,8 +216,6 @@ function makeHarness(
     providerModels as unknown as ProviderModelsService,
     activeProviderResolver,
     codex as unknown as ICodexAuthService,
-    kimiCodeAuth,
-    kimiCodeLogin,
     platformCommands as unknown as IPlatformCommands,
     cliDetector as unknown as ClaudeCliDetector,
     sentry as unknown as SentryService,

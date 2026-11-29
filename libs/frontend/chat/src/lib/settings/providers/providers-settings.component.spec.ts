@@ -29,7 +29,6 @@ import {
 import type {
   AuthVerifyDraftConnectionResult,
   ConfigGetScopesResult,
-  KimiCodeLoginState,
   SettingScope,
   ProviderAccountState,
   ProviderAccountSummary,
@@ -110,7 +109,6 @@ class WizardStub {
   }>();
   readonly externalAuth = input<unknown>(null);
   readonly externalMessage = input<string | null>(null);
-  readonly signInProgress = input<unknown>(null);
   readonly initialSetup = input<unknown>(null);
   readonly contextChanged = input(false);
   readonly commitDetail = input('');
@@ -132,6 +130,7 @@ const route: ProvidersEffectiveRoute = {
   resolvedAuthModality: 'api-key',
   resolvedModel: { kind: 'model', id: 'model-a' },
   storedAuthMethodScope: 'global',
+  authMethodIsUnset: false,
   providers: [
     { id: 'first', type: 'apiKey', status: 'connected' },
     { id: 'second', type: 'apiKey', status: 'connected' },
@@ -236,7 +235,6 @@ class StateStub {
   );
   readonly externalAuth =
     signal<ProvidersSettingsSection<ProvidersExternalAuth>>(unloaded());
-  readonly kimiCodeLogin = signal<KimiCodeLoginState | null>(null);
   readonly delegatedModelOptions = signal(unloaded());
   readonly refreshDelegatedModelOptions = jest.fn(async () => undefined);
   readonly verification =
@@ -1303,65 +1301,6 @@ describe('ProvidersSettingsComponent', () => {
       document.querySelectorAll('[data-testid="btn-sign-in"]'),
     ).toHaveLength(1);
   });
-  it('shows a running Kimi Code sign-in on the page with Cancel, and hides it once it ends', async () => {
-    state.kimiCodeLogin.set({
-      status: 'awaiting-browser',
-      verificationUrl: 'https://auth.example.test/device',
-      userCode: 'FAKE-1234',
-    });
-    await render();
-    expect(
-      document.querySelector('[data-testid="providers-kimi-login"]'),
-    ).not.toBeNull();
-    element
-      .querySelector<HTMLButtonElement>(
-        '[data-testid="providers-kimi-login-cancel"]',
-      )
-      ?.click();
-    expect(state.performExternalAuth).toHaveBeenCalledWith(
-      'kimi-code',
-      'sign-in-cancel',
-    );
-    state.kimiCodeLogin.set({ status: 'cancelled' });
-    await render();
-    expect(
-      document.querySelector('[data-testid="providers-kimi-login"]'),
-    ).toBeNull();
-  });
-  it.each([
-    ['starting', true],
-    ['succeeded', false],
-  ] as const)(
-    'shows a Kimi Code sign-in on the page only while it runs or failed (%s)',
-    async (status, shown) => {
-      state.kimiCodeLogin.set({ status });
-      await render();
-      expect(
-        document.querySelector('[data-testid="providers-kimi-login"]') !== null,
-      ).toBe(shown);
-    },
-  );
-  it('keeps a failed Kimi Code sign-in on the page without Cancel', async () => {
-    state.kimiCodeLogin.set({ status: 'failed' });
-    await render();
-    expect(
-      document.querySelector('[data-testid="providers-kimi-login"]'),
-    ).not.toBeNull();
-    expect(
-      document.querySelector('[data-testid="providers-kimi-login-cancel"]'),
-    ).toBeNull();
-  });
-  it('passes the Kimi Code sign-in progress to the wizard only for Kimi Code', async () => {
-    state.kimiCodeLogin.set({ status: 'starting' });
-    await render();
-    await openWizard();
-    wizard().providerChanged.emit('first');
-    await render();
-    expect(wizard().signInProgress()).toBeNull();
-    wizard().providerChanged.emit('kimi-code');
-    await render();
-    expect(wizard().signInProgress()).toEqual({ status: 'starting' });
-  });
   it('tells the wizard whether the selected provider already has a stored key', async () => {
     state.connections.set(
       ready([connection('first'), { ...connection('second'), hasKey: false }]),
@@ -1502,7 +1441,7 @@ describe('ProvidersSettingsComponent', () => {
       state.connections.set(
         ready([
           connection('first'),
-          { ...connection('second'), name: 'Kimi Code' },
+          { ...connection('second'), name: 'OpenRouter' },
         ]),
       );
       await render();
@@ -1516,7 +1455,7 @@ describe('ProvidersSettingsComponent', () => {
       const filterLabel = filterField?.querySelector('label');
       expect(filterLabel).not.toBeNull();
       expect(filterLabel?.htmlFor).toBe(input.id);
-      input.value = 'kimi';
+      input.value = 'openr';
       input.dispatchEvent(new Event('input'));
       await render();
       expect(
@@ -1692,16 +1631,11 @@ describe('ProvidersSettingsComponent', () => {
     expect(consumed).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps a key-backed Kimi Code connection when its CLI login is stale', () => {
-    const keyBacked: ProvidersConnection = {
-      ...connection('kimi-code'),
-      authMode: 'cli',
-      tokenStale: true,
-      credentialSource: 'api-key',
-    };
-    expect(settingsProviderConnections([keyBacked])).toEqual([keyBacked]);
-    expect(settingsProviderConnections([{ ...keyBacked, credentialSource: 'cli-login' }])).toEqual([]);
-    expect(settingsProviderConnections([{ ...keyBacked, keyUnreadable: true }])).toEqual([]);
+  it('keeps only configured, usable connections in the Settings list', () => {
+    const usable = connection('z-ai');
+    expect(settingsProviderConnections([usable])).toEqual([usable]);
+    expect(settingsProviderConnections([{ ...usable, tokenStale: true }])).toEqual([]);
+    expect(settingsProviderConnections([{ ...usable, keyUnreadable: true }])).toEqual([]);
     expect(settingsProviderConnections([{ ...connection('keyless'), hasKey: false }])).toEqual([]);
   });
 
@@ -1739,7 +1673,7 @@ describe('ProvidersSettingsComponent', () => {
     expect(state.performExternalAuth).toHaveBeenCalledTimes(1);
 
     state.commit.set(idle);
-    state.connections.set({ status: 'error', data: null, error: 'Read failed' });
+    state.connections.set({ status: 'error', data: null, error: 'Could not load this section. Retry.' });
     await render();
     expect(wizard().connectionsStatus()).toBe('error');
     const announce = jest.spyOn(TestBed.inject(SettingsSaveFeedbackService), 'announce');
@@ -1756,7 +1690,7 @@ describe('ProvidersSettingsComponent', () => {
   it('keeps the wizard request pending through the Connect provider gates and opens after recovery', async () => {
     const loadedScopes = state.scopes();
     const loadedConnections = state.connections();
-    const failed = { status: 'error', data: null, error: 'Read failed' } as const;
+    const failed = { status: 'error', data: null, error: 'Could not load this section. Retry.' } as const;
     state.commit.set({ ...idle, status: 'saving' });
     state.scopes.set(failed);
     state.connections.set(failed);
@@ -2288,21 +2222,25 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     status: 'ready',
     localFailure: false,
     result: { state: 'connected', checkedAt: CHECKED_AT },
+    transportTimeout: false,
   };
   const SIGNED_OUT: ClaudeAmbientStatusView = {
     status: 'ready',
     localFailure: false,
     result: { state: 'signed-out', checkedAt: CHECKED_AT },
+    transportTimeout: false,
   };
   const UNKNOWN: ClaudeAmbientStatusView = {
     status: 'ready',
     localFailure: false,
     result: { state: 'unknown', checkedAt: CHECKED_AT, reason: 'timeout' },
+    transportTimeout: false,
   };
   const IDLE: ClaudeAmbientStatusView = {
     status: 'idle',
     result: null,
     localFailure: false,
+    transportTimeout: false,
   };
   const CHECKING: ClaudeAmbientStatusView = {
     ...CONNECTED,
@@ -2312,6 +2250,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     status: 'ready',
     result: null,
     localFailure: true,
+    transportTimeout: false,
   };
 
   class AccountsFake {

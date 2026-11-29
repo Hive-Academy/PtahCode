@@ -51,7 +51,29 @@ export {
   type DecisionModelSelectionInput,
   type DecisionModelState,
   type DecisionModelStatusDto,
+  type DecisionRoutingStatusKind,
+  type DecisionRoutingTarget,
+  type DecisionRoutingStatus,
 } from './lib/decision-model/decision-model.types';
+export type { RouteCalibration, RouteSpawnFacts, SpawnRoutingSummary } from '@ptah-extension/shared';
+export {
+  REMINDER_PHASES,
+  type RankForSpawnInput,
+  type RankForSpawnResult,
+  type RankReminderInput,
+  type RouteRef,
+} from './lib/route-spawn.types';
+export {
+  DecisionGuard,
+  DECISION_GUARD_BACKOFF_MS,
+  type DecisionGuardTargetClass,
+  type DecisionGuardSkipCause,
+  type DecisionGuardRequest,
+  type DecisionGuardTicket,
+  type DecisionGuardDecision,
+  type DecisionGuardSettlement,
+  type DecisionGuardSeams,
+} from './lib/decision-model/decision-guard';
 export type {
   StructuredDecisionCompleter,
   StructuredDecisionRequest,
@@ -115,6 +137,16 @@ export type {
 } from './lib/lane-model-listing.port';
 export type { RouteCandidateSource } from './lib/route-candidate-source.port';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
+export {
+  classifyByRules,
+  TYPE_RULES,
+  FALLBACK_TYPE,
+  DEFAULT_DEPTH,
+  type RuleClassification,
+  type RuleMentionCounts,
+  type RuleTaskType,
+  type RuleDepth,
+} from './lib/scope/rule-classifier';
 export { PreflightReuseCache } from './lib/scope/preflight-reuse-cache';
 export {
   ScopeCheckService,

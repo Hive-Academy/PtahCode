@@ -20,7 +20,7 @@ import { takeAwaitingEcho } from './echo-identity';
 import { randomUUID } from 'node:crypto';
 import { SessionStreamPump } from './session-stream-pump.service';
 import type { SdkMessageFactory } from '../sdk-message-factory';
-import type { SDKUserMessage } from '../../types/sdk-types/claude-sdk.types';
+import type { SDKMessage, SDKUserMessage } from '../../types/sdk-types/claude-sdk.types';
 
 const TAB = 'tab_pump' as SessionId;
 
@@ -120,6 +120,68 @@ describe('SessionStreamPump — one message per turn (TASK_2026_294)', () => {
       message: { content: formatExplicitUserStopContext() },
     });
     expect((await h.iterator.next()).value?.message.content).toBe('/compact');
+  });
+
+  function observeCancellation(registry: SessionRegistry) {
+    const rec = registry.find(TAB);
+    if (!rec) throw new Error('Expected a registered session');
+    const guard = registry.falseCancellation;
+    guard.observe(rec, {
+      type: 'user',
+      session_id: TAB,
+      parent_tool_use_id: null,
+      message: { role: 'user', content: [{
+        type: 'tool_result', tool_use_id: 'toolu_cancelled', is_error: true,
+        content: "The user doesn't want to take this action right now.",
+      }] },
+    } as SDKMessage);
+    return () => {
+      const admission = guard.observe(rec, { type: 'result', subtype: 'success', session_id: String(TAB) } as SDKMessage);
+      if (!admission) throw new Error('Expected an eligible continuation');
+      return admission;
+    };
+  }
+
+  it('keeps recovery eligible after an idempotent follow-up resend', async () => {
+    const h = makeHarness();
+    const options = { queueIntent: 'next-turn', clientMessageId: 'follow-up' } as const;
+    await h.pump.sendMessage(TAB, 'Follow-up', undefined, undefined, options);
+    await h.iterator.next();
+
+    const finish = observeCancellation(h.registry);
+    await h.pump.sendMessage(TAB, 'Follow-up', undefined, undefined, options);
+    await h.pump.sendMessage(TAB, 'Automatic continuation', undefined, undefined, {
+      automaticContinuation: finish(),
+    });
+    h.registry.markTurnEnded(TAB);
+    expect(await settle(h.iterator.next())).toMatchObject({
+      value: { message: { content: 'Automatic continuation' } },
+    });
+    await h.iterator.return?.();
+  });
+
+  it('preserves the hourly allowance when the pump discards queued continuations', async () => {
+    const h = makeHarness();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const automaticContinuation = observeCancellation(h.registry)();
+      await h.pump.sendMessage(TAB, 'Discarded continuation', undefined, undefined, { automaticContinuation });
+      expect(h.registry.find(TAB)?.messageQueue).toHaveLength(1);
+      await h.pump.sendMessage(TAB, 'Human steering');
+      expect(await h.iterator.next()).toMatchObject({
+        value: { message: { content: 'Human steering' } },
+      });
+      h.registry.markTurnEnded(TAB);
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const automaticContinuation = observeCancellation(h.registry)();
+      await h.pump.sendMessage(TAB, 'Automatic continuation', undefined, undefined, { automaticContinuation });
+      expect(await settle(h.iterator.next())).toMatchObject({
+        value: { message: { content: 'Automatic continuation' } },
+      });
+      h.registry.markTurnEnded(TAB);
+    }
+    await h.iterator.return?.();
   });
 
   it('deduplicates accepted lane delivery IDs without changing ordinary IDs', async () => {

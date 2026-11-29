@@ -341,7 +341,7 @@ export class ProviderConnectionCardComponent {
   protected readonly inlineActionClass =
     'pointer-events-auto relative z-20 shrink-0 underline underline-offset-2';
 
-  /** Provider registry or connection identifier (e.g. 'anthropic', 'kimi-code', 'claude-cli'). */
+  /** Provider registry or connection identifier (e.g. 'anthropic', 'z-ai', 'claude-cli'). */
   readonly providerId = input<string>('');
   /** Human-readable provider name. Defaults to providerId if empty. */
   readonly providerName = input<string>('');

@@ -18,6 +18,7 @@ function makeHarness() {
     opencode: [{ id: 'provider/model', name: 'OpenCode model' }],
     pi: [{ id: 'pi-model', name: 'Pi model' }],
     grok: [{ id: 'grok-model', name: 'Grok model' }],
+    kimi: [],
     claude: [{ id: 'claude-model', name: 'Claude model' }],
   };
   const codexAdapter = { laneEfforts: jest.fn() };
@@ -283,6 +284,7 @@ describe('CliModelListService', () => {
       opencode: [],
       pi: [],
       grok: [],
+      kimi: [],
       claude: [],
     });
   });

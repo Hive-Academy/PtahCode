@@ -2,7 +2,7 @@ import { choosePtahSelect } from '../../choose-ptah-select';
 /**
  * Gate G entries for the CLI matrix (Batch 30; on the Providers tab since the Context Management regroup): the restored #43, #44, #54, #70 and #71, and
  * the regressed-UX fixes RUX-8 and RUX-11. Batch 31 re-pointed #64 (Cursor key) here;
- * Batch 32 added #47 and #53 (the add-instance and tier modals) and moved #49 here with its CLI-form half. Batch 34
+ * Batch 32 added #53 (the tier modal) and moved #49 here with its CLI-form half. Batch 34
  * retired the old Ptah CLI instance manager and re-pointed its entries here (#39, #42, #45, #46, #48, #50-#52, #55-#57,
  * and the delegated #59-#62, #65-#69). Kept apart from the table, which is over its `max-lines` budget (the
  * `settings-main-agent.entries.ts` precedent); `REACHABILITY_TABLE` spreads them in and `EXPECTED_CAPABILITY_COUNT`
@@ -295,7 +295,7 @@ const INSTANCE_ENTRIES: readonly ReachabilityEntry[] = [
         );
         await choosePtahSelect(
           dialog.locator('[data-testid="add-cli-instance-provider"]'),
-          'Kimi Code · OAuth',
+          'Z.AI (GLM) · API key',
         );
         await visibleEnabled(
           dialog.locator('[data-testid="add-cli-instance-key"]'),
@@ -560,7 +560,7 @@ export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
     // Batch 21 restored the drawer Credentials half (the Replace key field); Batch 32 adds the CLI-instance add form.
     reach: async (page) => {
       try {
-        await credentialsOf(page, 'Kimi Code');
+        await credentialsOf(page, 'Z.AI (GLM)');
         await page.locator('[data-testid="credentials-replace"]').click();
         const key = page.locator('[data-testid="credentials-new-key"]');
         await expect(key).toHaveAttribute('type', 'password');
@@ -577,7 +577,7 @@ export const CLI_MATRIX_ENTRIES: readonly ReachabilityEntry[] = [
       try {
         await choosePtahSelect(
           dialog.locator('[data-testid="add-cli-instance-provider"]'),
-          'Kimi Code · OAuth',
+          'Z.AI (GLM) · API key',
         );
         const key = dialog.locator('[data-testid="add-cli-instance-key"]');
         await key.fill('sk-e2e-reach-key');

@@ -12,6 +12,7 @@ import {
   OLLAMA_PROVIDER_ENTRY,
 } from '@ptah-extension/shared';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
+import type { DecisionGuard } from './decision-guard';
 import { keyOf, normaliseBaseUrl, toRowState } from './decision-model.probe';
 import { DECISION_MODEL_DETAIL } from './decision-model.detail';
 import {
@@ -43,6 +44,7 @@ import {
   type DecisionModelState,
   type DecisionModelStatusDto,
   type DecisionModelUnsupportedMark,
+  type DecisionRoutingStatus,
 } from './decision-model.types';
 import type { StructuredDecisionCompleter } from './structured-decision.port';
 import type { SystemOneFetch } from './system-one.client';
@@ -70,7 +72,7 @@ type ProbedSelection = Extract<
 
 /** What one status run of a probed selection does: probe, or show a fixed row. */
 type ProbePlan =
-  | { readonly kind: 'probe'; readonly request: DecisionProbeRequest }
+  | { readonly kind: 'probe'; readonly request: DecisionProbeRequest; readonly target: DecisionEndpoint }
   | { readonly kind: 'row'; readonly row: DecisionModelStatusDto };
 
 /**
@@ -174,6 +176,7 @@ export class DecisionModelConfig {
     /** `LANE_ROUTING_TOKENS.STRUCTURED_DECISION`, when the host registers it */
     private readonly structured?: StructuredDecisionCompleter,
     seams: DecisionModelConfigSeams = {},
+    private readonly guard?: Pick<DecisionGuard, 'probeStatus'>,
   ) {
     this.keys = new DecisionModelKeys(secrets, logger);
     this.prober = new DecisionEndpointProber(logger, {
@@ -302,7 +305,28 @@ export class DecisionModelConfig {
    * and `custom`; makes no paid call for any kind.
    */
   async getStatus(): Promise<DecisionModelStatusDto> {
-    return this.statusForCurrent(true);
+    const row = await this.statusForCurrent(true);
+    if (!this.guard || row.routingStatus || row.selection.kind === 'unset') return row;
+    let kind: DecisionRoutingStatus['kind'] = 'unknown';
+    let target: DecisionRoutingStatus['target'] = 'provider';
+    switch (row.selection.kind) {
+      case 'jev':
+      case 'structured':
+        if (row.state === 'ready') kind = 'configured';
+        else if (row.detail !== DECISION_MODEL_DETAIL.credentialStore &&
+                 row.detail !== DECISION_MODEL_DETAIL.providerCheck) kind = 'unavailable';
+        break;
+      case 'ollama-cloud':
+        if (row.state === 'ready') kind = 'reachable';
+        if (row.state === 'unreachable') kind = 'unreachable';
+        break;
+      case 'custom':
+      case 'ollama':
+        target = row.selection.kind === 'ollama' ? 'ollama-daemon' : 'unclassified';
+        if (row.state === 'unreachable') kind = 'unreachable';
+        break;
+    }
+    return { ...row, routingStatus: { kind, target, backoffRemainingMs: null } };
   }
 
   /**
@@ -330,7 +354,18 @@ export class DecisionModelConfig {
         }
         const started = this.identityOf(selection, plan.request);
         const probe = await this.prober.probe(plan.request);
-        return this.applyProbe(
+        let routingStatus: DecisionRoutingStatus | undefined;
+        if (this.guard && selection.kind !== 'ollama-cloud') {
+          try {
+            routingStatus = await this.guard.probeStatus(selection, plan.target);
+            if (routingStatus.target === 'ollama-daemon' && toRowState(probe.outcome) === 'unreachable') {
+              routingStatus = { ...routingStatus, kind: 'unreachable' };
+            }
+          } catch {
+            routingStatus = { kind: 'unknown', target: 'unclassified', backoffRemainingMs: null };
+          }
+        }
+        const row = await this.applyProbe(
           selection,
           plan.request,
           probe,
@@ -338,6 +373,7 @@ export class DecisionModelConfig {
           started,
           allowRetry,
         );
+        return row.selection === selection && routingStatus ? { ...row, routingStatus } : row;
       }
     }
   }
@@ -560,7 +596,7 @@ export class DecisionModelConfig {
       };
     }
     const request = resolution === null ? null : probeRequestOf(resolution);
-    if (request === null) {
+    if (request === null || resolution === null) {
       // The resolver gives every probed kind an endpoint with a probe mode;
       // this row only keeps the switch total.
       return {
@@ -568,7 +604,7 @@ export class DecisionModelConfig {
         row: this.dto(selection, 'unreachable', null),
       };
     }
-    return { kind: 'probe', request };
+    return { kind: 'probe', request, target: resolution };
   }
 
   private async structuredStatus(

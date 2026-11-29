@@ -906,8 +906,8 @@ describe('WorkspaceScopeResolver.readSetupPair / commitSetupPair', () => {
     // Write shadowing values at workspace, app, and app+workspace scopes.
     await resolver.write('setup.provider', 'z-ai', 'workspace', false);
     await resolver.write('setup.model', 'glm-5.2', 'workspace', false);
-    await resolver.write('setup.provider', 'kimi-code', 'app', true);
-    await resolver.write('setup.model', 'k3', 'app', true);
+    await resolver.write('setup.provider', 'lm-studio', 'app', true);
+    await resolver.write('setup.model', 'local-model', 'app', true);
     await resolver.write('setup.provider', 'ollama', 'workspace', true);
     await resolver.write('setup.model', 'qwen3:32b', 'workspace', true);
 

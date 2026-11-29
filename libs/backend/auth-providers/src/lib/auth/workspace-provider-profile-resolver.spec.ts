@@ -20,7 +20,7 @@
  *     `defaultTiers` — its own entry says "tiers come from the live model list
  *     instead" (`requesty-provider-entry.ts:19-23`). The direct third-party
  *     path, with no proxy in the way.
- *   - `kimi-code`: declares all three `defaultTiers`. The precedence control,
+ *   - `z-ai`: declares all three `defaultTiers`. The precedence control,
  *     and the proof that removing the ladder's `defaultTiers` rung changed
  *     nothing.
  */
@@ -63,7 +63,6 @@ import { ActiveProviderResolver } from './active-provider-resolver';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import type { AuthManager } from './auth-manager';
 import type { ActiveAuth } from './active-provider-resolver';
-import type { IKimiCodeAuthService } from '../providers/kimi-code';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { AuthRequiredError } from '@ptah-extension/agent-sdk';
 
@@ -132,7 +131,6 @@ function createHarness(opts: {
   ambientState?: ProviderAmbientClaudeStatus['state'];
   /** Optional proxy auth service stubs for Setup pre-acquire checks. */
   openRouterAuth?: Partial<IOpenRouterAuthService>;
-  kimiCodeAuth?: Partial<IKimiCodeAuthService>;
 }): Harness {
   const mockLogger = createMockLogger();
   const logger = mockLogger as unknown as Logger;
@@ -196,7 +194,6 @@ function createHarness(opts: {
     new CodexHomeResolver('synthetic-codex-home'),
     { read: ambientRead },
     opts.openRouterAuth as IOpenRouterAuthService | undefined,
-    opts.kimiCodeAuth as IKimiCodeAuthService | undefined,
   );
 
   return {
@@ -335,23 +332,23 @@ describe('WorkspaceProviderProfileResolver — live-catalogue tiers', () => {
   });
 
   it('replaces a static default absent from the known catalogue', async () => {
-    const expected = getAnthropicProvider('kimi-code')?.defaultTiers?.opus;
+    const expected = getAnthropicProvider('z-ai')?.defaultTiers?.opus;
     expect(expected).toBeTruthy();
 
     const { resolver } = createHarness({
       workspaceSettings: {
         authMethod: 'thirdParty',
-        anthropicProviderId: 'kimi-code',
+        anthropicProviderId: 'z-ai',
       },
       configValues: {
-        'provider.kimi-code.modelCatalog': {
+        'provider.z-ai.modelCatalog': {
           schema: 2,
           origin: 'live',
           models: ROUTER_MODELS,
           timestamp: Date.now(),
         },
       },
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
     });
 
     const profile = await resolver.resolveProviderProfileForWorkspace(
@@ -375,13 +372,13 @@ describe('WorkspaceProviderProfileResolver — the post-fallback ladder', () => 
     // so an empty snapshot opus var means an empty `defaults.opus` too. This
     // case pins that the value arrives anyway, which is what makes the removal
     // a no-op rather than a regression.
-    const expected = getAnthropicProvider('kimi-code')?.defaultTiers?.opus;
+    const expected = getAnthropicProvider('z-ai')?.defaultTiers?.opus;
     const { resolver } = createHarness({
       workspaceSettings: {
         authMethod: 'thirdParty',
-        anthropicProviderId: 'kimi-code',
+        anthropicProviderId: 'z-ai',
       },
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
     });
 
     const profile = await resolver.resolveProviderProfileForWorkspace(
@@ -466,46 +463,13 @@ describe('WorkspaceProviderProfileResolver — chat sessions without an override
     expect(globalAuthEnv).toEqual({});
   });
 
-  it('routes a kimi-code workspace through the proxy pool: no raw key in the snapshot, tier capabilities declared', async () => {
-    const { resolver, acquire } = createHarness({
-      workspaceSettings: {
-        authMethod: 'thirdParty',
-        anthropicProviderId: 'kimi-code',
-      },
-      providerKeys: { 'kimi-code': 'fake-kimi-key' },
-    });
-
-    const profile = await resolver.resolveProviderProfileForWorkspace(
-      WORKSPACE,
-      'default',
-    );
-    // The snapshot is a full AuthEnv at runtime; ProviderProfileAuthEnv only
-    // types the subset the SDK adapter reads by name.
-    const env = profile?.authEnv as Record<string, string | undefined>;
-    const capabilities =
-      'thinking,interleaved_thinking,effort,xhigh_effort,max_effort';
-
-    expect(acquire).toHaveBeenCalled();
-    expect(env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:51234');
-    expect(JSON.stringify(env)).not.toContain('fake-kimi-key');
-    expect(env['ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES']).toBe(
-      capabilities,
-    );
-    expect(env['ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES']).toBe(
-      capabilities,
-    );
-    expect(env['ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES']).toBe(
-      capabilities,
-    );
-  });
-
   // The session env is `{ ...process.env, ...snapshot }`, and the globally
-  // active provider (here Kimi Code) leaves its tier vars in `process.env`.
+  // active provider (here another third-party provider) leaves its tier vars in `process.env`.
   // Every tier key must be PRESENT in the snapshot so it wins the spread, and
   // `undefined` (not '') so the runtime treats it as unset: it skips a
   // capability override only when the var is `undefined`, while '' is an empty
   // allowlist that disables every capability of the tier model.
-  const AMBIENT_KIMI_TIER_ENV: Record<string, string> = {
+  const AMBIENT_TIER_ENV: Record<string, string> = {
     ANTHROPIC_DEFAULT_OPUS_MODEL: 'k3.1-pro',
     ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: 'Kimi K3.1 Pro',
     ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION: 'Kimi description',
@@ -548,7 +512,7 @@ describe('WorkspaceProviderProfileResolver — chat sessions without an override
       expect(Object.prototype.hasOwnProperty.call(env, key)).toBe(true);
       expect(env[key]).toBeUndefined();
     }
-    const sessionEnv = { ...AMBIENT_KIMI_TIER_ENV, ...env };
+    const sessionEnv = { ...AMBIENT_TIER_ENV, ...env };
     for (const key of TIER_METADATA_KEYS) {
       expect(sessionEnv[key]).toBeUndefined();
     }
@@ -569,7 +533,7 @@ describe('WorkspaceProviderProfileResolver — chat sessions without an override
       'default',
     );
     const env = profile?.authEnv as Record<string, string | undefined>;
-    const sessionEnv = { ...AMBIENT_KIMI_TIER_ENV, ...env };
+    const sessionEnv = { ...AMBIENT_TIER_ENV, ...env };
 
     for (const key of [
       'ANTHROPIC_DEFAULT_OPUS_MODEL',
@@ -610,7 +574,7 @@ describe('WorkspaceProviderProfileResolver — cross-workspace isolation', () =>
     const WS_A = 'D:/projects/a';
     const WS_B = 'D:/projects/b';
     const settingsByPath: Record<string, Record<string, unknown>> = {
-      [WS_A]: { authMethod: 'thirdParty', anthropicProviderId: 'kimi-code' },
+      [WS_A]: { authMethod: 'thirdParty', anthropicProviderId: 'openrouter' },
     };
     const { resolver, globalAuthEnv, shared } = createHarness({
       // B has no override: it inherits the global provider.
@@ -620,11 +584,11 @@ describe('WorkspaceProviderProfileResolver — cross-workspace isolation', () =>
       },
       settingsByPath,
       providerKeys: {
-        'kimi-code': 'kimi-key',
+        openrouter: 'or-key',
         'z-ai': 'zai-key',
         requesty: 'rq-key',
       },
-      sharedAuth: { authMethod: 'thirdParty', providerId: 'kimi-code' },
+      sharedAuth: { authMethod: 'thirdParty', providerId: 'openrouter' },
     });
 
     const sessionB = await resolver.resolveProviderProfileForWorkspace(
@@ -940,7 +904,7 @@ describe('resolveExecutionProfile', () => {
   });
 
   it('refuses a stored legacy Codex identity without a proxy profile', async () => {
-    const h = nativeHarness('kimi-code');
+    const h = nativeHarness('z-ai');
     const storedLegacyCodex: SessionRuntimeIdentity = {
       version: 1,
       sessionId: 'stored-codex' as SessionRuntimeIdentity['sessionId'],
@@ -1112,7 +1076,7 @@ describe('resolveExecutionProfile', () => {
       name: 'keeps a gateway turn on Claude when the provider is not Codex',
       consumer: 'gateway' as const,
       hostCapabilities: { nativeCodex: true, nativeCodexGateway: true },
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       allowedLegacy: true,
     },
   ])(
@@ -1150,7 +1114,7 @@ describe('resolveExecutionProfile', () => {
   );
 
   it('resumes after a workspace provider switch without reading the active provider', async () => {
-    const h = nativeHarness('kimi-code');
+    const h = nativeHarness('z-ai');
     const active = jest.spyOn(
       h.activeProviderResolver,
       'resolveActiveAuthForPath',
@@ -1381,7 +1345,7 @@ describe('resolveExecutionProfile', () => {
   });
 
   it('checks a stored model only on the Claude branch', async () => {
-    const { resolver } = nativeHarness('kimi-code');
+    const { resolver } = nativeHarness('z-ai');
     const stored = jest
       .spyOn(resolver, 'resolveStoredModel')
       .mockReturnValue('default');
@@ -1475,7 +1439,7 @@ describe('WorkspaceProviderProfileResolver — resolveStoredModel', () => {
     const { resolver } = createHarness({
       workspaceSettings: {
         authMethod: 'thirdParty',
-        anthropicProviderId: 'kimi-code',
+        anthropicProviderId: 'z-ai',
       },
       configValues: {
         'provider.openai-codex.modelCatalog': catalog(['gpt-6-luna']),
@@ -1748,28 +1712,6 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
           { authMethod: 'thirdParty', providerId: 'openrouter' },
           WORKSPACE,
           'anthropic/claude-sonnet-4.5',
-        ),
-      ).resolves.toEqual({
-        ok: false,
-        kind: 'invalid',
-        cause: 'not-signed-in',
-      });
-      expect(acquire).not.toHaveBeenCalled();
-    });
-
-    it('classifies signed-out Kimi Code (no CLI login and no fallback key) as invalid/not-signed-in without acquiring proxy', async () => {
-      const { resolver, acquire } = createHarness({
-        kimiCodeAuth: {
-          ensureFresh: jest.fn(async () => false),
-          isAuthenticated: jest.fn(async () => false),
-        },
-      });
-
-      await expect(
-        resolver.buildSetupProfile(
-          { authMethod: 'thirdParty', providerId: 'kimi-code' },
-          WORKSPACE,
-          'k3',
         ),
       ).resolves.toEqual({
         ok: false,

@@ -30,6 +30,7 @@ import {
   type PlanLimitWindow,
   type SpawnAgentRequest,
   type SpawnAgentResult,
+  type SpawnRoutingSummary,
 } from '@ptah-extension/shared';
 import type {
   AgentNamespace,
@@ -182,6 +183,17 @@ interface Harness {
   readonly ptahAPI: PtahAPI;
 }
 
+function fixtureRouting(pin?: string): SpawnRoutingSummary {
+  return {
+    facts: {
+      routeId: 'transport-route', phaseId: 'spawn', laneId: pin ?? 'codex',
+      source: pin ? 'pin' : 'ranking', model: 'default', effort: 'medium',
+      decisionModel: null, proposalConfidence: null,
+    },
+    alternative: null,
+  };
+}
+
 function harness(outcome: SpawnAgentResult | Error): Harness {
   const spawn = jest.fn<Promise<SpawnAgentResult>, [SpawnAgentRequest, boolean | undefined]>(
     async () => {
@@ -198,11 +210,23 @@ function harness(outcome: SpawnAgentResult | Error): Harness {
     [readonly CliDetectionResult[]]
   >(async () => LIMITS);
   const agent: AgentStub = { spawn, list, limits };
+  const route: PtahAPI['route'] = {
+    decide: jest.fn(),
+    rankForSpawn: async ({ pin }) => ({
+      kind: 'chosen',
+      executor: pin === GLM_ROW.ptahCliId ? { ptahCliId: pin } : { cli: pin ?? 'codex' },
+      ...fixtureRouting(pin),
+    }),
+    spawnFacts: () => null,
+  };
   return {
     spawn,
     list,
     limits,
-    ptahAPI: { agent: agent as AgentNamespace } as PtahAPI,
+    ptahAPI: {
+      agent: agent as AgentNamespace,
+      route,
+    } as PtahAPI,
   };
 }
 
@@ -233,12 +257,14 @@ async function overHttp(
   args: Record<string, unknown>,
   callerSessionId: string | null = 'caller-B',
   logger = quietLogger(),
+  getSessionTabId?: ProtocolHandlerDependencies['getSessionTabId'],
 ): Promise<{ text: string; isError: boolean }> {
   const deps: ProtocolHandlerDependencies = {
     ptahAPI: h.ptahAPI,
     permissionPromptService:
       {} as ProtocolHandlerDependencies['permissionPromptService'],
     logger,
+    getSessionTabId,
   };
   const request: MCPRequest = {
     jsonrpc: '2.0',
@@ -277,6 +303,16 @@ const TOO_LONG = new CliCommandLineTooLongError(
   8_500,
   'UTF-16 units',
 );
+
+describe('HTTP spawn routing', () => {
+  it.each([{}, { cli: 'codex' }])('ranks with the caller tab ID for %j', async (args) => {
+    const h = harness(SPAWNED);
+    const rank = jest.spyOn(h.ptahAPI.route, 'rankForSpawn');
+    await overHttp(h, { task: 'rank lane', ...args }, 'sdk-a', quietLogger(),
+      (id) => id === 'sdk-a' ? 'tab-a' : undefined);
+    expect(rank).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'tab-a' }));
+  });
+});
 
 describe('spawn reply deadline', () => {
   afterEach(() => jest.useRealTimers());
@@ -419,6 +455,10 @@ describe.each([
   ['protocol', overHttp],
   ['stdio', overStdio],
 ] as const)('ptah_agent_spawn limit block over %s', (_name, call) => {
+  const expectedSpawn = _name === 'protocol'
+    ? { ...SPAWNED, routing: fixtureRouting('codex') }
+    : SPAWNED;
+
   it.each([null, '   ', 'caller-B'])(
     'records only the verified caller identity (%p)',
     async (caller) => {
@@ -462,14 +502,19 @@ describe.each([
     expect(h.limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW]);
   });
 
-  it('keeps the lookup after the spawn settled for an auto-detected lane', async () => {
+  it('checks the protocol-ranked lane before spawn and the stdio auto-detected lane after spawn', async () => {
     const h = harness(SPAWNED);
     const { isError } = await call(h, { task: 'Review' });
 
     expect(isError).toBe(false);
-    expect(h.list.mock.invocationCallOrder[0]).toBeGreaterThan(
-      h.spawn.mock.invocationCallOrder[0],
-    );
+    const lookupOrder = h.list.mock.invocationCallOrder[0];
+    const spawnOrder = h.spawn.mock.invocationCallOrder[0];
+    if (_name === 'protocol') {
+      expect(lookupOrder).toBeLessThan(spawnOrder);
+      expect(h.spawn.mock.calls[0]?.[0].cli).toBe('codex');
+    } else {
+      expect(lookupOrder).toBeGreaterThan(spawnOrder);
+    }
   });
 
   it('passes the requested model on the target row only', async () => {
@@ -495,7 +540,7 @@ describe.each([
     expect(isError).toBe(false);
     expect(h.spawn).toHaveBeenCalledTimes(1);
     expect(h.list).not.toHaveBeenCalled();
-    expect(text).toBe(formatAgentSpawn(SPAWNED));
+    expect(text).toBe(formatAgentSpawn(expectedSpawn));
   });
 
   it('spawns an unknown lane with the one-line note', async () => {
@@ -610,7 +655,7 @@ describe.each([
 
     expect(h.spawn).toHaveBeenCalledTimes(1);
     expect(isError).toBe(false);
-    expect(text).toBe(formatAgentSpawn(SPAWNED));
+    expect(text).toBe(formatAgentSpawn(expectedSpawn));
   });
 
   it('keeps the success text unchanged when the lookup throws', async () => {
@@ -619,7 +664,7 @@ describe.each([
     const { text, isError } = await call(h, { task: 'Review', cli: 'codex' });
 
     expect(isError).toBe(false);
-    expect(text).toBe(formatAgentSpawn(SPAWNED));
+    expect(text).toBe(formatAgentSpawn(expectedSpawn));
   });
 });
 

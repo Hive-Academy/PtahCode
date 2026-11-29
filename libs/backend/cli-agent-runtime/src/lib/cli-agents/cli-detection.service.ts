@@ -31,6 +31,7 @@ import { AntigravityCliAdapter } from './cli-adapters/antigravity-cli.adapter';
 import { OpencodeCliAdapter } from './cli-adapters/opencode-cli.adapter';
 import { PiCliAdapter } from './cli-adapters/pi-cli.adapter';
 import { GrokCliAdapter } from './cli-adapters/grok-cli.adapter';
+import { KimiCliAdapter } from './cli-adapters/kimi-cli.adapter';
 import { ClaudeCliAdapter } from './cli-adapters/claude-cli.adapter';
 import { NativeEffortRegistry } from './native-effort.registry';
 
@@ -194,6 +195,7 @@ export class CliDetectionService {
     this.adapters.set('opencode', new OpencodeCliAdapter(this.spawner, this.logger, windowsJob));
     this.adapters.set('pi', new PiCliAdapter(this.spawner, windowsJob));
     this.adapters.set('grok', new GrokCliAdapter(this.spawner, this.logger));
+    this.adapters.set('kimi', new KimiCliAdapter(this.spawner, this.logger));
     // Last, so the existing auto-detect fallback order is unchanged.
     if (claudeAdapter) this.adapters.set('claude', claudeAdapter);
 

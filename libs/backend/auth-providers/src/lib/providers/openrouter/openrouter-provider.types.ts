@@ -17,7 +17,7 @@ export const OPENROUTER_PROXY_TOKEN_PLACEHOLDER = 'openrouter-proxy-token';
 /**
  * OpenRouter authentication service interface.
  *
- * Unlike Copilot (OAuth + token exchange + refresh) or Codex (file-based OAuth),
+ * Unlike Codex (native CLI sign-in),
  * OpenRouter uses a simple per-user API key read directly from SecretStorage.
  * There is no login flow, no token refresh, no expiry handling.
  */

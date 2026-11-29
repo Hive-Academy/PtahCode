@@ -95,7 +95,7 @@ function sourceOf(decide: jest.Mock): RouteCandidateSource {
 
 function locator(options: {
   readonly registered: boolean;
-  readonly service?: Pick<RouteDecideService, 'decide'>;
+  readonly service?: Partial<Pick<RouteDecideService, 'decide' | 'spawnFacts' | 'rankForSpawn'>>;
 }): {
   readonly container: RouteServiceLocator;
   readonly isRegistered: jest.Mock;
@@ -269,7 +269,7 @@ describe('buildRouteNamespace', () => {
         ['ptah-cli', 'confirmed-room'],
       ]),
     );
-    expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare]);
+    expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], { allowCliFallback: true });
   });
 
   it('projects only state, lookup status, snapshot status and readAt into limit evidence', async () => {
@@ -294,7 +294,50 @@ describe('buildRouteNamespace', () => {
       ['glm', { state: 'unknown', lookup: 'failed', status: null, readAt: null }],
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenCalledWith([codex, glm]);
+    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true });
+  });
+
+  it('uses CLI-only evidence to classify grok at 100% of its weekly window', async () => {
+    const grok = cliRow('grok');
+    const window = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly',
+      used: { kind: 'percent', percent: 100 }, observedAt: 900, resetsAt: 2000,
+    } as const;
+    const entry: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(grok, 'near-limit'),
+      state: { state: 'near-limit', reasons: [], windows: [{ state: 'near-limit', window }] },
+      snapshot: {
+        owner: { key: 'grok', providerId: 'grok', identityKind: 'account', label: 'Grok' },
+        status: 'available', fetchedAt: 900, readAt: 900,
+        windowSetEstablished: true, windows: [window], ownerEvidence: [],
+      },
+    };
+    const limits: NonNullable<AgentNamespace['limits']> = async (_rows, options) =>
+      options?.allowCliFallback ? [entry] : undefined;
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+
+    await expect(limits([grok])).resolves.toBeUndefined();
+    await expect(source.limits([grok])).resolves.toEqual(new Map([['grok', 'at-limit']]));
+  });
+
+  it('blocks only the Ptah CLI id with an active cooldown', async () => {
+    const hot = cliRow('ptah-cli', 'hot');
+    const cold = cliRow('ptah-cli', 'cold');
+    const limits: NonNullable<AgentNamespace['limits']> = async (rows) =>
+      rows.map(row => ({
+        ...limitEntry(row, 'unknown'),
+        snapshot: {
+          owner: { key: row.ptahCliId ?? row.cli, providerId: 'custom', identityKind: 'account', label: 'Custom' },
+          status: 'available', fetchedAt: 900, readAt: 900,
+          windowSetEstablished: false, windows: [], ownerEvidence: [],
+          cooldown: { observedAt: 900, until: row.ptahCliId === 'hot' ? 1100 : 1000 },
+        },
+      }));
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+
+    await expect(source.limits([hot, cold])).resolves.toEqual(new Map([
+      ['hot', 'at-limit'], ['cold', 'unknown'],
+    ]));
   });
 
   it('reports limits unavailable when the agent has no limits method', async () => {
@@ -364,9 +407,56 @@ describe('route namespace dispatch context and limit errors', () => {
     expect(decide).toHaveBeenCalledWith(ARGS, expect.any(Object), context);
   });
 
-  it('propagates a rejected limit evidence read to gather', async () => {
+  it('propagates a failed batch lookup so gather has no limit evidence for any row', async () => {
     const failure = new Error('limit read failed');
     const source = buildRouteCandidateSource(agent({ limits: jest.fn().mockRejectedValue(failure) }));
-    await expect(source.limitEvidence?.([cliRow('codex')])).rejects.toBe(failure);
+    const rows = [cliRow('codex'), cliRow('grok'), cliRow('ptah-cli', 'glm')];
+    await expect(source.limitEvidence?.(rows)).rejects.toBe(failure);
+    await expect(source.limits(rows)).rejects.toBe(failure);
+  });
+});
+
+
+describe('spawn routing namespace', () => {
+  it('leaves spawn routing unavailable when the service is unregistered', () => {
+    const { container, resolve } = locator({ registered: false });
+    const namespace = buildRouteNamespace({ agent: agent(), hasIDECapabilities: false, container });
+    expect(namespace.rankForSpawn).toBeUndefined();
+    expect(namespace.spawnFacts).toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('ranks with the host candidate source', async () => {
+    const result = { kind: 'unavailable', reason: 'no eligible lane' } as const;
+    const rankForSpawn = jest.fn().mockResolvedValue(result);
+    const rows = [cliRow('codex')];
+    const host = agent({ list: jest.fn().mockResolvedValue(rows) });
+    const namespace = buildRouteNamespace({
+      agent: host, hasIDECapabilities: false,
+      container: locator({ registered: true, service: { rankForSpawn } }).container,
+    });
+    const input = { task: 'implement', callerSessionId: 'caller', calibration: null };
+    await expect(namespace.rankForSpawn?.(input)).resolves.toBe(result);
+    expect(rankForSpawn).toHaveBeenCalledWith(input, expect.any(Object));
+    const source = sourceOf(rankForSpawn);
+    await expect(source.rows()).resolves.toEqual(rows);
+    await source.limits(rows);
+    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true });
+  });
+
+  it('reads recorded facts without listing lanes', () => {
+    const facts = {
+      routeId: 'r', phaseId: 'p', laneId: 'codex', model: 'default', effort: 'medium',
+      source: 'ranking', decisionModel: null, proposalConfidence: null,
+    } as const;
+    const spawnFacts = jest.fn(() => facts);
+    const host = agent();
+    const namespace = buildRouteNamespace({
+      agent: host, hasIDECapabilities: false,
+      container: locator({ registered: true, service: { spawnFacts } }).container,
+    });
+    expect(namespace.spawnFacts?.('r', 'p')).toBe(facts);
+    expect(spawnFacts).toHaveBeenCalledWith('r', 'p');
+    expect(host.list).not.toHaveBeenCalled();
   });
 });

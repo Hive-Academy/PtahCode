@@ -24,7 +24,6 @@ import {
   createEmptyAuthEnv,
   isOpenCodeProviderId,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   PTAH_CLI_PERMISSION_CAPABILITIES,
@@ -73,9 +72,6 @@ import {
   createOpenCodeProxyForKey,
   OPENCODE_PROXY_TOKEN_PLACEHOLDER,
   LmStudioTranslationProxy,
-  KimiCodeTranslationProxy,
-  KIMI_CODE_PROVIDER_ID,
-  type IKimiCodeAuthService,
   type ITranslationProxy,
 } from '@ptah-extension/auth-providers';
 import type { PtahCliConfigPersistence } from './helpers/ptah-cli-config-persistence.service';
@@ -193,15 +189,6 @@ export class PtahCliRegistry {
      */
     @inject(PLATFORM_TOKENS.DI_CONTAINER, { isOptional: true })
     private readonly container: DependencyContainer | null = null,
-    /**
-     * The host's ONE Kimi Code credential service. A key-less kimi-code agent
-     * runs through a per-agent proxy bound to this singleton, so the rotating
-     * CLI refresh token keeps a single in-process owner. Optional so a host
-     * without the Kimi Code provider still constructs the registry; such an
-     * agent then reports `unconfigured` and fails to spawn with sign-in copy.
-     */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    private readonly kimiCodeAuth: IKimiCodeAuthService | null = null,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
     private readonly laneWorkspace: IWorkspaceProvider | null = null,
   ) {
@@ -259,9 +246,8 @@ export class PtahCliRegistry {
   /**
    * Resolve the credential for a run: truly-local → placeholder key;
    * optional-key (ollama-cloud) → saved key when present else placeholder
-   * (signin still works); Kimi Code without a key → the host's Kimi Code
-   * connection while it is usable; key-required → saved key. Undefined when
-   * nothing can serve the run.
+   * (signin still works); key-required → saved key. Undefined when nothing
+   * can serve the run.
    */
   private async resolveAgentCredential(
     id: string,
@@ -284,38 +270,7 @@ export class PtahCliRegistry {
     if (provider?.supportsOptionalApiKey === true) {
       return { kind: 'instance-key', key: OLLAMA_AUTH_TOKEN_PLACEHOLDER };
     }
-    if (
-      isKimiCodeProvider(provider) &&
-      (await this.isKimiCodeConnectionUsable())
-    ) {
-      return { kind: 'kimi-connection' };
-    }
     return undefined;
-  }
-
-  /**
-   * The host's Kimi Code connection can serve a key-less agent. It is the
-   * same connection the main chat uses: the CLI sign-in (present and its
-   * refresh not rejected) first, the provider-level Kimi Code API key as
-   * fallback. Disk and key store only, no network I/O.
-   */
-  private async isKimiCodeConnectionUsable(): Promise<boolean> {
-    if (!this.kimiCodeAuth) {
-      return false;
-    }
-    try {
-      const status = await this.kimiCodeAuth.getStatus();
-      return (status.loggedIn && !status.stale) || status.hasApiKey;
-    } catch (error: unknown) {
-      // degradation-audit: reported - an unreadable Kimi Code status is
-      // treated as not connected; a fixed warning with only the error
-      // category is logged (never host error text) and the agent reports
-      // `unconfigured` / fails to spawn with the sign-in message.
-      this.logger.warn(
-        `[PtahCliRegistry] Kimi Code connection status unavailable (${errorCategory(error)})`,
-      );
-      return false;
-    }
   }
 
   /**
@@ -336,15 +291,9 @@ export class PtahCliRegistry {
           const hasStoredKey = parsePtahCliCredentialSource(agentConfig.providerId, agentConfig.credentialSource) === 'shared-connection'
             ? !!(await this.authSecrets.getCredential('apiKey'))?.trim()
             : await this.authSecrets.hasProviderKey(`${PTAH_CLI_KEY_PREFIX}.${agentConfig.id}`);
-          // Runnable: truly-local, key stored, signin-capable (authType none), or
-          // a key-less Kimi Code agent while the host's Kimi Code connection is
-          // usable.
+          // Runnable: truly-local, key stored, or signin-capable (authType none).
           const hasKey =
-            trulyLocal ||
-            hasStoredKey ||
-            provider?.authType === 'none' ||
-            (isKimiCodeProvider(provider) &&
-              (await this.isKimiCodeConnectionUsable()));
+            trulyLocal || hasStoredKey || provider?.authType === 'none';
 
           const modelCount =
             this.providerModels.getCachedModelIds(agentConfig.providerId)?.length ?? 0;
@@ -693,9 +642,7 @@ export class PtahCliRegistry {
       if (!credential) {
         return {
           success: false,
-          error: isKimiCodeProvider(testProvider)
-            ? KIMI_CODE_MISSING_CREDENTIAL_MESSAGE
-            : 'API key not configured',
+          error: 'API key not configured',
         };
       }
 
@@ -888,8 +835,6 @@ export class PtahCliRegistry {
         status: 'no_api_key',
         message: agentConfig.credentialSource === 'shared-connection'
           ? 'Connect Claude API in provider settings to run this lane'
-          : isKimiCodeProvider(provider)
-          ? KIMI_CODE_MISSING_CREDENTIAL_MESSAGE
           : `No API key configured for Ptah CLI agent "${id}"`,
       };
     }
@@ -1319,8 +1264,7 @@ export class PtahCliRegistry {
         credential,
         effectiveTiers,
       );
-      // The tab moved to an un-pooled profile (e.g. a key was added to a
-      // key-less Kimi Code agent): give back the lease it held, AFTER the
+      // The tab moved to an un-pooled profile: give back the lease it held, AFTER the
       // replacement env is built so a failure keeps the old profile intact.
       // Other holders of that lease keep their reference.
       if (leaseKey !== undefined) {
@@ -1444,17 +1388,6 @@ export class PtahCliRegistry {
       credential,
     ),
   ): Promise<{ authEnv: AuthEnv; stopProxy: () => Promise<void> }> {
-    // A key-less Kimi Code agent runs on the host's Kimi Code connection
-    // through its own proxy. Never a direct fallback: there is no key to send.
-    if (credential.kind === 'kimi-connection') {
-      return this.startProxyAuthEnv(
-        agentConfig,
-        provider,
-        this.createKimiConnectionProxy(),
-        tiers,
-      );
-    }
-
     const noopStop = async (): Promise<void> => {
       /* nothing to tear down for the direct-baseUrl path */
     };
@@ -1463,8 +1396,8 @@ export class PtahCliRegistry {
     // Every provider that speaks OpenAI and needs a translation proxy takes the
     // proxy path — remote apiKey (Sakana) AND local (LM Studio). Anthropic-native
     // providers (Ollama, requiresProxy:false) keep the direct base-URL path.
-    // So does an OAuth provider with a key fallback (Kimi Code) when the agent
-    // carries its own key, which the provider accepts directly.
+    // So does an OAuth provider with a key fallback when the agent carries its
+    // own key, which the provider accepts directly.
     if (
       provider.requiresProxy !== true ||
       usesDirectAgentKey(provider, credential)
@@ -1563,30 +1496,6 @@ export class PtahCliRegistry {
   }
 
   /**
-   * A fresh per-agent Kimi Code proxy bound to the host's SINGLETON auth
-   * service, never a second one — the rotating CLI refresh token must have
-   * one in-process owner.
-   * @throws SdkError with the fixed sign-in copy when the host has no Kimi
-   *   Code auth service (fail closed: no placeholder ever goes upstream).
-   */
-  private createKimiConnectionProxy(): {
-    proxy: ITranslationProxy;
-    placeholder: string;
-  } {
-    if (!this.kimiCodeAuth) {
-      throw new SdkError(KIMI_CODE_MISSING_CREDENTIAL_MESSAGE);
-    }
-    return {
-      proxy: new KimiCodeTranslationProxy(
-        this.logger,
-        this.kimiCodeAuth,
-        this.configManager,
-      ),
-      placeholder: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-    };
-  }
-
-  /**
    * Apply per-agent tier env vars to an AuthEnv (shared by the direct and proxy
    * auth-env paths). `effectiveTiers` is the caller's one resolution, so the
    * env and whatever else the caller derives from it agree.
@@ -1606,7 +1515,7 @@ export class PtahCliRegistry {
       if (effectiveTiers.haiku) {
         authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = effectiveTiers.haiku;
       }
-      // Providers whose live ids the runtime does not recognise (Kimi Code)
+      // Providers whose live ids the runtime does not recognise
       // declare effort and thinking for every live model.
       Object.assign(
         authEnv,
@@ -1834,16 +1743,9 @@ export class PtahCliRegistry {
 
 /**
  * How one run of a Ptah CLI agent authenticates: its own key (or a local
- * provider's fixed placeholder), or — for a key-less Kimi Code agent — the
- * host's Kimi Code connection through a per-agent proxy.
+ * provider's fixed placeholder).
  */
-type AgentCredential =
-  | { readonly kind: 'instance-key'; readonly key: string }
-  | { readonly kind: 'kimi-connection' };
-
-/** Sanitized copy for a Kimi Code agent with no key and no usable connection. */
-const KIMI_CODE_MISSING_CREDENTIAL_MESSAGE =
-  'Sign in to Kimi Code or add an API key for this instance';
+type AgentCredential = { readonly kind: 'instance-key'; readonly key: string };
 
 /**
  * The refusal for Codex in a Ptah CLI agent: only the native Codex runtime
@@ -1858,7 +1760,6 @@ const CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE =
  * it is rejected at input.
  */
 const RESERVED_PROXY_PLACEHOLDERS: ReadonlySet<string> = new Set([
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   SAKANA_PROXY_TOKEN_PLACEHOLDER,
@@ -1874,33 +1775,14 @@ function assertNotReservedKey(apiKey: string): void {
   }
 }
 
-function isKimiCodeProvider(provider: AnthropicProvider | undefined): boolean {
-  return provider?.id === KIMI_CODE_PROVIDER_ID;
-}
-
 /**
- * An OAuth provider that also accepts an API key (`apiKeyFallback`, Kimi
- * Code) is reached by a Ptah CLI agent that HAS its own key with that key
- * against the provider's direct base URL. A key-less agent resolves to the
- * `kimi-connection` credential and runs through a proxy instead.
+ * An OAuth provider that also accepts an API key (`apiKeyFallback`) is
+ * reached by a Ptah CLI agent that HAS its own key with that key against the
+ * provider's direct base URL.
  */
 function usesDirectAgentKey(
   provider: AnthropicProvider,
   credential: AgentCredential,
 ): boolean {
   return provider.apiKeyFallback === true && credential.kind === 'instance-key';
-}
-
-/**
- * A log-safe category for a failure: its `code` when it carries a string
- * one, else its `name`. Never the message, which may hold host paths.
- */
-function errorCategory(error: unknown): string {
-  if (!(error instanceof Error)) {
-    return 'non-error';
-  }
-  const code: unknown = Reflect.get(error, 'code');
-  return typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code)
-    ? code
-    : error.name;
 }

@@ -74,11 +74,11 @@ describe('LaneOwnerResolver', () => {
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
-  it('gives a grok lane its CLI credential store so its hits are filed', () => {
+  it.each(['grok', 'kimi'] as const)('uses the %s CLI-store owner for lane usage', (cli) => {
     const { resolver, owners } = createResolver();
 
-    expect(resolver.ownerForLane('grok')).toEqual(ref('grok', 'cli-store'));
-    expect(owners.ownerForCliStore).toHaveBeenCalledWith('grok');
+    expect(resolver.ownerForLane(cli)).toEqual(ref(cli, 'cli-store'));
+    expect(owners.ownerForCliStore).toHaveBeenCalledWith(cli);
   });
 
   it('reads the Codex account before answering a lookup', async () => {

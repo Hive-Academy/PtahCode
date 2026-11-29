@@ -178,7 +178,7 @@ export class AuthStatusCache {
 
   /**
    * Build one `auth:getAuthStatus` payload. The independent probes
-   * (Copilot, Codex, Kimi Code, Claude CLI, provider sessions) run in
+   * (Copilot, Codex, Claude CLI, provider sessions) run in
    * PARALLEL and each swallows its own failure, so one broken source
    * degrades a single field instead of the whole response or the whole
    * latency budget.
@@ -199,7 +199,6 @@ export class AuthStatusCache {
     const [
       secrets,
       codex,
-      kimiCode,
       claudeCliInstalled,
       providerSessionStatus,
     ] = await Promise.all([
@@ -209,7 +208,6 @@ export class AuthStatusCache {
         allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
       ),
       probes.probeCodex(),
-      probes.probeKimiCode(),
       this.claudeCli.probe(generation),
       probes.probeProviderSessions(),
     ]);
@@ -246,7 +244,6 @@ export class AuthStatusCache {
       anthropicProviderId,
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
-      kimiCodeCredentialSource: kimiCode.kimiCodeCredentialSource,
       claudeCliInstalled,
       providerSessionProfiles: Object.keys(providerSessionStatus ?? {}),
     });
@@ -261,7 +258,6 @@ export class AuthStatusCache {
       availableProviders,
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
-      ...kimiCode,
       claudeCliInstalled,
       // Absent unless the host admits a profile: no row, no card.
       ...(providerSessionStatus ? { providerSessionStatus } : {}),

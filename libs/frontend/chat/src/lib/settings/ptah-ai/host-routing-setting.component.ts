@@ -18,7 +18,14 @@ import {
   settingNotConfirmedMessage,
   settingNotSavedMessage,
 } from '../feedback/settings-save-feedback.service';
-import { parseDecisionModelStatus } from '../providers/decision-model-row.view';
+import type { DecisionModelStatusDto } from '@ptah-extension/shared';
+import {
+  parseDecisionModelStatus,
+  parseDecisionModelRowStatus,
+  routingBadgeOf,
+  ROUTING_BADGE_LABELS,
+  type RoutingBadgeState,
+} from '../providers/decision-model-row.view';
 import {
   PtahAlertComponent,
   PtahButtonDirective,
@@ -159,6 +166,7 @@ type SetAnswer = 'acknowledged' | 'refused' | 'unknown';
 })
 export class HostRoutingSettingComponent implements OnInit {
   readonly modelConfiguredChange = output<boolean | null>();
+  readonly routingBadgeChange = output<RoutingBadgeState>();
   private readonly rpc = inject(ClaudeRpcService);
   private readonly appState = inject(AppStateManager);
 
@@ -176,7 +184,19 @@ export class HostRoutingSettingComponent implements OnInit {
   /** The stored flag as last read; `null` when it could not be read. */
   private readonly stored = signal<boolean | null>(null);
   /** Whether a decision model is configured, as last read; `null` when it could not be read. */
-  protected readonly modelConfigured = signal<boolean | null>(null);
+  private readonly status = signal<DecisionModelStatusDto | null>(null);
+  protected readonly modelConfigured = computed(() => {
+    const status = this.status();
+    if (!status) return null;
+    if (status.selection.kind !== 'unset') return true;
+    return status.state === 'unreachable' ? null : false;
+  });
+  readonly routingBadge = computed<RoutingBadgeState>(() => {
+    const stored = this.stored();
+    if (stored === false) return 'off';
+    return stored === null ? 'unknown' : routingBadgeOf(this.status());
+  });
+  readonly routingBadgeLabel = computed(() => ROUTING_BADGE_LABELS[this.routingBadge()]);
   protected readonly load = signal<'loading' | 'ready' | 'error'>('loading');
   /** True while this row's write or read runs. */
   protected readonly saving = signal(false);
@@ -203,12 +223,13 @@ export class HostRoutingSettingComponent implements OnInit {
     try {
       const [stored, model] = await Promise.all([
         this.readStored(),
-        this.readModelConfigured(),
+        this.readRoutingBadge(),
       ]);
       this.stored.set(stored);
-      this.modelConfigured.set(model);
-      this.modelConfiguredChange.emit(model);
-      this.load.set(stored !== null && model !== null ? 'ready' : 'error');
+      this.status.set(model);
+      this.modelConfiguredChange.emit(this.modelConfigured());
+      this.routingBadgeChange.emit(this.routingBadge());
+      this.load.set(stored !== null && this.modelConfigured() !== null ? 'ready' : 'error');
     } finally {
       this.saving.set(false);
     }
@@ -250,6 +271,7 @@ export class HostRoutingSettingComponent implements OnInit {
     const answer = await this.set(value);
     const stored = await this.readStored();
     this.stored.set(stored);
+    this.routingBadgeChange.emit(this.routingBadge());
     if (stored === null) {
       this.load.set('error');
       return { ok: false, message: NOT_CONFIRMED };
@@ -310,19 +332,14 @@ export class HostRoutingSettingComponent implements OnInit {
     }
   }
 
-  /** Whether `agent:getConfig` names a decision model; `null` when it could not be read. */
-  private async readModelConfigured(): Promise<boolean | null> {
+  private async readRoutingBadge(): Promise<DecisionModelStatusDto | null> {
     try {
       const response = await this.rpc.call('agent:getConfig', undefined, {
         timeout: RPC_TIMEOUT_MS,
       });
       if (!response.isSuccess()) return null;
-      const status = parseDecisionModelStatus(response.data.decisionModel);
-      if (!status) return null;
-      // `unset` + `unreachable` is the host's "selection not read" answer, not a real unset.
-      if (status.selection.kind === 'unset')
-        return status.state === 'unreachable' ? null : false;
-      return true;
+      const model = response.data.decisionModel;
+      return parseDecisionModelStatus(model) ?? parseDecisionModelRowStatus(model);
     } catch (error: unknown) {
       // degradation-audit: reported - a failed read shows the error row with Retry.
       this.logger.warn('HostRoutingSetting', 'agent:getConfig failed', {

@@ -5,6 +5,7 @@ import {
 } from '@ptah-extension/platform-core/testing';
 import type { LaneTaskKindClassificationInput } from '@ptah-extension/shared';
 
+import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import { DecisionModelConfig } from '../decision-model/decision-model.config';
 import type { DecisionPayload } from '../decision-model/decision-payload';
 import type {
@@ -48,6 +49,7 @@ function harness(options: {
   const calls: DecisionPayload[] = [];
   const seen: SystemOneClientOptions[] = [];
   const classifier = new DecisionModelTaskKindClassifier({
+    guard: passThroughGuard(),
     config,
     logger,
     seams: {

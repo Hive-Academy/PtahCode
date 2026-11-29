@@ -116,8 +116,8 @@ describe('avatar', () => {
   });
 
   it('keeps one tone per connection id, from the three avatar surfaces', () => {
-    expect(connectionAvatarTone('kimi-code')).toBe(connectionAvatarTone('kimi-code'));
-    const tones = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'kimi-code', 'sovereigneg'].map(connectionAvatarTone));
+    expect(connectionAvatarTone('z-ai')).toBe(connectionAvatarTone('z-ai'));
+    const tones = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'z-ai', 'sovereigneg'].map(connectionAvatarTone));
     for (const tone of tones) expect(tone).toMatch(/^border-(primary|secondary|info)\/\d+ bg-(primary|secondary|info)\/10$/);
   });
 });

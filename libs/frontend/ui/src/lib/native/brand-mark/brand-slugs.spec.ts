@@ -418,7 +418,7 @@ describe('brand slug tables', () => {
       openrouter: 'openrouter',
       ollama: 'ollama',
       'ollama-cloud': 'ollama',
-      'kimi-code': 'moonshot',
+      kimi: 'moonshot',
       'z-ai': 'zdotai',
       'lm-studio': 'lm-studio',
       xai: 'xai',

@@ -20,7 +20,7 @@ import 'reflect-metadata';
 
 import {
   ANTHROPIC_PROVIDERS,
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
+  CODEX_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
   isProviderSessionProviderId,
@@ -54,10 +54,10 @@ function makeResolver(env: AuthEnv): ModelResolver {
   return new ModelResolver(makeLogger(), env);
 }
 
-function kimiCodeEnv(overrides: Partial<AuthEnv> = {}): AuthEnv {
+function codexEnv(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
     ANTHROPIC_BASE_URL: 'http://127.0.0.1:51002',
-    ANTHROPIC_AUTH_TOKEN: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
+    ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
     ...overrides,
   } as AuthEnv;
 }
@@ -69,7 +69,7 @@ describe('ModelResolver', () => {
 
   describe('isSubscriptionCovered', () => {
     it('is true for a flat-fee proxy provider', () => {
-      expect(makeResolver(kimiCodeEnv()).isSubscriptionCovered()).toBe(true);
+      expect(makeResolver(codexEnv()).isSubscriptionCovered()).toBe(true);
     });
 
     it('is false for a usage-billed proxy provider', () => {
@@ -98,7 +98,7 @@ describe('ModelResolver', () => {
         ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
       } as AuthEnv);
 
-      expect(resolver.isSubscriptionCovered(kimiCodeEnv())).toBe(true);
+      expect(resolver.isSubscriptionCovered(codexEnv())).toBe(true);
     });
   });
 
@@ -108,7 +108,7 @@ describe('ModelResolver', () => {
       // strategy seeds prices from a repository model list), and their rates
       // come from the catalog like everyone else's.
       const resolver = makeResolver(
-        kimiCodeEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'gpt-5.3-codex' }),
+        codexEnv({ ANTHROPIC_DEFAULT_SONNET_MODEL: 'gpt-5.3-codex' }),
       );
 
       const priced = resolver.resolveForCost('claude-sonnet-4-5');
@@ -123,8 +123,8 @@ describe('ModelResolver', () => {
 
     it('gives a subscription and a usage provider the same rate for one slug', () => {
       // Both providers report the same dollar figure; only the label moves.
-      const onKimiCode = makeResolver(
-        kimiCodeEnv({ ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-5.6-sol' }),
+      const onCodex = makeResolver(
+        codexEnv({ ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-5.6-sol' }),
       ).resolveForCost('opus');
       const onOpenRouter = makeResolver({
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:51003',
@@ -132,10 +132,10 @@ describe('ModelResolver', () => {
         ANTHROPIC_DEFAULT_OPUS_MODEL: 'gpt-5.6-sol',
       } as AuthEnv).resolveForCost('opus');
 
-      expect(onKimiCode.modelId).toBe('gpt-5.6-sol');
+      expect(onCodex.modelId).toBe('gpt-5.6-sol');
       expect(onOpenRouter.modelId).toBe('gpt-5.6-sol');
-      expect(onKimiCode.pricing).toEqual(onOpenRouter.pricing);
-      expect(onKimiCode.subscriptionCovered).toBe(true);
+      expect(onCodex.pricing).toEqual(onOpenRouter.pricing);
+      expect(onCodex.subscriptionCovered).toBe(true);
       expect(onOpenRouter.subscriptionCovered).toBe(false);
     });
 
@@ -155,7 +155,7 @@ describe('ModelResolver', () => {
       // CostBadgeComponent renders null as "cost unavailable" and 0 as
       // "$0.00" — an unpriced model must not claim to be free.
       const priced =
-        makeResolver(kimiCodeEnv()).resolveForCost('gpt-9.9-unreleased');
+        makeResolver(codexEnv()).resolveForCost('gpt-9.9-unreleased');
 
       expect(priced.pricing).toBeNull();
     });
@@ -196,7 +196,7 @@ describe('ModelResolver', () => {
     const PINNED_CLAUDE_ID = 'claude-haiku-4-5-20251001';
 
     /** Unique-hostname entry that DOES declare `defaultTiers`. */
-    const MAPPED_PROVIDER_ID = 'kimi-code';
+    const MAPPED_PROVIDER_ID = 'z-ai';
 
     function withLogger(env: AuthEnv): {
       resolver: ModelResolver;

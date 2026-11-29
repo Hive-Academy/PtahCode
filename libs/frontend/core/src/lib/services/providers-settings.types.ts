@@ -2,7 +2,6 @@ import type {
   AuthGetEffectiveRouteResult,
   AuthSaveSettingsParams,
   AuthVerifyDraftConnectionParams,
-  KimiCodeCredentialSource,
   ModelPair,
   PtahCliConfig,
   PtahCliSummary,
@@ -148,16 +147,10 @@ export interface ProvidersConnection {
   /** Signed-in account shown for GitHub Copilot; null for every other connection or when signed out. */
   readonly accountLabel: string | null;
   /**
-   * The CLI login exists but its token expired (OpenAI Codex) or was rejected on refresh (Kimi Code).
+   * The CLI login exists but its token expired (OpenAI Codex).
    * Always false for other connections.
    */
   readonly tokenStale: boolean;
-  /**
-   * Which credential serves requests now, for a sign-in connection that also accepts a stored key
-   * (`apiKeyFallback`, currently Kimi Code): its CLI login, the stored key, or neither. Absent for
-   * every other connection.
-   */
-  readonly credentialSource?: KimiCodeCredentialSource;
   /**
    * Masked hint of the stored key (four bullets, a space, the last 4 characters), computed by the host
    * (`auth:getApiKeyStatus` `keyHint`, `auth:getAuthStatus` `apiKeyHint`). Display only: never sent back,

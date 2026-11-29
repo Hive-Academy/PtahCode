@@ -13,8 +13,8 @@ const table: Row[] = [
   ['every other system cli likewise', { cli: 'grok' }, 'grok'],
   [
     'a ptah-cli agent groups under its provider',
-    { cli: 'ptah-cli', ptahCliId: 'pc-1', providerId: 'kimi-code' },
-    'kimi-code',
+    { cli: 'ptah-cli', ptahCliId: 'pc-1', providerId: 'requesty' },
+    'requesty',
   ],
   [
     'a ptah-cli agent without a provider falls back to the registry id',

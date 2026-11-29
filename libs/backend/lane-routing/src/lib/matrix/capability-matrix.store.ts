@@ -31,7 +31,9 @@ import {
   outcomeFiguresFrom,
   type OutcomeFigureLookup,
 } from './outcome-figures';
-import { buildSeedMatrix, isStale } from './seed-matrix';
+import { isStale } from './seed-source';
+import { isMissingFile, readSeed } from './seed-layer';
+import { matchSeedToCatalog, type SeedCatalogLane } from './seed-catalog-match';
 
 /**
  * Capability matrix store (part A §3, Requirements 6.4-6.8).
@@ -93,6 +95,7 @@ export interface MatrixOutcomeQuery {
 }
 
 export interface MatrixLoadInput {
+  readonly catalogLanes?: readonly SeedCatalogLane[];
   readonly nowMs: number;
   readonly outcomeQueries: readonly MatrixOutcomeQuery[];
   readonly choice?: boolean;
@@ -205,14 +208,28 @@ export class CapabilityMatrixStore {
     this.viewPath = capabilityMatrixViewPath(deps.ptahHomeDir);
   }
 
+  private lastSeedDiagnostics = '';
+  private lastUserSeed?: CapabilityMatrix;
+
+  private async loadSeed(nowMs: number): Promise<LayerLoad> {
+    const path = join(this.deps.ptahHomeDir, 'routing', 'capability-seed.json');
+    const seed = await readSeed(this.deps.fileSystem, path, nowMs, this.lastUserSeed);
+    this.lastUserSeed = seed.origin === 'user' ? seed.matrix : undefined;
+    const diagnostics = seed.reasons.join('\n');
+    if (diagnostics && diagnostics !== this.lastSeedDiagnostics) this.deps.logger?.warn(diagnostics);
+    this.lastSeedDiagnostics = diagnostics;
+    return seed;
+  }
+
   async readMergedView(): Promise<CapabilityMatrixView> {
     const nowMs = Date.now();
     const user = await this.readUserMatrix(false);
-    const local = await this.readWorkspaceLocalMatrix(nowMs);
+    const seed = await this.loadSeed(nowMs);
+    const local = await this.readWorkspaceLocalMatrix(nowMs, seed.matrix.profiles);
     const layers = [
       indexMatrix(user.matrix),
       indexMatrix(local.matrix),
-      indexMatrix(buildSeedMatrix(nowMs)),
+      indexMatrix(seed.matrix),
     ];
     return viewDocument(layers, nowMs);
   }
@@ -228,24 +245,35 @@ export class CapabilityMatrixStore {
     }
     const userLoad = await this.readUserMatrix();
     const { summaries, reasons } = await this.readLaneOutcomes(nowMs, outcomeQueries);
-    const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs);
+    const seed = await this.loadSeed(nowMs);
+    // R17: report each seeded profile that no installed lane offers. A
+    // diagnostic only: it goes to the debug log, never into the gate result.
+    if (input.catalogLanes !== undefined) {
+      const unmatched = matchSeedToCatalog(seed.matrix, input.catalogLanes, nowMs).unmatchedProfiles;
+      if (unmatched.length > 0) {
+        this.deps.logger?.debug('[lane-routing] seed profiles with no installed lane', {
+          unmatched: unmatched.map(({ family, model, effort }) =>
+            `${family}/${model}${effort === undefined ? '' : `/${effort}`}`),
+        });
+      }
+    }
+    const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, seed.matrix.profiles);
     const outcomeFigures = summaries === undefined
       ? EMPTY_OUTCOME_FIGURES
       : outcomeFiguresFrom(summaries, { byModelEffort: choice });
-    const seed = buildSeedMatrix(nowMs);
     const layers = [
       indexMatrix(userLoad.matrix),
       indexMatrix(local),
-      indexMatrix(seed),
+      indexMatrix(seed.matrix),
     ] as const;
     const snapshot: CapabilityMatrixSnapshot = {
-      reasons: [...userLoad.reasons, ...reasons],
+      reasons: [...userLoad.reasons, ...seed.reasons, ...reasons],
       outcomeFigures,
       resolve: (family, model, taskKind) =>
         resolveIndexed(layers, family, model, taskKind, nowMs),
       ...(choice
         ? {
-            evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.profiles),
+            evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles),
             resolvePair: (
               family: string,
               model: string,
@@ -354,7 +382,7 @@ export class CapabilityMatrixStore {
     }
   }
 
-  private async readWorkspaceLocalMatrix(nowMs: number): Promise<LayerLoad> {
+  private async readWorkspaceLocalMatrix(nowMs: number, seedProfiles: CapabilityMatrix['profiles']): Promise<LayerLoad> {
     const reader = this.deps.outcomeReader;
     if (reader === undefined || reader.recentWorkspaceOutcomes === undefined) {
       return { matrix: emptyMatrix(), reasons: [OUTCOMES_UNAVAILABLE_REASON] };
@@ -365,7 +393,7 @@ export class CapabilityMatrixStore {
     }
     try {
       const summaries = await reader.recentWorkspaceOutcomes({ sinceMs: nowMs - OUTCOME_WINDOW_MS });
-      return { matrix: deriveLocalMatrix(summaries, nowMs), reasons: [] };
+      return { matrix: deriveLocalMatrix(summaries, nowMs, seedProfiles), reasons: [] };
     } catch (error: unknown) {
       // degradation-audit: reported - a failed workspace read leaves the read-only view with seed and user cells
       this.warn('lane outcome workspace read failed', error);
@@ -718,15 +746,6 @@ function capReasons(reasons: readonly string[]): string[] {
 
 function matrixInvalid(entry: string): string {
   return `${MATRIX_INVALID_PREFIX} ${entry}`;
-}
-
-function isMissingFile(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  if ('code' in error) {
-    const code = error.code;
-    if (code === 'ENOENT' || code === 'FileNotFound') return true;
-  }
-  return error instanceof Error && error.name.startsWith('EntryNotFound');
 }
 
 function errorFacts(error: unknown): LaneRoutingLogMeta {

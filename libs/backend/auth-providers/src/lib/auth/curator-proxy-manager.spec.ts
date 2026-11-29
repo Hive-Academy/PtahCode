@@ -10,7 +10,6 @@ import { CuratorProxyManager } from './curator-proxy-manager';
 import { TranslationProxyBase } from '../translation';
 import type { ITranslationProxy } from '../translation';
 import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from '../providers/openrouter';
-import { KIMI_CODE_PROXY_TOKEN_PLACEHOLDER } from '@ptah-extension/shared';
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
@@ -52,22 +51,15 @@ function createIdleProxy(): jest.Mocked<ITranslationProxy> {
 describe('CuratorProxyManager', () => {
   let logger: MockLogger;
   let openRouterProxy: StubTranslationProxy;
-  let kimiCodeProxy: jest.Mocked<ITranslationProxy>;
   let manager: CuratorProxyManager;
 
   beforeEach(() => {
     logger = createMockLogger();
     openRouterProxy = new StubTranslationProxy(asLogger(logger));
-    kimiCodeProxy = createIdleProxy();
-    kimiCodeProxy.start.mockResolvedValue({
-      port: 4242,
-      url: 'http://127.0.0.1:4242',
-    });
     manager = new CuratorProxyManager(
       asLogger(logger),
       openRouterProxy,
       createIdleProxy(),
-      kimiCodeProxy,
       50,
     );
   });
@@ -111,16 +103,6 @@ describe('CuratorProxyManager', () => {
     expect(openRouterProxy.isRunning()).toBe(true);
     await manager.disposeAll();
     expect(openRouterProxy.isRunning()).toBe(false);
-  });
-
-  it('serves kimi-code through its own curator proxy with the Kimi placeholder', async () => {
-    expect(manager.isProxyProvider('kimi-code')).toBe(true);
-    const handle = await manager.ensureProxy('kimi-code');
-    expect(handle).toEqual({
-      url: 'http://127.0.0.1:4242',
-      token: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-    });
-    expect(kimiCodeProxy.start).toHaveBeenCalledTimes(1);
   });
 
   it('rejects providers that are not proxy-class', async () => {

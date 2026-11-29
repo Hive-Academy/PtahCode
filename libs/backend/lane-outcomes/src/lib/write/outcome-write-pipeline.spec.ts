@@ -84,6 +84,11 @@ const NULL_CHOICE_KEYS = {
   routedEffort: null,
   decisionModel: null,
   proposalConfidence: null,
+  calibrationTaskType: null,
+  calibrationProposalConfidence: null,
+  calibrationDepth: null,
+  proposalTaskType: null,
+  proposalDepth: null,
 } as const;
 
 const pipelines: OutcomeWritePipeline[] = [];

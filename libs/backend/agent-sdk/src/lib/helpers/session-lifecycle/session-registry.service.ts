@@ -39,6 +39,7 @@ import {
   type ActivityHold,
   type ProviderTurnEndError,
 } from '../no-activity-watchdog';
+import { FalseCancellationGuard, recordAbortSafely, type ContinuationAdmission } from './false-cancellation-guard';
 import type { UsageCostSource } from '../../session-stats/session-stats-owner.service';
 
 /**
@@ -63,6 +64,7 @@ export interface QueuedUserTurn {
   readonly followUp?: QueuedFollowUpSnapshot;
   readonly sessionId?: SessionId;
   readonly recordToken?: string;
+  readonly automaticContinuation?: ContinuationAdmission;
 }
 
 export interface SessionRecord {
@@ -279,6 +281,7 @@ export class SessionRegistry {
   private _sweepTimer: ReturnType<typeof setInterval> | null = null;
   private _sweepTtlMs = DEFAULT_SWEEP_TTL_MS;
   private _now: () => number = () => Date.now();
+  readonly falseCancellation: FalseCancellationGuard;
   private readonly evictionListeners = new Set<SessionEvictionListener>();
   private readonly recordRemovedListeners =
     new Set<SessionRecordRemovedListener>();
@@ -287,7 +290,13 @@ export class SessionRegistry {
   private readonly realSessionIdReboundListeners =
     new Set<SessionRealSessionIdReboundListener>();
 
-  constructor(private readonly logger: Logger, private readonly onTurnStarted?: (id: string) => void) {}
+  constructor(private readonly logger: Logger, private readonly onTurnStarted?: (id: string) => void) {
+    this.falseCancellation = new FalseCancellationGuard(logger, () => this._now());
+  }
+
+  recordAbort(rec: SessionRecord, origin: string): void {
+    this.falseCancellation.recordAbort(rec, rec.realSessionId ?? rec.tabId, origin);
+  }
 
   /**
    * Subscribe to idle evictions (`evictStale`). Returns the disposer that
@@ -593,6 +602,7 @@ export class SessionRegistry {
         binding.routeFingerprint === route.routeFingerprint &&
         binding.authEpoch < route.authEpoch
       ) {
+        recordAbortSafely(this.logger, () => this.recordAbort(rec, 'registry.invalidate-account-route'));
         rec.abortController.abort();
       }
     }
@@ -837,6 +847,7 @@ export class SessionRegistry {
       this.recomputeLastActiveOnRemoval(rec.tabId);
       // No teardown can find an evicted record. Abort it, so a pending
       // initialization stops and its MCP credential is revoked.
+      recordAbortSafely(this.logger, () => this.recordAbort(rec, 'registry.evict-stale'));
       rec.abortController.abort();
       evicted += 1;
       this.logger.warn(
@@ -967,6 +978,7 @@ export class SessionRegistry {
         'aborting its query so the restart leaves no orphan process',
     );
     try {
+      recordAbortSafely(this.logger, () => this.recordAbort(previous, 'registry.displace-existing'));
       previous.abortController.abort();
     } catch (error: unknown) {
       this.logger.warn(

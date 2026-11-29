@@ -107,7 +107,7 @@ describe('RoutingEvidenceRpcHandlers', () => {
       id: 'ptah-kimi',
       name: 'Kimi',
       providerName: 'Kimi Code',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       enabled: true,
       hasApiKey: true,
     };

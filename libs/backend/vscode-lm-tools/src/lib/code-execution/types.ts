@@ -317,6 +317,12 @@ export interface FilesNamespace {
   ) => Promise<Array<{ name: string; type: 'file' | 'directory' }>>;
 }
 
+export interface ResumeLaneRecord {
+  readonly cli: NonNullable<SpawnAgentRequest['cli']>;
+  readonly ptahCliId?: string;
+  readonly routeFacts: import('@ptah-extension/shared').RouteSpawnFacts | null;
+}
+
 /**
  * Agent orchestration namespace
  * Enables spawning, monitoring, and messaging CLI agents as background workers.
@@ -344,6 +350,8 @@ export interface AgentNamespace {
   ) => Promise<SpawnAgentResult>;
   markSpawnReplied: (ticket: SpawnAdmission) => boolean;
   failSpawn: (ticket: SpawnAdmission, error: unknown) => void;
+
+  resumeRecord?: (cliSessionId: string) => Promise<ResumeLaneRecord | null>;
 
   /**
    * Optional plan-limit enrichment for agent tool transports.

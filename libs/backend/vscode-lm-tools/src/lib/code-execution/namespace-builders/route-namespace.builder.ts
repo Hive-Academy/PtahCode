@@ -21,6 +21,8 @@ import {
   type HostRoutingSetting,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
+import type { SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
+import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import type { CliDetectionResult as CandidateRow } from '@ptah-extension/shared';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -45,7 +47,7 @@ export interface RouteServiceLocator {
   resolve<T>(token: symbol): T;
 }
 
-export interface RouteNamespace {
+export interface RouteNamespace extends Partial<SpawnRouteReader> {
   decide(
     args: RouteDecideArgs,
     context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
@@ -91,15 +93,17 @@ export function buildRouteCandidateSource(
   agent: RouteAgent,
   readListDeps?: () => EffectiveToolListDependencies | null,
   childSession?: { canStart(): SessionChildEligibility },
+  now: () => number = Date.now,
 ): RouteCandidateSource {
   const rowsById = new Map<string, CandidateRow>();
   const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows) => {
-    const listed = await agent.limits?.(rows);
+    const listed = await agent.limits?.(rows, { allowCliFallback: true });
     if (listed === undefined) return null;
     const map = new Map<string, LimitEvidence>();
+    const checkedAt = now();
     for (const entry of listed) {
       map.set(limitKey(entry.row), {
-        state: entry.state.state,
+        state: effectiveLaneState(entry, checkedAt),
         lookup: entry.lookup,
         status: entry.snapshot?.status ?? null,
         readAt: entry.snapshot?.readAt ?? null,
@@ -160,23 +164,30 @@ export function buildRouteCandidateSource(
 export function buildRouteNamespace(
   deps: RouteNamespaceDependencies,
 ): RouteNamespace {
+  const service = () => {
+    const resolved = resolveRouteDecideService(deps.container);
+    if (!resolved) throw new RoutingUnavailableError();
+    return resolved;
+  };
+  const candidateSource = () => buildRouteCandidateSource(deps.agent, () => {
+    const token = LANE_ROUTING_TOKENS.HOST_ROUTING_SETTING;
+    if (!deps.container?.isRegistered(token, true)) return null;
+    const setting = deps.container.resolve<Pick<HostRoutingSetting, 'disabledMcpNamespaces'>>(token);
+    const disabledMcpNamespaces = setting.disabledMcpNamespaces();
+    return disabledMcpNamespaces === null
+      ? null
+      : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
+  }, deps.childSession);
   return {
-    decide: async (args, context) => {
-      const service = resolveRouteDecideService(deps.container);
-      if (!service) throw new RoutingUnavailableError();
-      return service.decide(
-        args,
-        buildRouteCandidateSource(deps.agent, () => {
-          const token = LANE_ROUTING_TOKENS.HOST_ROUTING_SETTING;
-          if (!deps.container?.isRegistered(token, true)) return null;
-          const setting = deps.container.resolve<Pick<HostRoutingSetting, 'disabledMcpNamespaces'>>(token);
-          const disabledMcpNamespaces = setting.disabledMcpNamespaces();
-          return disabledMcpNamespaces === null
-            ? null
-            : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
-        }, deps.childSession),
-        context,
-      );
+    decide: async (args, context) => service().decide(args, candidateSource(), context),
+    get rankForSpawn(): SpawnRouteReader['rankForSpawn'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      if (!resolved?.rankForSpawn) return undefined;
+      return (args) => resolved.rankForSpawn(args, candidateSource());
+    },
+    get spawnFacts(): SpawnRouteReader['spawnFacts'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.spawnFacts?.bind(resolved);
     },
   };
 }

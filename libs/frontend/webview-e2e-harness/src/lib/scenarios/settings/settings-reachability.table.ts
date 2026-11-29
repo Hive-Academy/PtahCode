@@ -27,7 +27,7 @@ import {
   AGENT_CONFIG_FIXTURE,
   getFixtureState,
   INVALID_PROBE_KEY,
-  KIMI_CODE_KEY_HINT,
+  Z_AI_KEY_HINT,
   PTAH_CLI_LIST_FIXTURE,
   SETTINGS_TAB_LABELS,
 } from './settings.fixtures';
@@ -334,7 +334,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
       const popover = await openMainAgentPopover(page);
       await choosePtahSelect(
         popover.locator('[data-testid="main-agent-provider"]'),
-        'Kimi Code',
+        'Z.AI (GLM)',
       );
       await visibleEnabled(
         popover.getByRole('button', { name: 'Use for main agent' }),
@@ -372,7 +372,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Credentials',
         'connection-credentials',
         async (panel) => {
@@ -701,7 +701,7 @@ const mainAgentModel: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Models & Tiers',
         'connection-models',
         async (panel) => {
@@ -722,14 +722,14 @@ const mainAgentModel: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Models & Tiers',
         'connection-models',
         async (panel) => {
           const before = getFixtureState(page).calls.length;
           await applyManualTierModel(panel, 'sonnet', 'k3.1-pro[1m]');
           await expectCall(page, before, 'provider:setModelTier', {
-            providerId: 'kimi-code',
+            providerId: 'z-ai',
             tier: 'sonnet',
             modelId: 'k3.1-pro[1m]',
             scope: 'mainAgent',
@@ -767,7 +767,7 @@ const mainAgentModel: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Models & Tiers',
         'connection-models',
         async (panel) => {
@@ -778,7 +778,7 @@ const mainAgentModel: readonly ReachabilityEntry[] = [
           const before = getFixtureState(page).calls.length;
           await panel.locator('[data-testid="models-default-haiku"]').click();
           await expectCall(page, before, 'provider:clearModelTier', {
-            providerId: 'kimi-code',
+            providerId: 'z-ai',
             tier: 'haiku',
             scope: 'mainAgent',
           });
@@ -1154,18 +1154,18 @@ const restoredPending: readonly ReachabilityEntry[] = [
     status: 'restored',
     reach: async (page) => {
       try {
-        await credentialsOf(page, 'Kimi Code');
+        await credentialsOf(page, 'Z.AI (GLM)');
         await confirmWrite(
           page,
           'credentials-delete',
           'credentials-delete-confirm-button',
           'auth:deleteStoredKey',
-          { providerId: 'kimi-code' },
+          { providerId: 'z-ai' },
           'Stored key deleted.',
         );
       } finally {
         await closeConnectionDrawer(page);
-        await restoreStoredKey(page, 'kimi-code');
+        await restoreStoredKey(page, 'z-ai');
       }
     },
   },
@@ -1304,7 +1304,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Models & Tiers',
         'connection-models',
         async (panel) => {
@@ -1323,7 +1323,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Models & Tiers',
         'connection-models',
         async (panel) => {
@@ -1335,7 +1335,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
         },
       ),
   },
-  // #43, #44, #54, #70 and #71 (Batch 30) and #47, #49 and #53 (Batch 32) are in `settings-cli-matrix.entries.ts`.
+  // #43, #44, #54, #70 and #71 (Batch 30) and #49 and #53 (Batch 32) are in `settings-cli-matrix.entries.ts`.
 ];
 
 // ---------------------------------------------------------------------------
@@ -1460,14 +1460,14 @@ const regressedUx: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Kimi Code',
+        'Z.AI (GLM)',
         'Models & Tiers',
         'connection-models',
         async (panel) => {
           const before = getFixtureState(page).calls.length;
           await applyManualTierModel(panel, 'opus', 'k3');
           await expectCall(page, before, 'provider:setModelTier', {
-            providerId: 'kimi-code',
+            providerId: 'z-ai',
             tier: 'opus',
             modelId: 'k3',
             scope: 'mainAgent',
@@ -1478,7 +1478,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
           await visibleEnabled(undo);
           await undo.click();
           await expectCall(page, before, 'provider:clearModelTier', {
-            providerId: 'kimi-code',
+            providerId: 'z-ai',
             tier: 'opus',
             scope: 'mainAgent',
           });
@@ -1496,7 +1496,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
     // Batch 21: a failed check keeps Save disabled; a passing one enables it. Nothing is saved here.
     reach: async (page) => {
       try {
-        await credentialsOf(page, 'Kimi Code');
+        await credentialsOf(page, 'Z.AI (GLM)');
         await page.locator('[data-testid="credentials-replace"]').click();
         const key = page.locator('[data-testid="credentials-new-key"]');
         const save = page.locator('[data-testid="credentials-save"]');
@@ -1553,7 +1553,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
           codex.locator('[data-testid="credentials-open-login"]'),
         );
         await closeConnectionDrawer(page);
-        const key = await credentialsOf(page, 'Kimi Code');
+        const key = await credentialsOf(page, 'Z.AI (GLM)');
         await expect(
           key.locator('[data-testid="credentials-get-key"]'),
         ).toHaveAttribute('href', /^https:\/\//);
@@ -1582,16 +1582,16 @@ const regressedUx: readonly ReachabilityEntry[] = [
     status: 'restored',
     reach: async (page) => {
       try {
-        const tab = await credentialsOf(page, 'Kimi Code');
+        const tab = await credentialsOf(page, 'Z.AI (GLM)');
         await expect(
           tab.locator('[data-testid="credentials-key-mask"]'),
-        ).toHaveText(KIMI_CODE_KEY_HINT);
+        ).toHaveText(Z_AI_KEY_HINT);
         await page
           .getByRole('tab', { name: 'Overview & Used By', exact: true })
           .click();
         await expect(
           page.locator('[data-testid="connection-key-hint"]'),
-        ).toHaveText(KIMI_CODE_KEY_HINT);
+        ).toHaveText(Z_AI_KEY_HINT);
         await expect(
           page.locator('[data-testid="connection-credential-storage"]'),
         ).toContainText('(stored on this machine)');
@@ -1711,8 +1711,9 @@ export const REACHABILITY_TABLE: readonly ReachabilityEntry[] = [
  * Model Roles section and the CLI matrix below them show the same data): 138.
  * TASK_2026_853 added ADV-25 for the Claude Code tools & skills card: 139.
  * TASK_2026_2335 removed ADV-1..4 with the deleted membership card; #80 now checks the Import & export card: 135.
+ * Official Copilot ACP retired the legacy sign-out, inline OAuth, and auto-approve controls (#12, #47, #63): 132.
  */
-export const EXPECTED_CAPABILITY_COUNT = 135;
+export const EXPECTED_CAPABILITY_COUNT = 132;
 
 /**
  * The frozen S4 baseline (D14 rule 3): every id that was `'present'` in THIS
@@ -1778,7 +1779,6 @@ export const BASELINE_PRESENT_IDS: readonly string[] = [
   '#60',
   '#61',
   '#62',
-  '#63',
   '#64',
   '#65',
   '#66',

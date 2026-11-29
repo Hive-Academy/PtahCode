@@ -20,6 +20,7 @@ import {
 } from '@ptah-extension/shared';
 
 import { systemOneUrl } from '../decision-model/decision-endpoint.url';
+import type { DecisionGuard, DecisionGuardSettlement } from '../decision-model/decision-guard';
 import type { DecisionModelConfig } from '../decision-model/decision-model.config';
 import type { DecisionModelSelection } from '../decision-model/decision-model.types';
 import type {
@@ -33,6 +34,7 @@ import {
 import { SystemOneResultSchema } from '../decision-model/system-one.schema';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { validateChoiceAnswer } from '../pipeline/answer-validation';
+import { systemOneClientOptions } from '../pipeline/model-refine';
 import {
   DECISION_REQUEST_TIMEOUT_MS,
   DECISION_RETURN_MARGIN_MS,
@@ -51,8 +53,7 @@ const FAILURE_CLASS_OPTIONS: ReadonlySet<string> = new Set(
 
 /**
  * Per-request abort budget of a structured call: the routing timeout plus
- * the return margin. A System One call uses its target's own budget,
- * `target.timeoutMs + DECISION_RETURN_MARGIN_MS` (DC8).
+ * the return margin. The guard supplies the System One budget.
  */
 export const FAILURE_CLASSIFICATION_TIMEOUT_MS =
   DECISION_REQUEST_TIMEOUT_MS + DECISION_RETURN_MARGIN_MS;
@@ -91,11 +92,12 @@ export interface FailureClassificationPayload {
 export interface FailureClassifierSeams {
   /** System One transport. Node's global `fetch` when omitted. */
   readonly fetch?: SystemOneFetch;
-  /** Overrides every per-request budget (structured and System One). */
+  /** Overrides the structured request budget. */
   readonly timeoutMs?: number;
 }
 
 export interface DecisionModelFailureClassifierDependencies {
+  readonly guard: DecisionGuard;
   readonly config: DecisionModelConfig;
   readonly logger: LaneRoutingLogger;
   /** Present only when the host registered `STRUCTURED_DECISION`. */
@@ -175,7 +177,7 @@ export class DecisionModelFailureClassifier implements LaneFailureClassifier {
       );
       return null;
     }
-    const budgetMs = this.timeoutMs();
+    const budgetMs = this.deps.seams?.timeoutMs ?? FAILURE_CLASSIFICATION_TIMEOUT_MS;
     const request: StructuredDecisionRequest = {
       providerId: selection.providerId,
       model: selection.model,
@@ -227,50 +229,62 @@ export class DecisionModelFailureClassifier implements LaneFailureClassifier {
       );
       return null;
     }
-    const signal = AbortSignal.timeout(
-      this.timeoutMs(target.timeoutMs + DECISION_RETURN_MARGIN_MS),
-    );
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-    };
-    if (target.apiKey !== undefined) {
-      headers['authorization'] = `Bearer ${target.apiKey}`;
-    }
-    const response = await this.transport()(
-      systemOneUrl(target.baseUrl, SYSTEM_ONE_PATH),
-      { method: 'POST', headers, body, signal },
-    );
-    const bodyText = await response.text();
-    if (response.status === 401 || response.status === 403) {
-      this.deps.logger.warn(
-        '[lane-routing] failure classification was rejected',
-        { runId, cause: 'auth', status: response.status },
+    const { coldTimeoutMs } = systemOneClientOptions(target);
+    const { guard } = this.deps;
+    const admission = await guard.admit({
+      selection, target, warmMs: target.timeoutMs, coldMs: coldTimeoutMs,
+    });
+    if (admission.kind === 'skip') return null;
+    let outcome: DecisionGuardSettlement = 'failed';
+    let signal: AbortSignal | undefined;
+    try {
+      signal = AbortSignal.timeout(admission.budgetMs);
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+      };
+      if (target.apiKey !== undefined) {
+        headers['authorization'] = `Bearer ${target.apiKey}`;
+      }
+      const response = await this.transport()(
+        systemOneUrl(target.baseUrl, SYSTEM_ONE_PATH),
+        { method: 'POST', headers, body, signal },
       );
-      return null;
+      const bodyText = await response.text();
+      if (response.status === 401 || response.status === 403) {
+        this.deps.logger.warn(
+          '[lane-routing] failure classification was rejected',
+          { runId, cause: 'auth', status: response.status },
+        );
+        return null;
+      }
+      if (!response.ok) {
+        this.deps.logger.warn(
+          '[lane-routing] failure classification was rejected',
+          { runId, cause: 'provider-error', status: response.status },
+        );
+        return null;
+      }
+      const parsed = parseJsonBody(bodyText, runId, this.deps.logger);
+      if (parsed === undefined) return null;
+      const validated = SystemOneResultSchema.safeParse(parsed);
+      if (!validated.success) {
+        this.deps.logger.warn(
+          '[lane-routing] failure classification answer was rejected',
+          { runId, cause: 'bad-output' },
+        );
+        return null;
+      }
+      outcome = 'succeeded';
+      return acceptedFailureClass(validated.data);
+    } catch (error: unknown) {
+      if (signal?.aborted || (error instanceof Error &&
+          (error.name === 'AbortError' || error.name === 'TimeoutError'))) {
+        outcome = 'aborted';
+      }
+      throw error;
+    } finally {
+      guard.settle(admission.ticket, outcome);
     }
-    if (!response.ok) {
-      this.deps.logger.warn(
-        '[lane-routing] failure classification was rejected',
-        { runId, cause: 'provider-error', status: response.status },
-      );
-      return null;
-    }
-    const parsed = parseJsonBody(bodyText, runId, this.deps.logger);
-    if (parsed === undefined) return null;
-    const validated = SystemOneResultSchema.safeParse(parsed);
-    if (!validated.success) {
-      this.deps.logger.warn(
-        '[lane-routing] failure classification answer was rejected',
-        { runId, cause: 'bad-output' },
-      );
-      return null;
-    }
-    return acceptedFailureClass(validated.data);
-  }
-
-  /** The seam's budget when set, else `defaultMs`. */
-  private timeoutMs(defaultMs = FAILURE_CLASSIFICATION_TIMEOUT_MS): number {
-    return this.deps.seams?.timeoutMs ?? defaultMs;
   }
 
   private transport(): SystemOneFetch {

@@ -13,7 +13,7 @@ type Tiers = { sonnet: string | null; opus: string | null; haiku: string | null 
 const idle: ProvidersSettingsCommit = { status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null };
 const ready = <T>(data: T): ProvidersSettingsSection<T> => ({ status: 'ready', data, error: null });
 const connection = (overrides: Partial<ProvidersConnection> = {}): ProvidersConnection => ({
-  id: 'kimi-code', name: 'Kimi Code', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
+  id: 'z-ai', name: 'Kimi Code', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
   defaultsResolvable: true, accountLabel: null, tokenStale: false, ...overrides,
 });
 const CONTEXT = { scopeKey: 'workspace', activePath: '/workspace' };
@@ -34,7 +34,7 @@ class StateStub {
 
 describe('tiersApply', () => {
   it('excludes native Claude auth, whose SDK keeps its own model defaults', () => {
-    expect(tiersApply({ id: 'kimi-code', authMode: 'apiKey' })).toBe(true);
+    expect(tiersApply({ id: 'z-ai', authMode: 'apiKey' })).toBe(true);
     expect(tiersApply({ id: 'anthropic', authMode: 'apiKey' })).toBe(false);
     expect(tiersApply({ id: 'claude-cli', authMode: 'cli' })).toBe(false);
   });
@@ -81,7 +81,7 @@ describe('ModelsTiersTabComponent', () => {
 
   it('reads this connection\'s main-agent tiers, with a busy skeleton until they load', () => {
     render();
-    expect(state.refreshTiers).toHaveBeenCalledWith({ providerId: 'kimi-code', scope: 'mainAgent' });
+    expect(state.refreshTiers).toHaveBeenCalledWith({ providerId: 'z-ai', scope: 'mainAgent' });
     expect(query('models-skeleton')?.getAttribute('aria-busy')).toBe('true');
     state.tiers.set(ready({ sonnet: 'k3', opus: null, haiku: null }));
     fixture.detectChanges();
@@ -105,7 +105,7 @@ describe('ModelsTiersTabComponent', () => {
     fixture.detectChanges();
     for (const tier of ['sonnet', 'opus', 'haiku']) {
       expect(picker(tier).searchable()).toBe(true);
-      expect(picker(tier).fixedProvider()).toBe('kimi-code');
+      expect(picker(tier).fixedProvider()).toBe('z-ai');
       expect(picker(tier).defaultTier()).toBe(tier);
     }
     expect(picker('sonnet').model()).toBe('k3');
@@ -126,15 +126,15 @@ describe('ModelsTiersTabComponent', () => {
     });
 
     it('a selection saves through setMainAgentTier; Undo is a second real write of the previous value', async () => {
-      picker('opus').selectionChange.emit({ provider: 'kimi-code', model: 'kimi-for-coding' });
+      picker('opus').selectionChange.emit({ provider: 'z-ai', model: 'kimi-for-coding' });
       await flush();
-      expect(state.setMainAgentTier).toHaveBeenCalledWith('kimi-code', 'opus', 'kimi-for-coding', CONTEXT);
+      expect(state.setMainAgentTier).toHaveBeenCalledWith('z-ai', 'opus', 'kimi-for-coding', CONTEXT);
       expect(query('settings-toast-inline')?.textContent).toContain('Saved Kimi Code opus tier model to All Ptah apps.');
       expect(await announced('status')).toBe('Saved Kimi Code opus tier model to All Ptah apps.');
       expect(await announced('alert')).toBe('');
       query('settings-toast-inline-undo')?.click();
       await flush();
-      expect(state.setMainAgentTier).toHaveBeenLastCalledWith('kimi-code', 'opus', 'k3', CONTEXT);
+      expect(state.setMainAgentTier).toHaveBeenLastCalledWith('z-ai', 'opus', 'k3', CONTEXT);
       expect(state.setMainAgentTier).toHaveBeenCalledTimes(2);
       expect(query('settings-toast-inline-undo')).toBeNull();
     });
@@ -142,15 +142,15 @@ describe('ModelsTiersTabComponent', () => {
     it('Default clears the tier (an empty model) and Undo restores it', async () => {
       query('models-default-opus')?.click();
       await flush();
-      expect(state.setMainAgentTier).toHaveBeenCalledWith('kimi-code', 'opus', '', CONTEXT);
+      expect(state.setMainAgentTier).toHaveBeenCalledWith('z-ai', 'opus', '', CONTEXT);
       expect(query('models-current-opus')?.textContent).toContain('Provider default');
       query('settings-toast-inline-undo')?.click();
       await flush();
-      expect(state.setMainAgentTier).toHaveBeenLastCalledWith('kimi-code', 'opus', 'k3', CONTEXT);
+      expect(state.setMainAgentTier).toHaveBeenLastCalledWith('z-ai', 'opus', 'k3', CONTEXT);
     });
 
     it('re-selecting the stored model writes nothing', async () => {
-      picker('opus').selectionChange.emit({ provider: 'kimi-code', model: 'k3' });
+      picker('opus').selectionChange.emit({ provider: 'z-ai', model: 'k3' });
       await flush();
       expect(state.setMainAgentTier).not.toHaveBeenCalled();
     });
@@ -160,7 +160,7 @@ describe('ModelsTiersTabComponent', () => {
         state.commit.set({ ...idle, status: 'failed', unsaved: ['Main agent opus model'], message: 'Main agent opus model was not saved.' });
         return true;
       });
-      picker('opus').selectionChange.emit({ provider: 'kimi-code', model: 'kimi-for-coding' });
+      picker('opus').selectionChange.emit({ provider: 'z-ai', model: 'kimi-for-coding' });
       await flush();
       expect(query('settings-toast-inline')?.textContent).toContain('Could not save');
       expect(await announced('alert')).toContain('Could not save');

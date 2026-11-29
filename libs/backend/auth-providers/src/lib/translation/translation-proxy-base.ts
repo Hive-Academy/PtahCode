@@ -79,7 +79,7 @@ import {
 
 /** Configuration for a translation proxy instance */
 export interface TranslationProxyConfig {
-  /** Display name for logging (e.g., 'Kimi Code') */
+  /** Display name for logging (e.g., 'OpenRouter') */
   name: string;
   /** Model prefix to add during translation */
   modelPrefix: string;
@@ -208,7 +208,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
   private requestCounter = 0;
   private inFlightAttempts = 0;
 
-  /** Log prefix derived from config name, e.g. '[KimiCodeProxy]' */
+  /** Log prefix derived from config name, e.g. '[OpenRouterProxy]' */
   private readonly logPrefix: string;
 
   /** Opaque per-instance id for quota observations (`ProviderQuotaContext.sourceId`). */

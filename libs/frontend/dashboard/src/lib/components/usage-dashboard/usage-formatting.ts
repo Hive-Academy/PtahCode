@@ -238,7 +238,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   ollama: 'Ollama',
   'ollama-cloud': 'Ollama Cloud',
   openrouter: 'OpenRouter',
-  'kimi-code': 'Kimi Code',
+  kimi: 'Kimi Code',
   'z-ai': 'Z.ai',
   grok: 'Grok',
 };

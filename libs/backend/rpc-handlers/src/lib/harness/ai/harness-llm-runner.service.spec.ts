@@ -94,11 +94,11 @@ const ARGS = {
 describe('HarnessLlmRunner — workspace provider and model', () => {
   it('runs on the provider and model of ONE snapshot resolved for its cwd', async () => {
     const auth = {
-      env: { ANTHROPIC_AUTH_TOKEN: 'kimi-code-key' },
-      baseUrl: 'https://api.kimi.ai/coding/',
+      env: { ANTHROPIC_AUTH_TOKEN: 'z-ai-key' },
+      baseUrl: 'https://api.z.ai/api/anthropic',
     };
     const { runner, execute, resolveForPath } = makeRunner({
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       model: 'kimi-k2.5',
       auth,
     });
@@ -110,14 +110,14 @@ describe('HarnessLlmRunner — workspace provider and model', () => {
     });
     const config = execute.mock.calls[0][0];
     expect(config.model).toBe('kimi-k2.5');
-    expect(config.auth).toEqual({ ...auth, providerId: 'kimi-code' });
+    expect(config.auth).toEqual({ ...auth, providerId: 'z-ai' });
     expect(config.cwd).toBe('/ws/project-a');
     expect(result.structuredOutput).toEqual({ ok: true });
   });
 
   it('passes a caller model to the resolver to validate rather than sending it as is', async () => {
     const { runner, execute, resolveForPath } = makeRunner({
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       model: 'kimi-k2.5',
       auth: { env: {} },
     });
@@ -149,7 +149,7 @@ describe('HarnessLlmRunner — workspace provider and model', () => {
   it('when the snapshot cannot be resolved, clears the abort timer and broadcasts failure', async () => {
     const clearSpy = jest.spyOn(global, 'clearTimeout');
     const { runner, execute, resolveForPath, broadcaster } = makeRunner({
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       model: 'kimi-k2.5',
     });
     resolveForPath.mockRejectedValueOnce(new Error('settings unreadable'));
@@ -174,9 +174,9 @@ describe('HarnessLlmRunner — workspace provider and model', () => {
 });
 
 describe('HarnessLlmRunner SDK outcomes and attribution', () => {
-  const snapshot = { providerId: 'kimi-code', model: 'configured-model' };
+  const snapshot = { providerId: 'z-ai', model: 'configured-model' };
   const configured = { provider: snapshot.providerId, model: snapshot.model };
-  const submitted = { provider: 'kimi-code', model: 'effective-model' };
+  const submitted = { provider: 'z-ai', model: 'effective-model' };
 
   it('uses the supplied snapshot and returns raw result text and the SDK success terminal', async () => {
     const { runner, execute, resolveForPath, handle, broadcaster } = makeRunner(snapshot);

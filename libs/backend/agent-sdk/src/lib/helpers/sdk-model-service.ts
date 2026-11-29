@@ -83,7 +83,7 @@ export type ModelTier = 'opus' | 'sonnet' | 'haiku' | 'default';
 /**
  * The only model values a third-party Anthropic-compatible provider can serve.
  *
- * Under a translation proxy (OpenRouter or Kimi Code) the SDK's
+ * Under a translation proxy (such as OpenRouter) the SDK's
  * `supportedModels()` still reports Anthropic-only ids it bundles natively —
  * e.g. `claude-fable-5[1m]` ("Fable") and `opus[1m]` ("Opus (1M context)").
  * Those are NOT tier aliases, so tier mapping leaves them untouched and they
@@ -215,7 +215,7 @@ export function buildTierCapabilityEnv(
  * Build tier env var defaults for SDK subprocess environments.
  *
  * Only applies to third-party Anthropic-compatible providers (OpenRouter,
- * Kimi Code, Z.AI) where bare tier names in subagent subprocesses need to be
+ * Z.AI) where bare tier names in subagent subprocesses need to be
  * remapped to provider-specific model IDs via ANTHROPIC_DEFAULT_*_MODEL.
  *
  * For direct Anthropic (CLI or API key → api.anthropic.com), this returns an

@@ -64,6 +64,7 @@ const PROFILE_BINARIES: Readonly<Record<ProviderSessionProfileId, string>> = {
   antigravity: 'agy',
   copilot: 'copilot',
   grok: 'grok',
+  kimi: 'kimi',
   opencode: 'opencode',
 };
 

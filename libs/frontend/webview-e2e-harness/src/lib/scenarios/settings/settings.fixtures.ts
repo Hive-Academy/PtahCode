@@ -79,18 +79,18 @@ export const AUTH_STATUS_FIXTURE = {
   },
 };
 
-/** The host's masked hint of Kimi Code's stored key (prototype "•••• 8f21"; four U+2022, a space, the last 4). */
-export const KIMI_CODE_KEY_HINT = '•••• 8f21';
+/** The host's masked hint of Z.AI (GLM)'s stored key (prototype "•••• 8f21"; four U+2022, a space, the last 4). */
+export const Z_AI_KEY_HINT = '•••• 8f21';
 
-/** `auth:getApiKeyStatus` — per-provider key presence (BRIEF connections table); Kimi Code carries a key hint (28c). */
+/** `auth:getApiKeyStatus` — per-provider key presence (BRIEF connections table); Z.AI (GLM) carries a key hint (28c). */
 export const API_KEY_STATUS_FIXTURE = {
   providers: [
     {
-      provider: 'kimi-code',
-      displayName: 'Kimi Code',
+      provider: 'z-ai',
+      displayName: 'Z.AI (GLM)',
       hasApiKey: true,
       isDefault: false,
-      keyHint: KIMI_CODE_KEY_HINT,
+      keyHint: Z_AI_KEY_HINT,
     },
     {
       provider: 'ollama-cloud',
@@ -306,7 +306,7 @@ export const MEMORY_TRIGGERS_FIXTURE = {
     idleMs: 60000,
     turnThreshold: 8,
     bootScan: true,
-    curatorProvider: 'kimi-code',
+    curatorProvider: 'z-ai',
     curatorModel: 'kimi-for-coding',
   },
 };
@@ -334,7 +334,7 @@ export const EFFECTIVE_ROUTE_FIXTURE = {
   storedAuthMethodScope: 'app' as const,
   providers: [
     { id: 'claude-cli', type: 'cli' as const, status: 'connected' as const },
-    { id: 'kimi-code', type: 'apiKey' as const, status: 'connected' as const },
+    { id: 'z-ai', type: 'apiKey' as const, status: 'connected' as const },
     {
       id: 'openai-codex',
       type: 'oauth' as const,
@@ -378,11 +378,11 @@ export interface FixtureCheckRecord {
 }
 
 /**
- * Latency `auth:checkConnection` records per connection: Kimi Code is the prototype's "(92ms)"; CLI and sign-in
+ * Latency `auth:checkConnection` records per connection: Z.AI (GLM) is the prototype's "(92ms)"; CLI and sign-in
  * connections time no request (`latencyMs: null`, 28c).
  */
 const CHECK_LATENCY_MS: Readonly<Record<string, number | null>> = {
-  'kimi-code': 92,
+  'z-ai': 92,
   sovereigneg: 140,
   anthropic: 75,
   'claude-cli': null,
@@ -604,10 +604,10 @@ function createFixtureState(): FixtureState {
     customEntries: CUSTOM_ENTRIES_FIXTURE.entries.map((entry) => ({
       ...entry,
     })),
-    // The prototype's Kimi Code drawer: "Connected & verified (92ms)", checked in this session (boot time).
+    // The prototype's Z.AI (GLM) drawer: "Connected & verified (92ms)", checked in this session (boot time).
     connectionChecks: new Map([
       [
-        'kimi-code',
+        'z-ai',
         {
           status: 'verified',
           reason: null,

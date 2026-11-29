@@ -3,7 +3,7 @@
  *
  * Protocol-level types for Anthropic <-> OpenAI translation.
  * These types are provider-agnostic and shared across all translation proxies
- * (such as Kimi Code and OpenRouter).
+ * (such as LM Studio and OpenRouter).
  */
 
 /**

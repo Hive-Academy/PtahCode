@@ -11,7 +11,7 @@ CLI agents are external command-line assistants that PtahCode runs as lanes. The
 
 ## Supported CLIs
 
-PtahCode detects these system CLIs when they are installed: **Codex**, **Copilot**, **Cursor**, **Antigravity**, **OpenCode**, **Pi**, **Grok**, and **Claude**. The Copilot lane uses the official Copilot CLI in ACP mode and follows the lane permission policy. Sign in through the CLI before running the lane. See [GitHub Copilot](/providers/copilot/).
+PtahCode detects these system CLIs when they are installed: **Codex**, **Copilot**, **Cursor**, **Antigravity**, **OpenCode**, **Pi**, **Grok**, **Kimi**, and **Claude**. The Copilot lane uses the official Copilot CLI in ACP mode and follows the lane permission policy. Sign in through the CLI before running the lane. See [GitHub Copilot](/providers/copilot/). Kimi uses the official Kimi Code CLI in ACP mode (`kimi acp`). Sign in through the Kimi CLI before starting a lane.
 
 A **Ptah CLI** agent is not a binary. It is an Anthropic-compatible provider that you configure.
 

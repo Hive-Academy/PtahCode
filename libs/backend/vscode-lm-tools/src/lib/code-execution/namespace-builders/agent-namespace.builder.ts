@@ -24,6 +24,7 @@ import {
   MAX_EFFORT_LENGTH,
   agentSpawnAccountRefusal,
 } from '../mcp-core/agent-spawn-args.schema';
+import { spawnRouteContext } from '../mcp-core/spawn-route-resolver';
 import { readProviderAccountSelectionField } from '@ptah-extension/shared/schemas';
 import { getExecutionAbortSignal } from '../mcp-core/code-execution.engine';
 import {
@@ -64,6 +65,7 @@ import type {
   CliDetectionResult,
   ProviderAccountSelection,
   SpawnAgentRequest,
+  SpawnAgentResult,
 } from '@ptah-extension/shared';
 import {
   AgentId,
@@ -503,9 +505,10 @@ export function buildAgentNamespace(
           : undefined;
         // An HTTP MCP caller (execute_code) without session identity gets an
         // ownerless lane. Say so in the result and the log; never guess one.
-        const markParentless = <T extends { agentId: string }>(
-          spawned: T,
-        ): T | (T & { parentSessionId: undefined; notice: string }) => {
+        const formatSpawnResult = (result: SpawnAgentResult) => {
+          const spawned = result.routing && routing
+            ? { ...result, routing: { ...result.routing, alternative: routing.alternative } }
+            : result;
           if (!isMcpRequestInFlight() || activeSessionId) return spawned;
           logger.warn('[agent namespace] Lane spawned without parent session', {
             transport: 'http',
@@ -540,10 +543,14 @@ export function buildAgentNamespace(
           timing.roleMs = Math.round(performance.now() - roleStartedAt);
         }
         let routeFacts: SpawnAgentRequest['routeFacts'];
+        const context = spawnRouteContext.getStore();
+        const routing = context && context.facts.routeId === route?.routeId &&
+          context.facts.phaseId === route.phaseId &&
+          context.facts.laneId === (request.ptahCliId ?? request.cli) ? context : undefined;
         if (route) {
           const { routeId, phaseId } = route;
           const laneId = request.ptahCliId || request.cli;
-          const facts = getRouteRecordReader?.()?.spawnFacts(routeId, phaseId);
+          const facts = routing?.facts ?? getRouteRecordReader?.()?.spawnFacts(routeId, phaseId);
           if (facts && facts.laneId === laneId) {
             routeFacts = facts;
           } else {
@@ -643,7 +650,8 @@ export function buildAgentNamespace(
               // appended contract is plumbing rather than the task.
               task: request.task,
               taskKind: request.taskKind,
-              routingSource: request.routingSource,
+              routingSource: routeFacts?.source ?? request.routingSource,
+              ...(request.model && { model: request.model }),
               ...(routeFacts ? { routeFacts } : {}),
               spawnEffort: {
                 requested: request.effort ?? null,
@@ -698,7 +706,7 @@ export function buildAgentNamespace(
           result.setAgentId(spawnResult.agentId);
 
           return {
-            ...markParentless(spawnResult),
+            ...formatSpawnResult(spawnResult),
             ...(resolvedSkills.length && { skillDelivery: 'inline' as const }),
           };
         }
@@ -770,7 +778,7 @@ export function buildAgentNamespace(
         const enrichedRequest = {
           ...requestFields,
           task: deliveredTask,
-          ...(routeFacts && { routeFacts }),
+          ...(routeFacts && { routeFacts, routingSource: routeFacts.source }),
           ...(accountSelection && { accountSelection }),
           ...(workingDirectory && { workingDirectory }),
           ...(activeSessionId && { parentSessionId: activeSessionId }),
@@ -785,7 +793,7 @@ export function buildAgentNamespace(
             performance.now() - resolutionStartedAt,
           );
         return {
-          ...markParentless(await (admission
+          ...formatSpawnResult(await (admission
             ? (force === undefined
                 ? agentProcessManager.executeSpawn(admission, enrichedRequest)
                 : agentProcessManager.executeSpawn(admission, enrichedRequest, force))
@@ -808,6 +816,8 @@ export function buildAgentNamespace(
 
   return {
     resolveCallerParentId,
+    resumeRecord: async (sessionId: string, cli?: SpawnAgentRequest['cli']) =>
+      agentProcessManager.resumeRecord(sessionId, cli),
     spawn: (request, force?: boolean) => executeNamespaceSpawn(request, undefined, force),
     beginSpawn: (request) => {
       const {

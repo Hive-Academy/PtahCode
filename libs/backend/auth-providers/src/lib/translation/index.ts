@@ -2,7 +2,7 @@
  * OpenAI Translation Module - Barrel Exports
  *
  * Shared Anthropic <-> OpenAI translation infrastructure used by
- * all translation proxy providers (such as Kimi Code and OpenRouter).
+ * all translation proxy providers (such as LM Studio and OpenRouter).
  *
  */
 export {

@@ -200,12 +200,12 @@ describe('ProviderSetModelTierSchema', () => {
       const result = ProviderSetModelTierSchema.safeParse({
         tier: 'haiku',
         modelId: 'm',
-        providerId: 'kimi-code',
+        providerId: 'requesty',
         scope: 'mainAgent',
       });
       expect(result.success).toBe(true);
       if (result.success) {
-        expect(result.data.providerId).toBe('kimi-code');
+        expect(result.data.providerId).toBe('requesty');
       }
     });
   });

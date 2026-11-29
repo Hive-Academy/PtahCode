@@ -34,7 +34,6 @@ import type { SystemOneTarget } from '../decision-model/decision-model.config';
 import type { StructuredDecisionCompleter } from '../decision-model/structured-decision.port';
 import {
   serializeSystemOneRequest,
-  SystemOneClient,
   type SystemOneCallResult,
   type SystemOneClientOptions,
 } from '../decision-model/system-one.client';
@@ -167,14 +166,6 @@ function localDaemonCallOptions(
           coldTimeoutMs: Math.max(target.timeoutMs, SYSTEM_ONE_LOAD_TIMEOUT_MS),
         }),
   };
-}
-
-/** Default caller, with the target's timeout. */
-export function openSystemOne(
-  target: SystemOneTarget,
-  logger: LaneRoutingLogger,
-): SystemOneClient {
-  return new SystemOneClient(systemOneClientOptions(target), { logger });
 }
 
 export async function runLaneRequest(input: {

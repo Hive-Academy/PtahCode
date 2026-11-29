@@ -9,11 +9,9 @@
  *
  * Known providers:
  * - OpenRouter: Multi-model access (200+ models) — Bearer auth
- * - Kimi Code: subscription coding endpoint — x-api-key auth
  * - Z.AI (GLM): Anthropic-compatible endpoint — Bearer auth
  *
  * @see https://openrouter.ai/docs/guides/claude-code-integration
- * @see https://www.kimi.com/code
  * @see https://docs.z.ai/devpack/tool/claude
  */
 
@@ -34,7 +32,6 @@ import { CLAUDE_CLI_PROVIDER_ENTRY } from './entries/claude-cli-provider-entry';
 import { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 import { SAKANA_PROVIDER_ENTRY } from './entries/sakana-provider-entry';
 import { REQUESTY_PROVIDER_ENTRY } from './entries/requesty-provider-entry';
-import { KIMI_CODE_PROVIDER_ENTRY } from './entries/kimi-code-provider-entry';
 import {
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
@@ -42,12 +39,13 @@ import {
 import {
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
+  KIMI_CLI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
 
 /**
  * Which environment variable carries the provider's API key.
  * - 'ANTHROPIC_AUTH_TOKEN' → sends Authorization: Bearer header (OpenRouter, Z.AI)
- * - 'ANTHROPIC_API_KEY'    → sends x-api-key header (Kimi Code)
+ * - 'ANTHROPIC_API_KEY'    → sends x-api-key header
  */
 export type ProviderAuthEnvVar = 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_API_KEY';
 
@@ -164,8 +162,6 @@ export interface AnthropicProvider {
    * the sign-in first and the stored key as a fallback. Direct key paths
    * (draft verification, connection check, Ptah CLI agents) still send the key
    * through `authEnvVar` against `baseUrl`.
-   *
-   * Currently used by `kimi-code`.
    */
   apiKeyFallback?: boolean;
   /**
@@ -222,7 +218,6 @@ export const ANTHROPIC_PROVIDERS = [
     maskedKeyDisplay: 'sk-or-••••••••••••',
     modelsEndpoint: 'https://openrouter.ai/api/v1/models',
   },
-  KIMI_CODE_PROVIDER_ENTRY,
   {
     id: 'z-ai',
     name: 'Z.AI (GLM)',
@@ -253,6 +248,7 @@ export const ANTHROPIC_PROVIDERS = [
   OPENCODE_GO_PROVIDER_ENTRY,
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
+  KIMI_CLI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
 
 /**
@@ -261,7 +257,6 @@ export const ANTHROPIC_PROVIDERS = [
  */
 export type AnthropicProviderId =
   | 'openrouter'
-  | 'kimi-code'
   | 'z-ai'
   | 'openai-codex'
   | 'ollama'
@@ -273,7 +268,8 @@ export type AnthropicProviderId =
   | 'opencode-zen'
   | 'opencode-go'
   | 'antigravity-cli'
-  | 'copilot-cli';
+  | 'copilot-cli'
+  | 'kimi-cli';
 
 /**
  * Provider ids reserved for provider-session entries (one per profile). An id
@@ -284,6 +280,7 @@ export const PROVIDER_SESSION_PROVIDER_IDS = [
   'antigravity-cli',
   'copilot-cli',
   'grok-cli',
+  'kimi-cli',
   'opencode-cli',
 ] as const;
 

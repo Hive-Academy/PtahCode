@@ -58,7 +58,7 @@ export type LaneSpawnPolicyTranslation = {
       readonly cli: 'opencode';
       readonly argv: LaneArgvPolicyTranslation;
     }
-  | { readonly cli: 'antigravity' | 'copilot' | 'cursor' | 'grok' | 'pi' }
+  | { readonly cli: 'antigravity' | 'copilot' | 'cursor' | 'grok' | 'kimi' | 'pi' }
 );
 
 /** Validate an explicit spawn policy against the adapter's declared manifest. */
@@ -160,6 +160,7 @@ export function translateLaneSpawnPolicy(
     case 'copilot':
     case 'cursor':
     case 'grok':
+    case 'kimi':
     case 'pi':
       return { cli, requested: validated, nativeDescription };
   }

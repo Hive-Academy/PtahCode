@@ -137,6 +137,8 @@ export class LaneOwnerResolver {
           // The Grok reader itself answers no-usage-source for API-key and
           // custom auth, so an unconditional owner only lets hits be filed.
           return this.owners.ownerForCliStore('grok');
+        case 'kimi':
+          return this.owners.ownerForCliStore('kimi');
         default:
           return undefined;
       }

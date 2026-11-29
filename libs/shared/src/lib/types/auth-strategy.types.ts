@@ -2,8 +2,8 @@
  * Authentication Strategy Types
  *
  * The 5 strategies map 1:1 to actual authentication flows:
- * - api-key:       Direct API key (Anthropic, OpenRouter, Kimi Code, Z.AI)
- * - oauth-proxy:   OAuth credentials + translation proxy (Kimi Code)
+ * - api-key:       Direct API key (Anthropic, OpenRouter, Z.AI)
+ * - oauth-proxy:   Native OAuth routing (Codex)
  * - local-native:  Local server speaking Anthropic API (Ollama v0.14+)
  * - local-proxy:   Local server + translation proxy (LM Studio)
  * - cli:           AMBIENT credentials — the host's `~/.claude` login created by
@@ -44,7 +44,7 @@ export type LegacyAuthMethod = 'apiKey' | 'claudeCli' | 'thirdParty';
  *     provider.authType === 'oauth' && provider.requiresProxy → 'oauth-proxy'
  *     provider.authType === 'none'  && !provider.requiresProxy→ 'local-native'
  *     provider.authType === 'none'  && provider.requiresProxy → 'local-proxy'
- *     otherwise (apiKey providers like OpenRouter/Kimi Code/Z.AI)→ 'api-key'
+ *     otherwise (apiKey providers like OpenRouter/Z.AI)→ 'api-key'
  *
  * The `nativeAuth` test MUST come first. `claude-cli` ("Claude
  * (Subscription)") is declared `authType: 'none'` with no proxy, which is

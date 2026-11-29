@@ -10,7 +10,7 @@ import type { FlatStreamEventUnion } from '../execution';
 import type { PermissionPromptCancelledPayload } from '../session-runtime.types';
 import type { SetupGenerationWorkflow } from '../rpc/rpc-setup.types';
 import type { ChatQueuedMessageStateEvent } from '../rpc/rpc-chat.types';
-import type { CodexLoginState, KimiCodeLoginState } from '../rpc/rpc-auth.types';
+import type { CodexLoginState } from '../rpc/rpc-auth.types';
 
 import type {
   ChatAgentActivityPayload,
@@ -226,12 +226,6 @@ export interface LibraryChangedPayload {
   /** Why the pass ran, e.g. `setup-wizard` or a plugin id. */
   reasons: string[];
 }
-
-/**
- * Payload for MESSAGE_TYPES.AUTH_KIMI_CODE_LOGIN_STATUS
- * ('auth:kimiCodeLoginStatus'): the current in-app Kimi Code sign-in snapshot.
- */
-export type AuthKimiCodeLoginStatusPayload = KimiCodeLoginState;
 
 /** Current in-app Codex sign-in snapshot. */
 export type AuthCodexLoginStatusPayload = CodexLoginState;
@@ -490,7 +484,6 @@ export interface MessagePayloadMap {
   'auth:deviceCode': AuthDeviceCodePayload;
   'auth:loginOutput': AuthLoginOutputPayload;
   'auth:codexLoginStatus': AuthCodexLoginStatusPayload;
-  'auth:kimiCodeLoginStatus': AuthKimiCodeLoginStatusPayload;
   'harness:open-workflow': HarnessOpenWorkflowPayload;
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;

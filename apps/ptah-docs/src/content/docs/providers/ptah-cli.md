@@ -7,7 +7,7 @@ sidebar:
 
 # Ptah CLI
 
-A **Ptah CLI instance** is an agent lane that runs on a provider connection that you already have, for example OpenRouter, Kimi Code, Z.AI, or GitHub Copilot. Ptah runs the instance through the Claude Agent SDK. The orchestrator can then send sub-tasks to it, in the same way as to Codex or Copilot.
+A **Ptah CLI instance** is an agent lane that runs on a provider connection that you already have, for example OpenRouter, Z.AI, or GitHub Copilot. Ptah runs the instance through the Claude Agent SDK. The orchestrator can then send sub-tasks to it, in the same way as to Codex or Copilot.
 
 ## Add an instance
 

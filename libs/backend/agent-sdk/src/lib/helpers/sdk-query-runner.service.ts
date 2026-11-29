@@ -148,7 +148,7 @@ const PROVIDER_IDENTITY_ENV_KEYS = [
  *
  * `options.env` starts from `process.env`, and the interactive chat session
  * writes its own credentials there — `OAuthProxyStrategy` assigns
- * `process.env.ANTHROPIC_AUTH_TOKEN` when Kimi Code is active. Without
+ * `process.env.ANTHROPIC_AUTH_TOKEN` when a proxy-backed provider is active. Without
  * this, a one-shot that overrides to an API-key provider still receives the
  * chat session's proxy token and can be routed to the wrong backend entirely.
  *

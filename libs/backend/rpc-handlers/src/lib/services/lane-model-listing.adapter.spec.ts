@@ -43,6 +43,7 @@ function emptyListed(): ListedCliModels {
     opencode: [],
     pi: [],
     grok: [],
+    kimi: [],
     claude: [],
   };
 }

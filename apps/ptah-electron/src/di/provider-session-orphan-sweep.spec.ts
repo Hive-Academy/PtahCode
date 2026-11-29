@@ -144,6 +144,8 @@ describe('provider-session orphan sweep', () => {
     expect(expectedProviderSessionImage('copilot', 'win32')).toBe('copilot.exe');
     expect(expectedProviderSessionImage('copilot', 'linux')).toBe('copilot');
     expect(expectedProviderSessionImage('opencode', 'darwin')).toBe('opencode');
+    expect(expectedProviderSessionImage('kimi', 'win32')).toBe('kimi.exe');
+    expect(expectedProviderSessionImage('kimi', 'linux')).toBe('kimi');
   });
 
   it('without a probed identity, kills by image and spawn time', async () => {

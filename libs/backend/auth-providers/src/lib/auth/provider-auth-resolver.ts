@@ -32,10 +32,6 @@ import { ProviderQuotaError } from './provider-quota.error';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
 import type { ProviderQuotaStore } from './provider-quota.store';
-import {
-  KIMI_CODE_PROVIDER_ID,
-  type IKimiCodeAuthService,
-} from '../providers/kimi-code/kimi-code-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
 
 /**
@@ -132,8 +128,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_QUOTA_STORE)
     private readonly quota: ProviderQuotaStore,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH)
-    private readonly kimiCodeAuth: IKimiCodeAuthService,
   ) {}
 
   /**
@@ -154,12 +148,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     // whole of the fix — see `assertNotCoolingDown`.
     const providerId = requested || activeProviderId;
 
-    const provider = getAnthropicProvider(providerId);
-    const isDirectAnthropic =
-      providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey';
-    if (!provider && !isDirectAnthropic && providerId !== 'claudeCli') {
-      throw new ProviderAuthError(providerId, unavailableProviderMessage(providerId));
-    }
     this.assertNotCoolingDown(providerId);
 
     if (providerId === 'openai-codex') {
@@ -168,6 +156,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     if (isProviderSessionProviderId(providerId)) {
       throw providerSessionNativeRuntimeRequired(providerId);
     }
+    this.assertKnownProvider(providerId);
 
     if (requested.length === 0) {
       return null;
@@ -176,14 +165,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       return null;
     }
 
-    if (isDirectAnthropic) {
+    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
       return this.resolveDirectAnthropic();
     }
     if (providerId === 'claudeCli') {
       return this.resolveCli();
     }
 
-    const strategy = resolveStrategy('thirdParty', provider);
+    const strategy = resolveStrategy('thirdParty', getAnthropicProvider(providerId));
     if (strategy === 'cli') {
       return this.resolveCli();
     }
@@ -235,6 +224,44 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       retryAfterMs,
       `Provider quota exhausted; retrying in about ${minutes} min.`,
     );
+  }
+
+  /**
+   * Refuse a provider id the registry does not know, BEFORE the two
+   * `return null` ("ride the active provider") branches below — same
+   * placement reason as {@link assertNotCoolingDown}.
+   *
+   * `requested || activeProviderId` means an inherit call (`resolve('')`, or
+   * `resolve()` naming the already-active provider) is keyed on the id that
+   * would actually be dialled. Without this guard here, a session whose
+   * SAVED active `anthropicProviderId` is a retired id (for example the
+   * removed `kimi-code`) hits the `requested.length === 0` or
+   * `requested === activeProviderId` return first and gets back `null` —
+   * "usable, ride the active provider" — for a provider the registry no
+   * longer has a base URL or key for, instead of the fail-closed
+   * `ProviderAuthError` every other path through `resolve()` already gives
+   * it (see `resolveThirdPartyApiKey`, `buildDraftOverride`, and the test
+   * named for the retired `moonshot` id).
+   *
+   * Skips the Claude-native ids: `apiKey`/`ANTHROPIC_DIRECT_PROVIDER_ID` and
+   * `claudeCli` are never registry entries, and an empty `providerId` (no
+   * active provider configured yet) is not a retired id either.
+   */
+  private assertKnownProvider(providerId: string): void {
+    if (
+      !providerId ||
+      providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
+      providerId === 'apiKey' ||
+      providerId === 'claudeCli'
+    ) {
+      return;
+    }
+    if (!getAnthropicProvider(providerId)) {
+      throw new ProviderAuthError(
+        providerId,
+        unavailableProviderMessage(providerId),
+      );
+    }
   }
 
   private async resolveDirectAnthropic(): Promise<OneShotAuthOverride> {
@@ -311,14 +338,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
   }
 
   private async assertProxyAuthenticated(providerId: string): Promise<void> {
-    if (providerId === KIMI_CODE_PROVIDER_ID) {
-      // A refresh failure is not fatal here: the stored key may still serve.
-      await this.kimiCodeAuth.ensureFresh();
-      if (!(await this.kimiCodeAuth.isAuthenticated())) {
-        throw new ProviderAuthError(providerId, 'Kimi Code is not signed in.');
-      }
-      return;
-    }
     if (providerId === 'openrouter') {
       if (!(await this.openRouterAuth.isAuthenticated())) {
         throw new ProviderAuthError(
@@ -565,6 +584,8 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
         return this.resolveCli();
       // OAuth has no editable draft endpoint; use its authenticated proxy.
       case 'oauth':
+        this.assertKnownProvider(providerId);
+        return this.resolveProxyProvider(providerId, 'mainAgent');
       case 'local-proxy':
         return this.resolveProxyProvider(providerId, 'mainAgent');
       case 'local-native':

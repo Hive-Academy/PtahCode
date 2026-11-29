@@ -71,11 +71,6 @@ const PROVIDER_INFO: Record<string, ProviderInfo> = {
     keyPrefix: 'sk-or-',
     minLength: 20,
   },
-  'kimi-code': {
-    displayName: 'Kimi Code',
-    envVar: 'KIMI_CODE_API_KEY',
-    minLength: 10,
-  },
   'z-ai': {
     displayName: 'Z.AI',
     envVar: 'Z_AI_API_KEY',
@@ -126,7 +121,6 @@ function validateApiKeyFormat(
  *               authMethod=claudeCli/claude-cli, otherwise `'apiKey'`.
  *   - hasApiKey: secretStorage presence — apiKey providers, plus key-optional
  *               ones (Ollama Cloud) where a stored key means direct access,
- *               plus OAuth providers with a key fallback (Kimi Code)
  *   - baseUrl: registry default OR per-provider override at
  *              `provider.<id>.baseUrl` in ~/.ptah/settings.json
  *   - baseUrlOverridden: true iff the override is set

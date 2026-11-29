@@ -1300,8 +1300,8 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
 
   it('with no curator provider pinned, uses the snapshot of the session workspace', async () => {
     const { adapter, capture, resolveForPath } = build({
-      providerId: 'kimi-code',
-      model: 'k3',
+      providerId: 'z-ai',
+      model: 'glm-5',
       auth: SNAPSHOT_AUTH,
     });
 
@@ -1315,7 +1315,7 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
     expect(capture.model).toBe(CURATOR_DEFAULT_MODEL_TIER);
     expect(capture.dispatch).toEqual({
       providerSource: 'override',
-      overrideProviderId: 'kimi-code',
+      overrideProviderId: 'z-ai',
       component: 'memory-curator',
       laneId: MEMORY_CURATOR_QUERY_LANE,
     });
@@ -1335,8 +1335,8 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
 
   it('stalls without a query when the workspace provider is cooling down', async () => {
     const { adapter, internalQuery } = build({
-      providerId: 'kimi-code',
-      model: 'k3',
+      providerId: 'z-ai',
+      model: 'glm-5',
       auth: SNAPSHOT_AUTH,
       cooldownMs: 10_000,
     });

@@ -24,6 +24,7 @@ const CLI_DISPLAY_NAMES: Readonly<Record<CliType | 'claude', string>> = {
   opencode: 'OpenCode',
   pi: 'Pi',
   grok: 'Grok',
+  kimi: 'Kimi Code',
   'ptah-cli': 'Ptah CLI',
   claude: 'Claude',
 };

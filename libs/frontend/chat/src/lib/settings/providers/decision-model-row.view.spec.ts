@@ -14,6 +14,8 @@ import {
   endpointFieldError,
   inlineHintOf,
   parseDecisionModelStatus,
+  routingBadgeOf,
+  ROUTING_BADGE_LABELS,
   storedKeyKnown,
   sameDecisionSelection,
   type DecisionModelDraft,
@@ -35,6 +37,53 @@ const status = (
   state: 'unset',
   detail: null,
   ...overrides,
+});
+
+describe('routing badge', () => {
+  const selected = status({
+    selection: { kind: 'custom', baseUrl: 'https://model.example', model: 'test' },
+    locality: 'remote',
+    state: 'ready',
+  });
+
+  it.each([
+    ['loaded', 'ollama-daemon', 'Loaded'],
+    ['cold', 'ollama-daemon', 'Cold — not loaded'],
+    ['cannot-load', 'ollama-daemon', 'Cannot load'],
+    ['reachable', 'non-ollama', 'Reachable'],
+    ['unreachable', 'non-ollama', 'Unreachable'],
+    ['configured', 'provider', 'Configured'],
+    ['unavailable', 'provider', 'Unavailable'],
+    ['unknown', 'unclassified', 'Unknown'],
+  ] as const)('maps %s on %s to %s', (kind, target, label) => {
+    const routingStatus = { kind, target, backoffRemainingMs: 0 };
+    const parsed = parseDecisionModelStatus({ ...selected, routingStatus });
+    expect(parsed?.routingStatus).toEqual(routingStatus);
+    const badge = routingBadgeOf(parsed);
+    expect(badge).toBe(kind);
+    expect(ROUTING_BADGE_LABELS[badge]).toBe(label);
+  });
+
+  it('distinguishes an unset selection from missing status', () => {
+    expect(routingBadgeOf(status({}))).toBe('off');
+    expect(ROUTING_BADGE_LABELS.off).toBe('Off');
+    expect(routingBadgeOf(status({ state: 'unreachable' }))).toBe('unknown');
+    expect(parseDecisionModelStatus(selected)).toEqual(selected);
+    expect(routingBadgeOf(selected)).toBe('unknown');
+  });
+
+  it.each([
+    null, 'cold', {}, { kind: 'invalid' }, { target: 'invalid' },
+    { kind: 'cold', target: 'non-ollama' }, { backoffRemainingMs: -1 },
+    { backoffRemainingMs: Infinity }, { backoffRemainingMs: '1' },
+  ])('rejects malformed routing status %#', (invalid) => {
+    const routingStatus = invalid && typeof invalid === 'object' && Object.keys(invalid).length
+      ? { kind: 'loaded', target: 'ollama-daemon', backoffRemainingMs: null, ...invalid }
+      : invalid;
+    const parsed = parseDecisionModelStatus({ ...selected, routingStatus });
+    expect(parsed).toBeNull();
+    expect(routingBadgeOf(parsed)).toBe('unknown');
+  });
 });
 
 describe('decision-model-row.view: the Decision model row (TASK_2026_646 Req 1)', () => {
@@ -83,16 +132,16 @@ describe('decision-model-row.view: the Decision model row (TASK_2026_646 Req 1)'
       status({
         selection: {
           kind: 'structured',
-          providerId: 'kimi-code',
+          providerId: 'z-ai',
           model: 'kimi',
         },
         locality: 'remote',
         state: 'unreachable',
       }),
       'not reachable',
-      'Kimi Code · kimi',
-      /Could not reach Kimi Code/,
-      'kimi-code',
+      'Z.AI (GLM) · kimi',
+      /Could not reach Z\.AI \(GLM\)/,
+      'z-ai',
     ],
     [
       status({

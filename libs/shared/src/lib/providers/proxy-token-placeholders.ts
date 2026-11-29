@@ -8,7 +8,6 @@
 
 /** Historical marker for retired Codex proxy routes; no new route writes it. */
 export const CODEX_PROXY_TOKEN_PLACEHOLDER = 'codex-proxy-managed';
-export const KIMI_CODE_PROXY_TOKEN_PLACEHOLDER = 'kimi-code-proxy-managed';
 export const OPENROUTER_PROXY_TOKEN_PLACEHOLDER = 'openrouter-proxy-token';
 export const SAKANA_PROXY_TOKEN_PLACEHOLDER = 'sakana-proxy-token';
 export const LOCAL_PROXY_TOKEN_PLACEHOLDER = 'local-proxy-managed';

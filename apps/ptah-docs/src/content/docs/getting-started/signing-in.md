@@ -23,8 +23,8 @@ The **Main agent** section at the top of the Providers tab shows which provider 
 | -------------------------------------------- | --------------------------------------- |
 | [Claude](/providers/claude/)                 | Claude Code sign-in, or an API key      |
 | [OpenAI Codex](/providers/codex/)            | **Sign in with Codex** (ChatGPT plan)   |
-| [GitHub Copilot](/providers/copilot/)        | Copilot CLI sign-in |
-| [Kimi Code](/providers/kimi-code/)           | **Sign in with Kimi Code**              |
+| [GitHub Copilot](/providers/copilot/)        | Copilot CLI sign-in                      |
+| Kimi Code                                  | Kimi Code CLI sign-in                     |
 | [Z.AI (GLM)](/providers/z-ai/)               | API key                                 |
 | [OpenRouter](/providers/openrouter/)         | API key                                 |
 | [Requesty](/providers/requesty/)             | API key                                 |

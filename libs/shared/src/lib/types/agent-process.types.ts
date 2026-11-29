@@ -106,6 +106,7 @@ export const SYSTEM_CLI_TYPES = [
   'opencode',
   'pi',
   'grok',
+  'kimi',
   'claude',
 ] as const;
 
@@ -503,6 +504,14 @@ export interface LaneRequestContext {
   readonly source: LaneRequestContextSource;
 }
 
+export interface RouteCalibration {
+  readonly taskType: import('./task-spec.types').TaskType | null;
+  readonly depth: 'Full' | 'Partial' | 'Minimal' | null;
+  readonly proposalTaskType: string | null;
+  readonly proposalDepth: string | null;
+  readonly proposalConfidence: number | null;
+}
+
 export interface RouteSpawnFacts {
   readonly routeId: string;
   readonly phaseId: string;
@@ -512,6 +521,12 @@ export interface RouteSpawnFacts {
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
+  readonly calibration?: RouteCalibration | null;
+}
+
+export interface SpawnRoutingSummary {
+  readonly facts: RouteSpawnFacts;
+  readonly alternative: { readonly laneId: string; readonly total: number | null } | null;
 }
 
 export interface SpawnAgentRequest {
@@ -647,6 +662,7 @@ export interface AgentOutput {
 }
 
 export interface SpawnAgentResult {
+  readonly routing?: SpawnRoutingSummary;
   readonly waitingForMemory?: boolean;
   /** CLI is a placeholder until detection resolves. */
   readonly cliDetectionPending?: boolean;
@@ -691,9 +707,9 @@ export interface CliDetectionResult {
   readonly ptahCliId?: string;
   /** Display name of the Ptah CLI agent (only set when cli === 'ptah-cli') */
   readonly ptahCliName?: string;
-  /** Provider name (e.g., 'OpenRouter', 'Kimi Code') — only set when cli === 'ptah-cli' */
+  /** Provider name (e.g., 'OpenRouter', 'Z.AI') — only set when cli === 'ptah-cli' */
   readonly providerName?: string;
-  /** Provider ID (e.g., 'kimi-code', 'z-ai') — only set when cli === 'ptah-cli' */
+  /** Provider ID (e.g., 'openrouter', 'z-ai') — only set when cli === 'ptah-cli' */
   readonly providerId?: string;
   /**
    * Lane family of this row (`laneFamilyOf` over cli / ptahCliId /

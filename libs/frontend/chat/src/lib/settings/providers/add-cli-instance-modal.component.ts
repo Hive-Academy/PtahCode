@@ -185,7 +185,7 @@ export class AddCliInstanceModalComponent {
         ? 'optional'
         : 'none';
     }
-    // An OAuth provider whose key is only a fallback (`apiKeyFallback`, Kimi Code) runs on the host's sign-in when empty.
+    // An OAuth provider whose key is only a fallback (`apiKeyFallback`) runs on the host's sign-in when empty.
     const entry = getAnthropicProvider(provider.id);
     return entry?.supportsOptionalApiKey || entry?.apiKeyFallback
       ? 'optional'

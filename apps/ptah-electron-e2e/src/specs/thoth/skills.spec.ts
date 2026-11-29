@@ -5,7 +5,7 @@ const GET_SETTING = `(params) => {
   const defaults = {
     'skillSynthesis.enabled': true,
     'skills.telemetry.enabled': true,
-    'skills.enhancement.provider': 'kimi-code',
+    'skills.enhancement.provider': 'z-ai',
     'skills.enhancement.model': 'k3',
     'skills.enhancement.timeoutMs': 120000
   };
@@ -80,12 +80,12 @@ test.describe('Thoth - Skills Library', () => {
         route: 'api-key',
         ready: true,
         blockers: [],
-        driverProviderId: 'kimi-code',
+        driverProviderId: 'z-ai',
         resolvedAuthModality: 'api-key',
         resolvedModel: { kind: 'tier', tier: 'sonnet' },
         storedAuthMethodDiagnostic: null,
         storedAuthMethodScope: 'global',
-        providers: [{ id: 'kimi-code', type: 'apiKey', status: 'connected' }],
+        providers: [{ id: 'z-ai', type: 'apiKey', status: 'connected' }],
         lastSuccessfulProbeAt: null,
         lastFailedProbeAt: null,
         probedAt: null,
@@ -103,8 +103,8 @@ test.describe('Thoth - Skills Library', () => {
       'ptahCli:list': { agents: [] },
       'memory:getTriggers': { triggers: {} },
       'provider:listCustomEntries': { entries: [] },
-      'provider:listModels': `(params) => params && params.providerId === 'kimi-code'
-        ? { models: [{ id: 'k3', name: 'K3', description: 'Kimi Code K3',
+      'provider:listModels': `(params) => params && params.providerId === 'z-ai'
+        ? { models: [{ id: 'k3', name: 'K3', description: 'Z.AI K3',
               contextLength: 200000, supportsToolUse: true }], totalCount: 1, source: 'live' }
         : { models: [], totalCount: 0, source: 'live' }`,
       'llm:getProviderBaseUrl': { baseUrl: null, defaultBaseUrl: null },
@@ -128,7 +128,7 @@ test.describe('Thoth - Skills Library', () => {
     );
     await expect(
       picker.locator('[data-testid="provider-model-picker-provider"]'),
-    ).toHaveAttribute('data-value', 'kimi-code');
+    ).toHaveAttribute('data-value', 'z-ai');
     await expect(
       picker.locator('[data-testid="provider-model-picker-model"]'),
     ).toHaveAttribute('data-value', 'k3');

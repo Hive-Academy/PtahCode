@@ -52,7 +52,7 @@ class MockProvidersSettingsStateService {
       { id: 'ollama', name: 'Ollama', authMode: 'local-native', hasKey: false },
       { id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false },
       { id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false },
-      { id: 'kimi-code', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
+      { id: 'z-ai', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
     ] satisfies Pick<ProvidersConnection, 'id' | 'name' | 'authMode' | 'hasKey'>[]).map((connection) => ({
       ...connection,
       configured: true,

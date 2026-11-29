@@ -13,14 +13,14 @@ describe('ProviderProfileSchema', () => {
 
   it('parses a third-party profile with baseUrl + cliJsPath', () => {
     const input: ProviderProfile = {
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authEnv: {
-        ANTHROPIC_API_KEY: 'kimi-code-key',
-        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
-        ANTHROPIC_DEFAULT_SONNET_MODEL: 'k3',
+        ANTHROPIC_API_KEY: 'z-ai-key',
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/paas/v4/',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.2',
       },
       model: 'claude-sonnet-4-20250514',
-      baseUrl: 'https://api.kimi.ai/coding/',
+      baseUrl: 'https://api.z.ai/api/paas/v4/',
       cliJsPath: '/path/to/cli.js',
       defaultMaxTokens: 128000,
     };

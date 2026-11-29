@@ -15,10 +15,9 @@ import {
   getAnthropicProvider,
   isProviderSessionProviderId,
   type AuthCancelDraftVerificationParams, type AuthCancelDraftVerificationResult,
-  type AuthVerifyDraftConnectionParams, type AuthVerifyDraftConnectionResult, type KimiCodeLoginState,
+  type AuthVerifyDraftConnectionParams, type AuthVerifyDraftConnectionResult,
   type ProbeFailureReason,
 } from '@ptah-extension/shared';
-import { KimiCodeLoginProgressComponent } from './kimi-code-login-progress.component';
 import { CodexSignInBlockComponent } from './codex-sign-in-block.component';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
 import type { ConnectionKind } from './connection-kind';
@@ -101,8 +100,6 @@ const PROBE_FAILURE_COPY: Readonly<Record<ProbeFailureReason, string>> = {
   'stored-credential-mismatch': 'The stored key does not match this endpoint.',
 };
 
-const KIMI_LOGIN = 'kimi login';
-
 type ProbeState = 'idle' | 'checking' | 'verified' | 'failed';
 let PROBE_COUNTER = 0;
 
@@ -118,8 +115,6 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
  * - api-key / custom: the host's masked hint ("•••• 8f21", Batch 28d) or a fixed mask, Replace (verify, then
  *   save), Delete key;
  * - OpenAI Codex: login state and Open login;
- * - Kimi Code: which credential serves it, the in-app sign-in (link, code, Cancel), the `kimi login` command,
- *   Check again, and the optional fallback key (the same key block as api-key connections);
  * - claude-cli: the sign-in (`claude`) and npm install commands with Copy, both from the core constants;
  * - local: "no key needed".
  * Every write asks for an inline confirm or a passing check first; this component never writes itself.
@@ -128,7 +123,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
   selector: 'ptah-connection-credentials-tab',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, KimiCodeLoginProgressComponent, CodexSignInBlockComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
+  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
   template: `
     <div class="space-y-4 text-sm" data-testid="connection-credentials">
       @switch (view()) {
@@ -197,38 +192,6 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
             <div class="min-h-[2.75rem] border-b border-base-content/10" aria-busy="true" data-testid="codex-agent-behavior-placeholder"></div>
           }
         }
-        @case ('kimi-code') {
-          <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-kimi">
-            <p class="flex items-center gap-1.5 font-semibold text-base-content" data-testid="credentials-kimi-status">
-              <span [class]="kimiStatus().dot" aria-hidden="true"></span> {{ kimiStatus().text }}
-            </p>
-            <p class="text-xs text-base-content-muted" data-testid="credentials-kimi-copy">
-              Ptah uses the login stored by the Kimi Code CLI in ~/.kimi-code. Sign in here, or run kimi login in a
-              terminal, to sign in or switch accounts.
-            </p>
-            <ptah-kimi-code-login-progress [state]="kimiLogin()" [installUrl]="helpUrl()" />
-            <div class="flex flex-wrap gap-2">
-              @if (kimiRunning()) {
-                <button type="button" ptahButton (click)="externalActionRequested.emit('sign-in-cancel')"
-                  data-testid="credentials-kimi-cancel">Cancel sign-in</button>
-              } @else {
-                <button type="button" ptahButton [busy]="busy() || externalBusy()"
-                  (click)="externalActionRequested.emit('sign-in')" data-testid="credentials-kimi-sign-in">Sign in with Kimi Code</button>
-              }
-              <button type="button" ptahButton variant="ghost" [busy]="busy() || externalBusy()" [disabled]="kimiRunning()"
-                (click)="externalActionRequested.emit('cli-check')" data-testid="credentials-kimi-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
-            </div>
-            <p class="text-xs text-base-content-muted">Or sign in from a terminal:</p>
-            <div class="flex items-center justify-between gap-2 rounded border border-base-300 bg-base-100 px-2 py-1">
-              <code class="font-mono text-xs text-base-content">{{ kimiLoginCommand }}</code>
-              <button type="button" ptahButton variant="ghost" size="xs" (click)="copy(kimiLoginCommand)"
-                aria-label="Copy kimi login" data-testid="credentials-copy-kimi-login">
-                <lucide-angular [img]="CopyIcon" class="h-3 w-3" aria-hidden="true" /> Copy
-              </button>
-            </div>
-          </div>
-          <ng-container [ngTemplateOutlet]="keyBlock" />
-        }
         @case ('oauth') {
           <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-oauth">
             <p class="text-xs text-base-content">Signed in with your provider account. Open login to switch or refresh it.</p>
@@ -275,7 +238,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
       }
 
       <!-- The stored-key block: the whole view of a key connection, and the optional fallback key of a
-           sign-in connection that also takes one (Kimi Code). -->
+           sign-in connection that also takes one (apiKeyFallback). -->
       <ng-template #keyBlock>
         <div class="space-y-2" data-testid="credentials-key">
           <span class="block font-semibold text-base-content" id="credentials-key-label">{{ keyFallback() ? 'Optional API key' : 'Stored API key' }}</span>
@@ -401,8 +364,6 @@ export class CredentialsTabComponent {
   readonly commit = input<CredentialsCommit | null>(null);
   /** The drawer-started sign-in for this connection. */
   readonly externalAuth = input<CredentialsExternalAuth>({ status: 'idle', message: null });
-  /** The in-app Kimi Code sign-in (`state.kimiCodeLogin()`); read only by the Kimi Code view. */
-  readonly kimiLogin = input<KimiCodeLoginState | null>(null);
   readonly verifyDraftConnection = input.required<VerifyDraftFn>();
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
   readonly replaceKeyRequested = output<ReplaceKeyRequest>();
@@ -421,7 +382,6 @@ export class CredentialsTabComponent {
     { id: 'install', label: 'install command', text: CLAUDE_CODE_NPM_INSTALL_COMMAND },
   ] as const;
   protected readonly signInCommand = CLAUDE_CODE_SIGN_IN_COMMAND;
-  protected readonly kimiLoginCommand = KIMI_LOGIN;
 
   protected readonly confirming = signal<'delete' | null>(null);
   protected readonly replacing = signal(false);
@@ -447,7 +407,6 @@ export class CredentialsTabComponent {
   protected readonly view = computed(() => {
     const connection = this.connection();
     if (connection.id === 'openai-codex') return 'codex';
-    if (connection.id === 'kimi-code') return 'kimi-code';
     if (isProviderSessionProviderId(connection.id)) return 'provider-session';
     switch (this.kind()) {
       case 'claude-cli': return 'cli';
@@ -464,25 +423,6 @@ export class CredentialsTabComponent {
   protected readonly optionalKey = computed(() => this.registryEntry()?.supportsOptionalApiKey === true);
   /** A sign-in connection whose stored key is only a fallback (`apiKeyFallback`). */
   protected readonly keyFallback = computed(() => this.registryEntry()?.apiKeyFallback === true);
-  /** A Kimi Code sign-in is between start and its final phase. */
-  protected readonly kimiRunning = computed(() => {
-    const status = this.kimiLogin()?.status;
-    return status === 'starting' || status === 'awaiting-browser';
-  });
-  /** Which credential serves Kimi Code now. The dot never stands alone: the text says the same. */
-  protected readonly kimiStatus = computed(() => {
-    const connection = this.connection();
-    const source = connection.credentialSource ?? 'none';
-    const dot = (tone: string) => `h-2 w-2 shrink-0 rounded-full ${tone}`;
-    if (connection.tokenStale)
-      return { text: source === 'api-key' ? 'Kimi Code CLI login expired · using the stored API key'
-        : 'Kimi Code CLI login expired', dot: dot('bg-warning') };
-    switch (source) {
-      case 'cli-login': return { text: 'Connected via Kimi Code CLI', dot: dot('bg-success') };
-      case 'api-key': return { text: 'Using the stored API key', dot: dot('bg-success') };
-      default: return { text: 'Not signed in', dot: dot('bg-warning') };
-    }
-  });
   protected readonly keyPlaceholder = computed(() => {
     const prefix = this.registryEntry()?.keyPrefix ?? '';
     return prefix ? `Starts with ${prefix}` : 'Paste the new key';

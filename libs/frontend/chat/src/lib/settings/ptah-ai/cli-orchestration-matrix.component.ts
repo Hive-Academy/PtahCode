@@ -90,6 +90,10 @@ export const CLI_INSTALL_GUIDES: Readonly<
     command: null,
     note: 'Put the Grok CLI on your PATH as grok, sign in with grok login, then Re-detect.',
   },
+  kimi: {
+    command: null,
+    note: 'Put the Kimi Code CLI on your PATH as kimi, sign in with kimi login, then Re-detect.',
+  },
   // NEW copy (TASK_2026_712 Batch 26d): `ClaudeCliAdapter.detect()` installs nothing of its own; it reports the
   // lane once the Claude Agent SDK that Ptah chat uses can be loaded, so there is no install command.
   claude: {

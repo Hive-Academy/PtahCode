@@ -9,8 +9,8 @@
  * DEFINED rather than the tier the session runs on — so every non-opus session
  * on a provider with distinct tier mappings was mislabelled.
  *
- * Kimi Code is used throughout because its three tiers are genuinely distinct
- * (`k3.1-pro` / `k3` / `kimi-for-coding`), which is what makes the per-tier
+ * Z.AI is used throughout because its three tiers are genuinely distinct
+ * (`glm-5.3` / `glm-5.2` / `glm-5.3-flash`), which is what makes the per-tier
  * assertions meaningful.
  */
 
@@ -23,10 +23,10 @@ import {
 import { getAnthropicProvider } from '@ptah-extension/shared';
 import type { AISessionConfig, AuthEnv } from '@ptah-extension/shared';
 
-const KIMI_CODE = getAnthropicProvider('kimi-code');
+const Z_AI = getAnthropicProvider('z-ai');
 
 /** The provider's own registry mappings — not values invented by this spec. */
-const TIERS = KIMI_CODE?.defaultTiers as {
+const TIERS = Z_AI?.defaultTiers as {
   opus: string;
   sonnet: string;
   haiku: string;
@@ -42,14 +42,14 @@ describe('buildModelIdentityPrompt — names the session model, not the first de
     ['sonnet', () => TIERS.sonnet],
     ['haiku', () => TIERS.haiku],
   ])('tier %s yields its own model name', (_tier, model) => {
-    const prompt = buildModelIdentityPrompt('kimi-code', model());
+    const prompt = buildModelIdentityPrompt('z-ai', model());
 
     expect(prompt).toContain(`running as **${model()}**`);
-    expect(prompt).toContain(`you are ${model()} from Kimi Code`);
+    expect(prompt).toContain(`you are ${model()} from Z.AI (GLM)`);
   });
 
   it('does NOT leak the opus model into a sonnet session (the reported defect)', () => {
-    const prompt = buildModelIdentityPrompt('kimi-code', TIERS.sonnet);
+    const prompt = buildModelIdentityPrompt('z-ai', TIERS.sonnet);
 
     expect(prompt).toContain(TIERS.sonnet);
     expect(prompt).not.toContain(TIERS.opus);
@@ -70,7 +70,7 @@ describe('buildModelIdentityPrompt — names the session model, not the first de
   it.each([undefined, '', '   ', 'default', 'opus', 'sonnet', 'haiku', 'OPUS'])(
     'omits the block entirely rather than announce the unresolved id %p',
     (unresolved) => {
-      expect(buildModelIdentityPrompt('kimi-code', unresolved)).toBeUndefined();
+      expect(buildModelIdentityPrompt('z-ai', unresolved)).toBeUndefined();
     },
   );
 });
@@ -83,8 +83,8 @@ describe('buildModelIdentityPrompt — names the session model, not the first de
 // DI container is needed.
 // ---------------------------------------------------------------------------
 
-const KIMI_CODE_AUTH_ENV = {
-  ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
+const Z_AI_AUTH_ENV = {
+  ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
   ANTHROPIC_API_KEY: 'sk-test',
   ANTHROPIC_DEFAULT_OPUS_MODEL: TIERS.opus,
   ANTHROPIC_DEFAULT_SONNET_MODEL: TIERS.sonnet,
@@ -133,7 +133,7 @@ function makeBuilder(): SdkQueryOptionsBuilder {
     },
     noopHooks,
     noopHooks,
-    KIMI_CODE_AUTH_ENV,
+    Z_AI_AUTH_ENV,
     modelService,
     injector,
     noopHooks,
