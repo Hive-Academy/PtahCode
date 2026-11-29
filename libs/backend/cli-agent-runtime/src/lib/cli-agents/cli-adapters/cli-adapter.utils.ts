@@ -426,6 +426,7 @@ export function probeCliVersionDetailed(
         child, exited, () => processGone, killProcessTree, logTerminationFailure, waitForExit,
       );
       if (!waitForExit) resolve({ version: undefined, exitCode: null });
+      // degradation-audit: reported — reject forwards the failure to the caller.
       void stop.then(async () => {
         await child.orphanCleanupDone;
         resolve({ version: undefined, exitCode: child.exitCode });

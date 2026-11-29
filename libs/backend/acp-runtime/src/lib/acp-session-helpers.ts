@@ -9,6 +9,8 @@ import type { ProviderUsage } from '@ptah-extension/provider-session-contracts';
 import type { AcpProcessExit } from './acp-process-transport';
 
 /** Validated fields carried by ACP usage extensions. */
+// degradation-audit: optional-capability — zod .catch(undefined) drops one
+// malformed optional usage field and keeps the rest of the usage record.
 const acpUsageFieldsSchema = z
   .object({
     inputTokens: z.number().int().nonnegative().optional().catch(undefined),

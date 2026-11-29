@@ -366,6 +366,8 @@ export const spawnAcpProcess: AcpTransportFactory = (
       }),
       true,
     );
+    // degradation-audit: reported — reportKillFailure settles killFailure,
+    // which the transport surfaces to its caller.
     void treeKill.catch(reportKillFailure);
   };
 

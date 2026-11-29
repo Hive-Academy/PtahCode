@@ -611,6 +611,8 @@ export function bindElectronProviderSessionChat(
         await session.close();
         return 'authenticated';
       } catch (error: unknown) {
+        // degradation-audit: optional-capability — an aborted or failed probe
+        // reports 'deferred' (unknown sign-in state); other failures are logged.
         if (signal.aborted && !(error instanceof ProcessTerminationError)) return 'deferred';
         if (error instanceof AcpProviderSessionError && error.code === 'auth-required') {
           return 'signed-out';
