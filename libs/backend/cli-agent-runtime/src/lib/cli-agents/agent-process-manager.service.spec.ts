@@ -1759,6 +1759,36 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await controls.handle.done;
     });
 
+    it('settles the attachment state before a stop signals completion', async () => {
+      const probe: import('./mcp-attachment-probe.port').IMcpAttachmentProbe = {
+        get: () => undefined,
+        waitFor: () => new Promise(() => undefined),
+      };
+      const harness = createManager({
+        logger, cliDetection,
+        workspaceProvider: createMockWorkspaceProvider(),
+        reasoningSettings: { effort: { get: reasoningEffortGet } },
+        harnessPreflight: null,
+        mcpServerStatus: { getPort: getMcpPort },
+        attachmentProbe: probe,
+      });
+      const controls = createMockSdkHandle();
+      const result = await harness.manager.spawnFromSdkHandle(controls.handle, {
+        task: 'Use tools',
+        cli: 'ptah-cli',
+        workingDirectory: '/workspace/root',
+        expectsMcp: true,
+        mcpPort: 51821,
+      });
+      expect(harness.manager.getStatus(result.agentId)).not.toHaveProperty('mcpAttachment');
+      const stopping = harness.manager.stop(result.agentId);
+      controls.resolve(0);
+      await stopping;
+      const signal = harness.laneCompletion.signal.mock.calls[0][0];
+      expect(signal.mcpAttachment).toBe('not-attached');
+      expect(signal.mcpAttachmentWarning).toContain('(lane-exited-before-handshake)');
+    });
+
     it('warns before a lane exits when credential issuance fails', async () => {
       getMcpPort.mockReturnValue(51821);
       mcpCredentials.issue.mockReturnValue(undefined);

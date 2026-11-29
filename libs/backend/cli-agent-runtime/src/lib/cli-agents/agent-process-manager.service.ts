@@ -2157,10 +2157,13 @@ export class AgentProcessManager {
             else if (!tracked.hasExited) warnUnattached('handshake-timeout');
           });
       }
-      const onMcpLaneExit = (): void => {
-        lateWait.abort();
+      tracked.finalizeMcpAttachment = (): void => {
         if (probe.get(agentId, port)) clearWarning();
         else warnUnattached('lane-exited-before-handshake');
+      };
+      const onMcpLaneExit = (): void => {
+        lateWait.abort();
+        tracked.finalizeMcpAttachment?.();
       };
       void sdkHandle.done.then(onMcpLaneExit, onMcpLaneExit);
     }
@@ -4678,6 +4681,8 @@ export class AgentProcessManager {
    * ending as the new event it is.
    */
   private signalLaneCompletion(tracked: TrackedAgent): void {
+    // A stop can signal before the exit handler settles the MCP state.
+    tracked.finalizeMcpAttachment?.();
     const modelLog = tracked.modelLog;
     const completedAt = tracked.info.completedAt;
     const outcome =
