@@ -30,22 +30,27 @@ export async function readSeed(
   fileSystem: IFileSystemProvider,
   path: string,
   nowMs: number,
-) {
+  lastUserSeed?: SeedDocumentResult['matrix'],
+): Promise<{ matrix: SeedDocumentResult['matrix']; reasons: string[]; origin: 'user' | 'asset' | 'empty' }> {
   const reasons: string[] = [];
   let text: string | undefined;
+  let missing = false;
   try {
     text = await fileSystem.readFile(path);
   } catch (error: unknown) {
-    if (!isMissingFile(error)) reasons.push(`seed-invalid: ${USER_FILE} (unreadable)`);
+    missing = isMissingFile(error);
+    if (!missing) reasons.push(`seed-invalid: ${USER_FILE} (unreadable)`);
   }
   if (text !== undefined) {
     const user = parseSeedDocument(text, USER_FILE, nowMs);
     reasons.push(...diagnostics(user, USER_FILE));
-    if (!user.whollyInvalid) return { matrix: user.matrix, reasons };
+    if (!user.whollyInvalid) return { matrix: user.matrix, reasons, origin: 'user' };
   }
+  if (!missing && lastUserSeed) return { matrix: lastUserSeed, reasons, origin: 'user' };
   const packaged = packagedSeed(nowMs);
   reasons.push(...diagnostics(packaged, 'capability-seed.asset.ts'));
-  return { matrix: (packaged.whollyInvalid ? emptySeed(nowMs) : packaged).matrix, reasons };
+  if (packaged.whollyInvalid) return { matrix: emptySeed(nowMs).matrix, reasons, origin: 'empty' };
+  return { matrix: packaged.matrix, reasons, origin: 'asset' };
 }
 
 export function isMissingFile(error: unknown): boolean {

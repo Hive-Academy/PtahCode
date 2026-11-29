@@ -933,7 +933,21 @@ describe('CapabilityMatrixStore', () => {
     expect(warnings.filter(message => message.includes('seed-invalid:'))).toHaveLength(1);
   });
 
-  it('uses the packaged asset for missing and wholly invalid seed files', async () => {
+  it('retains the last user score across an invalid edit and reloads a repair', async () => {
+    const { files, store } = harness();
+    files.files.set(SEED_PATH, JSON.stringify(seedFixture(31)));
+    expect((await load(store)).resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
+    files.files.set(SEED_PATH, '{');
+    const invalid = await load(store);
+    expect(invalid.resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
+    expect(invalid.reasons).toContain('seed-invalid: capability-seed.json unparseable JSON');
+    files.files.set(SEED_PATH, JSON.stringify(seedFixture(65)));
+    const repaired = await load(store);
+    expect(repaired.resolve('z-ai', 'glm-5', 'implement').score).toBe(65);
+    expect(repaired.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);
+  });
+
+  it('uses the packaged asset on an invalid first load and clears the user seed on deletion', async () => {
     const { files, store } = harness();
     const packaged = parseSeedDocument(CAPABILITY_SEED_ASSET, 'asset', NOW);
     const profile = packaged.matrix.profiles[0];
@@ -945,6 +959,12 @@ describe('CapabilityMatrixStore', () => {
       ? snapshot.resolvePair?.(profile.family, profile.model, task, profile.effort)?.cell
       : snapshot.resolve(profile.family, profile.model, task).cell;
     const input = { nowMs: NOW, outcomeQueries: [], choice: true };
+    files.files.set(SEED_PATH, '{');
+    const first = await store.load(input);
+    expect(first.reasons).toContain('seed-invalid: capability-seed.json unparseable JSON');
+    expect(resolvePackaged(first)).toEqual(profile.cells[task]);
+    files.files.set(SEED_PATH, JSON.stringify(seedFixture(31)));
+    expect((await store.load(input)).resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
     files.files.delete(SEED_PATH);
     const missing = await store.load(input);
     expect(missing.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);

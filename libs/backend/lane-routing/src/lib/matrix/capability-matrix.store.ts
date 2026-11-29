@@ -209,10 +209,12 @@ export class CapabilityMatrixStore {
   }
 
   private lastSeedDiagnostics = '';
+  private lastUserSeed?: CapabilityMatrix;
 
   private async loadSeed(nowMs: number): Promise<LayerLoad> {
     const path = join(this.deps.ptahHomeDir, 'routing', 'capability-seed.json');
-    const seed = await readSeed(this.deps.fileSystem, path, nowMs);
+    const seed = await readSeed(this.deps.fileSystem, path, nowMs, this.lastUserSeed);
+    this.lastUserSeed = seed.origin === 'user' ? seed.matrix : undefined;
     const diagnostics = seed.reasons.join('\n');
     if (diagnostics && diagnostics !== this.lastSeedDiagnostics) this.deps.logger?.warn(diagnostics);
     this.lastSeedDiagnostics = diagnostics;
