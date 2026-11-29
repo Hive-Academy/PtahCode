@@ -218,9 +218,8 @@ export class ConnectionChecker {
   }
 
   /**
-   * A provider session is checked by its auth status row: the CLI's install
-   * and its on-disk sign-in. Starting the agent (`agy acp` unpacks its
-   * runtime) or sending a model turn is never part of a check.
+   * A provider session is checked using its auth status row. Profiles that
+   * authenticate on open report that the check is deferred to ACP.
    */
   private async probeProviderSession(
     providerId: string,
@@ -231,6 +230,7 @@ export class ConnectionChecker {
         ? (await this.deps.providerSessionAuth.probe())[profile]
         : undefined;
     if (!row?.installed) return failedCheck('not-installed');
+    if (row.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
     return row.authenticated ? verified(null) : failedCheck('signed-out');
   }
 }

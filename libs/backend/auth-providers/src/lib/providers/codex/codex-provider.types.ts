@@ -13,7 +13,6 @@ import type {
   CodexLoginMode,
   CodexLoginState,
   CodexSignInOutcome,
-  ProviderModelInfo,
 } from '@ptah-extension/shared';
 
 /** Historical marker recognized when refusing a retired Codex proxy route. */
@@ -69,14 +68,6 @@ export interface ICodexAuthService {
   >;
   /** Check whether valid Codex credentials are available */
   isAuthenticated(): Promise<boolean>;
-  /** Get HTTP headers required for Codex API requests */
-  getHeaders(): Promise<Record<string, string>>;
-  /** Get the Codex API base endpoint URL (API key mode or user-configured OAuth endpoint) */
-  getApiEndpoint(): string;
-  /** List models available to the authenticated Codex account */
-  listModels(): Promise<ProviderModelInfo[]>;
-  /** Check if credentials are available and not stale. Returns false if OAuth token needs re-login. */
-  ensureTokensFresh(): Promise<boolean>;
   /** Invalidate the in-memory auth file cache, forcing next read from disk */
   clearCache(): void;
   /**
@@ -107,7 +98,9 @@ export interface ICodexLoginService {
 }
 
 export interface ICodexReadinessReader {
-  read(options: AuthGetCodexReadinessParams): Promise<AuthGetCodexReadinessResponse>;
+  read(
+    options: AuthGetCodexReadinessParams,
+  ): Promise<AuthGetCodexReadinessResponse>;
 }
 
 export type {

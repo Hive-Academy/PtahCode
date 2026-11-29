@@ -414,6 +414,7 @@ export class ProviderPanelComponent {
     const v = this.view(),
       name = this.name();
     if (v.state === 'checking' || v.state === 'slow') return 'Checking';
+    if (v.authenticationCheckedOnOpen) return 'CLI ready (sign-in checked by ACP on open).';
     if (v.state === 'ready')
       return v.provider === 'claude-cli'
         ? 'Yes. Your Claude account is connected.'

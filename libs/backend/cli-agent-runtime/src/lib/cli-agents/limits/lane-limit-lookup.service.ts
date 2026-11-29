@@ -140,7 +140,7 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok', 'kimi']);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
@@ -220,13 +220,18 @@ export class LaneLimitLookupService {
     allowCliFallback: boolean,
   ): Promise<LaneOutcome> {
     try {
-      if (NO_USAGE_SOURCE_CLIS.has(row.cli)) {
+      // Preserve Grok session usage and ledger evidence for both CLI-store owners.
+      const cliStoreOwner =
+        row.cli === 'grok' || row.cli === 'kimi'
+          ? row.quotaOwner ?? (await this.ownerOf(row))
+          : undefined;
+      if (NO_USAGE_SOURCE_CLIS.has(row.cli) && !cliStoreOwner) {
         const owner: QuotaOwnerRef = { key: `${row.cli}#unknown:no-usage-source`,
           providerId: row.cli, identityKind: 'unknown', label: `${row.cli} account` };
         return { kind: 'read', read: { owner, snapshot: { owner, status: 'no-usage-source',
           windowSetEstablished: false, windows: [], ownerEvidence: [] } } };
       }
-      const owner = row.quotaOwner ?? (await this.ownerOf(row));
+      const owner = cliStoreOwner ?? row.quotaOwner ?? (await this.ownerOf(row));
       if (!owner) return { kind: 'read', read: {} };
       const plan = planOwnerRead(owner, {
         ptahCliId: row.ptahCliId,

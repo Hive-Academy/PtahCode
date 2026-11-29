@@ -56,7 +56,11 @@ export class EffectiveRouteMethod {
       providerSessionStatus: z
         .record(
           z.string(),
-          z.object({ installed: z.boolean(), authenticated: z.boolean() }),
+          z.object({
+            installed: z.boolean(),
+            authenticated: z.boolean(),
+            authenticationCheckedOnOpen: z.literal(true).optional(),
+          }),
         )
         .optional(),
     });
@@ -205,7 +209,7 @@ export class EffectiveRouteMethod {
                 ? 'not-installed'
                 : row.authenticated
                   ? 'connected'
-                  : 'unauthenticated',
+                  : row.authenticationCheckedOnOpen ? 'unknown' : 'unauthenticated',
             });
           }
           if (!providers.some((provider) => provider.id === 'claude-cli')) {

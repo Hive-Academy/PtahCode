@@ -343,14 +343,15 @@ describe('CliDetectionService role stamp', () => {
     expect(loggerArg).toBeDefined();
   });
 
-  it('checks Grok credentials in refreshCliTokens', async () => {
+  it('leaves Grok authentication to ACP on open during startup', async () => {
     const ensureTokensFresh = jest.fn(async () => true);
     Object.assign(mockAdapterFor('grok'), { ensureTokensFresh });
-    const { service } = createService();
+    const { service, logger } = createService();
 
     await service.refreshCliTokens();
 
-    expect(ensureTokensFresh).toHaveBeenCalledTimes(1);
+    expect(ensureTokensFresh).not.toHaveBeenCalled();
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('grok credential check'));
   });
 
   it('stamps preamble delivery and the adapter channel on every successful detection', async () => {

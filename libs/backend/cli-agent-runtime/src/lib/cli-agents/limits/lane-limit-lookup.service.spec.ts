@@ -109,7 +109,7 @@ describe('list-only CLI fallback and no-source CLIs', () => {
     expect(h.snapshots.getOwnerSnapshot).toHaveBeenLastCalledWith(
       expect.anything(), expect.objectContaining({ allowCliFallback: true }));
   });
-  it.each(['copilot', 'cursor', 'pi'] as const)('%s has a typed status without a read', async (cli) => {
+  it.each(['copilot', 'cursor', 'pi', 'grok'] as const)('%s has a typed status without a read', async (cli) => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     const [result] = await h.service.lookup([{ cli }]);
     expect(result.snapshot?.status).toBe('no-usage-source');
@@ -118,6 +118,23 @@ describe('list-only CLI fallback and no-source CLIs', () => {
   });
 });
 describe('LaneLimitLookupService', () => {
+  it('uses the real Grok owner for session reads and recorded limits', async () => {
+    const grok = owner('grok', 'cli-store', 'a11c');
+    const h = createHarness(async (target) => ({
+      ...snapshot(target.ownerRef),
+      status: 'no-usage-source',
+    }));
+    h.rules.resolveOwnerForLane.mockResolvedValue(grok);
+
+    const [result] = await h.service.lookup([{ cli: 'grok', cliSessionId: 'session1' }]);
+
+    expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerRef: grok, cliSessionId: 'session1' }),
+      expect.anything(),
+    );
+    expect(result.snapshot).toMatchObject({ owner: grok, status: 'no-usage-source' });
+  });
+
   it('lists the Kimi CLI-store owner before a run without calling a usage reader', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     h.rules.resolveOwnerForLane.mockResolvedValue(KIMI);

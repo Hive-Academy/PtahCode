@@ -3,38 +3,25 @@ import { createProviderSessionAuthStatusProbe } from './provider-session-auth-st
 describe('provider-session auth status probe', () => {
   const logger = () => ({ warn: jest.fn() });
 
-  it('returns one row per admitted profile from detect and the token check', async () => {
+  it.each(['antigravity', 'grok'] as const)('reports %s as CLI ready with authentication checked on open', async (profile) => {
+    const ensureTokensFresh = jest.fn(async () => true);
     const probe = createProviderSessionAuthStatusProbe({
       logger: logger(),
-      profiles: [
-        {
-          profile: 'grok',
-          signInHint: 'run `grok login`',
-          lane: {
-            detect: async () => ({ installed: true, version: '1.2.0' }),
-            ensureTokensFresh: async () => false,
-          },
-        },
-        {
-          profile: 'antigravity',
-          signInHint: 'run `agy` and sign in',
-          lane: { detect: async () => ({ installed: true }) },
-        },
-      ],
+      profiles: [{
+        profile, signInHint: 'sign in using the CLI',
+        lane: { detect: async () => ({ installed: true, version: '1.2.0' }), ensureTokensFresh },
+      }],
     });
     await expect(probe.probe()).resolves.toEqual({
-      grok: {
+      [profile]: {
         installed: true,
         authenticated: false,
+        authenticationCheckedOnOpen: true,
         version: '1.2.0',
-        signInHint: 'run `grok login`',
-      },
-      antigravity: {
-        installed: true,
-        authenticated: true,
-        signInHint: 'run `agy` and sign in',
+        signInHint: 'sign in using the CLI',
       },
     });
+    expect(ensureTokensFresh).not.toHaveBeenCalled();
   });
 
   it('reports a missing CLI without reading its sign-in', async () => {

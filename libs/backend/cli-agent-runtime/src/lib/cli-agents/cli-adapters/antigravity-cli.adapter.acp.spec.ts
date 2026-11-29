@@ -7,7 +7,8 @@
  */
 import 'reflect-metadata';
 import { EventEmitter } from 'events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough } from 'stream';
@@ -30,6 +31,25 @@ import type { CliCommandOptions, SdkHandle } from './cli-adapter.interface';
 const mockSpawnCli = jest.fn();
 const mockResolveCliPath = jest.fn();
 const mockProbeCliVersion = jest.fn();
+
+jest.mock('@ptah-extension/auth-providers', () => ({
+  prewarmAntigravityCliUsage: jest.fn(),
+}));
+
+/** Delegates to the real lane handle; a spec can make one creation throw. */
+const mockCreateLaneHandle = jest.fn();
+jest.mock('./provider-session/provider-session-lane-handle', () => {
+  const actual = jest.requireActual<
+    typeof import('./provider-session/provider-session-lane-handle')
+  >('./provider-session/provider-session-lane-handle');
+  mockCreateLaneHandle.mockImplementation(actual.createProviderSessionLaneHandle);
+  return {
+    ...actual,
+    createProviderSessionLaneHandle: (
+      ...args: Parameters<typeof actual.createProviderSessionLaneHandle>
+    ) => mockCreateLaneHandle(...args),
+  };
+});
 
 jest.mock('./cli-adapter.utils', () => {
   const actual = jest.requireActual<typeof import('./cli-adapter.utils')>(
@@ -574,10 +594,8 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       },
     ]);
     expect(existsSync(join(home, '.gemini', 'config', 'mcp_config.json'))).toBe(false);
-    const settings = JSON.parse(
-      readFileSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'),
-    ) as { trustedWorkspaces: string[] };
-    expect(settings.trustedWorkspaces).toHaveLength(1);
+    expect(existsSync(join(home, '.gemini', 'antigravity-cli', 'settings.json'))).toBe(false);
+    expect(prewarmAntigravityCliUsage).toHaveBeenCalled();
 
     expect(
       lane.segments.some(
@@ -600,6 +618,30 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       lane.stream.find((event) => event.eventType === 'message_complete'),
     ).toMatchObject({ model: 'gemini-3.8-flash-low' });
     lane.handle.abort.abort();
+  });
+
+  /** The signal the lane passed to the usage prewarm. */
+  function prewarmSignal(): AbortSignal {
+    const calls = jest.mocked(prewarmAntigravityCliUsage).mock.calls;
+    const signal = calls[calls.length - 1]?.[1];
+    if (!signal) throw new Error('the lane passed no prewarm signal');
+    return signal;
+  }
+
+  it('stops the usage prewarm when the lane handle is aborted', async () => {
+    const lane = await startLane(TOOL_USE, () => 'hold');
+    const signal = prewarmSignal();
+    expect(signal.aborted).toBe(false);
+    lane.handle.abort.abort();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('stops the usage prewarm when the lane handle cannot be created', async () => {
+    mockCreateLaneHandle.mockImplementationOnce(() => {
+      throw new Error('lane handle refused');
+    });
+    await expect(startLane(TOOL_USE, () => 'result')).rejects.toThrow('lane handle refused');
+    expect(prewarmSignal().aborted).toBe(true);
   });
 
   it('sends a retired saved id as a live id of the closest base', async () => {

@@ -46,6 +46,7 @@
     "picomatch": "*",
     "reflect-metadata": "*",
     "rxjs": "*",
+    "smol-toml": "*",
     "sqlite-vec": "*",
     "tsyringe": "*",
     "typescript": "*",

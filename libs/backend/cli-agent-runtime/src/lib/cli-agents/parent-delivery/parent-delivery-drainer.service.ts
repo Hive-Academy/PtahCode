@@ -32,6 +32,7 @@ export interface ParentDeliveryEventSink {
 export type ParentRetryTickListener = () => void | Promise<void>;
 
 const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000] as const;
+const PARENT_OFFLINE_RECHECK_MS = 30_000;
 /** A child report whose binding never comes back is cancelled after this long. */
 const BINDING_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -81,6 +82,9 @@ export class ParentDeliveryDrainerService {
   private readonly unregisterActivity?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
   private timerAt?: number;
+  /** False only while the armed timer carries nothing but the offline poll. */
+  private timerKeepAlive = true;
+  private tickInFlight = false;
   private disposed = false;
 
   constructor(
@@ -208,7 +212,7 @@ export class ParentDeliveryDrainerService {
     return () => this.retryTickListeners.delete(listener);
   }
 
-  scheduleRetry(delayMs = BACKOFF_MS[0]): void {
+  scheduleRetry(delayMs: number = BACKOFF_MS[0]): void {
     this.schedule(delayMs);
   }
 
@@ -271,7 +275,8 @@ export class ParentDeliveryDrainerService {
     if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
     const id = SessionId.safeParse(parentSessionId);
     if (!id || !this.adapter?.isSessionActive(id)) {
-      await this.store.markWaiting(parentSessionId);
+      // Polling cannot resolve an id that is not a session id: no recheck.
+      await this.waitForParent(parentSessionId, id !== null);
       return;
     }
     for (const pending of this.store.list(parentSessionId).filter((entry) =>
@@ -284,7 +289,7 @@ export class ParentDeliveryDrainerService {
         continue;
       }
       if (!this.adapter.isSessionActive(id)) {
-        await this.store.markWaiting(parentSessionId);
+        await this.waitForParent(parentSessionId, true);
         return;
       }
       if (pending.originKind === 'session') {
@@ -609,6 +614,23 @@ export class ParentDeliveryDrainerService {
     if (next.nextRetryAt !== undefined) this.schedule(next.nextRetryAt - Date.now());
   }
 
+  private async waitForParent(parentSessionId: string, recheck: boolean): Promise<void> {
+    let marked = false;
+    try {
+      await this.store.markWaiting(parentSessionId);
+      marked = true;
+    } finally {
+      // A failed offline write leaves the rows unmarked; recheck them anyway.
+      if (recheck && !this.disposed && !this.store.isParentFrozen(parentSessionId) &&
+        this.store.list(parentSessionId).some((entry) =>
+          (entry.state === 'pending' || entry.state === 'blocked-retryable') &&
+          (!marked || entry.waitingReason === 'parent-offline'))) {
+        // The poll alone must not keep a host process (CLI engine) alive.
+        this.schedule(PARENT_OFFLINE_RECHECK_MS, { keepAlive: false });
+      }
+    }
+  }
+
   /** The earliest due row; a retry floor after a failed write moves a row's due time later. */
   private scheduleNext(): void {
     const entries = this.store.list();
@@ -629,26 +651,45 @@ export class ParentDeliveryDrainerService {
     if (Number.isFinite(next)) this.schedule(Math.max(0, next - Date.now()));
   }
 
-  private schedule(delayMs: number): void {
+  private schedule(delayMs: number, options: { keepAlive?: boolean } = {}): void {
     if (this.disposed) return;
     const due = Date.now() + Math.max(0, delayMs);
-    if (this.timer && this.timerAt !== undefined && this.timerAt <= due) return;
+    if (this.timer && this.timerAt !== undefined && this.timerAt <= due) {
+      // An earlier poll-only timer now also carries a send retry.
+      if ((options.keepAlive ?? true) && !this.timerKeepAlive) {
+        this.timerKeepAlive = true;
+        this.timer.ref?.();
+      }
+      return;
+    }
+    // A replaced timer that held a send retry passes its keep-alive on.
+    const keepAlive = (options.keepAlive ?? true) || (this.timer !== undefined && this.timerKeepAlive);
     if (this.timer) clearTimeout(this.timer);
     this.timerAt = due;
+    this.timerKeepAlive = keepAlive;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.timerAt = undefined;
       void this.retryTick().catch((error: unknown) => this.logCallbackError(error));
     }, Math.max(0, delayMs));
+    if (!keepAlive) this.timer.unref?.();
   }
 
   private async retryTick(): Promise<void> {
     if (this.disposed) return;
+    if (this.tickInFlight) {
+      // A tick still waits on a send: start only idle parents' drains, so an
+      // offline recheck runs and unsettled ticks cannot pile up.
+      this.drainIdleParents();
+      return;
+    }
+    this.tickInFlight = true;
     try {
       await this.store.restore();
       await this.releaseUnsentClaims();
       const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
-      for (const parentSessionId of parents) await this.drain(parentSessionId);
+      // Concurrent: one parent's unsettled send must not hold another's drain.
+      await Promise.all([...parents].map((parentSessionId) => this.drain(parentSessionId)));
       await this.store.backfillCompletionKeys();
       const listenersFailed = await this.runRetryTickListeners();
       this.scheduleNext();
@@ -657,6 +698,16 @@ export class ParentDeliveryDrainerService {
       // Degradation: restore and completion backfill retry on the same drainer timer.
       this.logger.error('[ParentDeliveryDrainer] Retry tick failed', this.error(error));
       this.schedule(5_000);
+    } finally {
+      this.tickInFlight = false;
+    }
+  }
+
+  private drainIdleParents(): void {
+    const parents = new Set(this.store.list().map((entry) => entry.parentSessionId));
+    for (const parentSessionId of parents) {
+      if (this.draining.has(parentSessionId)) continue;
+      void this.drain(parentSessionId).catch((error: unknown) => this.logCallbackError(error));
     }
   }
 

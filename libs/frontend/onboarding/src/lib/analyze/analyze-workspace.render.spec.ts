@@ -6,6 +6,7 @@ import { ExecutionTreeBuilderService } from '@ptah-extension/chat-streaming';
 import type { SetupPairState } from '@ptah-extension/shared';
 import {
   AnalysisTranscriptComponent,
+  SetupRunStore,
   SetupWizardStateService,
   WizardAnalysisRunner,
   WizardRpcService,
@@ -73,6 +74,7 @@ describe('AnalyzeWorkspacePage rendered actions', () => {
   const runner = {
     isRunning: running,
     isCanceling: canceling,
+    isBusy: () => running() || canceling(),
     errorMessage: error,
     statusText: signal('Analyzing'),
     startFreshAnalysis: jest.fn(),
@@ -143,6 +145,25 @@ describe('AnalyzeWorkspacePage rendered actions', () => {
               };
               return { isSuccess: () => true, data: { state } };
             },
+          },
+        },
+        {
+          provide: SetupRunStore,
+          useValue: {
+            workspacePath: signal(''),
+            runsFor: jest.fn(() => []),
+            get: jest.fn(() => null),
+            start: jest.fn(() => null),
+            rerun: jest.fn(() => null),
+            report: jest.fn(() => null),
+            attach: jest.fn(() => null),
+            release: jest.fn(),
+            cancel: jest.fn(async () => true),
+            isCancelling: jest.fn(() => false),
+            targetOf: jest.fn(() => ({
+              subPath: ['analyze', 'skills'],
+              queryParams: {},
+            })),
           },
         },
         { provide: SetupWizardStateService, useValue: { reset: jest.fn() } },
@@ -533,4 +554,3 @@ describe('AnalyzeWorkspacePage rendered actions', () => {
     fixture.destroy();
   });
 });
-

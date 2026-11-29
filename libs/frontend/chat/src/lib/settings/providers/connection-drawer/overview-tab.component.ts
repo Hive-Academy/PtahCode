@@ -82,6 +82,7 @@ const CHECK_FAILURE_COPY: Readonly<Record<ConnectionCheckFailureReason, string>>
   unclassified: 'The check failed.',
   'no-stored-credential': 'No key is stored for this connection.',
   'stored-credential-mismatch': 'The stored key does not match this endpoint.',
+  'authentication-deferred': 'Sign-in checked by ACP on open.',
   'signed-out': 'Not signed in. Sign in again from the Credentials tab.',
   'not-installed': 'The CLI was not found on this machine.',
 };
@@ -101,6 +102,7 @@ export function overviewCheckApplies(status: OverviewConnectionStatus, check: Co
 export function overviewCheckedStatus(base: OverviewStatus, status: OverviewConnectionStatus,
   check: ConnectionCheckRecord | null): OverviewStatus {
   if (!check || !overviewCheckApplies(status, check)) return base;
+  if (check.reason === 'authentication-deferred') return { label: 'CLI ready', tone: 'neutral' };
   if (check.status !== 'verified') return { label: 'Check failed', tone: 'error' };
   const label = status === 'active' || base.label === 'Active for main agent' ? 'Active for main agent' : 'Connected & verified';
   const latency = check.latencyMs;

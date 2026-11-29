@@ -125,7 +125,21 @@ export function buildLaneCompletionEnvelope(
       `Queued messages dropped by the stop: ${signal.queuedMessagesDropped}. Send them again if they still matter.`,
     );
   if (signal.role) lines.push(`Role: ${signal.role}`);
-  if (signal.mcpAttachmentWarning) lines.push(`MCP warning: ${signal.mcpAttachmentWarning}`);
+  switch (signal.mcpAttachment) {
+    case 'attached':
+      lines.push('MCP attachment: attached.');
+      break;
+    case 'not-attached':
+      lines.push(signal.mcpAttachmentWarning
+        ? `MCP attachment: not attached (${signal.mcpAttachmentWarning}).`
+        : 'MCP attachment: not attached.');
+      break;
+    case 'not-configured':
+      lines.push('MCP attachment: not configured.');
+      break;
+    default:
+      lines.push('MCP attachment: status unavailable.');
+  }
   if (signal.taskFolder) lines.push(`Task folder: ${signal.taskFolder}`);
   if (signal.deliverables.length === 0) {
     lines.push(

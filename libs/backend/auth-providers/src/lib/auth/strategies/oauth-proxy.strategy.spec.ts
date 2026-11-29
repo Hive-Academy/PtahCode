@@ -85,11 +85,6 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
   return {
     getAccountUsageEligibility: jest.fn().mockResolvedValue('supported'),
     isAuthenticated: jest.fn<Promise<boolean>, []>().mockResolvedValue(false),
-    getHeaders: jest
-      .fn<Promise<Record<string, string>>, []>()
-      .mockResolvedValue({}),
-    getApiEndpoint: jest.fn<string, []>().mockReturnValue(''),
-    ensureTokensFresh: jest.fn<Promise<boolean>, []>().mockResolvedValue(false),
     clearCache: jest.fn<void, []>(),
     getTokenStatus: jest
       .fn<Promise<{ authenticated: boolean; stale: boolean }>, []>()
@@ -97,7 +92,6 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
     getSignInOutcome: jest.fn().mockResolvedValue('signed-out'),
     startWatchingAuthFile: jest.fn<void, []>(),
     stopWatchingAuthFile: jest.fn<void, []>(),
-    listModels: jest.fn().mockResolvedValue([]),
   };
 }
 
@@ -190,7 +184,6 @@ describe('OAuthProxyStrategy', () => {
           });
         }
         const result = await harness.strategy.configure(ctx);
-
 
         expect(harness.copilotAuth.tryRestoreAuth).not.toHaveBeenCalled();
         expect(harness.copilotProxy.start).toHaveBeenCalledTimes(1);
@@ -299,7 +292,6 @@ describe('OAuthProxyStrategy', () => {
         'Failed to start Copilot translation proxy. Check if the port is available.',
       );
     });
-
   });
 
   // -------------------------------------------------------------------------
@@ -345,7 +337,6 @@ describe('OAuthProxyStrategy', () => {
           expect(proxy.getUrl).not.toHaveBeenCalled();
         }
         expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
-        expect(harness.codexAuth.ensureTokensFresh).not.toHaveBeenCalled();
         expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.stopWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.clearCache).not.toHaveBeenCalled();
@@ -383,27 +374,30 @@ describe('OAuthProxyStrategy', () => {
       expect(context.authEnv).toEqual(authBefore);
       expect(process.env).toEqual(envBefore);
       expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
-      expect(harness.codexAuth.ensureTokensFresh).not.toHaveBeenCalled();
       expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
-      expect(harness.providerModels.switchActiveProvider).not.toHaveBeenCalled();
+      expect(
+        harness.providerModels.switchActiveProvider,
+      ).not.toHaveBeenCalled();
     });
 
     it('rejects Codex with no operation context', async () => {
       const harness = makeStrategy();
-      await expect(harness.strategy.configure(makeContext('openai-codex')))
-        .resolves.toMatchObject({
-          configured: false,
-          errorMessage:
-            'Codex chat requires a host with the native Codex runtime.',
-        });
+      await expect(
+        harness.strategy.configure(makeContext('openai-codex')),
+      ).resolves.toMatchObject({
+        configured: false,
+        errorMessage:
+          'Codex chat requires a host with the native Codex runtime.',
+      });
     });
 
     it('stops a running Copilot proxy before rejecting non-native Codex', async () => {
       const harness = makeStrategy();
       harness.copilotProxy.isRunning.mockReturnValue(true);
 
-      await expect(harness.strategy.configure(makeContext('openai-codex')))
-        .resolves.toMatchObject({ configured: false });
+      await expect(
+        harness.strategy.configure(makeContext('openai-codex')),
+      ).resolves.toMatchObject({ configured: false });
 
       expect(harness.copilotProxy.stop).toHaveBeenCalledTimes(1);
     });

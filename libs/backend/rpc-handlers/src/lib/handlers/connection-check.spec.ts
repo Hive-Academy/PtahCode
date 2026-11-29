@@ -574,6 +574,19 @@ describe('ConnectionChecker — provider-session connections', () => {
     expect(verify).not.toHaveBeenCalled();
   });
 
+  it('reports deferred authentication for a ready ACP CLI', async () => {
+    const { checker, verify } = makeChecker({
+      providerSessionAuth: { probe: jest.fn(async () => ({
+        antigravity: {
+          installed: true, authenticated: false, authenticationCheckedOnOpen: true as const, signInHint: 'run agy',
+        },
+      })) },
+    });
+    await expect(checker.check('antigravity-cli', 'provider-session'))
+      .resolves.toMatchObject({ status: 'failed', reason: 'authentication-deferred' });
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   it('reports signed-out for an installed CLI without a sign-in', async () => {
     const { checker } = makeChecker({ providerSessionAuth: row(true, false) });
     await expect(

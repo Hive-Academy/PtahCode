@@ -306,6 +306,7 @@ export interface AgentProcessInfo {
   readonly cliDetectionPending?: boolean;
   /** Ptah MCP attachment warning, when the lane could not use its report tool. */
   mcpAttachmentWarning?: string;
+  mcpAttachment?: 'attached' | 'not-attached' | 'not-configured';
   readonly agentId: AgentId;
   readonly cli: CliType;
   readonly task: string;
@@ -967,6 +968,7 @@ export interface LaneCompletionSignal {
   /** A budget warning was held after the turn and has not reached the lane. */
   readonly heldBudgetWarning?: boolean;
   readonly mcpAttachmentWarning?: string;
+  readonly mcpAttachment?: AgentProcessInfo['mcpAttachment'];
   readonly agentId: string;
   readonly cli: CliType;
   /** The label a person recognizes the lane by. */

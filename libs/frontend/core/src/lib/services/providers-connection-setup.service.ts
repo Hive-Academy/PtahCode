@@ -231,7 +231,9 @@ export class ProvidersConnectionSetupService {
             cliInstalled: row?.installed ?? null,
             message: signedIn
               ? SIGN_IN_DETECTED
-              : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
+              : row?.authenticationCheckedOnOpen
+                ? 'CLI ready (sign-in checked by ACP on open).'
+                : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
           };
         },
       );

@@ -7,7 +7,7 @@ import {
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { SDK_TOKENS, type ClaudeIdleUsageProbe } from '@ptah-extension/agent-sdk';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { UsageProfileRootsAdapter } from '../accounts/usage-profile-roots.adapter';
@@ -62,6 +62,7 @@ import { ProviderOwnerResolver } from '../quota/provider-owner.resolver';
 import { PlanLimitLedgerService } from '../quota/plan-limit-ledger.service';
 import { PlanCredentialSource } from '../quota/plan-credential.source';
 import { PlanUsageService } from '../quota/plan-usage.service';
+import { createClaudeCliPlanUsageReader } from '../quota/readers/claude-cli-plan-usage.reader';
 
 export function registerAuthProvidersServices(
   container: DependencyContainer,
@@ -411,6 +412,11 @@ function registerPlanLimitServices(container: DependencyContainer): void {
           c.resolve(AUTH_PROVIDERS_TOKENS.PLAN_CREDENTIAL_SOURCE),
           c.resolve(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE),
+          Date.now,
+          createClaudeCliPlanUsageReader(
+            c.resolve(TOKENS.LOGGER),
+            () => c.resolve<ClaudeIdleUsageProbe>(SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE),
+          ),
         ),
     ),
   });

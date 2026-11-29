@@ -361,7 +361,7 @@ export class ParentEnvelopeStoreService implements ParentEnvelopeStore {
   async markWaiting(parentSessionId: string): Promise<void> {
     await this.restore();
     return this.serialize(async () => {
-      // No timer while offline: session activity, Retry or Cancel resumes the entry.
+      // The drainer schedules an activity recheck separately from send retries.
       for (const entry of this.list(parentSessionId)) {
         const waiting = entry.state === 'pending' && entry.waitingReason === 'parent-offline' &&
           entry.nextRetryAt === undefined;

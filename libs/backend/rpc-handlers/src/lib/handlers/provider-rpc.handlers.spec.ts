@@ -290,12 +290,11 @@ function createMockCopilotAuthService(): MockCopilotAuthService {
 }
 
 type MockCodexAuthService = jest.Mocked<
-  Pick<CodexAuthService, 'listModels' | 'isAuthenticated'>
+  Pick<CodexAuthService, 'isAuthenticated'>
 >;
 
 function createMockCodexAuthService(): MockCodexAuthService {
   return {
-    listModels: jest.fn().mockResolvedValue([]),
     isAuthenticated: jest.fn().mockResolvedValue(true),
   };
 }
@@ -1349,49 +1348,18 @@ describe('ProviderRpcHandlers', () => {
         },
       ]);
       expect(h.modelDiscovery.getCodexModels).not.toHaveBeenCalled();
-      expect(h.codexAuthService.listModels).not.toHaveBeenCalled();
     });
 
-    it('falls back to the account API when the app-server catalog is missing or empty', async () => {
-      const h = makeHarness();
-      h.cliDetection.getAdapter.mockReturnValue(
-        codexCatalogAdapter(jest.fn().mockResolvedValue([])),
-      );
-      h.codexAuthService.listModels.mockResolvedValue([
-        {
-          id: 'gpt-7-future',
-          name: 'gpt-7-future',
-          description: '',
-          contextLength: 0,
-          supportsToolUse: true,
-        },
-      ]);
-      h.handlers.register();
-      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-        ([id]) => id === 'openai-codex',
-      );
-      if (!entry) throw new Error('Missing Codex fetcher');
-
-      await expect(entry[1]()).resolves.toEqual([
-        {
-          id: 'gpt-7-future',
-          name: 'gpt-7-future',
-          description: '',
-          contextLength: 0,
-          supportsToolUse: true,
-        },
-      ]);
-    });
-
-    it('throws the classified reason when both dynamic sources fail, never a static fallback', async () => {
+    it('throws the classified catalog failure reason, never a static fallback', async () => {
       const h = makeHarness();
       h.cliDetection.getAdapter.mockReturnValue(
         codexCatalogAdapter(
-          jest.fn().mockRejectedValue(new Error('unavailable')),
+          jest
+            .fn()
+            .mockRejectedValue(
+              Object.assign(new Error('unavailable'), { code: 'ENOTFOUND' }),
+            ),
         ),
-      );
-      h.codexAuthService.listModels.mockRejectedValue(
-        Object.assign(new Error('unavailable'), { code: 'ENOTFOUND' }),
       );
       h.handlers.register();
       const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
@@ -1403,9 +1371,6 @@ describe('ProviderRpcHandlers', () => {
       expect(h.logger.debug).toHaveBeenCalledWith(
         expect.stringContaining('Codex app-server model catalog unavailable'),
       );
-      expect(h.logger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('Codex auth service model listing unavailable'),
-      );
     });
 
     it('throws not-signed-in for a signed-out Codex account instead of an empty list', async () => {
@@ -1413,7 +1378,6 @@ describe('ProviderRpcHandlers', () => {
       h.cliDetection.getAdapter.mockReturnValue(
         codexCatalogAdapter(jest.fn().mockResolvedValue([])),
       );
-      h.codexAuthService.listModels.mockRejectedValue(new Error('401'));
       h.codexAuthService.isAuthenticated.mockResolvedValue(false);
       h.handlers.register();
       const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
@@ -1426,7 +1390,7 @@ describe('ProviderRpcHandlers', () => {
       );
     });
 
-    it('returns [] only when every Codex source answered with no models while signed in', async () => {
+    it('returns [] only when the Codex catalog answered with no models while signed in', async () => {
       const h = makeHarness();
       h.cliDetection.getAdapter.mockReturnValue(
         codexCatalogAdapter(jest.fn().mockResolvedValue([])),
