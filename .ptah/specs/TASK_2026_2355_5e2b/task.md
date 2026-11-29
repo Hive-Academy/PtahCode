@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2355_5e2b
-status: in_progress
+status: in_review
 type: BUGFIX
 title: 'Child-session start: rollback, shared links, queue visibility'
 depends_on: []

@@ -75,6 +75,37 @@ it('reports missing dependencies without creating a dangling link', async () => 
   await expect(fs.lstat(leaf)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('recognizes a Windows 8.3 path for a registered long-name worktree', async () => {
+  const shortPath = path.join(path.dirname(root), 'PTAH-D~1', 'child');
+  const nativeFs = jest.requireActual<typeof fs>('node:fs/promises');
+  const realpath = nativeFs.realpath;
+  const lstat = nativeFs.lstat;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (!platform) throw new Error('Expected an own process.platform property');
+  const expand = (value: Parameters<typeof fs.realpath>[0]) => {
+    if (value === shortPath) return child;
+    if (value === path.dirname(shortPath)) return root;
+    return value;
+  };
+  const resolve = jest.spyOn(nativeFs, 'realpath').mockImplementation(
+    (value) => realpath(expand(value)),
+  );
+  const stat = jest.spyOn(nativeFs, 'lstat').mockImplementation(
+    (value) => lstat(expand(value)),
+  );
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  try {
+    await expect(inspectWorktreeNodeModules(root, shortPath, run)).resolves.toEqual({
+      status: 'absent',
+      linkPath: leaf,
+    });
+  } finally {
+    resolve.mockRestore();
+    stat.mockRestore();
+    Object.defineProperty(process, 'platform', platform);
+  }
+});
+
 it('refuses a real directory and the primary checkout', async () => {
   await fs.mkdir(leaf);
   await expect(linkWorktreeNodeModules(root, child, run)).rejects.toThrow(

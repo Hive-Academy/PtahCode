@@ -2,8 +2,6 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
-const run = promisify(execFile);
-
 /** OS process identity. Undefined means the identity could not be established. */
 export async function readProcessStartTime(pid: number): Promise<string | undefined> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
@@ -14,6 +12,7 @@ export async function readProcessStartTime(pid: number): Promise<string | undefi
       const boot = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
       return /^\d+$/.test(ticks) && boot ? `linux:${boot}:${ticks}` : undefined;
     }
+    const run = promisify(execFile);
     if (process.platform === 'win32') {
       const { stdout } = await run('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-Command',

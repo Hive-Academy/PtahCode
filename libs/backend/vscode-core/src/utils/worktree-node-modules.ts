@@ -22,6 +22,20 @@ export type WorktreeNodeModulesState =
   | { readonly status: 'source-absent'; readonly linkPath: string }
   | { readonly status: 'removed'; readonly linkPath: string };
 
+async function isCanonicalWorktreePath(value: string, real: string): Promise<boolean> {
+  if (worktreePathKey(value) === worktreePathKey(real)) return true;
+  if (process.platform !== 'win32') return false;
+
+  // Native realpath expands 8.3 names and follows junctions. Allow spelling
+  // differences only when no component redirects through a link.
+  let current = path.resolve(value);
+  while (current !== path.dirname(current)) {
+    if (!(await fs.lstat(current)).isDirectory()) return false;
+    current = path.dirname(current);
+  }
+  return true;
+}
+
 async function inspect(
   root: string,
   worktreePath: string,
@@ -33,16 +47,27 @@ async function inspect(
       'Cannot resolve dependencies from a bare primary repository',
     );
   const realParent = await fs.realpath(worktreePath);
-  const key = worktreePathKey(worktreePath);
+  const key = worktreePathKey(realParent);
+  const primaryPath = await fs.realpath(primary.path);
+  const registeredPaths = await Promise.all(siblings.map(async (entry) => {
+    if (process.platform !== 'win32') return entry.path;
+    const real = await fs.realpath(entry.path).catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    });
+    if (real && await isCanonicalWorktreePath(entry.path, real)) return real;
+    return undefined;
+  }));
   if (
-    worktreePathKey(realParent) !== key ||
-    !siblings.some((entry) => worktreePathKey(entry.path) === key)
+    !(await isCanonicalWorktreePath(worktreePath, realParent)) ||
+    key === worktreePathKey(primaryPath) ||
+    !registeredPaths.some((registered) => registered && worktreePathKey(registered) === key)
   ) {
     throw new Error(
       `Not a canonical registered secondary worktree: ${worktreePath}`,
     );
   }
-  const source = path.join(await fs.realpath(primary.path), 'node_modules');
+  const source = path.join(primaryPath, 'node_modules');
   const linkPath = path.join(realParent, 'node_modules');
   const [parent, leaf] = await Promise.all([
     fs.stat(realParent),
@@ -71,8 +96,9 @@ async function inspect(
       throw new Error(`Cannot verify dependency link at ${linkPath}`);
     }
   }
-  const nested = siblings.find((candidate) =>
-    isNestedWorktree(realParent, candidate.path),
+  const nested = siblings.find((candidate, index) =>
+    isNestedWorktree(realParent, registeredPaths[index] ?? candidate.path) ||
+    isNestedWorktree(worktreePath, candidate.path),
   );
   return { realParent, parent, leaf, source, linkPath, nested };
 }
