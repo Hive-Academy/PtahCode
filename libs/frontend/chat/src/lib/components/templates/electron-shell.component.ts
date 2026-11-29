@@ -9,8 +9,9 @@
  * stays in the navbar without one, and the welcome yields to it.
  *
  * 3-panel layout:
- *   - Global navbar: Logo, tabs (incl. Setup), Thoth/Marketplace/Settings
- *     icon buttons, theme toggle, notifications
+ *   - Global navbar: Logo, tabs (Chat, Voice, Tasks, Reviews, Apps,
+ *     Machines, Analytics), Thoth/Marketplace/Setup/Settings icon buttons,
+ *     theme toggle, notifications
  *   - Workspace sidebar (left) — folder list
  *   - Chat panel (center) — reuses AppShellComponent entirely
  *   - Git dock (right, toggleable) — git status, source control, diff view
@@ -42,7 +43,6 @@ import {
   ClipboardList,
   GitPullRequest,
   AppWindow,
-  Wrench,
   Mic,
   RotateCw,
   Server,
@@ -82,7 +82,11 @@ import { NotificationFocusCoordinator } from '../../services/notification-focus-
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 
-import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+} from '@ptah-extension/ui';
 @Component({
   selector: 'ptah-electron-shell',
   standalone: true,
@@ -212,29 +216,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
         padding-inline: 0.65rem;
       }
     }
-
-    /* Setup tab running hint (TASK_2026_2330). Same pulse as the ptah-status
-       run glyph: compositor properties only, off under reduced motion. */
-    .setup-running-dot {
-      flex: none;
-      width: 0.375rem;
-      height: 0.375rem;
-      border-radius: 9999px;
-      background-color: var(--ptah-state-info);
-      animation: setup-run-pulse var(--ptah-status-pulse-duration)
-        var(--ptah-ease-standard) infinite;
-    }
-    @keyframes setup-run-pulse {
-      50% {
-        opacity: 0.45;
-        transform: scale(0.75);
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .setup-running-dot {
-        animation: none;
-      }
-    }
   `,
   template: `
     <div
@@ -305,18 +286,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
-                [class.tab-active]="appState.currentView() === 'apps'"
-                [attr.aria-selected]="appState.currentView() === 'apps'"
-                title="Apps"
-                aria-label="Apps"
-                (click)="openApps()"
-              >
-                <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Apps</span>
-              </button>
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
                 [class.tab-active]="appState.currentView() === 'tasks'"
                 [attr.aria-selected]="appState.currentView() === 'tasks'"
                 title="Tasks"
@@ -326,30 +295,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
                 <lucide-angular [img]="ClipboardListIcon" class="w-3.5 h-3.5" />
                 <span class="tab-label whitespace-nowrap">Tasks</span>
               </button>
-            }
-            <button
-              role="tab"
-              class="tab gap-1.5 no-drag whitespace-nowrap"
-              data-testid="machines-tab"
-              [class.tab-active]="appState.currentView() === 'machines'"
-              [attr.aria-selected]="appState.currentView() === 'machines'"
-              title="Machines"
-              [attr.aria-label]="machinesTabLabel()"
-              (click)="openMachines()"
-            >
-              <lucide-angular [img]="ServerIcon" class="w-3.5 h-3.5" />
-              <span class="tab-label whitespace-nowrap">Machines</span>
-              <!-- A hint, not a button (D11); the tab's label says it. -->
-              @if (pendingApprovals() > 0) {
-                <span
-                  ptahBadge tone="warn" size="xs" count
-                  data-testid="machines-tab-approvals"
-                  aria-hidden="true"
-                  >{{ pendingApprovals() }}</span
-                >
-              }
-            </button>
-            @if (layout.hasWorkspaceFolders()) {
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
@@ -368,6 +313,45 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               <button
                 role="tab"
                 class="tab gap-1.5 no-drag whitespace-nowrap"
+                [class.tab-active]="appState.currentView() === 'apps'"
+                [attr.aria-selected]="appState.currentView() === 'apps'"
+                title="Apps"
+                aria-label="Apps"
+                (click)="openApps()"
+              >
+                <lucide-angular [img]="AppWindowIcon" class="w-3.5 h-3.5" />
+                <span class="tab-label whitespace-nowrap">Apps</span>
+              </button>
+            }
+            <button
+              role="tab"
+              class="tab gap-1.5 no-drag whitespace-nowrap"
+              data-testid="machines-tab"
+              [class.tab-active]="appState.currentView() === 'machines'"
+              [attr.aria-selected]="appState.currentView() === 'machines'"
+              title="Machines"
+              [attr.aria-label]="machinesTabLabel()"
+              (click)="openMachines()"
+            >
+              <lucide-angular [img]="ServerIcon" class="w-3.5 h-3.5" />
+              <span class="tab-label whitespace-nowrap">Machines</span>
+              <!-- A hint, not a button (D11); the tab's label says it. -->
+              @if (pendingApprovals() > 0) {
+                <span
+                  ptahBadge
+                  tone="warn"
+                  size="xs"
+                  count
+                  data-testid="machines-tab-approvals"
+                  aria-hidden="true"
+                  >{{ pendingApprovals() }}</span
+                >
+              }
+            </button>
+            @if (layout.hasWorkspaceFolders()) {
+              <button
+                role="tab"
+                class="tab gap-1.5 no-drag whitespace-nowrap"
                 [class.tab-active]="appState.currentView() === 'analytics'"
                 [attr.aria-selected]="appState.currentView() === 'analytics'"
                 title="Analytics"
@@ -376,48 +360,6 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               >
                 <lucide-angular [img]="BarChart3Icon" class="w-3.5 h-3.5" />
                 <span class="tab-label whitespace-nowrap">Analytics</span>
-              </button>
-              <!-- Keep the former config-menu hook for the Setup entry. -->
-              <button
-                role="tab"
-                class="tab gap-1.5 no-drag whitespace-nowrap"
-                data-test="config-menu-item-setup-hub"
-                [class.tab-active]="
-                  appState.openConfigurationSurface() === 'onboarding'
-                "
-                [attr.aria-selected]="
-                  appState.openConfigurationSurface() === 'onboarding'
-                "
-                [attr.aria-current]="
-                  appState.openConfigurationSurface() === 'onboarding'
-                    ? 'true'
-                    : null
-                "
-                title="Setup"
-                [attr.aria-label]="setupTabLabel()"
-                (click)="openSetupHub()"
-              >
-                <lucide-angular [img]="WrenchIcon" class="w-3.5 h-3.5" />
-                <span class="tab-label whitespace-nowrap">Setup</span>
-                <!-- A hint, not a button: the tab label names the count. -->
-                @if (setupAttentionCount() > 0) {
-                  <span
-                    ptahBadge
-                    tone="warn"
-                    size="xs"
-                    count
-                    data-testid="setup-tab-attention"
-                    aria-hidden="true"
-                    >{{ setupAttentionCount() }}</span
-                  >
-                }
-                @if (setupRunningCount() > 0) {
-                  <span
-                    class="setup-running-dot"
-                    data-testid="setup-tab-running"
-                    aria-hidden="true"
-                  ></span>
-                }
               </button>
             }
           </div>
@@ -451,7 +393,8 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
             ) {
               <button
                 type="button"
-                ptahIconButton label="Back to welcome"
+                ptahIconButton
+                label="Back to welcome"
                 data-test="config-back-to-welcome"
                 (click)="backToWelcome()"
               >
@@ -464,7 +407,11 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
             }
           </span>
           <ptah-global-config-actions
-            [showSetupHub]="!layout.hasWorkspaceFolders()"
+            [delegateSetup]="true"
+            [setupAttentionCount]="setupAttentionCount()"
+            [setupRunningCount]="setupRunningCount()"
+            [setupLabel]="setupTabLabel()"
+            (setupOpen)="openSetupHub()"
           />
           <ptah-theme-toggle />
           <ptah-notification-center #notificationCenter />
@@ -520,7 +467,8 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
             </p>
             <button
               type="button"
-              ptahButton variant="primary"
+              ptahButton
+              variant="primary"
               data-testid="electron-welcome-reload"
               (click)="reloadWindow()"
             >
@@ -587,10 +535,17 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
               [style.width.px]="layout.editorPanelWidth()"
             >
               @if (gitWindowSync.error()) {
-                <div class="text-xs text-error p-2" role="status">{{ gitWindowSync.error() }}</div>
+                <div class="text-xs text-error p-2" role="status">
+                  {{ gitWindowSync.error() }}
+                </div>
               }
               @if (dockComponent()) {
-                <ng-container *ngComponentOutlet="dockComponent()!; injector: dockInjector()" />
+                <ng-container
+                  *ngComponentOutlet="
+                    dockComponent()!;
+                    injector: dockInjector()
+                  "
+                />
               } @else if (dockLoadFailed()) {
                 <div
                   class="flex flex-col items-center justify-center gap-2 h-full p-4 text-center"
@@ -600,7 +555,8 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
                   >
                   <button
                     type="button"
-                    ptahButton size="xs"
+                    ptahButton
+                    size="xs"
                     (click)="retryDockLoad()"
                   >
                     Retry
@@ -615,11 +571,35 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahIconButtonDirective } from
           }
 
           @if (gitWindowSync.detached()) {
-            <div class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2" data-glass-surface="chrome" data-testid="detached-git-rail">
+            <div
+              class="electron-git-dock flex w-24 shrink-0 flex-col items-center gap-2 border-l border-surface-border p-2"
+              data-glass-surface="chrome"
+              data-testid="detached-git-rail"
+            >
               <span class="text-xs text-base-content-muted">Git window</span>
-              <button type="button" ptahButton variant="ghost" size="xs" (click)="gitWindowSync.focus()">Focus</button>
-              <button type="button" ptahButton variant="ghost" size="xs" (click)="gitWindowSync.attach()">Attach</button>
-              @if (gitWindowSync.error()) { <span class="text-xs text-error" role="status">{{ gitWindowSync.error() }}</span> }
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="gitWindowSync.focus()"
+              >
+                Focus
+              </button>
+              <button
+                type="button"
+                ptahButton
+                variant="ghost"
+                size="xs"
+                (click)="gitWindowSync.attach()"
+              >
+                Attach
+              </button>
+              @if (gitWindowSync.error()) {
+                <span class="text-xs text-error" role="status">{{
+                  gitWindowSync.error()
+                }}</span>
+              }
             </div>
           }
 
@@ -748,10 +728,20 @@ export class ElectronShellComponent {
         import('@ptah-extension/git-ui')
           .then((m) => {
             if (m.GIT_WINDOW_CONTEXT) {
-              this.dockInjector.set(Injector.create({
-                parent: this.injector,
-                providers: [{ provide: m.GIT_WINDOW_CONTEXT, useValue: { role: 'main', detach: () => void this.gitWindowSync.detach() } }],
-              }));
+              this.dockInjector.set(
+                Injector.create({
+                  parent: this.injector,
+                  providers: [
+                    {
+                      provide: m.GIT_WINDOW_CONTEXT,
+                      useValue: {
+                        role: 'main',
+                        detach: () => void this.gitWindowSync.detach(),
+                      },
+                    },
+                  ],
+                }),
+              );
             }
             this.dockComponent.set(m.ReviewShellComponent);
           })
@@ -771,7 +761,10 @@ export class ElectronShellComponent {
     this.dockLoadFailed.set(false);
   }
   protected toggleGitTab(): void {
-    if (this.gitWindowSync.detached()) { void this.gitWindowSync.focus(); return; }
+    if (this.gitWindowSync.detached()) {
+      void this.gitWindowSync.focus();
+      return;
+    }
     this.layout.toggleEditorPanel();
   }
   readonly BarChart3Icon = BarChart3;
@@ -780,7 +773,6 @@ export class ElectronShellComponent {
   readonly ClipboardListIcon = ClipboardList;
   readonly GitPullRequestIcon = GitPullRequest;
   readonly AppWindowIcon = AppWindow;
-  readonly WrenchIcon = Wrench;
   readonly MicIcon = Mic;
   readonly RotateCwIcon = RotateCw;
   readonly ServerIcon = Server;

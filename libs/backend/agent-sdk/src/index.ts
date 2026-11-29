@@ -420,6 +420,12 @@ export type {
   SessionQuotaRoute,
   ClaudePlanUsage,
 } from './lib/helpers/plan-limits/session-quota-probe.service';
+export {
+  CLAUDE_IDLE_USAGE_PROBE_TIMEOUT_MS,
+  type ClaudeIdleUsageProbe,
+  type ClaudeIdleUsageProbeOptions,
+  type ClaudeIdleUsageOutcome,
+} from './lib/helpers/plan-limits/claude-idle-usage-probe.service';
 export { parseQuotaOwnerRef } from './lib/helpers/plan-limits/quota-owner-ref.schema';
 export {
   adviseSubagentResume,
@@ -470,6 +476,8 @@ export { gatewayServesPtah } from './lib/helpers/gateway-session-wiring';
 // Claude built-ins Ptah turns off by default (TASK_2026_853, A-1), shared with
 // the Claude lanes and the settings RPC so all three apply ONE catalog.
 export {
+  CLAUDE_BUNDLED_SKILL_IDS,
+  CLAUDE_BUNDLED_SKILLS,
   CLAUDE_BUILTIN_TOOLS,
   CLAUDE_BUILTIN_TERMINAL_SKILLS,
   CLAUDE_BUILTIN_TOOL_IDS,

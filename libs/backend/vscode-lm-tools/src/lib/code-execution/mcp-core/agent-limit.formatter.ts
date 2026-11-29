@@ -318,6 +318,7 @@ function blockedColumn(block: LaneBlock): string {
 /** The list's `Limit state` cell and the spawn's `**Limit state:**` value. */
 const USAGE_SOURCE_LABELS: Readonly<Record<UsageSourceLabel, string>> = {
   'provider-api': 'provider API',
+  'provider-cli': 'CLI command',
   'cli-command': 'CLI command',
   'local-state': 'local state',
   'session-sdk': 'session SDK',

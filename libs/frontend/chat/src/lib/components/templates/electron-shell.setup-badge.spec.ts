@@ -1,5 +1,6 @@
 /**
- * The Setup tab badge of the Electron shell (TASK_2026_2330, Batch 13).
+ * The Setup button badge of the Electron shell (TASK_2026_2330, Batch 13).
+ * The button sits in the global config actions after the navbar reorder.
  *
  * Pins plan component 5 and the revision-1 review contracts:
  *   - the tab names the attention count in its aria-label
@@ -37,6 +38,7 @@ import {
 } from '@ptah-extension/core';
 import { MachinesStore } from '@ptah-extension/machines-ui/services';
 import { ElectronShellComponent } from './electron-shell.component';
+import { GlobalConfigActionsComponent } from '../molecules/global-config-actions.component';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 
 @Component({
@@ -126,10 +128,12 @@ describe('ElectronShellComponent Setup tab badge', () => {
    * route table, for the tests that assert the settled URL. The stub mode
    * (default) keeps the unit seam: the stub records `navigateToSurface`.
    */
-  async function mount(options: {
-    withEntry?: boolean;
-    realRouter?: boolean;
-  } = {}): Promise<void> {
+  async function mount(
+    options: {
+      withEntry?: boolean;
+      realRouter?: boolean;
+    } = {},
+  ): Promise<void> {
     const { withEntry = true, realRouter = false } = options;
     await TestBed.configureTestingModule({
       imports: [ElectronShellComponent],
@@ -187,6 +191,9 @@ describe('ElectronShellComponent Setup tab badge', () => {
             PtahButtonDirective,
             PtahIconButtonDirective,
             PtahBadgeDirective,
+            // The Setup button lives in the global config actions since the
+            // navbar reorder; mount the real molecule so its hints render.
+            GlobalConfigActionsComponent,
           ],
           schemas: [CUSTOM_ELEMENTS_SCHEMA],
         },
@@ -275,8 +282,8 @@ describe('ElectronShellComponent Setup tab badge', () => {
     });
 
     it('does not fall back when a newer navigation supersedes the Setup click', async () => {
-      let resolveSetup: (outcome: 'navigated' | 'cancelled') => void =
-        () => undefined;
+      let resolveSetup: (outcome: 'navigated' | 'cancelled') => void = () =>
+        undefined;
       entryStub.openSetup.mockReturnValueOnce(
         new Promise<'navigated' | 'cancelled'>((done) => {
           resolveSetup = done;
@@ -326,8 +333,8 @@ describe('ElectronShellComponent Setup tab badge', () => {
     });
 
     it('lets only the newest Setup click own the Home fallback', async () => {
-      let resolveFirst: (outcome: 'navigated' | 'failed') => void =
-        () => undefined;
+      let resolveFirst: (outcome: 'navigated' | 'failed') => void = () =>
+        undefined;
       entryStub.openSetup.mockReturnValueOnce(
         new Promise<'navigated' | 'failed'>((done) => {
           resolveFirst = done;
@@ -376,8 +383,8 @@ describe('ElectronShellComponent Setup tab badge', () => {
       await mount({ realRouter: true });
       const router = TestBed.inject(Router);
 
-      let resolveSetup: (outcome: 'navigated' | 'failed') => void =
-        () => undefined;
+      let resolveSetup: (outcome: 'navigated' | 'failed') => void = () =>
+        undefined;
       entryStub.openSetup.mockReturnValueOnce(
         new Promise<'navigated' | 'failed'>((done) => {
           resolveSetup = done;

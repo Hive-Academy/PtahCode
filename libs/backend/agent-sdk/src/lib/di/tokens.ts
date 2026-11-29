@@ -290,6 +290,13 @@ export const SDK_TOKENS = {
    */
   SDK_SESSION_QUOTA_PROBE: Symbol.for('SdkSessionQuotaProbe'),
   /**
+   * `ClaudeIdleUsageProbe`: a zero-turn Agent SDK subprocess reading of
+   * `/usage` for an idle (sessionless) account (TASK_2026_2337_6d89). The
+   * Claude plan-usage reader in `auth-providers` injects it instead of
+   * importing the vendor SDK directly.
+   */
+  SDK_CLAUDE_IDLE_USAGE_PROBE: Symbol.for('SdkClaudeIdleUsageProbe'),
+  /**
    * Tracks failed stdio/HTTP MCP servers and manages exponential back-off to prevent
    * repeated subprocess leaks on consecutive sessions (TASK_2026_479).
    */
