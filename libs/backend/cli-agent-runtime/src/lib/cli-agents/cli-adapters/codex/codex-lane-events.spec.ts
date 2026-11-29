@@ -1,6 +1,10 @@
-import { CODEX_DENIED_TOOL_RESULT_TEXT, presentCodexTool } from '@ptah-extension/codex-runtime';
+import {
+  CODEX_DENIED_TOOL_RESULT_TEXT,
+  presentCodexTool,
+} from '@ptah-extension/codex-runtime';
 import type { CodexRuntimeEvent } from '@ptah-extension/codex-runtime';
 import { CodexLaneEvents } from './codex-lane-events';
+import { classifyLaneLimit } from '../../limits/lane-limit-classifier';
 
 const identity = {
   contextId: 'lane',
@@ -24,33 +28,60 @@ function mapper() {
 describe('CodexLaneEvents', () => {
   it('accepts usage more than 100 ms after a completed terminal', async () => {
     const map = mapper();
-    expect(map({ type: 'terminal', status: 'completed' }).awaitingUsage).toBe(true);
+    expect(map({ type: 'terminal', status: 'completed' }).awaitingUsage).toBe(
+      true,
+    );
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
-    const result = map({ type: 'usage', usage: { inputTokens: 4, outputTokens: 2 } });
+    const result = map({
+      type: 'usage',
+      usage: { inputTokens: 4, outputTokens: 2 },
+    });
     expect(result.terminal).toBe('completed');
     expect(result.segments[0]?.turnTelemetry?.status).toBe('reported');
   });
 
   it('reports missing usage when the bounded drain ends', () => {
     const events = new CodexLaneEvents(identity);
-    events.map({ ...identity, sequence: 1, type: 'terminal', status: 'completed' });
-    expect(events.finishPendingUsage()?.turnTelemetry?.status).toBe('unavailable');
+    events.map({
+      ...identity,
+      sequence: 1,
+      type: 'terminal',
+      status: 'completed',
+    });
+    expect(events.finishPendingUsage()?.turnTelemetry?.status).toBe(
+      'unavailable',
+    );
   });
   it('ignores native subagent activity and still ends the turn', () => {
     const map = mapper();
-    const activity = map({ type: 'subagentActivity', activityId: 'card',
-      cardToolCallId: 'card', agentThreadId: 'child', agentPath: '/root/child',
-      kind: 'started', cycleOrdinal: 1, cycleId: 'card:1' });
+    const activity = map({
+      type: 'subagentActivity',
+      activityId: 'card',
+      cardToolCallId: 'card',
+      agentThreadId: 'child',
+      agentPath: '/root/child',
+      kind: 'started',
+      cycleOrdinal: 1,
+      cycleId: 'card:1',
+    });
     expect(activity).toEqual({ segments: [] });
-    const terminal = map({ type: 'terminal', status: 'completed',
-      usage: { inputTokens: 4, outputTokens: 2 } });
+    const terminal = map({
+      type: 'terminal',
+      status: 'completed',
+      usage: { inputTokens: 4, outputTokens: 2 },
+    });
     expect(terminal.terminal).toBe('completed');
   });
   it('renders async questions as ordinary text for lane users', () => {
     const map = mapper();
-    expect(map({ type: 'userInputAsync', itemId: 'question', text: 'Choose one',
-      questions: [{ title: 'Which?', options: ['A'] }],
-    }).segments).toEqual([{ type: 'text', content: 'Choose one', messageId: 'question' }]);
+    expect(
+      map({
+        type: 'userInputAsync',
+        itemId: 'question',
+        text: 'Choose one',
+        questions: [{ title: 'Which?', options: ['A'] }],
+      }).segments,
+    ).toEqual([{ type: 'text', content: 'Choose one', messageId: 'question' }]);
   });
   it('preserves ordered partial text and emits only a missing final suffix', () => {
     const map = mapper();
@@ -119,7 +150,8 @@ describe('CodexLaneEvents', () => {
         }).segments[0],
       ).toEqual({
         type: status === 'failed' ? 'tool-result-error' : 'tool-result',
-        content: status === 'cancelled' ? CODEX_DENIED_TOOL_RESULT_TEXT : 'result',
+        content:
+          status === 'cancelled' ? CODEX_DENIED_TOOL_RESULT_TEXT : 'result',
         toolCallId: 'tool-1',
         toolName: 'read',
       });
@@ -150,18 +182,24 @@ describe('CodexLaneEvents', () => {
       toolName: 'ptah/ptah_agent_report',
       input: {},
     });
-    expect(map({
-      type: 'toolCompleted',
-      toolId: 'mcp-1',
-      status: 'failed',
-      output: null,
-      errorText: 'MCP tool call requires approval, but approval policy is never',
-    }).segments).toEqual([{
-      type: 'tool-result-error',
-      content: 'MCP tool call requires approval, but approval policy is never',
-      toolCallId: 'mcp-1',
-      toolName: 'mcp__ptah__ptah_agent_report',
-    }]);
+    expect(
+      map({
+        type: 'toolCompleted',
+        toolId: 'mcp-1',
+        status: 'failed',
+        output: null,
+        errorText:
+          'MCP tool call requires approval, but approval policy is never',
+      }).segments,
+    ).toEqual([
+      {
+        type: 'tool-result-error',
+        content:
+          'MCP tool call requires approval, but approval policy is never',
+        toolCallId: 'mcp-1',
+        toolName: 'mcp__ptah__ptah_agent_report',
+      },
+    ]);
   });
 
   it('uses a fixed failure message when an MCP result and error text are absent', () => {
@@ -172,38 +210,100 @@ describe('CodexLaneEvents', () => {
       toolName: 'ptah/ptah_agent_message',
       input: {},
     });
-    expect(map({
-      type: 'toolCompleted',
-      toolId: 'mcp-2',
-      status: 'failed',
-      output: null,
-    }).segments).toEqual([{
-      type: 'tool-result-error',
-      content: 'Tool call failed',
-      toolCallId: 'mcp-2',
-      toolName: 'mcp__ptah__ptah_agent_message',
-    }]);
+    expect(
+      map({
+        type: 'toolCompleted',
+        toolId: 'mcp-2',
+        status: 'failed',
+        output: null,
+      }).segments,
+    ).toEqual([
+      {
+        type: 'tool-result-error',
+        content: 'Tool call failed',
+        toolCallId: 'mcp-2',
+        toolName: 'mcp__ptah__ptah_agent_message',
+      },
+    ]);
   });
 
   it('presents command failures by exit code and file additions as FileChange', () => {
     const map = mapper();
-    const started = map({ type: 'toolStarted', toolId: 'command', toolName: 'commandExecution', input: { command: 'cmd.exe /c rg -n test' } }).segments[0];
-    expect(started).toMatchObject({ toolName: 'Bash', toolInput: { command: 'rg -n test' } });
+    const started = map({
+      type: 'toolStarted',
+      toolId: 'command',
+      toolName: 'commandExecution',
+      input: { command: 'cmd.exe /c rg -n test' },
+    }).segments[0];
+    expect(started).toMatchObject({
+      toolName: 'Bash',
+      toolInput: { command: 'rg -n test' },
+    });
     expect(started?.toolInput).not.toHaveProperty('raw_command');
     // The raw wrapped command stays in toolArgs for the trace.
-    expect(started?.toolArgs).toBe(JSON.stringify({ command: 'cmd.exe /c rg -n test' }));
-    expect(map({ type: 'toolCompleted', toolId: 'command', status: 'completed', output: 'oops', exitCode: 2 }).segments[0]).toMatchObject({ type: 'tool-result-error', content: 'oops\nCommand failed with exit code 2' });
-    expect(map({ type: 'toolStarted', toolId: 'file', toolName: 'fileChange', input: { changes: [{ path: '/new', kind: { type: 'add' }, diff: 'new content' }] } }).segments[0]).toMatchObject({ toolName: 'FileChange' });
-    expect(map({ type: 'toolCompleted', toolId: 'file', status: 'completed', output: null }).segments[0]).toMatchObject({ toolName: 'FileChange' });
-    expect(map({ type: 'file', itemId: 'file', path: '/new', operation: 'add' }).segments[0]).toMatchObject({ type: 'file-change', toolCallId: 'file' });
+    expect(started?.toolArgs).toBe(
+      JSON.stringify({ command: 'cmd.exe /c rg -n test' }),
+    );
+    expect(
+      map({
+        type: 'toolCompleted',
+        toolId: 'command',
+        status: 'completed',
+        output: 'oops',
+        exitCode: 2,
+      }).segments[0],
+    ).toMatchObject({
+      type: 'tool-result-error',
+      content: 'oops\nCommand failed with exit code 2',
+    });
+    expect(
+      map({
+        type: 'toolStarted',
+        toolId: 'file',
+        toolName: 'fileChange',
+        input: {
+          changes: [
+            { path: '/new', kind: { type: 'add' }, diff: 'new content' },
+          ],
+        },
+      }).segments[0],
+    ).toMatchObject({ toolName: 'FileChange' });
+    expect(
+      map({
+        type: 'toolCompleted',
+        toolId: 'file',
+        status: 'completed',
+        output: null,
+      }).segments[0],
+    ).toMatchObject({ toolName: 'FileChange' });
+    expect(
+      map({ type: 'file', itemId: 'file', path: '/new', operation: 'add' })
+        .segments[0],
+    ).toMatchObject({ type: 'file-change', toolCallId: 'file' });
   });
 
   it('keeps separate message identities for adjacent items', () => {
     const map = mapper();
-    expect(map({ type: 'textDelta', itemId: 'first', delta: 'A' }).segments[0]?.messageId).toBe('first');
-    expect(map({ type: 'textFinal', itemId: 'first', text: 'AB' }).segments[0]?.messageId).toBe('first');
-    expect(map({ type: 'textDelta', itemId: 'second', delta: 'C' }).segments[0]?.messageId).toBe('second');
-    expect(map({ type: 'reasoning', itemId: 'thought', text: 'think', phase: 'delta' }).segments[0]?.messageId).toBe('thought');
+    expect(
+      map({ type: 'textDelta', itemId: 'first', delta: 'A' }).segments[0]
+        ?.messageId,
+    ).toBe('first');
+    expect(
+      map({ type: 'textFinal', itemId: 'first', text: 'AB' }).segments[0]
+        ?.messageId,
+    ).toBe('first');
+    expect(
+      map({ type: 'textDelta', itemId: 'second', delta: 'C' }).segments[0]
+        ?.messageId,
+    ).toBe('second');
+    expect(
+      map({
+        type: 'reasoning',
+        itemId: 'thought',
+        text: 'think',
+        phase: 'delta',
+      }).segments[0]?.messageId,
+    ).toBe('thought');
   });
 
   it('emits each valid snapshot as cumulative usage and the latest as the turn total', () => {
@@ -222,12 +322,19 @@ describe('CodexLaneEvents', () => {
           totalTokens: 12,
         },
       }).segments,
-    ).toEqual([{
-      type: 'info',
-      content: 'Codex usage update.',
-      usageScope: 'cumulative',
-      usage: { inputTokens: 10, cacheReadTokens: 4, outputTokens: 2, totalTokens: 12 },
-    }]);
+    ).toEqual([
+      {
+        type: 'info',
+        content: 'Codex usage update.',
+        usageScope: 'cumulative',
+        usage: {
+          inputTokens: 10,
+          cacheReadTokens: 4,
+          outputTokens: 2,
+          totalTokens: 12,
+        },
+      },
+    ]);
     expect(map({ type: 'terminal', status: 'completed' }).segments).toEqual([
       expect.objectContaining({
         type: 'info',
@@ -266,20 +373,48 @@ describe('CodexLaneEvents', () => {
 
   it('reports one completed turn with its model and full input total', () => {
     const map = mapper();
-    const counters = { uncachedInputTokens: 6, outputTokens: 3, cacheReadTokens: 4, cacheCreationTokens: 2, reasoningOutputTokens: 0, totalTokens: 15 };
+    const counters = {
+      uncachedInputTokens: 6,
+      outputTokens: 3,
+      cacheReadTokens: 4,
+      cacheCreationTokens: 2,
+      reasoningOutputTokens: 0,
+      totalTokens: 15,
+    };
     map({
       type: 'usage',
-      usage: { inputTokens: 12, cachedInputTokens: 4, cacheWriteInputTokens: 2, outputTokens: 3 },
+      usage: {
+        inputTokens: 12,
+        cachedInputTokens: 4,
+        cacheWriteInputTokens: 2,
+        outputTokens: 3,
+      },
       evidence: {
-        threadId: 'thread', turnId: 'turn', modelId: 'gpt-5', total: counters, last: counters,
-        timestamp: 0, terminalState: 'none', resetOrStale: false, accepted: true,
-        epoch: 0, cacheSemanticsAmbiguous: false, lastExceedsTotal: false, diagnostics: [],
+        threadId: 'thread',
+        turnId: 'turn',
+        modelId: 'gpt-5',
+        total: counters,
+        last: counters,
+        timestamp: 0,
+        terminalState: 'none',
+        resetOrStale: false,
+        accepted: true,
+        epoch: 0,
+        cacheSemanticsAmbiguous: false,
+        lastExceedsTotal: false,
+        diagnostics: [],
       },
     });
     const completed = map({ type: 'terminal', status: 'completed' });
     expect(completed.segments).toHaveLength(1);
     expect(completed.segments[0]?.turnTelemetry).toMatchObject({
-      status: 'reported', usage: { turnId: 'turn', modelId: 'gpt-5', inputTokens: 12, outputTokens: 3 },
+      status: 'reported',
+      usage: {
+        turnId: 'turn',
+        modelId: 'gpt-5',
+        inputTokens: 12,
+        outputTokens: 3,
+      },
     });
   });
 
@@ -287,21 +422,39 @@ describe('CodexLaneEvents', () => {
     const map = mapper();
     const completed = map({ type: 'terminal', status: 'completed' });
     expect(completed).toEqual({ segments: [], awaitingUsage: true });
-    const trailing = map({ type: 'usage', usage: { inputTokens: 12, outputTokens: 3 } });
+    const trailing = map({
+      type: 'usage',
+      usage: { inputTokens: 12, outputTokens: 3 },
+    });
     expect(trailing.terminal).toBe('completed');
     expect(trailing.segments[0]?.turnTelemetry).toMatchObject({
-      status: 'reported', usage: { turnId: 'turn', inputTokens: 12, outputTokens: 3 },
+      status: 'reported',
+      usage: { turnId: 'turn', inputTokens: 12, outputTokens: 3 },
     });
   });
 
   it('flushes one unavailable record when trailing usage never arrives', () => {
     const events = new CodexLaneEvents(identity);
-    events.map({ ...identity, sequence: 1, type: 'terminal', status: 'completed' });
+    events.map({
+      ...identity,
+      sequence: 1,
+      type: 'terminal',
+      status: 'completed',
+    });
     expect(events.finishPendingUsage()?.turnTelemetry).toMatchObject({
-      status: 'unavailable', turnId: 'turn', reason: 'no-usage-event',
+      status: 'unavailable',
+      turnId: 'turn',
+      reason: 'no-usage-event',
     });
     expect(events.finishPendingUsage()).toBeUndefined();
-    expect(events.map({ ...identity, sequence: 2, type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } }).segments).toEqual([]);
+    expect(
+      events.map({
+        ...identity,
+        sequence: 2,
+        type: 'usage',
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }).segments,
+    ).toEqual([]);
   });
 
   it('waits for complete usage after an incomplete terminal snapshot', () => {
@@ -314,8 +467,12 @@ describe('CodexLaneEvents', () => {
         usage: { outputTokens: 0, costUsd: 0, reasoningOutputTokens: 4 },
       }).awaitingUsage,
     ).toBe(true);
-    expect(map({ type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } }).segments[0]?.turnTelemetry).toMatchObject({
-      status: 'reported', usage: { inputTokens: 10, outputTokens: 4 },
+    expect(
+      map({ type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } })
+        .segments[0]?.turnTelemetry,
+    ).toMatchObject({
+      status: 'reported',
+      usage: { inputTokens: 10, outputTokens: 4 },
     });
   });
 
@@ -352,6 +509,49 @@ describe('CodexLaneEvents', () => {
     expect(
       mapper()({ type: 'terminal', status: 'failed', error }).segments,
     ).toEqual([{ type: 'error', content: 'Codex reported a runtime error.' }]);
+  });
+
+  it('words a usage-limit failure so the lane-limit classifier records it', () => {
+    const observedAt = Date.now();
+    const error = {
+      code: 'turnError',
+      message: 'turn failed',
+      retryable: false,
+      limitReached: {
+        reachedType: 'usage_limit_exceeded',
+        resetsAt: observedAt + 2 * 60 * 60 * 1000,
+      },
+    };
+    const [segment] = mapper()({
+      type: 'terminal',
+      status: 'failed',
+      error,
+    }).segments;
+    expect(segment?.content).toMatch(
+      /^Codex usage limit reached\. Try again at /,
+    );
+    const classified = classifyLaneLimit({
+      cliOrProvider: 'codex',
+      texts: [segment?.content ?? ''],
+      observedAt,
+    });
+    expect(classified?.pattern).toBe('codex-usage-limit');
+    expect(classified?.resetsAt).toBeDefined();
+
+    const later = mapper()({
+      type: 'terminal',
+      status: 'failed',
+      error: {
+        ...error,
+        limitReached: {
+          reachedType: 'usage_limit_exceeded',
+          resetsAt: observedAt + 3 * 86_400_000,
+        },
+      },
+    }).segments;
+    expect(later).toEqual([
+      { type: 'error', content: 'Codex usage limit reached.' },
+    ]);
   });
 
   it.each([
@@ -406,7 +606,9 @@ describe('CodexLaneEvents', () => {
         operation,
         diff: 'diff',
       }).segments,
-    ).toEqual([{ type: 'file-change', content: '/file', changeKind, toolCallId: 'file' }]);
+    ).toEqual([
+      { type: 'file-change', content: '/file', changeKind, toolCallId: 'file' },
+    ]);
   });
 
   it('represents unsupported image rendering and compaction honestly', () => {
