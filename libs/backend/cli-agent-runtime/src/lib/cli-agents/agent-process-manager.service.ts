@@ -3701,7 +3701,7 @@ export class AgentProcessManager {
    * `stopped` would relabel a successful task as a cancelled one. Only the
    * process goes (TASK_2026_323 B11).
    */
-  async stop(agentId: string): Promise<AgentProcessInfo> {
+  async stop(agentId: string, reason?: 'deadline'): Promise<AgentProcessInfo> {
     const tracked = this.agents.get(agentId);
     if (!tracked) {
       throw new Error(`Agent not found: ${agentId}`);
@@ -3717,12 +3717,13 @@ export class AgentProcessManager {
       );
     }
 
+    const status = reason === 'deadline' ? 'timeout' : 'stopped';
     if (tracked.info.status === 'starting') {
       clearTimeout(tracked.admissionTimer);
       this.mcpCredentials?.revokeSubject(agentId);
       this.outputBuffer.discard(agentId);
       const completedAt = new Date().toISOString();
-      tracked.info = { ...tracked.info, status: 'stopped', completedAt, lastActivityAt: completedAt };
+      tracked.info = { ...tracked.info, status, completedAt, lastActivityAt: completedAt };
       this.memoryGate.wake();
       tracked.hasExited = true;
       if (tracked.spawnReplied) {
@@ -3752,7 +3753,7 @@ export class AgentProcessManager {
     const stoppedAt = new Date().toISOString();
     tracked.info = {
       ...tracked.info,
-      status: 'stopped',
+      status,
       completedAt: stoppedAt,
       lastActivityAt: stoppedAt,
     };

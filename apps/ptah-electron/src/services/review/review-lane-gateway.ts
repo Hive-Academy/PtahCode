@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
-  AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, PTAH_CLI_ROLE_DELIVERY, findBlockedLaneModel,
+  AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, PTAH_CLI_ROLE_DELIVERY, checkLaneDeliverable, findBlockedLaneModel,
 } from '@ptah-extension/cli-agent-runtime';
+import { ElectronFileSystemProvider } from '@ptah-extension/platform-electron';
 import { laneFamilyOf, type CliDetectionResult } from '@ptah-extension/shared';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { LaneModelEntry, LaneModelListing } from '@ptah-extension/lane-routing';
@@ -14,6 +16,10 @@ import {
   ReviewLaneRunUsageSchema, ReviewLaneSpawnError, type IReviewLaneGateway, type ReviewLaneCandidate, type ReviewLaneRunUsage,
   type ReviewLaneSpawnResult,
 } from '@ptah-extension/review-core';
+
+const LANE_OUTPUT = 'out/lane-output.json';
+const DELIVERABLE_RECHECK_DELAY_MS = 1_000;
+const fileSystem = new ElectronFileSystemProvider();
 
 const spawnInputSchema = z.object({
   laneId: z.string().min(1).max(128), cwd: z.string().min(1),
@@ -202,7 +208,7 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         // The model is a typed request field; this code never puts it into command text.
         const result = await this.manager.spawn({ task, cli: lane.cli,
           ...(lane.ptahCliId ? { ptahCliId: lane.ptahCliId } : {}), ...(parsed.model ? { model: parsed.model } : {}),
-          workingDirectory: parsed.cwd, taskKind: 'review', attachMcp: false, deliverables: ['out/lane-output.json'],
+          workingDirectory: parsed.cwd, taskKind: 'review', attachMcp: false, deliverables: [LANE_OUTPUT],
           ...(folder ? { usageWorkspaceRoot: folder } : {}) });
         agentId = String(result.agentId);
       } catch (error: unknown) {
@@ -256,6 +262,7 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
     let last = this.readUsage(agentId);
     let pollFailed = false;
     let pollError: unknown;
+    let pollDeadlineReached = false;
     try {
       if (signal.aborted) throw new Error('Review lane cancelled');
       // Continuation-capable SDK handles can keep their process alive after the
@@ -265,12 +272,37 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
       while (true) {
         last = this.readUsage(agentId) ?? last;
         if (signal.aborted) throw new Error('cancelled');
-        if (Date.now() >= deadline) throw new Error('timeout');
+        if (Date.now() >= deadline) {
+          pollDeadlineReached = true;
+          throw new Error('timeout');
+        }
         // Review attempts live outside the active editor workspace, so the
         // caller-scoped getStatus API would reject this internal lane.
         const status = this.manager.findAgentInfo(agentId);
         if (!status) throw new Error('status-failed: missing agent');
-        if (status.status === 'completed') break;
+        if (status.status === 'completed' || status.status === 'failed' || status.status === 'stopped') {
+          if (status.stopReason === 'usage-limit' || status.stopReason === 'auth') {
+            const reset = status.stopResetAt === undefined ? undefined : new Date(status.stopResetAt);
+            const detail = reset && Number.isFinite(reset.getTime()) ? ` (resets at ${reset.toISOString()})` : '';
+            throw new Error(`status-failed: ${status.stopReason}${detail}`);
+          }
+        }
+        if (status.status === 'completed') {
+          if (status.failureKind === 'quota') throw new Error('status-failed: usage-limit');
+          const hasDeliverable = async (): Promise<boolean> => {
+            const check = await checkLaneDeliverable(fileSystem, {
+              id: agentId, deliverables: [LANE_OUTPUT], workingDirectory: status.workingDirectory, taskFolder: status.taskFolder,
+            }, LANE_OUTPUT, Date.parse(status.startedAt), (_path, error) => {
+              this.logger?.warn('[ReviewLaneGateway] Could not check the lane deliverable', { error: messageOf(error) });
+            });
+            return check.exists && (check.bytes ?? 0) > 0 && check.writtenAfterSpawn !== false;
+          };
+          if (!await hasDeliverable()) {
+            await delay(DELIVERABLE_RECHECK_DELAY_MS, undefined, { signal });
+            if (!await hasDeliverable()) throw new Error('status-failed: no-deliverable');
+          }
+          break;
+        }
         if (status.status === 'failed' || status.status === 'stopped' || status.status === 'timeout') {
           const detail = status.status === 'timeout' ? 'timeout' :
             `status-failed: ${status.failureKind ?? status.exitCode ?? status.status}`;
@@ -285,8 +317,11 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
     let stopFailed = false;
     let stopError: unknown;
     try {
-      // stop preserves the completed status while releasing a live SDK handle.
-      await this.manager.stop(agentId);
+      // stop preserves an already settled status while releasing a live SDK handle.
+      if (pollDeadlineReached || signal.reason === 'deadline')
+        await this.manager.stop(agentId, 'deadline');
+      else
+        await this.manager.stop(agentId);
     } catch (error: unknown) {
       // Kept aside: a poll failure wins over it, otherwise it rejects below.
       stopFailed = true;

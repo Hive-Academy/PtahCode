@@ -6177,6 +6177,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(mcpCredentials.revokeSubject).toHaveBeenCalledWith(agentId);
     });
 
+    it('signals timeout before killing a lane stopped at a deadline', async () => {
+      const agentId = await spawnContinuable();
+      const stopping = manager.stop(agentId, 'deadline');
+      expect(laneCompletion.signal).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId, status: 'timeout' }),
+        expect.any(Object),
+      );
+      await jest.advanceTimersByTimeAsync(600);
+      await expect(stopping).resolves.toMatchObject({ status: 'timeout' });
+    });
+
     it('revokes the lane credential when a running lane is stopped', async () => {
       getMcpPort.mockReturnValue(51821);
       const agentId = await spawnContinuable();
