@@ -3138,6 +3138,71 @@ describe('TeamBuilderStartPage', () => {
       }
     });
 
+    it('does not let a click from an earlier review launch a newer review that finished first', async () => {
+      let resolveFirstGuidance: (value: unknown) => void = () => undefined;
+      const firstGuidance = new Promise((resolve) => {
+        resolveFirstGuidance = resolve;
+      });
+      let guidanceCalls = 0;
+      call.mockImplementation(async (method: string) => {
+        if (method === 'wizard:get-project-guidance') {
+          guidanceCalls++;
+          if (guidanceCalls === 1) await firstGuidance;
+          return {
+            isSuccess: () => true,
+            data: { facts: [], ownerDecisionPrompt: '' },
+          };
+        }
+        return {
+          isSuccess: () => true,
+          data:
+            method === 'wizard:list-analyses'
+              ? { analyses: [] }
+              : method === 'wizard:recommend-skills'
+                ? { skills: [1, 2, 3].map(recommendation) }
+                : method === 'harness:workflow-prompt'
+                  ? { prompt: 'CONFIGURE_PREAMBLE' }
+                  : { skills: [] },
+        };
+      });
+      const fixture = TestBed.createComponent(TeamBuilderStartPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      try {
+        page.onIntentChange(
+          'Create a small team to perform a weekly dependency-audit report.',
+        );
+        const firstSubmit = page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.state.loading()).toBe(true);
+
+        // Continue during load A, then Back and a second review (load B)
+        // that finishes before A does.
+        const staleLaunch = page.launchChat();
+        await Promise.resolve();
+        page.backToIntent();
+        await page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.viewStage()).toBe('review');
+        expect(page.state.loading()).toBe(false);
+
+        resolveFirstGuidance(undefined);
+        await staleLaunch;
+        await firstSubmit;
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.viewStage()).toBe('review');
+      } finally {
+        resolveFirstGuidance(undefined);
+        fixture.destroy();
+      }
+    });
+
     it('returns to the review with a reason when another run owns the workspace', async () => {
       mockReview([]);
       const { fixture, page, primary } = await openReview();
