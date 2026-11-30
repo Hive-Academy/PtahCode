@@ -229,11 +229,15 @@ test.describe('agent file links', () => {
     // itself (`file:viewContent`) runs in the display file viewer, which
     // renders only inside the detached Display window this fixture never
     // opens, so the published state is what this window can observe.
-    await expect
-      .poll(async () =>
-        JSON.stringify(await ui.getObservedCalls('displayWindow:publishState')),
-      )
-      .toContain(JSON.stringify(WORKSPACE).slice(1, -1));
+    // The display state stores paths with forward slashes, and it keeps the
+    // link's line (12) for the viewer's highlight.
+    const published = JSON.stringify(
+      await ui.getObservedCalls('displayWindow:publishState'),
+    );
+    expect(published).toContain(
+      `"workspaceRoot":"${WORKSPACE.replace(/\\/g, '/')}"`,
+    );
+    expect(published).toContain('"line":12');
     expect(await ui.getObservedCalls('file:viewBinary')).toHaveLength(0);
     // The fix for #1524: the link never reaches the Git panel's review shell.
     await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
