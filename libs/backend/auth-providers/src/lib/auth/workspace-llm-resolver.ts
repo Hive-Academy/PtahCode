@@ -471,6 +471,8 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const activeAuth =
       await this.profileResolver.resolveSetupWorkspaceAuth(workspacePath);
 
+    const storedPair = { provider: '', model: requestedModel };
+
     if (
       activeAuth.providerId === 'openai-codex' ||
       isProviderSessionProviderId(activeAuth.providerId)
@@ -481,6 +483,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         provider: activeAuth.providerId,
         model: requestedModel,
         cause: 'provider-unsupported',
+        storedPair,
       };
     }
     if (
@@ -493,6 +496,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         provider: activeAuth.providerId,
         model: requestedModel,
         cause: 'provider-unknown',
+        storedPair,
       };
     }
 
@@ -531,9 +535,16 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         lowerAlias === 'opus' || lowerAlias === 'sonnet' || lowerAlias === 'haiku'
           ? [tiers[lowerAlias], tiers.sonnet, tiers.opus, tiers.haiku]
           : [tiers.opus, tiers.sonnet, tiers.haiku];
+      // A persisted tier override (`resolveEffectiveTiers`) is used verbatim,
+      // with no catalog check of its own, so a stale override must not stop
+      // the search here: skip it in favor of the next candidate rather than
+      // returning it and letting the caller's own catalog check fail the
+      // whole resolution when a later tier would have worked.
       return candidates.find(
         (candidate): candidate is string =>
-          typeof candidate === 'string' && isConcreteModelId(candidate),
+          typeof candidate === 'string' &&
+          isConcreteModelId(candidate) &&
+          (catalog === null || catalog.includes(candidate)),
       );
     };
 
@@ -562,6 +573,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         provider: activeAuth.providerId,
         model: requestedModel,
         cause: 'model-missing',
+        storedPair,
       };
     }
 
@@ -576,6 +588,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         provider: activeAuth.providerId,
         model: concreteModel,
         cause: 'model-stale',
+        storedPair,
       };
     }
 
@@ -592,6 +605,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
             provider: activeAuth.providerId,
             model: concreteModel,
             cause: 'provider-unavailable',
+            storedPair,
           }
         : {
             kind: 'invalid',
@@ -599,13 +613,14 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
             provider: activeAuth.providerId,
             model: concreteModel,
             cause: built.cause,
+            storedPair,
           };
     }
 
     return {
       kind: 'unset',
       snapshot: this.toSetupSnapshot(built.profile),
-      storedPair: { provider: '', model: requestedModel },
+      storedPair,
     };
   }
 

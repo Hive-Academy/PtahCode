@@ -61,15 +61,24 @@ export type ResolvedSetupSnapshot = WorkspaceLlmSnapshot & {
  * ''`, following the active provider with that model). It is absent on
  * `'unset'` only when nothing at all is stored.
  *
- * Failure mirrors the `invalid` / `unavailable` variants of `SetupPairState`
- * exactly (`source` separates a stored Setup pair that cannot run from an
- * unset workspace whose effective pair cannot run), so a failure can be
- * surfaced as a `SetupPairState` without re-mapping.
+ * A failure also carries `storedPair` when the stored pair that led to it is
+ * known and is not already fully represented by `provider`/`model` — the
+ * follow-with-model case (#1559), whose `provider`/`model` describe the
+ * active provider the resolution was attempted against, not the stored blank
+ * provider. Without it, a caller that reconstructs a committed pair from a
+ * failure's `provider`/`model` would otherwise synthesize a concrete pin
+ * instead of the actual stored "follow" preference. Failure otherwise
+ * mirrors the `invalid` / `unavailable` variants of `SetupPairState` exactly
+ * (`source` separates a stored Setup pair that cannot run from an unset
+ * workspace whose effective pair cannot run), so it can be surfaced as a
+ * `SetupPairState` without re-mapping (strip `storedPair` first).
  */
 export type SetupResolution =
   | { kind: 'set'; snapshot: ResolvedSetupSnapshot; storedPair?: ModelPair }
   | { kind: 'unset'; snapshot: ResolvedSetupSnapshot; storedPair?: ModelPair }
-  | Extract<SetupPairState, { kind: 'invalid' | 'unavailable' }>;
+  | (Extract<SetupPairState, { kind: 'invalid' | 'unavailable' }> & {
+      storedPair?: ModelPair;
+    });
 
 /**
  * Resolves a {@link WorkspaceLlmSnapshot} for an explicit workspace path.

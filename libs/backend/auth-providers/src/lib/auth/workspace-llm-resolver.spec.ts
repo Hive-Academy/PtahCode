@@ -966,6 +966,48 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
+    it('skips a stale persisted tier override and tries the next tier instead of failing model-stale', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'opus' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'sakana',
+        },
+        configValues: {
+          'provider.sakana.modelCatalog': catalog(['fugu', 'fugu-ultra']),
+          // Persisted directly, not via sakana's own (catalog-backed) opus
+          // default: a user tier override is used as-is with no catalog
+          // check of its own (`resolveEffectiveTiers`), so it can go stale.
+          'provider.sakana.mainAgent.modelTier.opus': 'stale-override-model',
+        },
+        providerKeys: { sakana: 'sakana-key' },
+      });
+
+      // 'stale-override-model' is not in sakana's catalog: the first
+      // candidate must be skipped in favor of the next tier (sonnet's
+      // default, 'fugu') instead of letting the whole resolution fail once
+      // the final catalog check rejects that first, unverified candidate.
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'sakana', model: 'fugu' },
+      });
+    });
+
+    it('keeps the stored follow-with-model pair available for Undo even when the active provider resolution fails', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'claude-opus-4-1' },
+        workspaceA: { authMethod: 'apiKey' },
+        // No apiKey stored and no ambient Claude CLI connection: buildSetupProfile fails not-signed-in.
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'invalid',
+        source: 'setup',
+        cause: 'not-signed-in',
+        storedPair: { provider: '', model: 'claude-opus-4-1' },
+      });
+    });
+
     it('refuses to inherit or pin an unsupported active provider even with a stored model preference', async () => {
       const h = await setupHarness({
         global: { 'setup.model': 'sonnet' },
@@ -981,6 +1023,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         provider: 'openai-codex',
         model: 'sonnet',
         cause: 'provider-unsupported',
+        storedPair: { provider: '', model: 'sonnet' },
       });
     });
 

@@ -1459,6 +1459,34 @@ describe('SetupRpcHandlers', () => {
       expect(getResult.committed).toEqual(storedPair);
     });
 
+    it('still returns the stored follow-with-model pair as committed when the active provider resolution fails', async () => {
+      const h = makeHarness();
+      const committed = { provider: '', model: 'glm-5.2' };
+      h.resolveSetup.mockResolvedValue({
+        kind: 'unavailable',
+        source: 'setup',
+        provider: 'anthropic',
+        model: 'sonnet',
+        cause: 'provider-unavailable',
+        storedPair: committed,
+      } satisfies SetupResolution);
+      h.handlers.register();
+
+      const result = await call<WizardGetSetupModelResult>(
+        h,
+        'wizard:get-setup-model',
+      );
+      expect(result.committed).toEqual(committed);
+      // `state` must not leak the internal `storedPair` field alongside it.
+      expect(result.state).toEqual({
+        kind: 'unavailable',
+        source: 'setup',
+        provider: 'anthropic',
+        model: 'sonnet',
+        cause: 'provider-unavailable',
+      });
+    });
+
     it('rejects a Setup write when the resolver cannot validate the candidate', async () => {
       const h = makeHarness();
       h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {

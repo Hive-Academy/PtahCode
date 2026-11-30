@@ -285,6 +285,28 @@ describe('ProvidersSettingsStateService', () => {
     });
   });
 
+  it('keeps the stored follow-with-model pair for the editor and Undo when the active provider resolution fails', async () => {
+    const committed = { provider: '', model: 'glm-5.2' };
+    const state: SetupPairState = {
+      kind: 'unavailable',
+      source: 'setup',
+      provider: 'anthropic',
+      model: 'sonnet',
+      cause: 'provider-unavailable',
+    };
+    handlers.set('wizard:get-setup-model', async () =>
+      success({ state, committed }),
+    );
+
+    await service.open();
+
+    expect(service.setupModel()).toEqual({
+      status: 'ready',
+      data: { state, committed, undoBaseline: committed, commitSeq: 0 },
+      error: null,
+    });
+  });
+
   it('applies the Setup receipt and ignores a superseded load', async () => {
     const pending = deferred<RpcResult<unknown>>();
     handlers.set('wizard:get-setup-model', () => pending.promise);
