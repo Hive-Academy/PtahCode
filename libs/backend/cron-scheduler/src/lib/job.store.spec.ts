@@ -14,6 +14,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
 import * as path from 'node:path';
 import { JobStore } from './job.store';
+import { CronJobValidationError } from './errors';
+import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 
@@ -398,6 +400,31 @@ describe('JobStore.upsert', () => {
     expect(job.nextRunAt).toBe(12345);
     expect(job.lastRunAt).toBeNull();
     expect(String(job.id)).toBe('@ptah/daily-backup');
+  });
+
+  it('rejects a maxTurns outside 1..CRON_JOB_MAX_TURNS_CEILING instead of writing it to SQLite', () => {
+    const { store, fakeDb } = buildStore();
+
+    expect(() =>
+      store.upsert({
+        id: '@ptah/daily-backup',
+        name: 'Daily SQLite Backup',
+        cronExpr: '0 3 * * *',
+        prompt: 'handler:backup:daily',
+        maxTurns: CRON_JOB_MAX_TURNS_CEILING + 1,
+      }),
+    ).toThrow(CronJobValidationError);
+    expect(fakeDb.getRow('@ptah/daily-backup')).toBeUndefined();
+
+    expect(() =>
+      store.upsert({
+        id: '@ptah/daily-backup',
+        name: 'Daily SQLite Backup',
+        cronExpr: '0 3 * * *',
+        prompt: 'handler:backup:daily',
+        maxTurns: -1,
+      }),
+    ).toThrow(CronJobValidationError);
   });
 
   it('preserves last_run_at of the existing row during an update', () => {

@@ -19,6 +19,8 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { JobId } from '@ptah-extension/shared';
 import { readOutputJson, requiredOutputsSchema } from './output-schema';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { CronJobValidationError } from './errors';
+import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type {
   CreateJobInput,
   CronJobCreator,
@@ -268,6 +270,21 @@ export class JobStore implements IJobStore {
     const enabled = input.enabled === false ? 0 : 1;
     const workspaceRoot = input.workspaceRoot ?? null;
     const nextRunAt = input.nextRunAt ?? null;
+    // `upsert` is for trusted host code (hardcoded system jobs), so it
+    // bypasses `CronJobService`'s own `assertMaxTurns` — still clamp the
+    // same ceiling here so a bad caller-supplied value never reaches SQLite.
+    if (
+      input.maxTurns !== null &&
+      input.maxTurns !== undefined &&
+      (!Number.isInteger(input.maxTurns) ||
+        input.maxTurns < 1 ||
+        input.maxTurns > CRON_JOB_MAX_TURNS_CEILING)
+    ) {
+      throw new CronJobValidationError(
+        'maxTurns',
+        `maxTurns must be an integer between 1 and ${CRON_JOB_MAX_TURNS_CEILING}`,
+      );
+    }
     const maxTurns = input.maxTurns ?? null;
     const providerId = input.providerId ?? null;
     const model = input.model ?? null;

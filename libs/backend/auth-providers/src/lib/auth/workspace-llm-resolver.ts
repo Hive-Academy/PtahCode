@@ -189,19 +189,36 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
           true,
         )
         ?.trim() || 'default';
-    const accepted = this.acceptRequestedModel(
-      requestedModel,
-      true,
-      catalog,
-      providerId,
-    );
+    const trimmedRequested = requestedModel?.trim();
+    let modelForProfile: string;
+    if (!trimmedRequested) {
+      modelForProfile = savedModel;
+    } else {
+      const accepted = this.acceptRequestedModel(
+        trimmedRequested,
+        true,
+        catalog,
+        providerId,
+      );
+      if (!accepted) {
+        // Unlike `resolveForPath`'s `requestedModel` (a soft preference),
+        // `requestedModel` here is the job's own pinned model: silently
+        // substituting `savedModel` would run the job on a DIFFERENT model
+        // than the one it pins, with no record of the substitution.
+        throw new ProviderAuthError(
+          providerId,
+          `The model "${trimmedRequested}" pinned for provider '${providerId}' is not available. Choose a different model for this job.`,
+        );
+      }
+      modelForProfile = accepted;
+    }
 
     let profile: ProviderProfile | undefined;
     try {
       profile = await this.profileResolver.buildProfileForProvider(
         providerId,
         path,
-        accepted ?? savedModel,
+        modelForProfile,
       );
     } catch (error: unknown) {
       if (
@@ -654,9 +671,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
 
   /**
    * A caller-supplied model is kept only when the snapshot's provider offers
-   * it: in its cached catalogue for a third-party provider, or a Claude id /
-   * tier alias for direct Anthropic. Anything else (typically a model the
-   * frontend still holds for the previous provider) is ignored.
+   * it: a tier alias (`default`/`opus`/`sonnet`/`haiku`), which every
+   * `buildProfile*` path resolves against that provider's own tier mapping
+   * regardless of `thirdParty`; a Claude id for direct Anthropic; or, for a
+   * third-party provider, a concrete id in its cached catalogue. Anything
+   * else (typically a model the frontend still holds for the previous
+   * provider) is ignored.
    */
   private acceptRequestedModel(
     requested: string | undefined,
@@ -666,9 +686,10 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   ): string | undefined {
     const model = requested?.trim();
     if (!model) return undefined;
+    if (TIER_ALIASES.has(model.toLowerCase())) return model;
     const accepted = thirdParty
       ? catalog !== null && catalog.includes(model)
-      : model.startsWith('claude-') || TIER_ALIASES.has(model.toLowerCase());
+      : model.startsWith('claude-');
     if (!accepted) {
       this.logger.warn(
         '[WorkspaceLlmResolver] Ignoring a requested model the workspace provider does not offer',

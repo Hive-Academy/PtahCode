@@ -349,6 +349,33 @@ describe('WorkspaceLlmResolver', () => {
       expect(snapshot.providerId).toBe('z-ai');
       expect(snapshot.auth).toBeDefined();
     });
+
+    it('accepts a tier-alias model pin for a third-party provider even when its catalogue holds only concrete ids', async () => {
+      const { resolver, buildProfileForProvider } = await harness({
+        global: GLOBAL,
+        catalogs: { 'z-ai': ['glm-5-concrete'] },
+      });
+
+      await resolver.resolveForProvider('z-ai', WS_B, 'haiku');
+
+      expect(buildProfileForProvider).toHaveBeenCalledWith(
+        'z-ai',
+        WS_B,
+        'haiku',
+      );
+    });
+
+    it('fails explicitly instead of silently riding the saved model when a pinned explicit model is not in the catalogue', async () => {
+      const { resolver, buildProfileForProvider } = await harness({
+        global: GLOBAL,
+        catalogs: { 'z-ai': ['glm-5-concrete'] },
+      });
+
+      await expect(
+        resolver.resolveForProvider('z-ai', WS_B, 'glm-stale-id'),
+      ).rejects.toThrow(ProviderAuthError);
+      expect(buildProfileForProvider).not.toHaveBeenCalled();
+    });
   });
 });
 
