@@ -18,6 +18,21 @@ export interface ReviewLaneSource {
 
 export type ReviewLaneCatalogs = Readonly<Record<string, ReviewLaneCatalog>>;
 
+export type ReviewLaneFailoverFrom = { lane: string | null; family: string | null };
+
+const UNKNOWN_RESET_COOLDOWN_MS = 60 * 60_000;
+const MAX_RESET_COOLDOWN_MS = 24 * 60 * 60_000;
+
+export function reviewLaneStopResetAt(reason: string, now: number): number | undefined {
+  if (!/^status-failed: (?:usage-limit|auth)(?=$| )/.test(reason)) return undefined;
+  const resetText = / \(resets at ([^)]+)\)$/.exec(reason)?.[1];
+  const reset = resetText === undefined ? NaN : Date.parse(resetText);
+  if (!Number.isFinite(reset) || reset <= now || new Date(reset).toISOString() !== resetText) {
+    return now + UNKNOWN_RESET_COOLDOWN_MS;
+  }
+  return Math.min(reset, now + MAX_RESET_COOLDOWN_MS);
+}
+
 export interface ReviewLaneSelectionInput {
   kind: ReviewLaneRole;
   lanes: readonly ReviewLaneCandidate[];
@@ -26,6 +41,7 @@ export interface ReviewLaneSelectionInput {
   blocked(model: string): boolean;
   /** Lens diversity: families already used in the attempt, plus available pins of later lenses. */
   avoidFamilies: ReadonlySet<string>;
+  failoverFrom?: ReviewLaneFailoverFrom;
   /** Verifier: merged candidates per author family. */
   authorFamilyCounts?: ReadonlyMap<string, number>;
 }
@@ -91,6 +107,7 @@ interface Preference {
 function rank(kind: ReviewLaneRole, preference: Preference, input: ReviewLaneSelectionInput): number {
   if (kind === 'triage' || preference.family === null) return 0;
   if (kind === 'verifier') return input.authorFamilyCounts?.get(preference.family) ?? 0;
+  if (preference.family === input.failoverFrom?.family) return 2;
   return input.avoidFamilies.has(preference.family) ? 1 : 0;
 }
 
@@ -107,7 +124,11 @@ function rank(kind: ReviewLaneRole, preference: Preference, input: ReviewLaneSel
 export function selectReviewLane(input: ReviewLaneSelectionInput): ReviewLaneSelection {
   const fallback: ReviewLaneFallback[] = [];
   const pin = input.settings.pins[input.kind];
-  if (pin) {
+  // During failover a pin from the failed family waits behind other families.
+  const pinFamily = pin ? input.lanes.find((lane) => lane.id === pin.lane)?.family ?? null : null;
+  const deferPin = !!pin && input.failoverFrom !== undefined && pinFamily !== null &&
+    pinFamily === input.failoverFrom.family;
+  if (pin && pin.lane !== input.failoverFrom?.lane && !deferPin) {
     const availability = reviewLaneEntryAvailability(pin, input.lanes, input.catalog, input.blocked);
     if (availability.available) return { choice: { lane: availability.lane, model: pin.model }, fallback };
     fallback.push({ source: 'pin', lane: pin.lane, model: pin.model, reason: availability.reason });
@@ -120,9 +141,20 @@ export function selectReviewLane(input: ReviewLaneSelectionInput): ReviewLaneSel
       }))
     : input.lanes.map((lane, index) => ({ entry: { lane: lane.id, model: null }, fromPool, index, family: lane.family }));
   const ranked = preferences
+    .filter(({ entry }) => entry.lane !== input.failoverFrom?.lane)
     .map((preference) => ({ preference, rank: rank(input.kind, preference, input) }))
     .sort((a, b) => a.rank - b.rank || a.preference.index - b.preference.index)
     .map(({ preference }) => preference);
+  if (pin && deferPin && pin.lane !== input.failoverFrom?.lane) {
+    for (const preference of ranked) {
+      if (preference.family === input.failoverFrom?.family) continue;
+      const availability = reviewLaneEntryAvailability(preference.entry, input.lanes, input.catalog, input.blocked);
+      if (availability.available) return { choice: { lane: availability.lane, model: preference.entry.model }, fallback };
+    }
+    const availability = reviewLaneEntryAvailability(pin, input.lanes, input.catalog, input.blocked);
+    if (availability.available) return { choice: { lane: availability.lane, model: pin.model }, fallback };
+    fallback.push({ source: 'pin', lane: pin.lane, model: pin.model, reason: availability.reason });
+  }
   for (const preference of ranked) {
     const availability = reviewLaneEntryAvailability(preference.entry, input.lanes, input.catalog, input.blocked);
     if (availability.available) return { choice: { lane: availability.lane, model: preference.entry.model }, fallback };

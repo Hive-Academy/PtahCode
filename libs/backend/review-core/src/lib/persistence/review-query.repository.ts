@@ -55,21 +55,30 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
     const outcome = checkpoint ? checkpointSchema.parse(checkpoint).outcome : null;
     const coverage = outcome === null ? null : coverageSchema.parse(JSON.parse(outcome)).coverage;
     const lanes = readStageLaneRecords(this.sqlite.db, row.attempt_id);
-    const stages = this.sqlite.db.prepare(`SELECT stage, ordinal, state, outcome, family, scope, started_at, ended_at, error_summary, artifact_path
+    const stageRows = this.sqlite.db.prepare(`SELECT stage, ordinal, state, outcome, family, scope, started_at, ended_at, error_summary, artifact_path
       FROM review_stages WHERE attempt_id = ? AND stage NOT LIKE 'checkpoint:%' ORDER BY started_at, ordinal LIMIT 16`).all(row.attempt_id)
-      .map((value) => {
-        const stage = stageSchema.parse(value);
-        const status = stage.outcome === 'partial' ? 'partial' : stage.state === 'completed' ? 'succeeded' : stage.state === 'cancelled' ? 'superseded' : stage.state;
-        const lens = stage.stage.startsWith('lens:') ? stage.stage.slice(5) : null;
-        const lane = lanes.get(`${stage.stage}#${stage.ordinal}`);
-        const usage = usageOf(lane?.runs ?? []);
-        return { name: lens === null ? stage.stage : 'lenses', status, family: stage.family,
-          lane: lane?.lane ?? null, model: lane?.model ?? null, fallback: lane?.fallback ?? null,
-          scope: lens ?? stage.scope,
-          durationMs: stage.started_at !== null && stage.ended_at !== null ? Math.max(0, stage.ended_at - stage.started_at) : null,
-          error: stage.error_summary === null ? null : lens === null ? 'Review stage failed' : stage.error_summary,
-          artifactPath: stage.artifact_path ? basename(stage.artifact_path) : null, ...(usage ? { usage } : {}) };
-      });
+      .map((value) => stageSchema.parse(value));
+    const latestLensOrdinals = new Map<string, number>();
+    for (const stage of stageRows) {
+      if (stage.stage.startsWith('lens:')) {
+        latestLensOrdinals.set(stage.stage, Math.max(latestLensOrdinals.get(stage.stage) ?? 0, stage.ordinal));
+      }
+    }
+    const stages = stageRows.map((stage) => {
+      const status = stage.outcome === 'partial' ? 'partial' : stage.state === 'completed' ? 'succeeded' : stage.state === 'cancelled' ? 'superseded' : stage.state;
+      const lens = stage.stage.startsWith('lens:') ? stage.stage.slice(5) : null;
+      const lane = lanes.get(`${stage.stage}#${stage.ordinal}`);
+      const usage = usageOf(lane?.runs ?? []);
+      // Earlier tries belong to stage history. Keep one coverage row per lens in the RPC result.
+      const name = lens === null ? stage.stage
+        : latestLensOrdinals.get(stage.stage) === stage.ordinal ? 'lenses' : 'lens-attempt';
+      return { name, status, family: stage.family,
+        lane: lane?.lane ?? null, model: lane?.model ?? null, fallback: lane?.fallback ?? null,
+        scope: lens ?? stage.scope,
+        durationMs: stage.started_at !== null && stage.ended_at !== null ? Math.max(0, stage.ended_at - stage.started_at) : null,
+        error: stage.error_summary === null ? null : lens === null ? 'Review stage failed' : stage.error_summary,
+        artifactPath: stage.artifact_path ? basename(stage.artifact_path) : null, ...(usage ? { usage } : {}) };
+    });
     // Every lane document of the attempt counts, in key order, not only the displayed rows.
     const usage = usageOf([...lanes.values()].flatMap((lane) => lane.runs));
     const status = row.result_status ?? (row.state === 'cancelled' ? 'superseded' : row.state);

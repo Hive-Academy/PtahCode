@@ -141,7 +141,14 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
   tokens(usage: ReviewUsageTotal): UsageFigure { return tokensDisplay(usage); }
   cost(usage: ReviewUsageTotal): UsageFigure { return costDisplay(usage); }
   startLiveRerun(): void { this.confirmLive.set(false); void this.store.rerun(this.run().attemptId, false); }
-  stageLabel(stage: StageRecord): string { return stage.name === 'lenses' && stage.scope ? stage.scope : ({ discovery: 'Discovery', context: 'Context', checks: 'Checks', triage: 'Triage', lenses: 'Lenses', verification: 'Verification', identity: 'Identity', publication: 'Publication' })[stage.name]; }
+  stageLabel(stage: StageRecord): string {
+    if (stage.name === 'lenses' && stage.scope) return stage.scope;
+    if (stage.name === 'lens-attempt' && stage.scope) return `Earlier lens try (${stage.scope})`;
+    return {
+      discovery: 'Discovery', context: 'Context', checks: 'Checks', triage: 'Triage', lenses: 'Lenses',
+      'lens-attempt': 'Earlier lens try', verification: 'Verification', identity: 'Identity', publication: 'Publication',
+    }[stage.name];
+  }
   family(name: StageRecord['name']): string | null { return this.run().stages.find(stage => stage.name === name)?.family ?? null; }
   onKeydown(event: Event): void {
     if (!(event instanceof KeyboardEvent)) return;
