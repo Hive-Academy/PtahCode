@@ -194,6 +194,14 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
     this.requestWindow(tabId, true);
   }
 
+  /**
+   * Opens `file` in `tabId`'s dock, or re-selects it when its key is already
+   * there. A re-open still refreshes the item's metadata (notably `line`):
+   * `displayFileKey` carries no line number, so two links into the SAME
+   * already-open file at two different lines must still update the one
+   * item's `line`, or the second click would open the right file at the
+   * first click's line (issue #1524, text-file deep links).
+   */
   openFile(tabId: string, file: Omit<DisplayFileItem, 'key' | 'readStatus'>): void {
     const workspaceRoot = file.workspaceRoot?.replace(/\\/g, '/').replace(/\/$/, '');
     const path = normalizeFilePath(file.path, workspaceRoot ?? '', file.documentPath);
@@ -201,7 +209,11 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
     this.update(tabId, (state) => ({
       ...openedState(state, 'displays'),
       files: state.files.some((item) => item.key === key)
-        ? state.files
+        ? state.files.map((item) =>
+            item.key === key
+              ? { ...item, ...file, path, workspaceRoot, key }
+              : item,
+          )
         : [...state.files, { ...file, path, workspaceRoot, key, readStatus: 'unread' }],
       selection: { kind: 'file', fileKey: key },
     }));

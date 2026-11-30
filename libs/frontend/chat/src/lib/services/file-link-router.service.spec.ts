@@ -94,8 +94,15 @@ describe('FileLinkRouterService', () => {
     const router = configure();
     const dock = registerDock();
     await router.open({ path: 'source.ts' });
-    expect(dock.tab('tab-1').files).toMatchObject([{ kind: 'unsupported-file' }]);
+    expect(dock.tab('tab-1').files).toMatchObject([{ kind: 'text-file' }]);
     expect(mockOpenFile).not.toHaveBeenCalled();
+  });
+
+  it('omits the line field when the link carries none', async () => {
+    const router = configure();
+    const dock = registerDock();
+    await router.open({ path: 'source.ts' });
+    expect(dock.tab('tab-1').files[0]).not.toHaveProperty('line');
   });
 
   it('routes a relative display file to the dock even without a root or document base', async () => {
@@ -231,7 +238,7 @@ describe('FileLinkRouterService', () => {
       await router.open({ path: 'src/a.ts', line: 12, column: 3 });
 
       expect(dock.tab('tab-1').files).toMatchObject([
-        { kind: 'unsupported-file', workspaceRoot: 'D:/active' },
+        { kind: 'text-file', workspaceRoot: 'D:/active', line: 12 },
       ]);
       expect(mockOpenFile).not.toHaveBeenCalled();
     });

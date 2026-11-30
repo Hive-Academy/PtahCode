@@ -1,14 +1,49 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ClaudeRpcService } from '@ptah-extension/core';
+import { EditorLauncherService } from '@ptah-extension/git-ui/open-in';
 import { DisplayFileViewerComponent } from './display-file-viewer.component';
 
 const file = { kind: 'image-file' as const, key: 'file:image-file:root:photo.png', path: '/root/photo.png', workspaceRoot: '/root', title: 'photo.png', readStatus: 'unread' as const };
 
+// JSDOM has no native <dialog> support; same polyfill as git-ui's own specs
+// for `GitConfirmDialogComponent` (e.g. hunk-toolbar.component.spec.ts).
+beforeAll(() => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function showModal(
+      this: HTMLDialogElement,
+    ) {
+      this.setAttribute('open', '');
+    } as HTMLDialogElement['showModal'];
+  }
+  if (!HTMLDialogElement.prototype.close) {
+    HTMLDialogElement.prototype.close = function close(
+      this: HTMLDialogElement,
+    ) {
+      this.removeAttribute('open');
+    } as HTMLDialogElement['close'];
+  }
+});
+
 describe('DisplayFileViewerComponent', () => {
   const call = jest.fn();
+  const detect = jest.fn();
+  const openLinkedFile = jest.fn();
+  const targets = signal<readonly { id: string; displayName: string }[]>([
+    { id: 'kiro', displayName: 'Kiro' },
+  ]);
+
   beforeEach(() => {
     call.mockReset();
-    TestBed.configureTestingModule({ providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    detect.mockReset();
+    openLinkedFile.mockReset().mockResolvedValue(true);
+    targets.set([{ id: 'kiro', displayName: 'Kiro' }]);
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call } },
+        { provide: EditorLauncherService, useValue: { detect, openLinkedFile, targets } },
+      ],
+    });
     Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: jest.fn(() => 'blob:preview') });
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
   });
@@ -54,14 +89,175 @@ describe('DisplayFileViewerComponent', () => {
     fixture.destroy();
   });
 
-  it('shows a fixed notice for unsupported-file, with no RPC call', async () => {
+  it('renders text-file content read-only, scrolled to and highlighting the requested line', async () => {
+    call.mockResolvedValue({
+      success: true,
+      data: {
+        success: true,
+        absolutePath: '/root/src/a.ts',
+        workspaceRoot: '/root',
+        relativePath: 'src/a.ts',
+        content: 'one\ntwo\nthree',
+        sizeBytes: 13,
+        encoding: 'utf-8',
+        sha256: 'a'.repeat(64),
+        bom: false,
+      },
+    });
     const fixture = TestBed.createComponent(DisplayFileViewerComponent);
-    fixture.componentRef.setInput('file', { ...file, kind: 'unsupported-file' as const });
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'src/a.ts', line: 2 });
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(call).not.toHaveBeenCalled();
-    expect(fixture.nativeElement.textContent).toContain('cannot be previewed');
+    const host: HTMLElement = fixture.nativeElement;
+    expect(call).toHaveBeenCalledWith('file:viewContent', expect.objectContaining({ path: 'src/a.ts' }));
+    const highlighted = host.querySelector('[data-line="2"]');
+    expect(highlighted?.textContent).toBe('two');
+    expect(highlighted?.classList.contains('bg-warning/20')).toBe(true);
+    expect(host.querySelector('[data-line="1"]')?.classList.contains('bg-warning/20')).toBe(false);
+    expect(host.querySelector('[data-testid="open-in-button"]')).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('shows the backend message and an Open-in-editor button for an unreadable text-file', async () => {
+    call.mockResolvedValue({
+      success: true,
+      data: {
+        success: false,
+        reason: 'binary',
+        error: 'This file could not be shown as text.',
+        absolutePath: '/root/image.bin',
+        externalOpenAllowed: true,
+      },
+    });
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'image.bin' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('This file could not be shown as text.');
+    expect(host.querySelector('[data-testid="open-in-button"]')).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('hides Open in editor when the backend disallows an external open', async () => {
+    call.mockResolvedValue({
+      success: true,
+      data: { success: false, reason: 'not-found', error: 'File not found.', externalOpenAllowed: false },
+    });
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'missing.ts' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="open-in-button"]')).toBeNull();
+    fixture.destroy();
+  });
+
+  it('confirms before opening an outside-workspace text-file externally (issue #1524)', async () => {
+    call.mockResolvedValue({
+      success: true,
+      data: {
+        success: false,
+        reason: 'outside-roots',
+        error: 'This file is outside the open workspaces.',
+        absolutePath: 'C:\\outside\\blocked.ts',
+        externalOpenAllowed: true,
+      },
+    });
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'C:\\outside\\blocked.ts' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    host.querySelector<HTMLButtonElement>('[data-testid="open-in-primary"]')?.click();
+    fixture.detectChanges();
+    expect(openLinkedFile).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('blocked.ts');
+    host.querySelector<HTMLButtonElement>('[data-testid="git-confirm-confirm"]')?.click();
+    fixture.detectChanges();
+    expect(openLinkedFile).toHaveBeenCalledWith(
+      expect.objectContaining({ target: 'kiro', path: 'C:\\outside\\blocked.ts' }),
+    );
+    fixture.destroy();
+  });
+
+  it('drops a pending external-open confirm when the file changes before it is answered', async () => {
+    call.mockResolvedValue({
+      success: true,
+      data: {
+        success: false,
+        reason: 'outside-roots',
+        error: 'This file is outside the open workspaces.',
+        absolutePath: 'C:\\outside\\blocked.ts',
+        externalOpenAllowed: true,
+      },
+    });
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'C:\\outside\\blocked.ts' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    host.querySelector<HTMLButtonElement>('[data-testid="open-in-primary"]')?.click();
+    fixture.detectChanges();
+    expect(openLinkedFile).not.toHaveBeenCalled();
+
+    call.mockResolvedValue({
+      success: true,
+      data: {
+        success: true,
+        absolutePath: '/root/src/other.ts',
+        workspaceRoot: '/root',
+        relativePath: 'src/other.ts',
+        content: 'ok',
+        sizeBytes: 2,
+        encoding: 'utf-8',
+        sha256: 'c'.repeat(64),
+        bom: false,
+      },
+    });
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'src/other.ts' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    // The confirm dialog belonged to the file that changed; confirming it
+    // now must not open the stale, no-longer-displayed path.
+    host.querySelector<HTMLButtonElement>('[data-testid="git-confirm-confirm"]')?.click();
+    fixture.detectChanges();
+    expect(openLinkedFile).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('opens an in-workspace text-file externally without a confirm step', async () => {
+    call.mockResolvedValue({
+      success: true,
+      data: {
+        success: true,
+        absolutePath: '/root/src/a.ts',
+        workspaceRoot: '/root',
+        relativePath: 'src/a.ts',
+        content: 'one',
+        sizeBytes: 3,
+        encoding: 'utf-8',
+        sha256: 'a'.repeat(64),
+        bom: false,
+      },
+    });
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'text-file' as const, path: 'src/a.ts' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector<HTMLButtonElement>('[data-testid="open-in-primary"]')?.click();
+    fixture.detectChanges();
+    expect(openLinkedFile).toHaveBeenCalledWith(
+      expect.objectContaining({ target: 'kiro', path: '/root/src/a.ts' }),
+    );
+    expect(fixture.nativeElement.querySelector('[role="alertdialog"]')).toBeNull();
     fixture.destroy();
   });
 

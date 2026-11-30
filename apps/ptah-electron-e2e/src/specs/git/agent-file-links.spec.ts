@@ -19,12 +19,19 @@ import { test, expect } from '../../support/fixtures';
  *
  * Every chat file link — code, markdown, or a file outside the workspace —
  * opens the SAME display dock; none of them ever reaches the Git panel's
- * review shell (issue #1524). An unsupported kind (e.g. code) shows a static
- * "cannot be previewed" message in the dock and never reads the file at all.
- * The window is asserted, never resized: the default (1200x800) is the
- * geometry the feature is designed at.
+ * review shell (issue #1524). A code or other non-binary extension is a
+ * `text-file`: the dock reads it through `file:viewContent` and shows it
+ * read-only, the same backend call a markdown link already used. A read that
+ * fails (outside every open workspace, binary, too large, ...) falls back to
+ * the backend's own message, with an "Open in editor" button whenever the
+ * backend allows it — covered at the component level
+ * (`display-file-viewer.component.spec.ts`), since the button and its
+ * outside-workspace confirm step render inside the detached Display window,
+ * which this spec does not open. The window is asserted, never resized: the
+ * default (1200x800) is the geometry the feature is designed at.
  */
 
+const WORKSPACE = 'C:\\ptah-e2e-ws';
 const CHAT_CHUNK = 'chat:chunk';
 const ASSISTANT_BUBBLE = '[data-testid="chat-tool-output"]';
 
@@ -91,12 +98,18 @@ function assistantText(sessionId: string, text: string) {
 }
 
 /**
- * `file:viewContent` stands in for the backend policy. A code-file link (`a`,
- * `blocked`) is now an unsupported display kind, so the dock never reads it;
- * only the markdown link (`b`) ever triggers a real call, for the rendered
- * preview. The default branch is a safety net, never expected to be hit.
+ * `file:viewContent` stands in for the backend policy. It answers by path so
+ * one mock covers the markdown preview, the in-workspace text-file read, and
+ * the outside-roots refusal.
  */
 const FILE_VIEW_CONTENT = `(params) => {
+  if (params.path.includes('outside')) return {
+    success: false,
+    reason: 'outside-roots',
+    error: 'This file is outside the open workspaces.',
+    absolutePath: 'C:\\\\outside\\\\blocked.ts',
+    externalOpenAllowed: true
+  };
   if (/\\.(md|markdown|mdx)$/i.test(params.path)) return {
     success: true,
     absolutePath: 'C:\\\\ptah-e2e-ws\\\\docs\\\\readme.md',
@@ -109,11 +122,15 @@ const FILE_VIEW_CONTENT = `(params) => {
     bom: false
   };
   return {
-    success: false,
-    reason: 'outside-roots',
-    error: 'This file is outside the open workspaces.',
-    absolutePath: 'C:\\\\outside\\\\blocked.ts',
-    externalOpenAllowed: true
+    success: true,
+    absolutePath: 'C:\\\\ptah-e2e-ws\\\\src\\\\a.ts',
+    workspaceRoot: 'C:\\\\ptah-e2e-ws',
+    relativePath: 'src/a.ts',
+    content: 'const one = 1;\\nconst two = 2;\\nconst three = 3;',
+    sizeBytes: 50,
+    encoding: 'utf-8',
+    sha256: 'b'.repeat(64),
+    bom: false
   };
 }`;
 
@@ -185,9 +202,14 @@ test.describe('agent file links', () => {
     await expect(bubble.getByText('src/inline.ts:4')).toBeVisible();
 
     // ---------------------------------------------------------------------
-    // 2. The Git panel never opens; clicking `a` (a code file, an unsupported
-    //    display kind) opens the display dock instead, with no backend read
-    //    at all — there is nothing to preview, so nothing is fetched (#1524).
+    // 2. The Git panel never opens; clicking `a` (a code file, a `text-file`
+    //    display kind) opens the display dock instead. The dock reads it
+    //    read-only through `file:viewContent`, the backend call every chat
+    //    link has always used for text (#1524) — rendering it, the
+    //    highlighted line, and the "Open in editor" button are proven at the
+    //    component level (`display-file-viewer.component.spec.ts`), since
+    //    they render inside the detached Display window this spec never
+    //    opens.
     // ---------------------------------------------------------------------
     await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
     await bubble.getByRole('link', { name: 'a', exact: true }).click();
@@ -200,10 +222,22 @@ test.describe('agent file links', () => {
         const published = JSON.stringify(
           await ui.getObservedCalls('displayWindow:publishState'),
         );
-        return published.includes('a.ts') && published.includes('unsupported-file');
+        return published.includes('a.ts') && published.includes('text-file');
       })
       .toBe(true);
-    expect(await ui.getObservedCalls('file:viewContent')).toHaveLength(0);
+    // The router resolved the chat tab's workspace, not a guess, and it is
+    // `text-file` that reads — the same backend call as `b` below, not the
+    // `file:viewBinary` a binary display kind would use.
+    await expect
+      .poll(async () => ui.getObservedCalls('file:viewContent'))
+      .toEqual([
+        expect.objectContaining({
+          params: expect.objectContaining({
+            path: 'src/a.ts',
+            workspaceRoot: WORKSPACE,
+          }),
+        }),
+      ]);
     expect(await ui.getObservedCalls('file:viewBinary')).toHaveLength(0);
     // The fix for #1524: the link never reaches the Git panel's review shell.
     await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
@@ -229,9 +263,8 @@ test.describe('agent file links', () => {
         JSON.stringify(await ui.getObservedCalls('displayWindow:publishState')),
       )
       .toContain('readme.md');
-    // Unlike `a` (unsupported, no read), `b` is a supported kind: the dock
-    // actually reads its content, through the same `file:viewContent` backend
-    // policy call every chat link has always used.
+    // `b` reads too, through the same `file:viewContent` call as `a` — one
+    // more call than before `b` was clicked.
     await expect
       .poll(async () => (await ui.getObservedCalls('file:viewContent')).length)
       .toBe(viewContentCallsBeforeB + 1);
@@ -277,12 +310,17 @@ test.describe('agent file links', () => {
   });
 
   // Issue #1524: a link outside the open workspaces never reaches the Git
-  // panel's "outside the open workspaces" block-and-confirm flow any more —
-  // that flow belonged to `ReviewNavigationService`, which chat links no
-  // longer call. An outside-root code file is still an unsupported display
-  // kind, so it opens the display dock's "cannot be previewed" message, the
-  // same as an outside-root link would for any other unsupported kind, with
-  // no backend read and no "Open In" external-editor escape hatch.
+  // panel's own "outside the open workspaces" block-and-confirm flow any
+  // more — that flow belonged to `ReviewNavigationService`, which chat links
+  // no longer call. The file is still a `text-file` display kind, so the
+  // dock attempts the SAME `file:viewContent` read as any other text file;
+  // the backend refuses it on path, not on content, so the dock shows the
+  // backend's own "outside the open workspaces" message. The "Open in
+  // editor" button this failure allows, and its own outside-workspace
+  // confirm step (the same `editor:openFile` / `scope: 'external-link'`
+  // mechanism the Git panel's spot editor already used), render inside the
+  // detached Display window and are proven at the component level
+  // (`display-file-viewer.component.spec.ts`), not here.
   test('an outside-root link opens the display dock, not the Git panel (R1, AC 25)', async ({
     mainWindow,
     ui,
@@ -332,16 +370,22 @@ test.describe('agent file links', () => {
           await ui.getObservedCalls('displayWindow:publishState'),
         );
         return (
-          published.includes('blocked.ts') &&
-          published.includes('unsupported-file')
+          published.includes('blocked.ts') && published.includes('text-file')
         );
       })
       .toBe(true);
+    // The dock DID try to read it — the backend is what refuses, on path.
+    await expect
+      .poll(async () => ui.getObservedCalls('file:viewContent'))
+      .toEqual([
+        expect.objectContaining({
+          params: expect.objectContaining({ path: 'C:\\outside\\blocked.ts' }),
+        }),
+      ]);
 
-    // Never the Git panel, never a read, never the external-open confirm step.
+    // Never the Git panel, and nothing opened externally without a click on
+    // the (unopened, detached-window) "Open in editor" button.
     await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
-    await expect(mainWindow.getByRole('alertdialog')).toHaveCount(0);
-    expect(await ui.getObservedCalls('file:viewContent')).toHaveLength(0);
     expect(await ui.getObservedCalls('editor:openFile')).toHaveLength(0);
   });
 

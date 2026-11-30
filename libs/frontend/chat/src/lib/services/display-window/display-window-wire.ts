@@ -278,7 +278,7 @@ const FileWireSchema = z.strictObject({
     'html-file',
     'video-file',
     'audio-file',
-    'unsupported-file',
+    'text-file',
   ]),
   key: z.string().startsWith('file:'),
   path: z.string().min(1),
@@ -286,6 +286,7 @@ const FileWireSchema = z.strictObject({
   documentPath: z.string().optional(),
   title: z.string(),
   readStatus: z.literal('unread'),
+  line: z.number().int().positive().optional(),
 });
 
 const ThemeWireSchema = z.strictObject({

@@ -15,10 +15,11 @@ import { DisplayDockRegistry, type DisplayFileKind } from './display-dock/displa
 
 /**
  * The display kind for `path`'s extension. Never `null`: an extension this
- * function does not recognize still gets a kind, `'unsupported-file'`, so
- * {@link FileLinkRouterService.open} always has something to hand the
- * display dock and never needs a different, Git-panel surface to fall back
- * to (issue #1524).
+ * function does not specifically recognize still gets a kind, `'text-file'`
+ * — read as text and shown read-only, with a "cannot be previewed" fallback
+ * when the read fails — so {@link FileLinkRouterService.open} always has
+ * something to hand the display dock and never needs a different, Git-panel
+ * surface to fall back to (issue #1524).
  */
 export function displayKindForPath(path: string): DisplayFileKind {
   const extension = /\.([^.\\/]+)$/.exec(path.split(/[?#]/, 1)[0])?.[1]?.toLowerCase();
@@ -28,7 +29,7 @@ export function displayKindForPath(path: string): DisplayFileKind {
   if (extension === 'html' || extension === 'htm') return 'html-file';
   if (extension && ['mp4', 'webm'].includes(extension)) return 'video-file';
   if (extension && ['mp3', 'wav', 'ogg'].includes(extension)) return 'audio-file';
-  return 'unsupported-file';
+  return 'text-file';
 }
 
 const LOG_PREFIX = '[FileLinkRouter]';
@@ -133,6 +134,7 @@ export class FileLinkRouterService
         workspaceRoot: context.workspaceRoot,
         documentPath: context.documentPath,
         title: request.path.replace(/\\/g, '/').split('/').pop() ?? request.path,
+        ...(request.line ? { line: request.line } : {}),
       });
       return;
     }

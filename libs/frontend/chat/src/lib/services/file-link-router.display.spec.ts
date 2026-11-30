@@ -18,9 +18,9 @@ describe('display file routing', () => {
     ['song.mp3', 'audio-file'],
     ['song.wav', 'audio-file'],
     ['song.ogg', 'audio-file'],
-    ['source.ts', 'unsupported-file'],
-    ['icon.svg', 'unsupported-file'],
-    ['no-extension', 'unsupported-file'],
+    ['source.ts', 'text-file'],
+    ['icon.svg', 'text-file'],
+    ['no-extension', 'text-file'],
   ])('maps %s to %s', (path, kind) => {
     expect(displayKindForPath(path)).toBe(kind);
   });

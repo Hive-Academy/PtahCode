@@ -264,6 +264,15 @@ export default [
             '@ptah-extension/mcp-apps-page/focus',
             '@ptah-extension/marketplace/services',
             '@ptah-extension/marketplace/harness',
+            // Issue #1524: the chat display dock's "Open in editor" button
+            // reuses git-ui's external-editor launcher and its confirm
+            // dialog, the same mechanism the Git panel's spot editor already
+            // used. Like `marketplace/harness`, this entry exports two leaf
+            // components (a button, a confirm dialog) and their launcher
+            // service — no review shell, no spot editor, no CodeMirror — so
+            // it does not defeat the split that keeps git-ui's heavy surface
+            // out of chat-ui's initial bundle.
+            '@ptah-extension/git-ui/open-in',
             // TasksChangedFeed (a MESSAGE_HANDLERS service) must register at app bootstrap.
             '@ptah-extension/tasks-ui/presentation',
             // TASK_2026_858: MachinesFeed (MESSAGE_HANDLERS) and the store the
