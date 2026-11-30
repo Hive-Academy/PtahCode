@@ -129,6 +129,12 @@ function setupModelData(
   if (state.kind === 'set') {
     committed = state.pair;
     fallbackBaseline = state.pair;
+  } else if (state.kind === 'unset' && storedPair) {
+    // #1559: "Active provider (default)" plus a stored model preference —
+    // the provider stays blank (follow the active provider), only the
+    // model is a user choice to redisplay when reopening the editor.
+    committed = storedPair;
+    fallbackBaseline = storedPair;
   } else if (
     (state.kind === 'invalid' || state.kind === 'unavailable') &&
     state.source === 'setup'

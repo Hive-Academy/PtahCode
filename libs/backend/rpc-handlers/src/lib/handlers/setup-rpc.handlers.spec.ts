@@ -1405,6 +1405,60 @@ describe('SetupRpcHandlers', () => {
       },
     );
 
+    it('returns the stored model preference alongside the effective pair when Setup follows the active provider (#1559)', async () => {
+      const h = makeHarness();
+      const committed = { provider: '', model: 'glm-5.2' };
+      h.resolveSetup.mockResolvedValue({
+        kind: 'unset',
+        snapshot: SNAPSHOT,
+        storedPair: committed,
+      } satisfies SetupResolution);
+      h.handlers.register();
+
+      expect(await call(h, 'wizard:get-setup-model')).toEqual({
+        state: {
+          kind: 'unset',
+          effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+        },
+        committed,
+      });
+    });
+
+    it('a save with Active provider + a model round-trips through a later get as committed, not as unset with no committed pair (#1559)', async () => {
+      const h = makeHarness();
+      const storedPair = { provider: '', model: 'glm-5.2' };
+      const resolution: SetupResolution = {
+        kind: 'unset',
+        snapshot: SNAPSHOT,
+        storedPair,
+      };
+      const validateSetupPair = jest.fn().mockResolvedValue(resolution);
+      h.resolveSetup.mockResolvedValue(resolution);
+      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+        resolveSetup: h.resolveSetup,
+        validateSetupPair,
+      });
+      const commitSetupPair = jest.fn().mockResolvedValue(storedPair);
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+      });
+      h.handlers.register();
+
+      const setResult = await call<WizardSetSetupModelResult>(
+        h,
+        'wizard:set-setup-model',
+        storedPair,
+      );
+      expect(setResult.committed).toEqual(storedPair);
+      expect(commitSetupPair).toHaveBeenCalledWith(storedPair);
+
+      const getResult = await call<WizardGetSetupModelResult>(
+        h,
+        'wizard:get-setup-model',
+      );
+      expect(getResult.committed).toEqual(storedPair);
+    });
+
     it('rejects a Setup write when the resolver cannot validate the candidate', async () => {
       const h = makeHarness();
       h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {

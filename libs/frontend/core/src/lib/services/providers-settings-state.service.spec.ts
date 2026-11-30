@@ -256,6 +256,35 @@ describe('ProvidersSettingsStateService', () => {
     });
   });
 
+  it('redisplays the committed model preference when Setup follows the active provider, instead of showing no model chosen (#1559)', async () => {
+    const committed = { provider: '', model: 'glm-5.2' };
+    handlers.set('wizard:get-setup-model', async () =>
+      success({
+        state: {
+          kind: 'unset',
+          effective: { provider: 'z-ai', model: 'glm-5.2' },
+        },
+        committed,
+      }),
+    );
+
+    await service.open();
+
+    expect(service.setupModel()).toEqual({
+      status: 'ready',
+      data: {
+        state: {
+          kind: 'unset',
+          effective: { provider: 'z-ai', model: 'glm-5.2' },
+        },
+        committed,
+        undoBaseline: committed,
+        commitSeq: 0,
+      },
+      error: null,
+    });
+  });
+
   it('applies the Setup receipt and ignores a superseded load', async () => {
     const pending = deferred<RpcResult<unknown>>();
     handlers.set('wizard:get-setup-model', () => pending.promise);

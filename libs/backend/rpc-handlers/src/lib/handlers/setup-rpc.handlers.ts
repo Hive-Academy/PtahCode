@@ -440,7 +440,7 @@ export class SetupRpcHandlers {
         this.workspaceProvider.getWorkspaceRoot(),
       );
       const state = setupPairState(resolution);
-      return resolution.kind === 'set'
+      return resolution.kind === 'set' || resolution.kind === 'unset'
         ? { state, committed: resolution.storedPair }
         : { state };
     });

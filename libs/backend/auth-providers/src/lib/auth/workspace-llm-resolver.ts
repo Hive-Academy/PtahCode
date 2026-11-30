@@ -501,6 +501,21 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         ? activeAuth.providerId
         : ANTHROPIC_DIRECT_PROVIDER_ID;
     const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
+    const isDirectAnthropic = catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID;
+
+    // A third party with no cached catalogue yet still trusts the stored id
+    // as-is (nothing to check it against), same as every other admission
+    // path in this class. Direct Anthropic is different: its catalogue is
+    // ALWAYS null (no live catalogue at all, by design — see the comment
+    // below), so "no catalogue" never means "not fetched yet" there, only
+    // "unverifiable". A model saved under a different (e.g. third-party)
+    // provider could otherwise reach Anthropic unverified once the active
+    // provider changes; a `claude-` shape is required instead, the same
+    // check `acceptRequestedModel` uses for a requested override.
+    const verifiedForCurrentProvider = (id: string): boolean =>
+      catalog !== null
+        ? catalog.includes(id)
+        : !isDirectAnthropic || id.startsWith('claude-');
 
     const tierFallback = (): string | undefined => {
       const persistedTiers = this.providerModels.getModelTiers(
@@ -522,25 +537,22 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       );
     };
 
-    let concreteModel: string | undefined;
-    if (isConcreteModelId(requestedModel)) {
-      concreteModel =
-        catalog === null || catalog.includes(requestedModel)
-          ? requestedModel
-          : tierFallback();
-    } else {
-      concreteModel = tierFallback();
-    }
+    let concreteModel: string | undefined =
+      isConcreteModelId(requestedModel) &&
+      verifiedForCurrentProvider(requestedModel)
+        ? requestedModel
+        : tierFallback();
 
     // Direct Anthropic has no registry `defaultTiers` and no live catalogue,
-    // so no concrete id can resolve above. Keep the tier alias instead, as
-    // the chat path does: the Claude CLI resolves it.
-    if (
-      !concreteModel &&
-      catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID &&
-      isSetupModelIdForAuth(requestedModel, activeAuth.authMethod)
-    ) {
-      concreteModel = requestedModel.toLowerCase();
+    // so `tierFallback` cannot resolve. A genuine tier alias is kept, as the
+    // chat path does: the Claude CLI resolves it. Anything else that reached
+    // here was not verified for the current provider either (above) —
+    // default to `sonnet` rather than fail Setup outright, the same default
+    // an unset model gets.
+    if (!concreteModel && isDirectAnthropic) {
+      concreteModel = isTierAliasModelId(requestedModel)
+        ? requestedModel.toLowerCase()
+        : 'sonnet';
     }
 
     if (!concreteModel) {
@@ -593,6 +605,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     return {
       kind: 'unset',
       snapshot: this.toSetupSnapshot(built.profile),
+      storedPair: { provider: '', model: requestedModel },
     };
   }
 

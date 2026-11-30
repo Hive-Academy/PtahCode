@@ -54,15 +54,21 @@ export type ResolvedSetupSnapshot = WorkspaceLlmSnapshot & {
 /**
  * Strict resolution of the Setup provider/model pair.
  *
- * Success carries the pair's snapshot with isolated auth. Failure mirrors the
- * `invalid` / `unavailable` variants of `SetupPairState` exactly (`source`
- * separates a stored Setup pair that cannot run from an unset workspace whose
- * effective pair cannot run), so a failure can be surfaced as a
- * `SetupPairState` without re-mapping.
+ * Success carries the pair's snapshot with isolated auth. `storedPair` is the
+ * pair as saved, for Undo and for redisplaying a pending edit — present on
+ * `'set'` (a pinned provider and model) and, since #1559, on `'unset'` too
+ * when a model preference is stored without a pinned provider (`provider:
+ * ''`, following the active provider with that model). It is absent on
+ * `'unset'` only when nothing at all is stored.
+ *
+ * Failure mirrors the `invalid` / `unavailable` variants of `SetupPairState`
+ * exactly (`source` separates a stored Setup pair that cannot run from an
+ * unset workspace whose effective pair cannot run), so a failure can be
+ * surfaced as a `SetupPairState` without re-mapping.
  */
 export type SetupResolution =
   | { kind: 'set'; snapshot: ResolvedSetupSnapshot; storedPair?: ModelPair }
-  | { kind: 'unset'; snapshot: ResolvedSetupSnapshot }
+  | { kind: 'unset'; snapshot: ResolvedSetupSnapshot; storedPair?: ModelPair }
   | Extract<SetupPairState, { kind: 'invalid' | 'unavailable' }>;
 
 /**

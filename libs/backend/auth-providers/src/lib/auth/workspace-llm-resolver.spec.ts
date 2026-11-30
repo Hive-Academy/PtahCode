@@ -936,6 +936,36 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
+    it('keeps a genuine claude- id as-is under direct Anthropic, which has no cached catalog to check it against', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'claude-opus-4-1' },
+        workspaceA: { authMethod: 'apiKey' },
+        apiKey: 'sk-ant-stored',
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'anthropic', model: 'claude-opus-4-1' },
+      });
+    });
+
+    it('falls back to sonnet when a model stored under a different provider reaches direct Anthropic, which has no catalog to verify it against', async () => {
+      // 'glm-5.2' was a valid id while a third party (e.g. z-ai) was active.
+      // Anthropic's catalog is always null, so unlike a third party it can
+      // never confirm the id is stale: an unverifiable, non-`claude-` id
+      // must not pass through unchecked (#1559 follow-up).
+      const h = await setupHarness({
+        global: { 'setup.model': 'glm-5.2' },
+        workspaceA: { authMethod: 'apiKey' },
+        apiKey: 'sk-ant-stored',
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+      });
+    });
+
     it('refuses to inherit or pin an unsupported active provider even with a stored model preference', async () => {
       const h = await setupHarness({
         global: { 'setup.model': 'sonnet' },
