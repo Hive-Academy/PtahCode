@@ -153,6 +153,13 @@ type IpcSenderRole = 'main' | ChildViewKind;
  * shows comes from the snapshot the main renderer publishes, except the
  * active image or PDF, which it reads through `file:viewBinary`. Bytes stay
  * out of the snapshot. Any other method gets an RPC error reply.
+ *
+ * A text file's "Open in editor" button (issue #1524) needs
+ * `editor:detectTargets` and `editor:openFile`; the window always sends
+ * `scope: 'external-link'`, and its viewer asks the user before opening a
+ * file outside every workspace. The button's remembered-editor preference
+ * (`settings:get` / `settings:set`) stays main-window only: without it the
+ * button falls back to its default editor.
  */
 export const DISPLAY_WINDOW_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   'displayWindow:getState',
@@ -161,6 +168,8 @@ export const DISPLAY_WINDOW_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   'artifacts:openLink',
   'file:viewBinary',
   'file:viewContent',
+  'editor:detectTargets',
+  'editor:openFile',
 ]);
 
 /**

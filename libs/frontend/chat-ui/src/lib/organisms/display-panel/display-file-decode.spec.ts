@@ -38,4 +38,18 @@ describe('withHtmlPreviewCsp', () => {
     expect(HTML_PREVIEW_CSP).toContain("default-src 'none'");
     expect(HTML_PREVIEW_CSP).not.toMatch(/https?:|\*/);
   });
+
+  it.each([
+    ['<!DOCTYPE html><html><body>x</body></html>', '<!DOCTYPE html>'],
+    ['  \n<!doctype html>\n<p>x</p>', '  \n<!doctype html>'],
+    ['﻿<!DocType html><p>x</p>', '﻿<!DocType html>'],
+  ])('keeps a leading doctype first and puts the CSP right after it: %j', (source, doctype) => {
+    const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">`;
+    expect(withHtmlPreviewCsp(source)).toBe(`${doctype}${meta}${source.slice(doctype.length)}`);
+  });
+
+  it('does not treat a doctype after other content as leading', () => {
+    const html = withHtmlPreviewCsp('<p>a</p><!doctype html>');
+    expect(html.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
+  });
 });

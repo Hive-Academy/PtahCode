@@ -140,6 +140,8 @@ describe('IpcBridge — detached Display window sender role', () => {
       'displayWindow:action',
       'displayWindow:close',
       'displayWindow:getState',
+      'editor:detectTargets',
+      'editor:openFile',
       'file:viewBinary',
       'file:viewContent',
     ]);

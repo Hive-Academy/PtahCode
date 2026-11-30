@@ -211,7 +211,9 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
       files: state.files.some((item) => item.key === key)
         ? state.files.map((item) =>
             item.key === key
-              ? { ...item, ...file, path, workspaceRoot, key }
+              ? // `line` is set explicitly: a path-only re-open omits it, and
+                // the spread alone would keep the previous link's line.
+                { ...item, ...file, path, workspaceRoot, key, line: file.line }
               : item,
           )
         : [...state.files, { ...file, path, workspaceRoot, key, readStatus: 'unread' }],

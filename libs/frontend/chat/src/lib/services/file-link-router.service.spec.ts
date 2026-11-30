@@ -14,8 +14,15 @@
 import { TestBed } from '@angular/core/testing';
 import { VSCodeService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { FileLinkRouterService } from './file-link-router.service';
+import {
+  FileLinkRouterService,
+  STANDALONE_FILE_DOCK_TAB_ID,
+} from './file-link-router.service';
 import { DisplayDockRegistry, DisplayDockState } from './display-dock/display-dock.state';
+import {
+  DisplayWindowSync,
+  type DisplayWindowSource,
+} from './display-window/display-window-sync.service';
 
 const mockOpenFile = jest.fn<
   void,
@@ -40,6 +47,7 @@ jest.mock('@ptah-extension/core', () => {
 describe('FileLinkRouterService', () => {
   let findTabByIdAcrossWorkspaces: jest.Mock;
   let isElectron: boolean;
+  const bindSource = jest.fn<() => void, [DisplayWindowSource]>(() => () => undefined);
 
   function configure(workspaceRoot = 'D:/active'): FileLinkRouterService {
     TestBed.resetTestingModule();
@@ -59,6 +67,7 @@ describe('FileLinkRouterService', () => {
           provide: TabManagerService,
           useValue: { findTabByIdAcrossWorkspaces, activeTabId: () => 'tab-1' },
         },
+        { provide: DisplayWindowSync, useValue: { bindSource } },
       ],
     });
     return TestBed.inject(FileLinkRouterService);
@@ -243,20 +252,37 @@ describe('FileLinkRouterService', () => {
       expect(mockOpenFile).not.toHaveBeenCalled();
     });
 
-    it('rejects, logging, when no display dock is registered for the resolved tab', async () => {
-      const errorSpy = jest
-        .spyOn(console, 'error')
-        .mockImplementation(() => undefined);
+    it('opens in its own Display-window dock when no chat dock is registered (Tasks board)', async () => {
       const router = configure();
 
-      await expect(router.open({ path: 'src/a.ts' })).rejects.toThrow(
-        'No display surface is available to open src/a.ts.',
-      );
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('[FileLinkRouter]'),
-      );
+      await router.open({ path: 'docs/plan.md' });
+      await router.open({ path: 'src/a.ts', line: 4 });
+
+      expect(bindSource).toHaveBeenCalledTimes(1);
+      const source = bindSource.mock.calls[0][0];
+      expect(source.passive).toBe(true);
+      expect(source.tabId()).toBe(STANDALONE_FILE_DOCK_TAB_ID);
+      const state = source.dock.tab(STANDALONE_FILE_DOCK_TAB_ID);
+      expect(state.open).toBe(true);
+      expect(state.files).toMatchObject([
+        { kind: 'markdown-file', workspaceRoot: 'D:/active' },
+        { kind: 'text-file', line: 4 },
+      ]);
+      expect(source.dock.windowRequest()).toMatchObject({
+        tabId: STANDALONE_FILE_DOCK_TAB_ID,
+        focus: true,
+      });
       expect(mockOpenFile).not.toHaveBeenCalled();
-      errorSpy.mockRestore();
+    });
+
+    it('prefers a registered chat dock over its own dock', async () => {
+      const router = configure();
+      const dock = registerDock('tab-1');
+
+      await router.open({ path: 'src/a.ts' });
+
+      expect(dock.tab('tab-1').files).toHaveLength(1);
+      expect(bindSource).not.toHaveBeenCalled();
     });
   });
 

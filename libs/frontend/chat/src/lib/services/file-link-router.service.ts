@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject, signal } from '@angular/core';
 import {
   VSCodeService,
   rpcCall,
@@ -11,7 +11,12 @@ import type {
   MarkdownFileLinkTarget,
 } from '@ptah-extension/markdown';
 import type { FileOpenResult } from '@ptah-extension/shared';
-import { DisplayDockRegistry, type DisplayFileKind } from './display-dock/display-dock.state';
+import {
+  DisplayDockRegistry,
+  DisplayDockState,
+  type DisplayFileKind,
+} from './display-dock/display-dock.state';
+import { DisplayWindowSync } from './display-window/display-window-sync.service';
 
 /**
  * The display kind for `path`'s extension. Never `null`: an extension this
@@ -33,6 +38,13 @@ export function displayKindForPath(path: string): DisplayFileKind {
 }
 
 const LOG_PREFIX = '[FileLinkRouter]';
+
+/**
+ * The tab id of the router's own dock, used when no chat view has registered
+ * a dock for the resolved tab (Electron started on the standalone Tasks
+ * surface). It is never a real chat tab id.
+ */
+export const STANDALONE_FILE_DOCK_TAB_ID = 'ptah-file-links';
 
 /** Hosts rendered markdown. The context search deliberately starts OUTSIDE it. */
 const MARKDOWN_HOST_SELECTOR = 'markdown, [markdown]';
@@ -95,6 +107,9 @@ export class FileLinkRouterService
   private readonly vscode = inject(VSCodeService);
   private readonly tabManager = inject(TabManagerService);
   private readonly displayDocks = inject(DisplayDockRegistry);
+  private readonly injector = inject(Injector);
+  /** Created on first use; see {@link standaloneDock}. */
+  private standalone: DisplayDockState | null = null;
 
   /**
    * `MarkdownFileLinkHandler`. The listener has already called
@@ -111,6 +126,8 @@ export class FileLinkRouterService
   /**
    * `IFileLinkOpener`. Rejects when the file could not be routed, so a caller
    * that shows an error (the tasks board) shows it only on a real failure.
+   * On Electron every link routes: with no registered dock for the resolved
+   * tab it opens in the router's own dock ({@link standaloneDock}).
    *
    * A backend refusal is NOT a rejection on Electron: the dock renders a
    * blocked file with the reason, through the same error flow as any other
@@ -121,13 +138,11 @@ export class FileLinkRouterService
   async open(request: FileLinkOpenRequest): Promise<void> {
     const context = this.resolveContext(request.origin ?? null);
     if (this.vscode.isElectron) {
-      const tabId = context.tabId ?? this.tabManager.activeTabId();
-      const displayDock = tabId ? this.displayDocks.get(tabId) : undefined;
-      if (!tabId || !displayDock) {
-        const reason = `No display surface is available to open ${request.path}.`;
-        console.error(`${LOG_PREFIX} ${reason}`);
-        throw new Error(reason);
-      }
+      const activeTabId = context.tabId ?? this.tabManager.activeTabId();
+      const registered = activeTabId ? this.displayDocks.get(activeTabId) : undefined;
+      const [tabId, displayDock] = activeTabId && registered
+        ? [activeTabId, registered]
+        : [STANDALONE_FILE_DOCK_TAB_ID, this.standaloneDock()];
       displayDock.openFile(tabId, {
         kind: displayKindForPath(request.path),
         path: request.path,
@@ -139,6 +154,28 @@ export class FileLinkRouterService
       return;
     }
     await this.openInVsCode(request, context);
+  }
+
+  /**
+   * The dock for a link opened while no chat view has registered one for the
+   * resolved tab, e.g. a Tasks board artifact when Electron starts on the
+   * standalone Tasks surface. It is bound once to the detached Display window
+   * as a passive source, so its `openFile` request opens and fills that
+   * window, the same surface a chat link uses; it never falls back to the Git
+   * panel (issue #1524). `DisplayWindowSync` is resolved here, not eagerly,
+   * so the VS Code path never constructs it.
+   */
+  private standaloneDock(): DisplayDockState {
+    if (this.standalone) return this.standalone;
+    const dock = new DisplayDockState();
+    this.injector.get(DisplayWindowSync).bindSource({
+      tabId: signal(STANDALONE_FILE_DOCK_TAB_ID).asReadonly(),
+      dock,
+      focusVersion: signal(0).asReadonly(),
+      passive: true,
+    });
+    this.standalone = dock;
+    return dock;
   }
 
   /**

@@ -39,10 +39,19 @@ export function decodeBase64(
 export const HTML_PREVIEW_CSP =
   "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; media-src data: blob:; font-src data:";
 
+/** A leading doctype, after an optional BOM and whitespace. */
+const LEADING_DOCTYPE = /^\uFEFF?\s*<!doctype\b[^>]*>/i;
+
 /**
  * Put the preview CSP before any document content. A `<meta>` CSP applies to
- * the content that follows it, so it must come first.
+ * the content that follows it, so it must come first, except after a
+ * leading doctype: content before the doctype puts the page in quirks mode,
+ * so the doctype stays first and the CSP follows it directly.
  */
 export function withHtmlPreviewCsp(html: string): string {
-  return `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">${html}`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">`;
+  const doctype = LEADING_DOCTYPE.exec(html)?.[0];
+  return doctype === undefined
+    ? `${meta}${html}`
+    : `${doctype}${meta}${html.slice(doctype.length)}`;
 }
