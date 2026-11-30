@@ -83,8 +83,11 @@ function ownerIsDead(pid: number): boolean {
 
 const ticketPattern = /^(choosing|\d+)-(\d+)-(\d+)-((?:([a-f0-9]{64})-)?[a-f0-9-]+)$/;
 const processIdentityPrefix = '000';
-/** Age after which a lease from an unidentifiable host counts as abandoned. */
-const staleUnknownHostLeaseMs = 30 * 60_000;
+/**
+ * Age after which a lease from an unidentifiable host counts as abandoned.
+ * Twice the 30-minute worktree git timeout, so a live mutation keeps its lease.
+ */
+const staleUnknownHostLeaseMs = 60 * 60_000;
 
 function startTimeKey(startTime: string): string {
   const hash = createHash('sha256').update(startTime).digest('hex');

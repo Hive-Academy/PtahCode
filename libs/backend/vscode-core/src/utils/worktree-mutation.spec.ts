@@ -197,7 +197,7 @@ describe('worktree mutation lease from an unidentified host', () => {
   let queue: string;
   const run: GitWriteRunner = async () => ({ exitCode: 0, stdout: '.', stderr: '' });
   const logger = { warn: jest.fn() };
-  const thirtyOneMinutesAgo = () => new Date(Date.now() - 31 * 60_000);
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
 
   beforeEach(async () => {
     root = await fs.mkdtemp(join(tmpdir(), 'ptah-worktree-lease-'));
@@ -238,15 +238,23 @@ describe('worktree mutation lease from an unidentified host', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
+  it('keeps an unknown-host lease past the 30-minute git timeout', async () => {
+    const ticket = join(queue, '1-4242-000123-aaaa');
+    await fs.writeFile(ticket, '');
+    await fs.utimes(ticket, minutesAgo(45), minutesAgo(45));
+    await expectBlocked(ticket);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it('clears an old lease whose host cannot be identified and warns', async () => {
     const ticket = join(queue, '1-4242-000123-aaaa');
     await fs.writeFile(ticket, '');
-    await fs.utimes(ticket, thirtyOneMinutesAgo(), thirtyOneMinutesAgo());
+    await fs.utimes(ticket, minutesAgo(61), minutesAgo(61));
     await expect(withWorktreeMutationLease(root, async () => 'acquired', run))
       .resolves.toBe('acquired');
     await expect(fs.stat(ticket)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('1-4242-000123-aaaa'));
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('age 31 min'));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('age 61 min'));
   });
 
   it('keeps an old lease from a known foreign host', async () => {
@@ -254,7 +262,7 @@ describe('worktree mutation lease from an unidentified host', () => {
     const foreign = createHash('sha256').update('foreign-scope').digest('hex');
     const ticket = join(queue, `1-4242-000123-${foreign}-aaaa`);
     await fs.writeFile(ticket, '');
-    await fs.utimes(ticket, thirtyOneMinutesAgo(), thirtyOneMinutesAgo());
+    await fs.utimes(ticket, minutesAgo(61), minutesAgo(61));
     await expectBlocked(ticket);
     expect(logger.warn).not.toHaveBeenCalled();
   });
