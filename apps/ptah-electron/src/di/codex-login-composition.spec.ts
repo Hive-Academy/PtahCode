@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { container } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
@@ -7,15 +9,71 @@ import {
   type ICodexLoginService,
   type ICodexReadinessReader,
 } from '@ptah-extension/auth-providers';
-import { CODEX_RUNTIME_TOKENS, CodexAccountProbe, type CodexSelection, type CodexSelectionSnapshotPort } from '@ptah-extension/codex-runtime';
-import { PLATFORM_TOKENS, type IProcessSpawner, type IUserInteraction } from '@ptah-extension/platform-core';
+import { CODEX_RUNTIME_TOKENS, CodexAccountProbe, type CodexAccountProbeResult, type CodexSelection, type CodexSelectionSnapshotPort } from '@ptah-extension/codex-runtime';
+import { PLATFORM_TOKENS, type IProcessSpawner, type IUserInteraction, type SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { sanitizeScenario } from '../replay/scenario-sanitizer';
 import { electronCodexAccountProbe } from './codex-account-probe-composition';
 import { CODEX_SIGN_IN_QUIT_HANDLE, type CodexSignInQuitHandle, registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 
+class LoginChild extends EventEmitter implements SpawnedProcessHandle {
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly killed = false;
+  readonly exitCode = null;
+  readonly pid = 777;
+  readonly whenSpawned = Promise.resolve(this.pid);
+  kill = jest.fn(() => true);
+}
+
 describe('Electron Codex sign-in composition', () => {
   const logger = { info: jest.fn(), warn: jest.fn() } as unknown as Logger;
+
+  it('refreshes ordinary readiness reads after successful sign-in', async () => {
+    const scope = container.createChildContainer();
+    const child = new LoginChild();
+    scope.register(SDK_TOKENS.SDK_PROCESS_SPAWNER, {
+      useValue: { spawnProcess: () => child } satisfies IProcessSpawner,
+    });
+    scope.register(PLATFORM_TOKENS.USER_INTERACTION, { useValue: { openExternal: jest.fn() } });
+    scope.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, {
+      useValue: { clearCache: jest.fn(), getSignInOutcome: async () => 'signed-in' },
+    });
+    scope.register(CODEX_RUNTIME_TOKENS.SelectionSnapshot, {
+      useValue: {
+        selectForOpen: async (): Promise<CodexSelection> => ({
+          selected: { path: '/synthetic/codex', version: '0.165.0', source: 'installed', reason: 'test' },
+        }),
+      } satisfies Pick<CodexSelectionSnapshotPort, 'selectForOpen'>,
+    });
+
+    try {
+      registerElectronCodexReadinessAndLogin(scope, logger);
+      const accountProbe = electronCodexAccountProbe(scope, logger);
+      const accountUpdated = jest.spyOn(accountProbe, 'accountUpdated');
+      const signedIn: CodexAccountProbeResult = {
+        source: 'provider-cli', checkedAt: 2, status: 'signed-in', account: { type: 'apiKey' },
+      };
+      const probe = jest.spyOn(accountProbe, 'probe')
+        .mockResolvedValueOnce({ source: 'provider-cli', checkedAt: 1, status: 'signed-out' })
+        .mockResolvedValue(signedIn);
+      const readiness = scope.resolve<ICodexReadinessReader>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_READINESS);
+      const login = scope.resolve<ICodexLoginService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_LOGIN);
+      await expect(readiness.read({})).resolves.toMatchObject({ signIn: { outcome: 'signed-out' } });
+      const onStatus = jest.fn();
+      await login.start({}, onStatus);
+      child.emit('close', 0);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'succeeded' }));
+      expect(accountUpdated).toHaveBeenCalledTimes(1);
+      await expect(readiness.read({})).resolves.toMatchObject({ signIn: { outcome: 'signed-in' } });
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally {
+      await scope.dispose();
+    }
+  });
 
   it('registers both services without resolving the snapshot and handles shutdown before and after creation', async () => {
     const scope = container.createChildContainer();

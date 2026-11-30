@@ -58,6 +58,8 @@ type AccountRead = (options: {
 export class CodexReadinessReader implements ICodexReadinessReader {
   private active: Set<Answer> | null = null;
   private followUp: Set<Answer> | null = null;
+  private cacheGeneration = 0;
+  private activeGeneration = 0;
   private last: {
     result: AuthGetCodexReadinessResponse;
     completedAt: number;
@@ -70,6 +72,11 @@ export class CodexReadinessReader implements ICodexReadinessReader {
     private readonly host: ReadinessHost = NODE_HOST,
     private readonly account?: AccountRead,
   ) {}
+
+  clearCache(): void {
+    this.last = null;
+    this.cacheGeneration++;
+  }
 
   read(
     options: AuthGetCodexReadinessParams = {},
@@ -98,7 +105,8 @@ export class CodexReadinessReader implements ICodexReadinessReader {
       };
 
       if (this.active) {
-        if (options.refresh) (this.followUp ??= new Set()).add(answer);
+        if (options.refresh || this.activeGeneration !== this.cacheGeneration)
+          (this.followUp ??= new Set()).add(answer);
         else this.active.add(answer);
         deadline = setTimeout(
           () => answer(this.timeoutResult()),
@@ -125,9 +133,11 @@ export class CodexReadinessReader implements ICodexReadinessReader {
   }
 
   private start(callers: Set<Answer>, refresh: boolean): void {
+    const generation = this.cacheGeneration;
     this.active = callers;
+    this.activeGeneration = generation;
     void this.probe(refresh).then((result) => {
-      if (!this.isTimeout(result))
+      if (generation === this.cacheGeneration && !this.isTimeout(result))
         this.last = { result, completedAt: this.host.now() };
       else this.last = null;
       this.active = null;

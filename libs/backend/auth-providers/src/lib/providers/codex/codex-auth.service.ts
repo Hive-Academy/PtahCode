@@ -12,7 +12,6 @@ import {
 export class CodexAuthService implements ICodexAuthService {
   private readonly owner: CodexHomeAuthService;
   private readonly home: string;
-  private readonly delegate: ICodexAuthService;
 
   constructor(
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH)
@@ -20,14 +19,17 @@ export class CodexAuthService implements ICodexAuthService {
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER)
     codexHome: CodexHomeResolver = new CodexHomeResolver(),
   ) {
-    // Preserve explicit injected homes; canonicalize the existing default resolver
+    // Preserve explicit injected homes; normalize the existing default resolver
     // without changing its registration (owned by batch 5c).
     this.home =
       codexHome.path === new CodexHomeResolver().path
         ? resolveCodexHome()
         : codexHome.path;
     this.owner = owner;
-    this.delegate = this.owner.forHome(this.home);
+  }
+
+  private get delegate(): ICodexAuthService {
+    return this.owner.forHome(this.home);
   }
   getAccountUsageEligibility() {
     return this.owner.getUsageEligibility(this.home);

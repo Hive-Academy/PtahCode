@@ -290,21 +290,24 @@ export class ProviderRpcHandlers {
    * model appears without a Ptah release. Ptah no longer reads the private
    * ChatGPT account model route.
    *
-   * When the catalog lists no model, the fetcher throws a `ModelListError`:
-   * `not-signed-in` when the Codex account reports no login, else the
-   * classified reason the catalog read failed with. Only when the catalog
-   * answered with no models is the result `[]` (reported as `empty`). There is
+   * Without models, a signed-out account yields `not-signed-in`.
+   * Otherwise a catalog error keeps its classified reason. An unreadable
+   * account yields `not-signed-in` if there is no such error, and a missing
+   * catalog yields `no-live-source` for a signed-in account. An empty catalog
+   * from a signed-in account returns `[]` (reported as `empty`). There is
    * no static fallback: a hardcoded ID list would hide every model that
    * shipped after it.
    */
   private registerCodexDynamicFetcher(): void {
     this.providerModels.registerDynamicFetcher('openai-codex', async () => {
       let lastFailure: ModelListFailureReason | undefined;
+      let catalogAnswered = false;
       try {
         const adapter = this.cliDetection.getAdapter('codex');
         const catalog = adapter?.listModels
           ? await adapter.listModels()
           : undefined;
+        catalogAnswered = catalog !== undefined;
         if (catalog && catalog.length > 0) {
           this.logger.info(
             `[ProviderRpc] Fetched ${catalog.length} Codex models from the selected app-server catalog`,
@@ -345,6 +348,8 @@ export class ProviderRpcHandlers {
         );
         throw new ModelListError(lastFailure);
       }
+      if (signedIn === undefined) throw new ModelListError('not-signed-in');
+      if (!catalogAnswered) throw new ModelListError('no-live-source');
       this.logger.info('[ProviderRpc] The Codex model catalog listed nothing');
       return [];
     });

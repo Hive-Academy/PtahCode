@@ -37,6 +37,7 @@ export function registerElectronCodexReadinessAndLogin(
 ): void {
   registerElectronCodexAccountProbe(container, logger);
   let created: CodexLoginService | undefined;
+  let readiness: CodexReadinessReader | undefined;
   container.register<CodexSignInQuitHandle>(CODEX_SIGN_IN_QUIT_HANDLE, {
     useValue: {
       isActive: () => created?.isActive() ?? false,
@@ -61,10 +62,12 @@ export function registerElectronCodexReadinessAndLogin(
         codexAuth: c.resolve<ICodexAuthService>(
           AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,
         ),
-        onSignedIn: (codexHome) =>
+        onSignedIn: (codexHome) => {
           electronCodexAccountProbe(container, logger).accountUpdated(
             electronCodexAccountHome({ CODEX_HOME: codexHome }),
-          ),
+          );
+          readiness?.clearCache();
+        },
         spawner: c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
         userInteraction: c.resolve<IUserInteraction>(
           PLATFORM_TOKENS.USER_INTERACTION,
@@ -75,19 +78,19 @@ export function registerElectronCodexReadinessAndLogin(
     }),
   });
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_READINESS, {
-    useFactory: instanceCachingFactory(
-      (c) =>
-        new CodexReadinessReader(
-          selection,
-          c.resolve<ICodexAuthService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH),
-          logger,
-          undefined,
-          (options) =>
-            electronCodexAccountProbe(container, logger).probe(
-              electronCodexAccountHome(),
-              options,
-            ),
-        ),
-    ),
+    useFactory: instanceCachingFactory((c) => {
+      readiness = new CodexReadinessReader(
+        selection,
+        c.resolve<ICodexAuthService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH),
+        logger,
+        undefined,
+        (options) =>
+          electronCodexAccountProbe(container, logger).probe(
+            electronCodexAccountHome(),
+            options,
+          ),
+      );
+      return readiness;
+    }),
   });
 }
