@@ -57,6 +57,9 @@ function makeJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
     nextRunAt: 1_700_000_600_000,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
     ...overrides,
   };
 }
@@ -166,6 +169,9 @@ describe('CronJobService', () => {
         workspaceRoot: null,
         enabled: undefined,
         createdBy: { kind: 'user' },
+        maxTurns: undefined,
+        providerId: undefined,
+        model: undefined,
       });
       expect(dto).toEqual({
         id: JOB_ID,
@@ -181,6 +187,9 @@ describe('CronJobService', () => {
         nextRunAt: job.nextRunAt,
         createdBy: { kind: 'user' },
         lastRunStatus: 'succeeded',
+        maxTurns: null,
+        providerId: null,
+        model: null,
       });
     });
 
@@ -301,6 +310,63 @@ describe('CronJobService', () => {
         'prompt',
       );
       expect(scheduler.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('maxTurns / providerId / model (#1531 Phase A)', () => {
+    it('passes a valid budget and provider through to the scheduler', () => {
+      scheduler.create.mockReturnValue(
+        makeJob({ maxTurns: 80, providerId: 'z-ai', model: 'glm-5.3' }),
+      );
+
+      service.create(
+        { ...validInput, maxTurns: 80, providerId: 'z-ai', model: 'glm-5.3' },
+        { kind: 'user' },
+      );
+
+      expect(scheduler.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxTurns: 80,
+          providerId: 'z-ai',
+          model: 'glm-5.3',
+        }),
+      );
+    });
+
+    it.each([
+      ['a zero maxTurns', { maxTurns: 0 }, 'maxTurns'],
+      ['a non-integer maxTurns', { maxTurns: 1.5 }, 'maxTurns'],
+      ['a maxTurns above the ceiling', { maxTurns: 201 }, 'maxTurns'],
+      ['an empty providerId', { providerId: '  ' }, 'providerId'],
+      ['an unknown providerId', { providerId: 'not-a-real-provider' }, 'providerId'],
+      // Direct Anthropic is a workspace-wide auth-method choice, not a
+      // per-provider credential — Phase A does not support pinning it.
+      ['direct Anthropic as providerId', { providerId: 'anthropic' }, 'providerId'],
+      // Codex has no Claude-SDK route (#1530): rejected at save time, not
+      // left to fail on every fire.
+      ['Codex as providerId', { providerId: 'openai-codex' }, 'providerId'],
+      ['an empty model', { model: '  ' }, 'model'],
+      ['a model above the limit', { model: 'm'.repeat(201) }, 'model'],
+    ] as const)('rejects %s on create and update', (_label, override, field) => {
+      expectValidationError(
+        () => service.create({ ...validInput, ...override }, { kind: 'user' }),
+        field,
+      );
+      expect(scheduler.create).not.toHaveBeenCalled();
+      expectValidationError(() => service.update(JOB_ID, override), field);
+      expect(scheduler.update).not.toHaveBeenCalled();
+    });
+
+    it('clears a previously-set budget/provider/model with null', () => {
+      scheduler.update.mockReturnValue(makeJob());
+
+      service.update(JOB_ID, { maxTurns: null, providerId: null, model: null });
+
+      expect(scheduler.update).toHaveBeenCalledWith(JOB_ID, {
+        maxTurns: null,
+        providerId: null,
+        model: null,
+      });
     });
   });
 

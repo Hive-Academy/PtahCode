@@ -43,6 +43,9 @@ function setup(expr: string, lastRunAt: number, window: number) {
     nextRunAt: null,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
   };
   const run = jest.fn().mockResolvedValue(undefined);
   const jobs: IJobStore = {

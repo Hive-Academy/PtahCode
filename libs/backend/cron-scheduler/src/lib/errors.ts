@@ -36,7 +36,10 @@ export type CronJobValidationField =
   | 'cronExpr'
   | 'timezone'
   | 'id'
-  | 'requiredOutputs';
+  | 'requiredOutputs'
+  | 'maxTurns'
+  | 'providerId'
+  | 'model';
 
 /**
  * Thrown by `CronJobService` when caller input is rejected before it reaches

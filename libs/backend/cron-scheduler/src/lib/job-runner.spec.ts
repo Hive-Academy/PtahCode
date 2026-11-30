@@ -69,6 +69,9 @@ function drainJob(): ScheduledJob {
     nextRunAt: null,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
   };
 }
 
