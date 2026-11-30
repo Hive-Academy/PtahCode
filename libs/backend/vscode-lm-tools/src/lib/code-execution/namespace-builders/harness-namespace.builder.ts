@@ -22,6 +22,7 @@ import {
 import {
   HARNESS_DEFAULT_MCP_TARGETS,
   HARNESS_PLUGIN_ID_PREFIX,
+  MCP_STDIO_APPROVAL_DENIED_COPY,
   MCP_STDIO_APPROVAL_PENDING_COPY,
   MESSAGE_TYPES,
   buildSkillDescriptorId,
@@ -231,6 +232,12 @@ export interface HarnessMcpInstallOutcome {
    * yet. Absent for a remote server and for an already-approved command.
    */
   awaitingApproval?: boolean;
+  /**
+   * The user BLOCKED this stdio command earlier (#1506), so Ptah runs nothing
+   * and the decision stands. Never set together with
+   * {@link awaitingApproval}.
+   */
+  approvalBlocked?: boolean;
 }
 
 /** Environment / header maps carried on an MCP transport config. */
@@ -1087,10 +1094,12 @@ export function buildHarnessNamespace(
       const warnings: string[] = [];
       let deferred = false;
       let awaitingApproval = false;
+      let approvalBlocked = false;
       for (const result of results) {
         if (result.success) {
           recordedTargets.push(result.target);
           if (result.awaitingApproval === true) awaitingApproval = true;
+          if (result.approvalBlocked === true) approvalBlocked = true;
         } else if (result.deferred === true) {
           deferred = true;
         } else {
@@ -1118,6 +1127,12 @@ export function buildHarnessNamespace(
         warnings.push(
           `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
         );
+      } else if (approvalBlocked) {
+        // The user already refused this exact command. Report the decision and
+        // do not point at the Allow button again.
+        warnings.push(
+          `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
+        );
       }
 
       return {
@@ -1129,6 +1144,7 @@ export function buildHarnessNamespace(
         results,
         warnings,
         ...(awaitingApproval ? { awaitingApproval: true } : {}),
+        ...(approvalBlocked ? { approvalBlocked: true } : {}),
       };
     },
 

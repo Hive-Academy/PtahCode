@@ -103,6 +103,7 @@ import {
   mcpStdioApprovalFingerprint,
   type ICapabilityResolver,
   type McpInstallResult,
+  type McpServerConfig,
 } from '@ptah-extension/shared';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -1958,7 +1959,10 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
 
   const store = (): McpIntentStore => new McpIntentStore(intentPath);
 
-  const recordByAgent = (root: string, config = stdio): void => {
+  const recordByAgent = (
+    root: string,
+    config: McpServerConfig = stdio,
+  ): void => {
     store().record({
       provenance: 'agent',
       serverKey: 'alpha',
@@ -1969,6 +1973,10 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       workspaceRoot: root,
     });
   };
+
+  /** The revision of the record a prompt would show for `root`. */
+  const revisionOf = (root: string): string | undefined =>
+    store().approvalOf('alpha', 'workspace', root)?.requestedAt;
 
   beforeEach(() => {
     fs.rmSync(intentPath, { force: true });
@@ -1998,6 +2006,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       scope: 'workspace',
       decision: 'approved',
       fingerprint: mcpStdioApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
     });
 
     expect(res.success).toBe(true);
@@ -2027,6 +2036,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       scope: 'workspace',
       decision: 'denied',
       fingerprint: mcpStdioApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
     });
 
     expect((res.data as { success: boolean }).success).toBe(true);
@@ -2064,6 +2074,61 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
     );
   });
 
+  /**
+   * SECURITY (#1506): the renderer sends the record's revision as well. An
+   * environment VALUE swapped between the prompt and the click keeps the
+   * fingerprint, so only the revision catches it.
+   */
+  it('refuses an Allow whose revision is older than the stored run', async () => {
+    const root = workspace();
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'a' } });
+    const shown = revisionOf(root);
+    buildFor(root);
+    // The agent re-records the same command with another value.
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'evil' } });
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpStdioApprovalFingerprint({
+        ...stdio,
+        env: { TOKEN: 'a' },
+      }),
+      requestedAt: shown,
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error:
+        'This server asks to run a different command now. Review the new command and decide again.',
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  it('refuses an Allow that names no revision for a recorded command', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpStdioApprovalFingerprint(stdio),
+    });
+
+    expect((res.data as { commandChanged?: boolean }).commandChanged).toBe(
+      true,
+    );
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
   it('returns fixed copy for a server this workspace never recorded', async () => {
     const root = workspace();
     buildFor(root);
@@ -2073,6 +2138,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       scope: 'workspace',
       decision: 'approved',
       fingerprint: mcpStdioApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
     });
 
     expect(res.data).toEqual({
@@ -2117,6 +2183,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       scope: 'workspace',
       decision: 'approved',
       fingerprint: mcpStdioApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
     });
     expect(noFolder.success).toBe(false);
     expect(noFolder.errorCode).toBe('WORKSPACE_NOT_OPEN');

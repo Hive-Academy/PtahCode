@@ -212,6 +212,7 @@ describe('McpStdioApprovalComponent', () => {
           scope: 'workspace',
           decision: 'approved',
           fingerprint: FINGERPRINT,
+          requestedAt: PENDING.requestedAt,
         },
       },
     ]);
@@ -230,6 +231,7 @@ describe('McpStdioApprovalComponent', () => {
       scope: 'global',
       decision: 'denied',
       fingerprint: FINGERPRINT,
+      requestedAt: PENDING.requestedAt,
     });
   });
 
@@ -287,6 +289,65 @@ describe('McpStdioApprovalComponent', () => {
     // One call only: the refusal is never retried.
     expect(approvalCalls()).toHaveLength(1);
     expect(button('stdio-approval-allow')?.disabled).toBe(false);
+  });
+
+  /**
+   * The store re-reads the installed slice before it reports a changed
+   * command, so by the time the message arrives the row on screen is the NEW
+   * revision. A message keyed by the prompt would be invisible.
+   */
+  it('keeps the refusal visible after the list reloads with a new revision', async () => {
+    const newer: McpStdioApproval = {
+      ...PENDING,
+      requestedAt: '2026-11-01T09:00:00.000Z',
+    };
+    responders['mcpDirectory:setStdioApproval'] = () => {
+      responders['mcpDirectory:listInstalled'] = () =>
+        ok({ servers: [intentRow({ approval: newer })] });
+      return ok({
+        success: false,
+        commandChanged: true,
+        error: COMMAND_CHANGED_COPY,
+      });
+    };
+    await mount([intentRow({ approval: PENDING })]);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+
+    expect(textsOf('stdio-approval-error')).toEqual([COMMAND_CHANGED_COPY]);
+    expect(approvalCalls()[0].params).toMatchObject({
+      requestedAt: PENDING.requestedAt,
+    });
+
+    // A second Allow decides the run now on screen, not the refused one.
+    button('stdio-approval-allow')?.click();
+    await settle();
+
+    expect(approvalCalls()[1].params).toMatchObject({
+      requestedAt: newer.requestedAt,
+    });
+  });
+
+  /**
+   * A linked worktree lists its main checkout's records, but the decision
+   * writes to the open workspace's bucket, so it would always fail here.
+   */
+  it('states where to decide, and offers no button, for a main checkout row', async () => {
+    await mount([
+      intentRow({
+        approval: PENDING,
+        approvalBlockedReason:
+          '"acme" was recorded for the main checkout D:\\repo. Open that folder in Ptah to allow or block its command.',
+      }),
+    ]);
+
+    expect(textsOf('stdio-approval-command')).toEqual(['npx']);
+    expect(textsOf('stdio-approval-elsewhere')).toEqual([
+      '"acme" was recorded for the main checkout D:\\repo. Open that folder in Ptah to allow or block its command.',
+    ]);
+    expect(button('stdio-approval-allow')).toBeNull();
+    expect(button('stdio-approval-block')).toBeNull();
   });
 
   it('shows fixed copy, and keeps the prompt, when the call fails', async () => {

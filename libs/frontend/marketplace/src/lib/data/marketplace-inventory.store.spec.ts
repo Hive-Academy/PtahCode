@@ -1857,6 +1857,7 @@ describe('MarketplaceInventoryStore', () => {
       serverKey: 'acme',
       scope: 'workspace' as const,
       fingerprint: '["npx",["-y","acme"],["API_KEY"]]',
+      requestedAt: '2026-11-01T08:00:00.000Z',
     };
 
     const loadIntent = async (): Promise<void> => {
@@ -1899,6 +1900,7 @@ describe('MarketplaceInventoryStore', () => {
         scope: 'workspace',
         decision: 'approved',
         fingerprint: target.fingerprint,
+        requestedAt: target.requestedAt,
       });
       expect(outcome).toEqual({ status: 'saved' });
       expect(listCalls()).toBe(listsBefore + 1);

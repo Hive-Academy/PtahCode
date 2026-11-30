@@ -30,23 +30,45 @@ export const STDIO_APPROVAL_SCOPE_LABELS: Readonly<
 /**
  * One recorded stdio command that waits for a decision, or was blocked.
  *
- * SECURITY: `envNames` carries the environment variable NAMES only. An
- * environment VALUE never leaves the installed row, so no template binding and
- * no attribute can print one.
+ * SECURITY: `envNames` carries the environment variable NAMES only. The host
+ * empties the values of an installed row that carries a decision record, so
+ * the renderer never holds one, and no template binding and no attribute can
+ * print one.
  */
 export interface StdioApprovalPrompt {
-  /** `serverKey` + scope + fingerprint: the identity of one decision. */
+  /** `serverKey` + scope + fingerprint + revision: one decision. */
   readonly id: string;
+  /**
+   * `serverKey` + scope: the RECORD the decision addresses, across revisions.
+   *
+   * A refusal is keyed by this, not by {@link StdioApprovalPrompt.id}: the
+   * store re-reads the installed slice before it reports a changed command, so
+   * the row that shows the message is already the NEW revision, with a new
+   * `id`. The key and the scope do not change with a revision.
+   */
+  readonly targetId: string;
   readonly serverKey: string;
   readonly scope: CapabilityScope;
   /** `pending` asks the question; `denied` shows the blocked state. */
   readonly state: Exclude<McpStdioApprovalState, 'approved'>;
   /** {@link mcpStdioApprovalFingerprint} of the command shown here. */
   readonly fingerprint: string;
+  /**
+   * {@link McpStdioApproval.requestedAt} of the record shown here. Sent with
+   * the decision: the fingerprint cannot see an environment VALUE, so this is
+   * what lets the host refuse a run that changed after this prompt was drawn.
+   */
+  readonly requestedAt: string;
   readonly command: string;
   readonly args: readonly string[];
   /** `Object.keys` of the recorded environment. Never its values. */
   readonly envNames: readonly string[];
+  /**
+   * Why this workspace cannot decide, when it cannot. A linked worktree lists
+   * its main checkout's records, and the decision writes to that checkout, so
+   * the row states where to go and offers no button.
+   */
+  readonly blockedReason?: string;
 }
 
 /**
@@ -64,14 +86,22 @@ function promptOf(server: InstalledMcpServer): StdioApprovalPrompt | null {
   if (config.type !== 'stdio' || scope === undefined) return null;
   const fingerprint = mcpStdioApprovalFingerprint(config);
   return {
-    id: `${server.serverKey}\u0000${scope}\u0000${fingerprint}`,
+    // `requestedAt` is part of the identity: a re-recorded run keeps the same
+    // fingerprint when only an environment value changed, and that is a new
+    // decision, not the one already on screen.
+    id: `${server.serverKey}\u0000${scope}\u0000${fingerprint}\u0000${approval.requestedAt}`,
+    targetId: `${server.serverKey}\u0000${scope}`,
     serverKey: server.serverKey,
     scope,
     state,
     fingerprint,
+    requestedAt: approval.requestedAt,
     command: config.command,
     args: config.args ?? [],
     envNames: Object.keys(config.env ?? {}),
+    ...(server.approvalBlockedReason === undefined
+      ? {}
+      : { blockedReason: server.approvalBlockedReason }),
   };
 }
 
@@ -79,9 +109,10 @@ function promptOf(server: InstalledMcpServer): StdioApprovalPrompt | null {
  * The prompts of an installed list, in list order, one per decision.
  *
  * The host emits one installed row per install target, so the same recorded
- * command arrives several times; rows that share a key, a scope AND a
- * fingerprint are one decision and get one prompt. The same key in two scopes
- * keeps two prompts: the two records can hold different commands.
+ * command arrives several times; rows that share a key, a scope, a fingerprint
+ * AND the record's `requestedAt` are one decision and get one prompt. The same
+ * key in two scopes keeps two prompts: the two records can hold different
+ * commands.
  */
 export function stdioApprovalPrompts(
   groups: readonly InstalledServerGroup[],
@@ -253,7 +284,7 @@ export function stdioApprovalPrompts(
                 }
               </dl>
 
-              @if (errors().get(prompt.id); as message) {
+              @if (errors().get(prompt.targetId); as message) {
                 <p
                   role="alert"
                   class="rounded-md border border-error/40 bg-error/10 px-3 py-2 text-xs text-base-content"
@@ -263,6 +294,14 @@ export function stdioApprovalPrompts(
                 </p>
               }
 
+              @if (prompt.blockedReason; as reason) {
+                <p
+                  class="rounded-md border border-base-300 bg-base-200/40 px-3 py-2 text-xs text-base-content-muted"
+                  data-testid="stdio-approval-elsewhere"
+                >
+                  {{ reason }}
+                </p>
+              } @else {
               <div class="flex flex-wrap gap-1.5">
                 <button
                   type="button"
@@ -311,6 +350,7 @@ export function stdioApprovalPrompts(
                   </button>
                 }
               </div>
+              }
             </li>
           }
         </ul>
@@ -342,7 +382,13 @@ export class McpStdioApprovalComponent {
   protected readonly busy = signal<ReadonlyMap<string, StdioApprovalDecision>>(
     new Map(),
   );
-  /** The last refusal of each prompt, by prompt id. */
+  /**
+   * The last refusal of each record, by {@link StdioApprovalPrompt.targetId}.
+   *
+   * Not by prompt id: a `commandChanged` refusal arrives after the store has
+   * re-read the list, so the row on screen is the new revision and a message
+   * under the old id would never be seen.
+   */
   protected readonly errors = signal<ReadonlyMap<string, string>>(new Map());
 
   /**
@@ -356,16 +402,17 @@ export class McpStdioApprovalComponent {
   });
 
   /**
-   * Send one decision. A refusal stays on the row as fixed copy; the store has
-   * already re-read the list when the recorded command changed, so there is no
-   * silent retry.
+   * Send one decision. The request names the revision the prompt showed, so a
+   * run the agent rewrote in between is refused, not approved. A refusal stays
+   * with the RECORD as fixed copy, so the row of the new revision shows it
+   * after the store re-reads the list. There is no silent retry.
    */
   protected async decide(
     prompt: StdioApprovalPrompt,
     decision: StdioApprovalDecision,
   ): Promise<void> {
     if (this.busy().has(prompt.id)) return;
-    this.setError(prompt.id, null);
+    this.setError(prompt.targetId, null);
     this.setBusy(prompt.id, decision);
     try {
       const outcome = await this.inventory.setServerStdioApproval(
@@ -373,11 +420,12 @@ export class McpStdioApprovalComponent {
           serverKey: prompt.serverKey,
           scope: prompt.scope,
           fingerprint: prompt.fingerprint,
+          requestedAt: prompt.requestedAt,
         },
         decision,
       );
       if (outcome.status === 'failed') {
-        this.setError(prompt.id, outcome.message);
+        this.setError(prompt.targetId, outcome.message);
       }
     } finally {
       this.setBusy(prompt.id, null);

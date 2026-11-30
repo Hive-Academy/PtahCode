@@ -170,6 +170,16 @@ export const SetMcpStdioApprovalSchema = z.object({
    * fingerprint approve whatever is stored at that moment.
    */
   fingerprint: z.string().min(1),
+  /**
+   * SECURITY (#1506): `requestedAt` of the record the prompt showed. The
+   * fingerprint covers the command, the arguments and the environment KEYS
+   * only, so a swapped environment VALUE keeps it unchanged while changing
+   * what runs. Each rewrite of the run gets a new `requestedAt`, so the store
+   * refuses a decision that names an older record. It is optional here
+   * because blocking a command that carries no record needs no timestamp;
+   * the store REQUIRES it for every record it holds.
+   */
+  requestedAt: z.string().min(1).optional(),
 });
 
 export type SetMcpStdioApprovalInput = z.infer<

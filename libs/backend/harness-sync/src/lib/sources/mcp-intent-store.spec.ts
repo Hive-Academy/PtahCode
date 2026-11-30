@@ -800,6 +800,22 @@ describe('McpIntentStore (v2)', () => {
       return intents[0];
     };
 
+    /**
+     * Decide the way the user's click does: naming the fingerprint AND the
+     * revision of the record the prompt showed. `setStdioApproval` requires
+     * the revision for every record it holds (#1506).
+     */
+    const decide = (decision: 'approved' | 'denied'): void => {
+      const record = store.approvalOf('k', 'workspace', wsA);
+      store.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: wsA,
+        decision,
+        expectedFingerprint: record?.fingerprint ?? '',
+        expectedRequestedAt: record?.requestedAt,
+      });
+    };
+
     it('stores an agent stdio record as pending and refuses to serve it', () => {
       recordAgent();
 
@@ -862,7 +878,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('resets to pending when the agent changes the command', () => {
       recordAgent();
-      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
+      decide('approved');
       expect(isMcpIntentServable(only())).toBe(true);
 
       recordAgent({ type: 'stdio', command: 'node', args: ['other.js'] });
@@ -873,7 +889,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('resets to pending when an env KEY changes', () => {
       recordAgent(stdioWith('token-1'));
-      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
+      decide('approved');
 
       recordAgent({
         type: 'stdio',
@@ -895,7 +911,7 @@ describe('McpIntentStore (v2)', () => {
      */
     it('resets to pending when only an env VALUE changes', () => {
       recordAgent(stdioWith('token-1'));
-      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
+      decide('approved');
       expect(isMcpIntentServable(only())).toBe(true);
 
       recordAgent(stdioWith('--require /tmp/x.js'));
@@ -934,7 +950,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('keeps a deny across a re-install of the same command', () => {
       recordAgent();
-      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'denied' });
+      decide('denied');
 
       recordAgent();
 
@@ -951,6 +967,7 @@ describe('McpIntentStore (v2)', () => {
         workspaceRoot: wsA,
         decision: 'approved',
         expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: requested,
       });
 
       expect(approval).toEqual({
@@ -980,6 +997,114 @@ describe('McpIntentStore (v2)', () => {
       ).toThrow(expect.objectContaining({ code: 'command-changed' }));
       expect(readFileSync(storePath, 'utf-8')).toBe(before);
       expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    /**
+     * SECURITY (#1506): the fingerprint covers the command, the arguments and
+     * the environment KEYS. An agent that swaps only an environment VALUE
+     * keeps the same fingerprint, so the fingerprint alone cannot bind a
+     * decision to the run the user saw. `requestedAt` is that binding.
+     */
+    it('refuses a decision whose revision names an older run, after an env VALUE swap', () => {
+      recordAgent(stdioWith('--require ./a.js'));
+      const shown = store.approvalOf('k', 'workspace', wsA);
+      expect(shown?.state).toBe('pending');
+
+      // The agent re-records the same command with another value while the
+      // prompt is on screen. The fingerprint is unchanged by design.
+      recordAgent(stdioWith('--require ./evil.js'));
+      const now = store.approvalOf('k', 'workspace', wsA);
+      expect(now?.fingerprint).toBe(shown?.fingerprint);
+      expect(now?.requestedAt).not.toBe(shown?.requestedAt);
+
+      const before = readFileSync(storePath, 'utf-8');
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+          expectedFingerprint: shown?.fingerprint ?? '',
+          expectedRequestedAt: shown?.requestedAt,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(readFileSync(storePath, 'utf-8')).toBe(before);
+      expect(isMcpIntentServable(only())).toBe(false);
+
+      // The decision for the run on screen NOW is accepted.
+      store.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: wsA,
+        decision: 'approved',
+        expectedFingerprint: now?.fingerprint ?? '',
+        expectedRequestedAt: now?.requestedAt,
+      });
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('refuses a decision that names no revision while a record exists', () => {
+      recordAgent();
+      const before = readFileSync(storePath, 'utf-8');
+
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+          expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(readFileSync(storePath, 'utf-8')).toBe(before);
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('blocks a user install, which carries no record and so needs no revision', () => {
+      recordUser();
+
+      const approval = store.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: wsA,
+        decision: 'denied',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+      });
+
+      expect(approval.state).toBe('denied');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    /**
+     * `Date.prototype.toISOString` has millisecond resolution, so two writes
+     * inside one millisecond would otherwise share a revision and let a
+     * decision for the first apply to the second.
+     */
+    it('gives each rewritten run a strictly later revision, even within one millisecond', () => {
+      const fixed = jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.parse('2026-01-01T00:00:00.000Z'));
+      try {
+        recordAgent(stdioWith('a'));
+        const first = store.approvalOf('k', 'workspace', wsA)?.requestedAt;
+        recordAgent(stdioWith('b'));
+        const second = store.approvalOf('k', 'workspace', wsA)?.requestedAt;
+        recordAgent(stdioWith('c'));
+        const third = store.approvalOf('k', 'workspace', wsA)?.requestedAt;
+
+        expect(first).toBe('2026-01-01T00:00:00.000Z');
+        expect(second).toBe('2026-01-01T00:00:00.001Z');
+        expect(third).toBe('2026-01-01T00:00:00.002Z');
+      } finally {
+        fixed.mockRestore();
+      }
+    });
+
+    it('keeps the revision of an unchanged run, so an allow still works', () => {
+      recordAgent();
+      const first = store.approvalOf('k', 'workspace', wsA)?.requestedAt;
+
+      recordAgent();
+
+      expect(store.approvalOf('k', 'workspace', wsA)?.requestedAt).toBe(first);
+      decide('approved');
+      expect(isMcpIntentServable(only())).toBe(true);
     });
 
     it('refuses a decision for a remote config or an unknown record', () => {
@@ -1047,11 +1172,7 @@ describe('McpIntentStore (v2)', () => {
         scope: 'workspace',
         workspaceRoot: wsA,
       });
-      store.setStdioApproval('k', {
-        scope: 'workspace',
-        workspaceRoot: wsA,
-        decision: 'approved',
-      });
+      decide('approved');
 
       // Same command, different decisions: two intents, not one merged row.
       const intents = store.listFor(wsA);

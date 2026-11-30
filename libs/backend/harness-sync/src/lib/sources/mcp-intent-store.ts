@@ -257,6 +257,17 @@ export interface McpIntentApprovalInput {
    * prompt and the click is never approved by accident.
    */
   expectedFingerprint?: string;
+  /**
+   * `requestedAt` of the record the user was shown. The fingerprint covers the
+   * command, the arguments and the environment KEYS only, so an environment
+   * VALUE swapped between the prompt and the click keeps the same fingerprint.
+   * Every change of the run writes a new `requestedAt` (see
+   * {@link pendingApproval}), so this identifies the exact record. It is
+   * REQUIRED for a bucket that already carries a record; a bucket with none
+   * (blocking a command the user installed themselves) takes a decision
+   * without it.
+   */
+  expectedRequestedAt?: string;
 }
 
 /** Which record {@link McpIntentStore.forget} drops targets from. */
@@ -674,16 +685,18 @@ export class McpIntentStore {
    * Allow or block one agent-recorded stdio command (#1506), and return the
    * stored decision.
    *
-   * The decision is bound to the bucket's CURRENT command: pass the
-   * fingerprint the user was shown as `expectedFingerprint` and a command
-   * that changed in between is refused rather than approved blind. A decision
-   * is written even when the bucket carried no record yet, so blocking a
-   * server the user installed themselves also works.
+   * The decision is bound to the bucket's CURRENT record: pass the fingerprint
+   * the user was shown as `expectedFingerprint` and that record's
+   * `requestedAt` as `expectedRequestedAt`. A run that changed in between is
+   * refused rather than approved blind, including a change of an environment
+   * VALUE, which no fingerprint can show. A decision is written even when the
+   * bucket carried no record yet, so blocking a server the user installed
+   * themselves also works.
    *
    * @throws {@link McpIntentScopeError} `workspace-root-required` without a
    *   root, `not-recorded` when that scope has no record of the key,
-   *   `not-stdio` for a remote config, and `command-changed` on a
-   *   fingerprint mismatch.
+   *   `not-stdio` for a remote config, and `command-changed` on a fingerprint
+   *   mismatch or on a `requestedAt` that does not name the stored record.
    * @throws {@link McpIntentPersistError} when the file cannot be read or
    *   written.
    */
@@ -716,6 +729,19 @@ export class McpIntentStore {
     if (
       input.expectedFingerprint !== undefined &&
       input.expectedFingerprint !== fingerprint
+    ) {
+      throw new McpIntentScopeError(
+        'command-changed',
+        `The command of MCP server "${serverKey}" changed. Review it again.`,
+      );
+    }
+    // The fingerprint cannot see an environment VALUE, so it alone does not
+    // prove the decision covers the stored run. A record re-written between
+    // the prompt and the click carries a new `requestedAt`; refuse the stale
+    // decision instead of applying it to a run the user never saw.
+    if (
+      bucket.approval !== undefined &&
+      input.expectedRequestedAt !== bucket.approval.requestedAt
     ) {
       throw new McpIntentScopeError(
         'command-changed',
@@ -837,18 +863,37 @@ function nextApproval(
   if (previous?.approval !== undefined) {
     return unchanged
       ? previous.approval
-      : pendingApproval(mcpStdioApprovalFingerprint(input.config));
+      : pendingApproval(
+          mcpStdioApprovalFingerprint(input.config),
+          previous.approval.requestedAt,
+        );
   }
   if (unchanged) return undefined;
   return pendingApproval(mcpStdioApprovalFingerprint(input.config));
 }
 
-/** A fresh `pending` record for the run `fingerprint` describes. */
-function pendingApproval(fingerprint: string): McpStdioApproval {
+/**
+ * A fresh `pending` record for the run `fingerprint` describes (#1506).
+ *
+ * `requestedAt` is the REVISION of the run, not only a timestamp. A decision
+ * names it (see {@link McpIntentStore.setStdioApproval}), which is what binds
+ * an Allow to the exact run the prompt showed: the fingerprint cannot see an
+ * environment value, so a value swap keeps the fingerprint and must be caught
+ * here. Therefore it has to differ from the record it replaces. The clock has
+ * millisecond resolution and two writes can land inside one millisecond, so a
+ * value that is not strictly greater is stepped forward by 1 ms.
+ */
+function pendingApproval(
+  fingerprint: string,
+  replaces?: string,
+): McpStdioApproval {
+  const now = Date.now();
+  const previous = replaces === undefined ? NaN : Date.parse(replaces);
+  const at = Number.isNaN(previous) ? now : Math.max(now, previous + 1);
   return {
     state: 'pending',
     fingerprint,
-    requestedAt: new Date().toISOString(),
+    requestedAt: new Date(at).toISOString(),
   };
 }
 

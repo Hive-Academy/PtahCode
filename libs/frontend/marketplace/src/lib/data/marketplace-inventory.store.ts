@@ -169,6 +169,12 @@ export interface McpStdioApprovalTarget {
   readonly scope: CapabilityScope;
   /** {@link mcpStdioApprovalFingerprint} of the command the user saw. */
   readonly fingerprint: string;
+  /**
+   * {@link McpStdioApproval.requestedAt} of the record the user saw. The
+   * fingerprint carries no environment VALUE, so this is what lets the host
+   * refuse a decision for a run that changed after the prompt was drawn.
+   */
+  readonly requestedAt?: string;
 }
 
 /**
@@ -920,6 +926,9 @@ export class MarketplaceInventoryStore {
         scope: row.scope,
         decision,
         fingerprint: row.fingerprint,
+        ...(row.requestedAt === undefined
+          ? {}
+          : { requestedAt: row.requestedAt }),
       });
       if (!result.isSuccess()) {
         return this.approvalFailed(APPROVAL_FAILURE_COPY, false);

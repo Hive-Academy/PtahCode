@@ -82,6 +82,7 @@ import {
   type McpServerConfig,
   type McpServerOrigin,
   type McpStdioApproval,
+  type McpStdioApprovalState,
   type SmitheryInstalledRecord,
 } from '@ptah-extension/shared';
 import { worktreeMainRoot } from '../cli-agents/git-main-checkout-root';
@@ -271,10 +272,40 @@ export class McpInstallService {
     }
     this.options.onIntentsChanged?.();
     // #1506: an agent-recorded stdio command is saved but not served yet, so
-    // the caller can say so instead of implying the server is running.
-    const approval = this.intents.approvalOf(serverKey, scope, workspaceRoot);
-    const awaiting = approval !== undefined && approval.state !== 'approved';
-    return targets.map((target) => recorded(target, awaiting));
+    // the caller can say so instead of implying the server is running. Only
+    // this case can carry a record, so no other install re-reads the file.
+    const gated =
+      config.type === 'stdio' && (this.options.provenance ?? 'agent') !== 'user';
+    if (!gated) return targets.map((target) => recorded(target));
+    return targets.map((target) =>
+      recorded(target, this.approvalStateOf(serverKey, scope, workspaceRoot)),
+    );
+  }
+
+  /**
+   * The stored decision's state right after a write, or `pending` when the
+   * record cannot be read (#1506).
+   *
+   * The intent IS saved at this point, so a read failure must not throw over
+   * a successful install. It must also not report a ready server: without the
+   * record there is no proof of an approval, and the gateway serves nothing it
+   * cannot read either.
+   */
+  private approvalStateOf(
+    serverKey: string,
+    scope: CapabilityScope,
+    workspaceRoot?: string,
+  ): McpStdioApprovalState | undefined {
+    try {
+      return this.intents.approvalOf(serverKey, scope, workspaceRoot)?.state;
+    } catch (error: unknown) {
+      if (!(error instanceof McpIntentPersistError)) throw error;
+      this.options.warn?.(
+        'MCP install: the saved approval record could not be read',
+        { serverKey, scope },
+      );
+      return 'pending';
+    }
   }
 
   /**
@@ -628,11 +659,31 @@ export class McpInstallService {
               where.mainCheckout,
             ),
           };
+    // #1506: a row that carries a decision record feeds the approval prompt,
+    // which shows environment NAMES. Keep the keys, drop the values, so no
+    // value crosses the RPC boundary. The fingerprint reads the keys only, so
+    // the renderer still computes the same one.
+    const approvalRow =
+      intent.approval === undefined
+        ? {}
+        : {
+            approval: intent.approval,
+            ...(where.mainCheckout === undefined
+              ? {}
+              : {
+                  approvalBlockedReason: mainCheckoutApprovalReason(
+                    serverKey,
+                    where.mainCheckout,
+                  ),
+                }),
+          };
+    const rowConfig =
+      intent.approval === undefined ? config : withoutEnvValues(config);
     return targets.map((target) => ({
       serverKey,
       target,
       configPath: this.intents.filePath,
-      config,
+      config: rowConfig,
       managedByPtah: true,
       origin: 'ptah-intent' as const,
       originLabel: ORIGIN_LABELS['ptah-intent'],
@@ -640,7 +691,7 @@ export class McpInstallService {
       scope: where.scope,
       // #1506: present only while the stdio command waits for the user or is
       // blocked, so the Installed tab can prompt for it.
-      ...(intent.approval === undefined ? {} : { approval: intent.approval }),
+      ...approvalRow,
     }));
   }
 
@@ -757,17 +808,25 @@ export class McpInstallService {
 /**
  * A target whose intent change was saved. `configPath` is empty: no config
  * file was written, the gateway serves the intent — unless the stdio command
- * still waits for the user (#1506), which `awaitingApproval` reports.
+ * waits for the user or the user blocked it (#1506), which `awaitingApproval`
+ * and `approvalBlocked` report separately. A blocked command must not tell the
+ * user again to allow it: the user already refused this exact command.
  */
 function recorded(
   target: McpInstallTarget,
-  awaitingApproval = false,
+  approvalState?: McpStdioApprovalState,
 ): McpInstallResult {
+  const flag =
+    approvalState === 'pending'
+      ? { awaitingApproval: true as const }
+      : approvalState === 'denied'
+        ? { approvalBlocked: true as const }
+        : {};
   return {
     target,
     configPath: '',
     success: true,
-    ...(awaitingApproval ? { awaitingApproval: true } : {}),
+    ...flag,
   };
 }
 
@@ -835,6 +894,39 @@ function mainCheckoutRemovalReason(
     `${mainCheckout}, and this worktree uses it from there. Open that folder ` +
     'in Ptah to remove it.'
   );
+}
+
+/**
+ * Why a main-checkout intent row takes no decision in a linked worktree
+ * (#1506). `setStdioApproval` addresses the bucket of the OPEN workspace, so a
+ * decision made here would not find the main checkout's record.
+ */
+function mainCheckoutApprovalReason(
+  serverKey: string,
+  mainCheckout: string,
+): string {
+  return (
+    `"${serverKey}" was recorded for the main checkout ${mainCheckout}. ` +
+    'Open that folder in Ptah to allow or block its command.'
+  );
+}
+
+/**
+ * The same stdio config with every environment VALUE emptied, keys in place
+ * (#1506).
+ *
+ * A value decides what the command does as surely as an argument does, and the
+ * approval prompt shows names only. Dropping the values here means no value
+ * reaches the RPC result, the renderer, or a renderer log. A remote config is
+ * returned unchanged: it spawns nothing and takes no approval.
+ */
+function withoutEnvValues(config: McpServerConfig): McpServerConfig {
+  if (config.type !== 'stdio') return config;
+  const env = config.env;
+  if (env === undefined || Object.keys(env).length === 0) return config;
+  const blanked: Record<string, string> = {};
+  for (const name of Object.keys(env)) blanked[name] = '';
+  return { ...config, env: blanked };
 }
 
 /**

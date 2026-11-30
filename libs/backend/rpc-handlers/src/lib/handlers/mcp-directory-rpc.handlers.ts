@@ -704,9 +704,11 @@ export class McpDirectoryRpcHandlers {
    * `mcpDirectory:setStdioApproval` (#1506): record the user's Allow or Block
    * for one agent-recorded stdio command.
    *
-   * The renderer sends the fingerprint its prompt showed, so a command that
-   * the agent changed in between is refused instead of approved. A refusal
-   * carries fixed copy; the cause stays in the log.
+   * The renderer sends the fingerprint AND the `requestedAt` its prompt
+   * showed, so a run that the agent changed in between is refused instead of
+   * approved. The timestamp also catches a swapped environment value, which no
+   * fingerprint can show. A refusal carries fixed copy; the cause stays in the
+   * log.
    */
   private registerSetStdioApproval(): void {
     this.rpcHandler.registerMethod<
@@ -734,6 +736,9 @@ export class McpDirectoryRpcHandlers {
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
           decision: input.decision,
           expectedFingerprint: input.fingerprint,
+          ...(input.requestedAt === undefined
+            ? {}
+            : { expectedRequestedAt: input.requestedAt }),
         });
         return { success: true, approval };
       } catch (error: unknown) {

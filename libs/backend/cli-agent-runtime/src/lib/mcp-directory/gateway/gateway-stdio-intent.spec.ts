@@ -274,6 +274,11 @@ describe('workspace-scoped stdio install through the gateway', () => {
           workspaceRoot: root,
           decision: 'approved',
           expectedFingerprint: mcpStdioApprovalFingerprint(config),
+          expectedRequestedAt: store.approvalOf(
+            'stdiocheck',
+            'workspace',
+            root,
+          )?.requestedAt,
         });
         sources.invalidate();
 
@@ -294,6 +299,12 @@ describe('workspace-scoped stdio install through the gateway', () => {
           scope: 'workspace',
           workspaceRoot: root,
           decision: 'denied',
+          expectedFingerprint: mcpStdioApprovalFingerprint(config),
+          expectedRequestedAt: store.approvalOf(
+            'stdiocheck',
+            'workspace',
+            root,
+          )?.requestedAt,
         });
 
         // The same command again: the deny stands, so nothing is spawned.
@@ -318,6 +329,12 @@ describe('workspace-scoped stdio install through the gateway', () => {
           scope: 'workspace',
           workspaceRoot: root,
           decision: 'approved',
+          expectedFingerprint: mcpStdioApprovalFingerprint(config),
+          expectedRequestedAt: store.approvalOf(
+            'stdiocheck',
+            'workspace',
+            root,
+          )?.requestedAt,
         });
         first.sources.invalidate();
         expect((await listTools(first.gateway)).length).toBe(1);

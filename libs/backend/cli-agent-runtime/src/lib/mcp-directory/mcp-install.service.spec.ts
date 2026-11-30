@@ -729,6 +729,78 @@ describe('McpInstallService', () => {
       });
     });
 
+    /**
+     * SECURITY (#1506): the prompt shows environment NAMES. A value decides
+     * what the command does, so it must not cross the RPC boundary at all —
+     * not even inside the row's `config`, where no component prints it but a
+     * renderer log or a devtools inspection would.
+     */
+    it('empties the environment values of a row that carries a decision', async () => {
+      const withEnv = {
+        type: 'stdio' as const,
+        command: 'node',
+        args: ['s.js'],
+        env: { TOKEN: 'super-secret', NODE_OPTIONS: '--require ./x.js' },
+      };
+      await agent().install('r/k', 'k', withEnv, ['claude'], tmp);
+
+      const rows = await service().listInstalled(tmp);
+      const row = rows.find(
+        (candidate) =>
+          candidate.serverKey === 'k' && candidate.origin === 'ptah-intent',
+      );
+      expect(row?.config).toEqual({ ...withEnv, env: { TOKEN: '', NODE_OPTIONS: '' } });
+      expect(JSON.stringify(rows)).not.toContain('super-secret');
+      expect(JSON.stringify(rows)).not.toContain('--require ./x.js');
+      // The keys stay, so the prompt lists the names and the fingerprint of
+      // the row still matches the stored record.
+      expect(row?.approval?.fingerprint).toBe(
+        mcpStdioApprovalFingerprint(row?.config ?? withEnv),
+      );
+      // The stored intent keeps the values: the gateway needs them to spawn.
+      expect(intents.listFor(tmp)[0]?.config).toEqual(withEnv);
+    });
+
+    it('keeps the values of a row with no decision record', async () => {
+      const withEnv = {
+        type: 'stdio' as const,
+        command: 'node',
+        env: { TOKEN: 'user-chose-this' },
+      };
+      await service().install('r/k', 'k', withEnv, ['claude'], tmp);
+
+      const rows = await service().listInstalled(tmp);
+      const row = rows.find((candidate) => candidate.origin === 'ptah-intent');
+      expect(row?.approval).toBeUndefined();
+      expect(row?.config).toEqual(withEnv);
+    });
+
+    it('reports a re-install of a blocked command as blocked, not as waiting', async () => {
+      const svc = agent();
+      await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+      svc.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: tmp,
+        decision: 'denied',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
+      });
+
+      const results = await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+
+      // The record is saved as asked, and the deny stands.
+      expect(results).toEqual([
+        {
+          target: 'claude',
+          configPath: '',
+          success: true,
+          approvalBlocked: true,
+        },
+      ]);
+      expect(intents.approvalOf('k', 'workspace', tmp)?.state).toBe('denied');
+    });
+
     it('records a decision and tells the gateway to refresh', async () => {
       const onIntentsChanged = jest.fn();
       const svc = agent({ onIntentsChanged });
@@ -740,6 +812,8 @@ describe('McpInstallService', () => {
         workspaceRoot: tmp,
         decision: 'approved',
         expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
       });
 
       expect(approval.state).toBe('approved');
@@ -770,6 +844,9 @@ describe('McpInstallService', () => {
         scope: 'workspace',
         workspaceRoot: tmp,
         decision: 'denied',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
       });
       const rows = await service().listInstalled(tmp);
       expect(
@@ -1092,6 +1169,34 @@ describe('McpInstallService', () => {
         });
         expect(fromMain?.removalBlockedReason).toContain(mainRoot);
         expect(fromMain?.removalBlockedReason).toContain('Open that folder');
+      });
+
+      /**
+       * #1506: `setStdioApproval` addresses the OPEN workspace's bucket, so a
+       * decision taken in the worktree would not find the main checkout's
+       * record. The row says where to decide instead of offering a button
+       * that always fails.
+       */
+      it('marks a pending main checkout row as undecidable here, and keeps its own decidable', async () => {
+        const byAgent = (): McpInstallService =>
+          new McpInstallService(null, intents, {
+            provenance: 'agent',
+            homeDir: tmp,
+            mainCheckoutRoot: (candidate) =>
+              candidate === worktree ? mainRoot : null,
+          });
+        await byAgent().install('r/m', 'from-main', stdio, ['claude'], mainRoot);
+        await byAgent().install('r/w', 'own', stdio, ['cursor'], worktree);
+
+        const rows = await linked().listInstalled(worktree);
+        const fromMain = rows.find((row) => row.serverKey === 'from-main');
+        const own = rows.find((row) => row.serverKey === 'own');
+
+        expect(fromMain?.approval?.state).toBe('pending');
+        expect(fromMain?.approvalBlockedReason).toContain(mainRoot);
+        expect(fromMain?.approvalBlockedReason).toContain('Open that folder');
+        expect(own?.approval?.state).toBe('pending');
+        expect(own?.approvalBlockedReason).toBeUndefined();
       });
 
       it('feeds the main checkout rows to the capability inventory too', async () => {
