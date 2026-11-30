@@ -573,6 +573,247 @@ describe('SkillJudgeService', () => {
     expect(result.items[0].outcomes).toEqual([]);
   });
 
+  describe('Normal output contract (#1549)', () => {
+    function respondInTurn(
+      execute: ReturnType<typeof fixture>['execute'],
+      ...turns: SDKMessage[]
+    ): void {
+      let call = 0;
+      execute.mockImplementation(async (config) => {
+        config.onProviderSubmit?.({
+          provider: 'submitted-provider',
+          model: config.model,
+        });
+        return stream(turns[Math.min(call++, turns.length - 1)]);
+      });
+    }
+
+    it('tells the model the exact key names and limits the parser enforces', async () => {
+      const { service, execute } = fixture();
+      const item = stackItem('React');
+      respond(execute, success({ items: [noSkill(item)] }));
+
+      await service.judge(request([item]));
+
+      const instructions = execute.mock.calls[0][0].systemPromptAppend ?? '';
+      expect(instructions).toContain('"verdict":"install"');
+      expect(instructions).toContain('"verdict":"build"');
+      expect(instructions).toContain('"verdict":"no-skill"');
+      expect(instructions).toContain('"itemId"');
+      expect(instructions).toContain('"outcomes"');
+      expect(instructions).toContain('"candidateId"');
+      expect(instructions).toContain('"proposal"');
+      expect(instructions).toContain('1 to 280 characters');
+      expect(instructions).toContain('1 to 64 characters');
+    });
+
+    it('judges a realistic text answer written to the prompt contract', async () => {
+      const { service, execute } = fixture();
+      const react = stackItem('React', [candidate('react'), candidate('vue')]);
+      const nx = stackItem('Nx');
+      const jest = stackItem('Jest');
+      const answer = {
+        items: [
+          {
+            itemId: react.itemId,
+            outcomes: [
+              {
+                verdict: 'install',
+                candidateId: 'Org/Repo/react',
+                reason:
+                  'package.json declares react 19 and the renderer uses function components with hooks, so the React skill matches this workspace.',
+              },
+            ],
+            rejections: [
+              {
+                candidateId: 'org/repo/vue',
+                reason: 'The workspace has no Vue dependency.',
+              },
+            ],
+          },
+          {
+            itemId: nx.itemId,
+            outcomes: [
+              {
+                verdict: 'build',
+                reason:
+                  'nx.json defines custom targets and a verify script that a generic skill would not know.',
+                proposal: {
+                  name: 'Nx workspace conventions',
+                  description:
+                    'How to run scoped lint, test and typecheck targets in this Nx workspace.',
+                  proposalRef: 'nx-conventions',
+                },
+              },
+            ],
+          },
+          {
+            itemId: jest.itemId,
+            outcomes: [
+              {
+                verdict: 'no-skill',
+                reason: 'Jest uses the default preset with no project rules.',
+              },
+            ],
+          },
+        ],
+      };
+      for (const { outcomes } of answer.items) {
+        for (const { reason } of outcomes) {
+          expect(reason.length).toBeLessThanOrEqual(280);
+        }
+      }
+      respond(
+        execute,
+        success(
+          undefined,
+          'Here is my judgement.\n\n```json\n' +
+            JSON.stringify(answer, null, 2) +
+            '\n```\nLet me know if you need more detail.',
+        ),
+      );
+
+      const result = await service.judge(request([react, nx, jest]));
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(result.method).toBe('normal');
+      expect(result.counts).toEqual({ decision: 0, normal: 3, notJudged: 0 });
+      expect(result.stages[1]).toMatchObject({
+        status: 'used',
+        itemsJudged: 3,
+        invalidItemIds: [],
+      });
+      expect(result.stages[1]).not.toHaveProperty('detail');
+      expect(result.items.map(({ outcomes }) => outcomes[0].verdict)).toEqual([
+        'install',
+        'build',
+        'no-skill',
+      ]);
+      expect(result.items[0].outcomes[0]).toMatchObject({
+        candidateId: 'org/repo/react',
+      });
+      expect(result.proposals).toHaveLength(1);
+      expect(result.proposals[0].itemIds).toEqual([nx.itemId]);
+    });
+
+    it('tolerates an empty-string proposalRef instead of falling back to invalid-output', async () => {
+      const { service, execute } = fixture();
+      const nx = stackItem('Nx');
+      respond(
+        execute,
+        success({
+          items: [
+            {
+              itemId: nx.itemId,
+              outcomes: [build('Nx workspace conventions', 'Project conventions.', '')],
+            },
+          ],
+        }),
+      );
+
+      const result = await service.judge(request([nx]));
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(result.method).toBe('normal');
+      expect(result.stages[1]).toMatchObject({ status: 'used', invalidItemIds: [] });
+      expect(result.proposals).toHaveLength(1);
+    });
+
+    it('retries once with the parser error and keeps the corrected answer', async () => {
+      const { service, execute } = fixture();
+      const item = stackItem('React', [candidate('react')]);
+      respondInTurn(
+        execute,
+        success({
+          items: [
+            {
+              itemId: item.itemId,
+              outcomes: [
+                { type: 'install', candidateId: 'org/repo/react', reason: REASON },
+              ],
+            },
+          ],
+        }),
+        success({
+          items: [{ itemId: item.itemId, outcomes: [install('org/repo/react')] }],
+        }),
+      );
+
+      const result = await service.judge(request([item]));
+
+      expect(execute).toHaveBeenCalledTimes(2);
+      const retry = execute.mock.calls[1][0].systemPromptAppend ?? '';
+      expect(retry).toContain('Your previous answer was rejected:');
+      expect(retry).toContain('items[0].outcomes[0]');
+      expect(result.method).toBe('normal');
+      expect(result.stages[1]).toMatchObject({ status: 'used', itemsJudged: 1 });
+      expect(result.items[0].outcomes).toEqual([
+        { ...install('org/repo/react'), stage: 'normal' },
+      ]);
+    });
+
+    it('fails with the parser detail after one corrective retry', async () => {
+      const { service, execute } = fixture();
+      const item = stackItem('React', [candidate('react')]);
+      respond(
+        execute,
+        success({
+          items: [
+            {
+              itemId: item.itemId,
+              outcomes: [install('org/repo/react', 'x'.repeat(281))],
+            },
+          ],
+        }),
+      );
+
+      const result = await service.judge(request([item]));
+
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(result.method).toBe('none');
+      expect(result.stages[1]).toMatchObject({
+        status: 'failed',
+        category: 'invalid-output',
+        invalidItemIds: [item.itemId],
+      });
+      expect(result.stages[1].detail).toMatch(
+        /^items\[0\]\.outcomes\[0\]\.reason: /,
+      );
+    });
+
+    it('records a missing JSON object as the failure detail', async () => {
+      const { service, execute } = fixture();
+      respond(execute, success(undefined, 'I could not judge these items.'));
+
+      const result = await service.judge(request([stackItem('React')]));
+
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(result.stages[1]).toMatchObject({
+        status: 'failed',
+        category: 'invalid-output',
+        detail: 'no JSON object in the response',
+      });
+    });
+
+    it('does not retry when too little of the Normal budget remains', async () => {
+      const { service, execute } = fixture();
+      const item = stackItem('React');
+      respond(execute, success(undefined, 'not json'));
+
+      const result = await service.judge({
+        ...request([item]),
+        rpcEntry: Date.now() - 56_000,
+      });
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(result.stages[1]).toMatchObject({
+        status: 'failed',
+        category: 'invalid-output',
+        detail: 'no JSON object in the response',
+      });
+    });
+  });
+
   it('proposalRef merges only when canonical slug and normalized description both match; differing descriptions under one proposalRef split into build:<ref>#1 and build:<ref>#2', async () => {
     const { service, execute } = fixture();
     const items = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon'].map((name) =>
