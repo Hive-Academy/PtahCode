@@ -680,6 +680,58 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
+    // #1546: direct Anthropic has no registry tiers and no live catalogue, so
+    // the unset workspace model resolves to the tier alias the Claude CLI
+    // itself resolves, as chat does, instead of `model-missing`.
+    it('resolves unset Setup on a fresh Claude Code profile with no saved model to the sonnet tier', async () => {
+      const h = await setupHarness({ ambientState: 'connected' });
+      const res = await h.resolver.resolveSetup(WS_A);
+      expect(res).toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+      });
+      if (res.kind === 'unset') {
+        expect(res.snapshot.auth.env.ANTHROPIC_API_KEY).toBe('');
+        expect(res.snapshot.auth.env.ANTHROPIC_BASE_URL).toBe('');
+      }
+    });
+
+    it.each([
+      ['claudeCli', 'sonnet', 'sonnet'],
+      ['claudeCli', 'Opus', 'opus'],
+      ['claudeCli', 'haiku', 'haiku'],
+      ['claudeCli', 'default', 'default'],
+      ['apiKey', 'sonnet', 'sonnet'],
+    ])(
+      'resolves unset direct-Anthropic (%s) saved alias %j to %j',
+      async (authMethod, alias, model) => {
+        const h = await setupHarness({
+          global: {
+            authMethod,
+            [`provider.${authMethod}.selectedModel`]: alias,
+          },
+          apiKey: authMethod === 'apiKey' ? 'sk-ant-stored' : undefined,
+          ambientState: authMethod === 'claudeCli' ? 'connected' : 'signed-out',
+        });
+        await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+          kind: 'unset',
+          snapshot: { providerId: 'anthropic', model },
+        });
+      },
+    );
+
+    it('still reports not-signed-in, not a resolved alias, when Claude Code is signed out', async () => {
+      const h = await setupHarness({
+        global: { authMethod: 'claudeCli' },
+        ambientState: 'signed-out',
+      });
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'invalid',
+        source: 'workspace',
+        cause: 'not-signed-in',
+      });
+    });
+
     it('returns invalid/provider-unsupported with source="workspace" for Codex and provider sessions', async () => {
       for (const unsupported of ['openai-codex', 'antigravity-cli']) {
         const h = await setupHarness({
@@ -842,6 +894,44 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         });
       },
     );
+
+    it.each([
+      ['claudeCli', 'sonnet', 'sonnet'],
+      ['claudeCli', 'opus', 'opus'],
+      ['claudeCli', 'haiku', 'haiku'],
+      ['claudeCli', 'default', 'default'],
+      ['claudeCli', 'SONNET', 'sonnet'],
+      ['apiKey', 'sonnet', 'sonnet'],
+      ['anthropic', 'opus', 'opus'],
+    ])(
+      'accepts Set direct-Anthropic (%s) alias %s, sent to the CLI as %s (#1546)',
+      async (provider, alias, model) => {
+        const h = await setupHarness({
+          global: { 'setup.provider': provider, 'setup.model': alias },
+          apiKey: provider === 'apiKey' ? 'sk-ant-stored' : undefined,
+          ambientState: provider === 'apiKey' ? 'signed-out' : 'connected',
+        });
+        const res = await h.resolver.resolveSetup(WS_A);
+        expect(res).toMatchObject({
+          kind: 'set',
+          storedPair: { provider, model: alias },
+          snapshot: { providerId: 'anthropic', model },
+        });
+      },
+    );
+
+    it('validateSetupPair accepts an explicit claudeCli sonnet pair (#1546)', async () => {
+      const h = await setupHarness({ ambientState: 'connected' });
+      await expect(
+        h.resolver.validateSetupPair(WS_A, {
+          provider: 'claudeCli',
+          model: 'sonnet',
+        }),
+      ).resolves.toMatchObject({
+        kind: 'set',
+        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+      });
+    });
 
     it('rejects Set model missing from non-null cached catalog and accepts concrete model with null catalog', async () => {
       const stale = await setupHarness({

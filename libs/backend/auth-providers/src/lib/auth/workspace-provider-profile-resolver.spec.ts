@@ -54,6 +54,8 @@ import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 
 import {
   isConcreteModelId,
+  isSetupModelIdForAuth,
+  isTierAliasModelId,
   resolveDirectApiKey,
   WorkspaceProviderProfileResolver,
 } from './workspace-provider-profile-resolver';
@@ -1625,6 +1627,21 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
       expect(isConcreteModelId('claude-sonnet-4-6')).toBe(true);
       expect(isConcreteModelId('glm-5.2')).toBe(true);
     });
+
+    it('admits a bare tier alias as a Setup model only for direct Anthropic (#1546)', () => {
+      for (const alias of ['default', 'opus', 'Sonnet', 'HAIKU']) {
+        expect(isTierAliasModelId(alias)).toBe(true);
+        expect(isSetupModelIdForAuth(alias, 'claudeCli')).toBe(true);
+        expect(isSetupModelIdForAuth(alias, 'apiKey')).toBe(true);
+        expect(isSetupModelIdForAuth(alias, 'thirdParty')).toBe(false);
+      }
+      for (const empty of [null, undefined, '', '   ']) {
+        expect(isTierAliasModelId(empty)).toBe(false);
+        expect(isSetupModelIdForAuth(empty, 'claudeCli')).toBe(false);
+      }
+      expect(isTierAliasModelId('claude-sonnet-4-6')).toBe(false);
+      expect(isSetupModelIdForAuth('glm-5.2', 'thirdParty')).toBe(true);
+    });
   });
 
   describe('direct Anthropic (apiKey and claudeCli)', () => {
@@ -1650,6 +1667,30 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
         expect(res.profile.authEnv.ANTHROPIC_BASE_URL).toBe('');
       }
     });
+
+    it.each([
+      ['claudeCli', 'sonnet', 'sonnet'],
+      ['claudeCli', 'Opus', 'opus'],
+      ['claudeCli', 'default', 'default'],
+      ['apiKey', 'haiku', 'haiku'],
+    ] as const)(
+      'builds a direct %s Setup profile for bare alias %s, sent as %s (#1546)',
+      async (authMethod, alias, model) => {
+        const { resolver } = createHarness({
+          ambientState: authMethod === 'claudeCli' ? 'connected' : 'signed-out',
+          apiKey: authMethod === 'apiKey' ? 'sk-ant-stored' : undefined,
+        });
+        const res = await resolver.buildSetupProfile(
+          { authMethod, providerId: 'anthropic' },
+          WORKSPACE,
+          alias,
+        );
+        expect(res).toMatchObject({
+          ok: true,
+          profile: { providerId: 'anthropic', model },
+        });
+      },
+    );
 
     it('returns invalid/not-signed-in when direct apiKey is missing from both secrets and env', async () => {
       const { resolver } = createHarness({ ambientState: 'connected' });

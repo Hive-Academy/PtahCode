@@ -118,6 +118,36 @@ export function isConcreteModelId(id: string | null | undefined): boolean {
   );
 }
 
+/**
+ * True when `id` is a bare SDK tier alias (`default`, `opus`, `sonnet`,
+ * `haiku`), case-insensitively.
+ */
+export function isTierAliasModelId(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  return trimmed.length > 0 && !isConcreteModelId(trimmed);
+}
+
+/**
+ * Setup model admission for one auth method. Every provider accepts a
+ * concrete model id. Direct Anthropic (`claudeCli` / `apiKey`) also accepts a
+ * bare tier alias: it has no registry `defaultTiers` and no live catalogue to
+ * turn the alias into a dated id, and the Claude Agent SDK/CLI resolves the
+ * alias itself, the same way the chat path sends it (`ModelResolver.resolve`
+ * keeps the alias for `isDirectAnthropic`). Third-party providers still need a
+ * concrete id: a bare alias there is sent verbatim and the endpoint rejects it.
+ */
+export function isSetupModelIdForAuth(
+  id: string | null | undefined,
+  authMethod: ActiveAuth['authMethod'],
+): boolean {
+  if (isConcreteModelId(id)) return true;
+  return (
+    (authMethod === 'claudeCli' || authMethod === 'apiKey') &&
+    isTierAliasModelId(id)
+  );
+}
+
 export type SetupProfileBuildResult =
   | { readonly ok: true; readonly profile: ProviderProfile }
   | {
@@ -541,8 +571,11 @@ export class WorkspaceProviderProfileResolver {
    * discriminated error classification (`undefined` never classifies auth).
    *
    * Guarantees:
-   * - `concreteModel` must be a concrete model ID (never `'default'` or a tier
-   *   alias) and is assigned directly without `resolveModel` rewriting.
+   * - `concreteModel` must be a concrete model ID and is assigned directly
+   *   without `resolveModel` rewriting. The one exception is direct Anthropic
+   *   (`claudeCli` / `apiKey`), which also accepts a bare tier alias
+   *   (`default`/`opus`/`sonnet`/`haiku`) that the Claude CLI resolves itself
+   *   ({@link isSetupModelIdForAuth}).
    * - Direct `apiKey` uses {@link resolveDirectApiKey} (stored or env
    *   `ANTHROPIC_API_KEY`).
    * - `claudeCli` requires `credentialProbe.isClaudeCliConnected()`.
@@ -566,10 +599,17 @@ export class WorkspaceProviderProfileResolver {
       return { ok: false, kind: 'invalid', cause: 'provider-unsupported' };
     }
 
-    const model = typeof concreteModel === 'string' ? concreteModel.trim() : '';
-    if (!isConcreteModelId(model)) {
+    const trimmedModel =
+      typeof concreteModel === 'string' ? concreteModel.trim() : '';
+    if (!isSetupModelIdForAuth(trimmedModel, authMethod)) {
       return { ok: false, kind: 'invalid', cause: 'model-stale' };
     }
+    // A direct-Anthropic tier alias is sent lowercase, the form the SDK and
+    // `modelResolver.resolve` use, so the dispatch check below cannot fail on
+    // case alone (`Sonnet` → `sonnet`).
+    const model = isTierAliasModelId(trimmedModel)
+      ? trimmedModel.toLowerCase()
+      : trimmedModel;
 
     let profile: ProviderProfile;
     if (authMethod === 'claudeCli') {

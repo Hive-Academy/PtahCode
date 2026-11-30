@@ -212,6 +212,39 @@ describe('SkillMethodBannerComponent', () => {
     expect(row?.textContent).not.toContain('used');
   });
 
+  it('shows the recorded failure detail of a failed stage (#1549)', () => {
+    const stages: SkillJudgeStageRecord[] = [
+      {
+        stage: 'normal',
+        status: 'failed',
+        category: 'invalid-output',
+        itemsJudged: 0,
+        invalidItemIds: ['framework:react'],
+        detail: 'items[0].outcomes[0].verdict: Invalid input',
+      },
+      {
+        stage: 'decision',
+        status: 'used',
+        itemsJudged: 1,
+        invalidItemIds: [],
+        detail: 'stale detail on a used stage',
+      },
+    ];
+    const { root, fixture } = setup(
+      'decision',
+      { decision: 1, normal: 0, notJudged: 1 },
+      stages,
+    );
+    (root.querySelector('button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const rows = Array.from(root.querySelectorAll('ul > li'));
+    expect(rows[0]?.textContent).toContain('invalid output');
+    expect(rows[0]?.textContent).toContain(
+      'items[0].outcomes[0].verdict: Invalid input',
+    );
+    expect(rows[1]?.textContent).not.toContain('stale detail');
+  });
+
   it('gives each rendering a unique details id referenced by aria-controls', () => {
     const stage: SkillJudgeStageRecord = {
       stage: 'normal',

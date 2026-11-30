@@ -200,6 +200,8 @@ export class HarnessChatLauncherService {
       await this.discardUnadoptedTab(tabId, params.workflow);
     }
 
+    let cancelled = false;
+    let draftAlreadyRestored = false;
     try {
       const outcome = await this.chatStore.sendOrQueueMessage(
         params.visibleMessage,
@@ -209,8 +211,9 @@ export class HarnessChatLauncherService {
           workspacePath: params.workspacePath,
         },
       );
-      if (outcome.cancelled) return { tabId };
-      if (!outcome.success) {
+      cancelled = outcome.cancelled === true;
+      draftAlreadyRestored = outcome.draftAlreadyRestored === true;
+      if (!cancelled && !outcome.success) {
         throw new Error(
           outcome.error || 'Could not send the first message. Try again.',
         );
@@ -232,6 +235,41 @@ export class HarnessChatLauncherService {
         params.attachmentSnapshot.attachments.images,
       );
       this.actionBanner.showError(error.message, tabId);
+      throw error;
+    }
+
+    if (cancelled) {
+      // A cancellation reaching here can be the backend's own (chat:start
+      // reported cancelled, the session was superseded, the tab was reset)
+      // or the user's own Stop on the in-flight first send (chat:abort) —
+      // the outcome does not say which. #1547 needs a visible error for the
+      // backend-caused cases above all: a silent return to an empty canvas,
+      // or a lost first message with no explanation, is worse than this
+      // message reading oddly on the rare deliberate Stop.
+      const stillOpen = this.tabs.findTabByIdAcrossWorkspaces(tabId);
+      const error = new Error(
+        stillOpen
+          ? `Could not start the ${params.title} chat. Try again.`
+          : `The ${params.title} chat closed before it started. Try again.`,
+      );
+      this.logger.error(
+        'HarnessChatLauncherService',
+        `Chat cancelled before the first send completed for ${params.workflow}`,
+        error,
+      );
+      if (stillOpen) {
+        if (!draftAlreadyRestored) {
+          this.composerRestore.restore(tabId, [params.visibleMessage]);
+          this.composerRestore.restoreAttachments(
+            tabId,
+            params.attachmentSnapshot.attachments.files,
+            params.attachmentSnapshot.attachments.images,
+          );
+        }
+        this.actionBanner.showError(error.message, tabId);
+      } else {
+        this.actionBanner.showError(error.message);
+      }
       throw error;
     }
 

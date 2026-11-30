@@ -107,6 +107,8 @@ export interface SendOutcome {
   cancelled?: boolean;
   /** The backend already broadcast CHAT_ERROR; preserve its terminal state. */
   errorAlreadyShown?: boolean;
+  /** The dispatcher already put the content back in the composer; a caller must not restore it again. */
+  draftAlreadyRestored?: boolean;
   /**
    * `error` is complete user-facing copy: show it as is, without the generic
    * delivery-failure prefix (the `/compact` check failure, P4).

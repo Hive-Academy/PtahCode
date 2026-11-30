@@ -56,6 +56,7 @@ describe('HarnessChatLauncherService', () => {
     setWorkflow: jest.Mock<void, [string, string]>;
     setFirstMessagePreamble: jest.Mock<void, [string, string]>;
     closeTab: jest.Mock<Promise<void>, [string, boolean?]>;
+    findTabByIdAcrossWorkspaces: jest.Mock<{ tab: { id: string } } | null, [string]>;
   };
   let config: ReturnType<typeof signal<{ workspaceRoot: string }>>;
   let appState: {
@@ -106,6 +107,9 @@ describe('HarnessChatLauncherService', () => {
       closeTab: jest.fn(async (tabId: string) => {
         callOrder.push(`closeTab:${tabId}`);
       }),
+      findTabByIdAcrossWorkspaces: jest.fn((tabId: string) => ({
+        tab: { id: tabId },
+      })),
     };
     config = signal({ workspaceRoot: '/ws' });
     appState = {
@@ -269,15 +273,44 @@ describe('HarnessChatLauncherService', () => {
       ]);
     });
 
-    it('treats a stopped first turn as cancellation without restoring the draft', async () => {
+    it('shows a visible error and restores the draft when the tab is cancelled but still open (#1547)', async () => {
       rpcCall.mockResolvedValueOnce(rpcSuccess({ success: true, seedPrompt: 'seed',
         intake: VALID_INTAKE, plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] } }));
       chatStore.sendOrQueueMessage.mockResolvedValueOnce({ success: false, cancelled: true });
-      await expect(service.launchNewProject(VALID_INTAKE, makeSnapshot()))
-        .resolves.toEqual({ tabId: 'tab-42' });
-      expect(showError).not.toHaveBeenCalled();
-      expect(restore).not.toHaveBeenCalled();
-      expect(restoreAttachments).not.toHaveBeenCalled();
+      const snapshot = makeSnapshot();
+
+      await expect(service.launchNewProject(VALID_INTAKE, snapshot)).rejects.toThrow(
+        'Could not start the New Project chat. Try again.',
+      );
+
+      expect(showError).toHaveBeenCalledWith(
+        'Could not start the New Project chat. Try again.',
+        'tab-42',
+      );
+      expect(restore).toHaveBeenCalledWith('tab-42', [
+        formatIntakeSummary(VALID_INTAKE),
+      ]);
+      expect(restoreAttachments).toHaveBeenCalled();
+      expect(snapshot.removeSent).not.toHaveBeenCalled();
+    });
+
+    it('shows a visible error when the tab closed before the first turn started (#1547)', async () => {
+      rpcCall.mockResolvedValueOnce(rpcSuccess({ success: true, seedPrompt: 'seed',
+        intake: VALID_INTAKE, plugins: { enabledBundled: [], missingExternal: [], availableSkillIds: [] } }));
+      chatStore.sendOrQueueMessage.mockResolvedValueOnce({ success: false, cancelled: true });
+      tabs.findTabByIdAcrossWorkspaces.mockReturnValueOnce(null);
+      const snapshot = makeSnapshot();
+
+      await expect(service.launchNewProject(VALID_INTAKE, snapshot)).rejects.toThrow(
+        'The New Project chat closed before it started. Try again.',
+      );
+
+      expect(tabs.findTabByIdAcrossWorkspaces).toHaveBeenCalledWith('tab-42');
+      expect(showError).toHaveBeenCalledWith(
+        'The New Project chat closed before it started. Try again.',
+      );
+      expect(loggerError).toHaveBeenCalled();
+      expect(snapshot.removeSent).not.toHaveBeenCalled();
     });
 
     it('shows the error and restores the draft when sendOrQueueMessage throws', async () => {

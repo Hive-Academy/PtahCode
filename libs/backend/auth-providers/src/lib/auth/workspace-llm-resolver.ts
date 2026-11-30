@@ -46,6 +46,8 @@ import type {
 } from './active-provider-resolver';
 import {
   isConcreteModelId,
+  isSetupModelIdForAuth,
+  isTierAliasModelId,
   type WorkspaceProviderProfileResolver,
 } from './workspace-provider-profile-resolver';
 import type { ProviderQuotaStore } from './provider-quota.store';
@@ -268,6 +270,17 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       );
     }
 
+    // Direct Anthropic has no registry `defaultTiers` and no live catalogue,
+    // so no concrete id can resolve above. Keep the tier alias instead, as the
+    // chat path does: the Claude CLI resolves it (`sonnet` when none is saved).
+    if (
+      !concreteModel &&
+      catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID &&
+      isSetupModelIdForAuth(savedModel ?? 'sonnet', activeAuth.authMethod)
+    ) {
+      concreteModel = (savedModel ?? 'sonnet').toLowerCase();
+    }
+
     if (!concreteModel) {
       return {
         kind: 'invalid',
@@ -279,7 +292,11 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     }
 
     const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
-    if (catalog !== null && !catalog.includes(concreteModel)) {
+    if (
+      catalog !== null &&
+      !isTierAliasModelId(concreteModel) &&
+      !catalog.includes(concreteModel)
+    ) {
       return {
         kind: 'invalid',
         source: 'workspace',
@@ -405,7 +422,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    if (!isConcreteModelId(model)) {
+    // Direct Anthropic also accepts a bare tier alias, which the Claude CLI
+    // resolves; every other provider needs a concrete id.
+    const directAnthropic =
+      mapped.catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID;
+    const tierAlias = directAnthropic && isTierAliasModelId(model);
+    if (!isConcreteModelId(model) && !tierAlias) {
       return {
         kind: 'invalid',
         source: 'setup',
@@ -418,7 +440,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const catalog = this.providerModels.getCachedModelIds(
       mapped.catalogueProviderId,
     );
-    if (catalog !== null && !catalog.includes(model)) {
+    if (catalog !== null && !tierAlias && !catalog.includes(model)) {
       return {
         kind: 'invalid',
         source: 'setup',

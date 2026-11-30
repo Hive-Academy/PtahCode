@@ -36,6 +36,8 @@ interface StageDetail {
   /** `used <pair>`, `attempted <pair>`, or `configured <pair>`; null when the record carries no pair. */
   readonly pairText: string | null;
   readonly itemsText: string | null;
+  /** The recorded failure reason of a stage that was not used. */
+  readonly detail: string | null;
 }
 
 /**
@@ -86,6 +88,9 @@ interface StageDetail {
             }
             @if (stage.itemsText; as itemsText) {
               <span>{{ itemsText }}</span>
+            }
+            @if (stage.detail; as detail) {
+              <span class="min-w-0 basis-full break-words">{{ detail }}</span>
             }
           </li>
         }
@@ -151,6 +156,8 @@ export class SkillMethodBannerComponent {
             : stage.itemsJudged > 0
               ? `${stage.itemsJudged} items judged`
               : null,
+        detail:
+          stage.status !== 'used' && stage.detail ? stage.detail : null,
       };
     }),
   );

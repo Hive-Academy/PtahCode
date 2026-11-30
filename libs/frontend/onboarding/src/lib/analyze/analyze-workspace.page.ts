@@ -138,7 +138,9 @@ function describeSetupIssue(
   const detail =
     state.cause === 'provider-missing'
       ? 'has no provider selected'
-      : `uses ${providerName}, which is ${state.cause === 'provider-unknown' ? 'no longer offered' : 'unsupported for Setup'}`;
+      : state.cause === 'provider-unknown'
+        ? `uses ${providerName}, a provider that is no longer offered`
+        : `uses ${providerName}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     ...base,
     message: `${subject} ${detail}.`,
