@@ -35,6 +35,12 @@ describe('sessionContextCue', () => {
     });
   });
 
+  it('rounds fractional context percentages in the label and detail text', () => {
+    const live = { ...liveContext, contextPercent: 45.540000000000006 };
+    expect(sessionContextCue(live).label).toBe('45.54%');
+    expect(contextDetailsText(live, 0)).toContain('Usage: 45.54%');
+  });
+
   it.each([
     { contextCapacity: { ...liveContext.contextCapacity!, source: 'unknown' as const } },
     { contextCapacity: { ...liveContext.contextCapacity!, source: 'provider-catalog' as const, providerId: null } },
@@ -95,7 +101,7 @@ describe('compactSessionMetrics', () => {
     expect(metrics[1].value).toBe('≥123.4k');
     expect(metrics[1].ariaLabel).toContain('at least 123,456 tokens');
     expect(metrics[2].value).toBe('≥ ~$19');
-    expect(metrics[2].ariaLabel).toContain('at least about $19.987');
+    expect(metrics[2].ariaLabel).toContain('at least about $19.98');
     expect(metrics[2].ariaLabel).toContain('A restored lane reported no usage');
   });
 

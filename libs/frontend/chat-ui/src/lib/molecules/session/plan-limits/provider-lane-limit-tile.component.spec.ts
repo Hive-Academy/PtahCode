@@ -42,6 +42,20 @@ describe('ProviderLaneLimitTileComponent', () => {
     expect(extra?.getAttribute('aria-valuenow')).toBe('41');
     expect(extra?.className).toContain('h-[0.1875rem]');
   });
+  it('rounds fractional plan-limit percentages in the row and accessible text', () => {
+    TestBed.configureTestingModule({ imports: [ProviderLaneLimitTileComponent] });
+    const fixture = TestBed.createComponent(ProviderLaneLimitTileComponent);
+    fixture.componentRef.setInput('provider', {
+      id: 'provider:kimi-code', label: 'Kimi Code', ownerState: 'single',
+      windows: [windowTile('5-hour', 45.540000000000006)], message: '', ownerDetails: [],
+    } satisfies ProviderLaneLimitModel);
+    fixture.detectChanges();
+    const row = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('[data-testid="plan-window-row"]');
+    expect(row?.textContent).toContain('45.54%');
+    expect(row?.textContent).not.toContain('45.540000');
+    expect(row?.getAttribute('aria-label')).toContain('45.54% used');
+    expect(row?.querySelector('[role="meter"]')?.getAttribute('aria-valuetext')).toContain('45.54% used');
+  });
   it('shows untracked provider state', () => {
     TestBed.configureTestingModule({ imports: [ProviderLaneLimitTileComponent] });
     const fixture = TestBed.createComponent(ProviderLaneLimitTileComponent);
