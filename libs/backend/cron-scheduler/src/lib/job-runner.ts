@@ -40,7 +40,11 @@ import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
 import type { RunId } from '@ptah-extension/shared';
 import type { IHandlerRegistry, JobHandlerResult, ScheduledJob } from './types';
-import { SDK_TOKENS, redactMcpErrorText } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  redactMcpErrorText,
+  isNativeRuntimeRefusal,
+} from '@ptah-extension/agent-sdk';
 import {
   PLATFORM_TOKENS,
   internalQueryGatewayScope,
@@ -441,9 +445,34 @@ export class JobRunner {
     // on that workspace's files, so it runs on that workspace's provider too,
     // whichever workspace is active when it fires. A rootless job resolves the
     // app/global provider and model explicitly.
-    const { model, auth } = await this.workspaceLlm.resolveForPath(
-      job.workspaceRoot ?? undefined,
-    );
+    let model: string;
+    let auth: Awaited<
+      ReturnType<IWorkspaceLlmResolver['resolveForPath']>
+    >['auth'];
+    try {
+      const resolved = await this.workspaceLlm.resolveForPath(
+        job.workspaceRoot ?? undefined,
+      );
+      model = resolved.model;
+      auth = resolved.auth;
+    } catch (error: unknown) {
+      // Codex and provider-session chat have no background route: only an
+      // interactive session can reach their native runtime (#1530). That is
+      // true of every host, so retrying this job gains nothing — the job is
+      // skipped, not failed, so the run history reads as a clear warning
+      // instead of a recurring crash every time the job fires.
+      if (isNativeRuntimeRefusal(error)) {
+        this.logger.warn(
+          '[cron-scheduler] job workspace provider cannot run in the background; run skipped',
+          { jobId: job.id, providerId: error.providerId },
+        );
+        return {
+          outcome: 'skipped',
+          reason: `provider '${error.providerId}' needs an interactive session and cannot run scheduled jobs in the background`,
+        };
+      }
+      throw error;
+    }
     const cwd = job.workspaceRoot ?? process.cwd();
     const handle = await this.internalQuery.execute({
       cwd,
