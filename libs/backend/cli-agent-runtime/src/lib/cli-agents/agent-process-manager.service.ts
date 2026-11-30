@@ -3456,9 +3456,10 @@ export class AgentProcessManager {
           `resume_session_id: ${tracked.info.cliSessionId ?? '<unknown>'}.`,
       );
     }
-    // `stop()` stamps `stopped` before it awaits the kill and sets
-    // `subprocessReleased` only after it: the handle is going away.
-    if (tracked.info.status === 'stopped')
+    // `stop()` stamps `stopped` (or `timeout` for a deadline stop) before it
+    // awaits the kill and sets `subprocessReleased` only after it: the handle
+    // is going away, so a turn must not set the record back to `running`.
+    if (tracked.info.status === 'stopped' || tracked.stopInProgress)
       throw new AgentContinueError('released', `Agent ${agentId} was stopped.`);
 
     const currentPause = currentLaneNotice(tracked);
@@ -3757,6 +3758,8 @@ export class AgentProcessManager {
       completedAt: stoppedAt,
       lastActivityAt: stoppedAt,
     };
+    // Refuse continuations until the kill releases the subprocess.
+    tracked.stopInProgress = true;
     this.clearInactivityTimers(tracked);
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
     this.messageRouter.discardPending(agentId, tracked);
