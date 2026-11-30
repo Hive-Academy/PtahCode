@@ -13,6 +13,10 @@
     "./testing": {
       "types": "./src/testing/index.ts",
       "default": "./src/testing/index.ts"
+    },
+    "./worktree": {
+      "types": "./src/worktree.ts",
+      "default": "./src/worktree.ts"
     }
   },
   "dependencies": {
