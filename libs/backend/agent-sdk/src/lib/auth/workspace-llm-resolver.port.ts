@@ -85,6 +85,27 @@ export interface IWorkspaceLlmResolver {
   ): Promise<WorkspaceLlmSnapshot>;
 
   /**
+   * Resolves a {@link WorkspaceLlmSnapshot} for an EXPLICIT third-party
+   * provider id, bypassing the workspace's own active-provider resolution
+   * (#1531 Phase A: a scheduled job that pins its own provider).
+   *
+   * Direct Anthropic (`ANTHROPIC_DIRECT_PROVIDER_ID`) is not supported: its
+   * auth method (Claude CLI vs API key) is a workspace-wide choice, not a
+   * per-provider credential. Codex and provider-session ids are rejected the
+   * same way `resolveForPath` rejects them (no Claude-SDK route — #1530).
+   *
+   * Optional because {@link resolveForPath} covers every caller that has no
+   * reason to pin a provider other than the workspace's own; implementing it
+   * only where that capability is actually used keeps every other caller
+   * and test double unchanged.
+   */
+  resolveForProvider?(
+    providerId: string,
+    workspaceRoot: string | undefined,
+    requestedModel?: string,
+  ): Promise<WorkspaceLlmSnapshot>;
+
+  /**
    * Resolves the Setup provider/model pair for one workspace, strictly.
    *
    * Never reads the chat-tab `overrideModel` or the chat picker, and never

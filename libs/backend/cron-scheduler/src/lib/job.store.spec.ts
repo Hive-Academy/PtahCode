@@ -721,7 +721,7 @@ it('round trips output metadata and warns on corrupt JSON', () => {
   const connection = { db } as unknown as SqliteConnectionService;
   try {
     for (const migration of MIGRATIONS.filter((m) =>
-      [4, 76, 81].includes(m.version),
+      [4, 76, 81, 82].includes(m.version),
     )) {
       if (migration.sql) db.exec(migration.sql);
     }

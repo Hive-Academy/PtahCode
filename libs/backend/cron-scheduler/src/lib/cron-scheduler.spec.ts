@@ -113,6 +113,9 @@ function makeJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
     nextRunAt: null,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
     ...overrides,
   };
 }

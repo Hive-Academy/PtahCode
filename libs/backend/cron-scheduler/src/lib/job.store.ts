@@ -43,6 +43,9 @@ interface ScheduledJobRow {
   next_run_at: number | null;
   created_by_kind: string;
   created_by_session_id: string | null;
+  max_turns: number | null;
+  provider_id: string | null;
+  model: string | null;
   /** Correlated subquery column, see {@link SELECT_JOBS}. */
   last_run_status: JobRunStatus | null;
 }
@@ -97,13 +100,17 @@ export class JobStore implements IJobStore {
     const enabled = input.enabled === false ? 0 : 1;
     const workspaceRoot = input.workspaceRoot ?? null;
     const createdBy: CronJobCreator = input.createdBy ?? { kind: 'user' };
+    const maxTurns = input.maxTurns ?? null;
+    const providerId = input.providerId ?? null;
+    const model = input.model ?? null;
     this.sqlite.db
       .prepare(
         `INSERT INTO scheduled_jobs
          (id, name, cron_expr, timezone, prompt, workspace_root, enabled,
           created_at, updated_at, last_run_at, next_run_at,
-          created_by_kind, created_by_session_id, required_outputs)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+          created_by_kind, created_by_session_id, required_outputs,
+          max_turns, provider_id, model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -119,6 +126,9 @@ export class JobStore implements IJobStore {
         createdBy.kind,
         createdBy.kind === 'session' ? createdBy.sessionId : null,
         input.requiredOutputs ? JSON.stringify(input.requiredOutputs) : null,
+        maxTurns,
+        providerId,
+        model,
       );
     this.logger.debug('[cron-scheduler] job created', { id, name: input.name });
     return {
@@ -136,6 +146,9 @@ export class JobStore implements IJobStore {
       nextRunAt: input.nextRunAt,
       createdBy,
       lastRunStatus: null,
+      maxTurns,
+      providerId,
+      model,
     };
   }
 
@@ -195,6 +208,13 @@ export class JobStore implements IJobStore {
           patch.nextRunAt === undefined ? existing.nextRunAt : patch.nextRunAt,
         lastRunAt:
           patch.lastRunAt === undefined ? existing.lastRunAt : patch.lastRunAt,
+        maxTurns:
+          patch.maxTurns === undefined ? existing.maxTurns : patch.maxTurns,
+        providerId:
+          patch.providerId === undefined
+            ? existing.providerId
+            : patch.providerId,
+        model: patch.model === undefined ? existing.model : patch.model,
       },
       updatedAt: Date.now(),
     };
@@ -203,7 +223,8 @@ export class JobStore implements IJobStore {
         `UPDATE scheduled_jobs SET
            name = ?, cron_expr = ?, timezone = ?, prompt = ?,
            workspace_root = ?, enabled = ?, updated_at = ?,
-           last_run_at = ?, next_run_at = ?, required_outputs = COALESCE(?, required_outputs)
+           last_run_at = ?, next_run_at = ?, required_outputs = COALESCE(?, required_outputs),
+           max_turns = ?, provider_id = ?, model = ?
          WHERE id = ?`,
       )
       .run(
@@ -217,6 +238,9 @@ export class JobStore implements IJobStore {
         merged.lastRunAt,
         merged.nextRunAt,
         merged.requiredOutputs ? JSON.stringify(merged.requiredOutputs) : null,
+        merged.maxTurns,
+        merged.providerId,
+        merged.model,
         id,
       );
     if (patch.requiredOutputs !== undefined)
@@ -244,12 +268,16 @@ export class JobStore implements IJobStore {
     const enabled = input.enabled === false ? 0 : 1;
     const workspaceRoot = input.workspaceRoot ?? null;
     const nextRunAt = input.nextRunAt ?? null;
+    const maxTurns = input.maxTurns ?? null;
+    const providerId = input.providerId ?? null;
+    const model = input.model ?? null;
     this.sqlite.db
       .prepare(
         `INSERT INTO scheduled_jobs
          (id, name, cron_expr, timezone, prompt, workspace_root, enabled,
-          created_at, updated_at, last_run_at, next_run_at, required_outputs)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          created_at, updated_at, last_run_at, next_run_at, required_outputs,
+          max_turns, provider_id, model)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name          = excluded.name,
            cron_expr     = excluded.cron_expr,
@@ -259,7 +287,10 @@ export class JobStore implements IJobStore {
            enabled       = excluded.enabled,
            updated_at    = excluded.updated_at,
            required_outputs = excluded.required_outputs,
-           next_run_at   = excluded.next_run_at`,
+           next_run_at   = excluded.next_run_at,
+           max_turns     = excluded.max_turns,
+           provider_id   = excluded.provider_id,
+           model         = excluded.model`,
       )
       .run(
         input.id,
@@ -273,6 +304,9 @@ export class JobStore implements IJobStore {
         now,
         nextRunAt,
         input.requiredOutputs ? JSON.stringify(input.requiredOutputs) : null,
+        maxTurns,
+        providerId,
+        model,
       );
     this.logger.debug('[cron-scheduler] job upserted', {
       id: input.id,
@@ -297,6 +331,9 @@ export class JobStore implements IJobStore {
       nextRunAt,
       createdBy: { kind: 'user' },
       lastRunStatus: null,
+      maxTurns,
+      providerId,
+      model,
     };
   }
 }
@@ -337,6 +374,9 @@ function mapRow(
     nextRunAt: row.next_run_at,
     createdBy: mapCreator(row),
     lastRunStatus: row.last_run_status ?? null,
+    maxTurns: row.max_turns,
+    providerId: row.provider_id,
+    model: row.model,
   };
 }
 

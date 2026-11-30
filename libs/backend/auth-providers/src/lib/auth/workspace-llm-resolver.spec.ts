@@ -32,6 +32,7 @@ import type { ProviderProxyPool } from './provider-proxy-pool';
 import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { ProviderQuotaStore } from './provider-quota.store';
+import { ProviderAuthError } from './provider-auth.error';
 
 const WS_A = path.join(os.tmpdir(), 'ptah-llm-ws-a');
 const WS_B = path.join(os.tmpdir(), 'ptah-llm-ws-b');
@@ -68,6 +69,11 @@ async function harness(options: {
   catalogs?: Record<string, string[]>;
   cooldowns?: Record<string, number>;
   profile?: (path: string, model: string) => ProviderProfile | undefined;
+  profileForProvider?: (
+    providerId: string,
+    path: string,
+    model: string,
+  ) => ProviderProfile | undefined;
 }) {
   const store = makeStore({ ...options.global });
   const scope = new WorkspaceScopeResolver(store, {
@@ -84,6 +90,14 @@ async function harness(options: {
     ).resolveActiveAuthForPath(p);
     return profileFor(providerId, model);
   });
+  const buildProfileForProvider = jest.fn(
+    async (providerId: string, p: string, model: string) => {
+      if (options.profileForProvider) {
+        return options.profileForProvider(providerId, p, model);
+      }
+      return profileFor(providerId, model);
+    },
+  );
   const logger = {
     info: jest.fn(),
     warn: jest.fn(),
@@ -94,7 +108,10 @@ async function harness(options: {
     logger,
     scope,
     new ActiveProviderResolver(scope),
-    { buildProfileForPath } as unknown as WorkspaceProviderProfileResolver,
+    {
+      buildProfileForPath,
+      buildProfileForProvider,
+    } as unknown as WorkspaceProviderProfileResolver,
     {
       getCachedModelIds: (id: string) => options.catalogs?.[id] ?? null,
     } as unknown as ProviderModelsService,
@@ -102,7 +119,7 @@ async function harness(options: {
       retryAfterMs: (id: string) => options.cooldowns?.[id] ?? 0,
     } as unknown as ProviderQuotaStore,
   );
-  return { resolver, buildProfileForPath, logger };
+  return { resolver, buildProfileForPath, buildProfileForProvider, logger };
 }
 
 const GLOBAL = {
@@ -290,6 +307,48 @@ describe('WorkspaceLlmResolver', () => {
 
     expect(snapshot.providerId).toBe('openrouter');
     expect(snapshot.auth).toBeUndefined();
+  });
+
+  describe('resolveForProvider (a job-pinned provider, #1531 Phase A)', () => {
+    it('fails explicitly instead of riding the process-wide auth when the pinned provider is stale/unknown', async () => {
+      const { resolver } = await harness({
+        global: GLOBAL,
+        profileForProvider: () => undefined,
+      });
+
+      await expect(
+        resolver.resolveForProvider('renamed-or-removed-provider', WS_B),
+      ).rejects.toThrow(ProviderAuthError);
+    });
+
+    it('fails explicitly when building the pinned provider snapshot throws', async () => {
+      const { resolver } = await harness({
+        global: GLOBAL,
+        profileForProvider: () => {
+          throw new Error('snapshot failed');
+        },
+      });
+
+      await expect(
+        resolver.resolveForProvider('z-ai', WS_B),
+      ).rejects.toThrow(ProviderAuthError);
+    });
+
+    it('resolves the pinned provider with its own isolated credentials, not the active workspace provider', async () => {
+      const { resolver, buildProfileForProvider } = await harness({
+        global: GLOBAL,
+      });
+
+      const snapshot = await resolver.resolveForProvider('z-ai', WS_B);
+
+      expect(buildProfileForProvider).toHaveBeenCalledWith(
+        'z-ai',
+        WS_B,
+        'global-glm',
+      );
+      expect(snapshot.providerId).toBe('z-ai');
+      expect(snapshot.auth).toBeDefined();
+    });
   });
 });
 

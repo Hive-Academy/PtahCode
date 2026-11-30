@@ -48,6 +48,13 @@ export interface CronJobView {
   lastRunAt: string | null;
   lastRunStatus: ScheduledJobDto['lastRunStatus'];
   createdBy: ScheduledJobDto['createdBy'];
+  /** Turn budget for a prompt run. `null` keeps the runner's own default. */
+  maxTurns: number | null;
+  /** Provider id this job pins, or `null` to follow the workspace's active
+   * provider. */
+  providerId: string | null;
+  /** Model id/tier this job pins, or `null` for the resolved default. */
+  model: string | null;
 }
 
 export interface CronRunView {
@@ -70,6 +77,12 @@ export interface CronCreateArgs {
   timezone?: string;
   requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
+  /** Turn budget for the prompt run; omit to keep the default (25). */
+  maxTurns?: number | null;
+  /** Provider id to pin, instead of the workspace's active provider. */
+  providerId?: string | null;
+  /** Model id/tier to pin, independent of `providerId`. */
+  model?: string | null;
 }
 
 export interface CronUpdateArgs {
@@ -82,6 +95,9 @@ export interface CronUpdateArgs {
   timezone?: string;
   requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 
 export interface CronNextFireArgs {
@@ -176,6 +192,9 @@ function toJobView(job: ScheduledJobDto, previewPrompt: boolean): CronJobView {
     lastRunAt: iso(job.lastRunAt),
     lastRunStatus: job.lastRunStatus,
     createdBy: job.createdBy,
+    maxTurns: job.maxTurns,
+    providerId: job.providerId,
+    model: job.model,
   };
 }
 
@@ -318,6 +337,9 @@ export function buildCronNamespace(
               args.workspaceRoot ?? deps.getWorkspaceRoot() ?? null,
             requiredOutputs: args.requiredOutputs,
             enabled: args.enabled,
+            maxTurns: args.maxTurns,
+            providerId: args.providerId,
+            model: args.model,
           },
           creator,
         );
@@ -354,6 +376,11 @@ export function buildCronNamespace(
           ...(args.workspaceRoot !== undefined
             ? { workspaceRoot: args.workspaceRoot }
             : {}),
+          ...(args.maxTurns !== undefined ? { maxTurns: args.maxTurns } : {}),
+          ...(args.providerId !== undefined
+            ? { providerId: args.providerId }
+            : {}),
+          ...(args.model !== undefined ? { model: args.model } : {}),
         });
         return { status: 'ok' as const, job: toJobView(job, false) };
       }),

@@ -15,6 +15,9 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   JobId,
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  getAnthropicProvider,
+  providerRuntimeFor,
   type RequiredOutput,
   type JobRunDto,
   type ScheduledJobDto,
@@ -55,6 +58,15 @@ export interface CronJobCreateInput {
   workspaceRoot?: string | null;
   requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
+  /** Turn budget for a prompt run. `null`/`undefined` keeps the runner's own
+   * default (25); validated against {@link CRON_JOB_MAX_TURNS_CEILING}. */
+  maxTurns?: number | null;
+  /** Provider id this job pins. `null`/`undefined` follows the workspace's
+   * active provider. Rejected at save time when the provider has no
+   * background route (Codex, a provider-session id) — see #1530. */
+  providerId?: string | null;
+  /** Model id/tier this job pins, independent of `providerId`. */
+  model?: string | null;
 }
 
 export interface CronJobUpdatePatch {
@@ -66,6 +78,9 @@ export interface CronJobUpdatePatch {
   workspaceRoot?: string | null;
   requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 
 export interface CronJobRunsOptions {
@@ -83,6 +98,16 @@ export interface CronJobRunsOptions {
 export const CRON_JOB_NAME_MAX = 200;
 /** Longest job prompt the service stores. */
 export const CRON_JOB_PROMPT_MAX = 20_000;
+/** Longest model id/tier the service stores. */
+export const CRON_JOB_MODEL_MAX = 200;
+/**
+ * Upper bound on `maxTurns` (#1531 Phase A). The one-shot runner's own
+ * default (`DEFAULT_ONE_SHOT_MAX_TURNS`, 25 at the time of writing) is
+ * unchanged for a job that leaves this unset; a job may opt into a higher
+ * budget only up to this ceiling, so a misconfigured job cannot spend an
+ * unbounded number of turns on every fire.
+ */
+export const CRON_JOB_MAX_TURNS_CEILING = 200;
 
 /**
  * `value` must be a non-blank string of at most `max` characters. The value
@@ -237,6 +262,85 @@ function assertTimezone(timezone: unknown): asserts timezone is string {
   throw new CronJobValidationError('timezone', message);
 }
 
+/**
+ * Validate a caller-supplied `maxTurns` (#1531 Phase A). `undefined` passes
+ * through unchanged; `null` clears a previously-set budget back to the
+ * runner's own default.
+ */
+function assertMaxTurns(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > CRON_JOB_MAX_TURNS_CEILING
+  ) {
+    throw new CronJobValidationError(
+      'maxTurns',
+      `maxTurns must be an integer between 1 and ${CRON_JOB_MAX_TURNS_CEILING}`,
+    );
+  }
+  return value;
+}
+
+/**
+ * Validate a caller-supplied `providerId` (#1531 Phase A). Rejects:
+ *  - an unknown provider id (not in the provider registry);
+ *  - direct Anthropic (`ANTHROPIC_DIRECT_PROVIDER_ID`): its auth method
+ *    (Claude CLI vs API key) is a workspace-wide choice, not a per-provider
+ *    credential, so a job that wants it leaves `providerId` unset instead;
+ *  - a provider with no background route (Codex, a provider-session id):
+ *    only an interactive session reaches their native runtime (#1530), and a
+ *    scheduled job never has one, on any host.
+ */
+function assertProviderId(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new CronJobValidationError(
+      'providerId',
+      'providerId must be a non-empty string',
+    );
+  }
+  const providerId = value.trim();
+  if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
+    throw new CronJobValidationError(
+      'providerId',
+      `providerId does not support '${ANTHROPIC_DIRECT_PROVIDER_ID}'; leave it unset to use the workspace's default provider`,
+    );
+  }
+  if (!getAnthropicProvider(providerId)) {
+    throw new CronJobValidationError(
+      'providerId',
+      `Unknown provider '${providerId}'`,
+    );
+  }
+  if (providerRuntimeFor(providerId) !== 'claude-sdk') {
+    throw new CronJobValidationError(
+      'providerId',
+      `Provider '${providerId}' needs an interactive session and cannot run scheduled jobs in the background`,
+    );
+  }
+  return providerId;
+}
+
+/** Validate a caller-supplied `model` (#1531 Phase A). */
+function assertModel(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new CronJobValidationError('model', 'model must be a non-empty string');
+  }
+  if (value.length > CRON_JOB_MODEL_MAX) {
+    throw new CronJobValidationError(
+      'model',
+      `model must be at most ${CRON_JOB_MODEL_MAX} characters`,
+    );
+  }
+  return value.trim();
+}
+
 function validateOutputs(
   outputs: RequiredOutput[] | null | undefined,
   root: string | null | undefined,
@@ -290,6 +394,9 @@ function toJobDto(job: ScheduledJob): ScheduledJobDto {
     nextRunAt: job.nextRunAt,
     createdBy: job.createdBy,
     lastRunStatus: job.lastRunStatus,
+    maxTurns: job.maxTurns,
+    providerId: job.providerId,
+    model: job.model,
   };
 }
 
@@ -355,6 +462,9 @@ export class CronJobService {
     const timezone = input.timezone ?? DEFAULT_TIMEZONE;
     validateOutputs(input.requiredOutputs, workspaceRoot);
     validateSchedule(input.cronExpr, timezone, 1);
+    const maxTurns = assertMaxTurns(input.maxTurns);
+    const providerId = assertProviderId(input.providerId);
+    const model = assertModel(input.model);
     const job = this.scheduler.create({
       name: input.name,
       cronExpr: input.cronExpr,
@@ -364,6 +474,9 @@ export class CronJobService {
       requiredOutputs: input.requiredOutputs,
       enabled: input.enabled,
       createdBy: creator,
+      maxTurns,
+      providerId,
+      model,
     });
     this.logger.info('[cron] job created', {
       jobId: job.id,
@@ -394,6 +507,15 @@ export class CronJobService {
     if (patch.timezone !== undefined) next.timezone = patch.timezone;
     if (patch.prompt !== undefined) next.prompt = patch.prompt;
     if (patch.enabled !== undefined) next.enabled = patch.enabled;
+    if (patch.maxTurns !== undefined) {
+      next.maxTurns = assertMaxTurns(patch.maxTurns);
+    }
+    if (patch.providerId !== undefined) {
+      next.providerId = assertProviderId(patch.providerId);
+    }
+    if (patch.model !== undefined) {
+      next.model = assertModel(patch.model);
+    }
     if (patch.workspaceRoot !== undefined) {
       next.workspaceRoot = validateAndNormalizeWorkspaceRoot(
         patch.workspaceRoot,

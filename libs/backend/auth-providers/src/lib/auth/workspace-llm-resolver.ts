@@ -51,6 +51,10 @@ import {
   type WorkspaceProviderProfileResolver,
 } from './workspace-provider-profile-resolver';
 import type { ProviderQuotaStore } from './provider-quota.store';
+import {
+  ProviderAuthError,
+  unavailableProviderMessage,
+} from './provider-auth.error';
 
 const TIER_ALIASES: ReadonlySet<string> = new Set([
   'default',
@@ -157,6 +161,86 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       model: this.ensureAvailable(profile, catalog),
       auth,
       // The cooldown belongs to the provider the snapshot targets.
+      ...this.cooldownFor(profile.providerId),
+    };
+  }
+
+  /**
+   * {@inheritDoc IWorkspaceLlmResolver.resolveForProvider}
+   *
+   * Mirrors {@link resolveForPath}'s tail (model lookup, isolated-snapshot
+   * build, degrade-or-rethrow, cooldown) but skips
+   * `ActiveProviderResolver.resolveActiveAuthForPath`: `providerId` is the
+   * caller's, not the workspace's active one.
+   */
+  async resolveForProvider(
+    providerId: string,
+    workspaceRoot: string | undefined,
+    requestedModel?: string,
+  ): Promise<WorkspaceLlmSnapshot> {
+    const path = workspaceRoot?.trim() ?? '';
+    const catalog = this.providerModels.getCachedModelIds(providerId);
+
+    const savedModel =
+      this.scope
+        .readForPath<string>(
+          `provider.${resolveAuthProviderKey('thirdParty', providerId)}.selectedModel`,
+          path,
+          true,
+        )
+        ?.trim() || 'default';
+    const accepted = this.acceptRequestedModel(
+      requestedModel,
+      true,
+      catalog,
+      providerId,
+    );
+
+    let profile: ProviderProfile | undefined;
+    try {
+      profile = await this.profileResolver.buildProfileForProvider(
+        providerId,
+        path,
+        accepted ?? savedModel,
+      );
+    } catch (error: unknown) {
+      if (
+        error instanceof AuthRequiredError &&
+        error.providerId !== null &&
+        (error.providerId === 'openai-codex' ||
+          isProviderSessionProviderId(error.providerId))
+      ) {
+        throw error;
+      }
+      this.logger.warn(
+        '[WorkspaceLlmResolver] Could not build the pinned provider snapshot',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+    }
+
+    if (!profile) {
+      // Unlike `resolveForPath`, `providerId` here is the job's own pinned
+      // choice, not the workspace's active provider — it can go stale if the
+      // provider is renamed or uninstalled after the job was created. Riding
+      // the process-wide auth would run the job under a DIFFERENT provider
+      // than the one it pins, paired with a model id that belongs to the
+      // stale provider: the same class of silent misbehavior #1530 fixed by
+      // failing explicitly instead of running with a wrong configuration.
+      this.logger.warn(
+        '[WorkspaceLlmResolver] No isolated snapshot for the pinned provider — refusing to run under a different provider',
+        { providerId, workspaceRoot: path || '(none)' },
+      );
+      throw new ProviderAuthError(providerId, unavailableProviderMessage(providerId));
+    }
+
+    const auth: OneShotAuthOverride = {
+      env: { ...profile.authEnv },
+      ...(profile.baseUrl ? { baseUrl: profile.baseUrl } : {}),
+    };
+    return {
+      providerId: profile.providerId,
+      model: this.ensureAvailable(profile, catalog),
+      auth,
       ...this.cooldownFor(profile.providerId),
     };
   }
