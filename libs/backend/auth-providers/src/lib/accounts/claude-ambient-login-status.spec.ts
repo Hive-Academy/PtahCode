@@ -126,6 +126,15 @@ describe('ClaudeAmbientLoginStatusReader', () => {
       expect(result).toEqual({ ...expected, checkedAt: at });
       expect(Object.keys(result).sort()).toEqual(Object.keys({ ...expected, checkedAt: at }).sort());
       expect(JSON.stringify(result)).not.toMatch(/ref|claude|home/);
+      if (expected.state === 'unknown') {
+        expect(warn.mock.calls).toEqual([[
+          result.reason === 'unreadable'
+            ? '[auth-providers] Ambient Claude status probe returned unreadable evidence.'
+            : '[auth-providers] Ambient Claude status probe reached its deadline.',
+        ]]);
+      } else {
+        expect(warn).not.toHaveBeenCalled();
+      }
       expect(jest.getTimerCount()).toBe(0);
     });
 
@@ -199,6 +208,21 @@ describe('ClaudeAmbientLoginStatusReader', () => {
       jest.advanceTimersByTime(5_000);
       expect(await readWith(SIGNED_OUT, true)).toEqual({ state: 'signed-out', checkedAt: iso() });
       expect(commands.probes).toHaveLength(2);
+    });
+
+    it('drops the previous positive when a fresh read reaches its deadline', async () => {
+      await readWith(SIGNED_IN);
+      const pending = reader.read({ refresh: true });
+      await flush();
+      jest.advanceTimersByTime(AMBIENT_READ_DEADLINE_MS);
+
+      const unverified = { state: 'unknown', reason: 'timeout', checkedAt: null };
+      expect(await pending).toEqual(unverified);
+      expect(await reader.read()).toEqual(unverified);
+      expect(commands.probes).toHaveLength(2);
+
+      commands.last().resolve(UNREADABLE);
+      await flush();
     });
 
     it('never returns a stored connected for a different environment', async () => {
@@ -318,10 +342,12 @@ describe('ClaudeAmbientLoginStatusReader', () => {
       receipt.close();
     });
 
-    it('reuses a connected answer while a child stays unclosed', async () => {
+    it('drops the cached positive when an unclosed child prevents a fresh check', async () => {
       const receipt = new FakeReceipt();
       const connected = await readWith({ ...SIGNED_IN, terminated: false, closeReceipt: receipt });
-      expect(await reader.read({ refresh: true })).toBe(connected);
+      const unverified = { state: 'unknown', reason: 'timeout', checkedAt: connected.checkedAt };
+      expect(await reader.read({ refresh: true })).toEqual(unverified);
+      expect(await reader.read()).toEqual(unverified);
       expect(commands.probes).toHaveLength(1);
       receipt.close();
     });
@@ -342,6 +368,10 @@ describe('ClaudeAmbientLoginStatusReader', () => {
       expect(settled).toBe(1);
       expect(await queued).toEqual({ state: 'unknown', reason: 'timeout', checkedAt: null });
       expect(await slow).toEqual({ state: 'unknown', reason: 'timeout', checkedAt: null });
+      expect(warn.mock.calls).toEqual([
+        ['[auth-providers] Ambient Claude status read reached its deadline.'],
+        ['[auth-providers] Ambient Claude status read reached its deadline.'],
+      ]);
       expect(commands.probes).toHaveLength(1);
       expect(commands.live).toBe(1);
       // The slow attempt resolves later: the follow-up starts, its result is cached and served.

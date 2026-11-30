@@ -46,8 +46,8 @@ const CHIP: Record<
 > = {
   checking: { label: 'Checking', icon: Loader, tone: 'text-state-run' },
   slow: { label: 'Taking longer', icon: Clock, tone: 'text-state-run' },
-  'authentication-deferred': { label: 'Sign-in checked on open', icon: LogIn, tone: 'text-base-content-muted' },
   ready: { label: 'Ready', icon: CircleCheck, tone: 'text-state-done' },
+  unverified: { label: 'Not verified', icon: LogIn, tone: 'text-state-need' },
   missing: { label: 'Not installed', icon: Download, tone: 'text-state-need' },
   'signed-out': {
     label: 'Not signed in',
@@ -415,7 +415,7 @@ export class ProviderPanelComponent {
     const v = this.view(),
       name = this.name();
     if (v.state === 'checking' || v.state === 'slow') return 'Checking';
-    if (v.state === 'authentication-deferred') return `${name} checks sign-in when a session opens.`;
+    if (v.authenticationCheckedOnOpen) return 'Sign-in not verified. ACP checks it when a session opens.';
     if (v.state === 'ready')
       return v.provider === 'claude-cli'
         ? 'Yes. Your Claude account is connected.'

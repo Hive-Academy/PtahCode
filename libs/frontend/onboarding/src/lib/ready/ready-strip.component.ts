@@ -31,14 +31,14 @@ interface ReadyStripItem {
 }
 
 const CONNECTION_WORDS: Record<ProviderReadinessState, string> = {
-  checking: 'Checking', slow: 'Taking longer', ready: 'Ready', 'authentication-deferred': 'Sign-in checked on open',
+  checking: 'Checking', slow: 'Taking longer', ready: 'Ready',
   missing: 'Needs install', 'signed-out': 'Needs sign-in', stale: 'Needs sign-in',
-  error: 'Could not check',
+  error: 'Could not check', unverified: 'Not verified',
 };
 
 const CONNECTION_MARKERS: Record<ProviderReadinessState, ReadyStripMarker> = {
-  checking: 'checking', slow: 'checking', ready: 'done', 'authentication-deferred': 'done',
-  missing: 'need', 'signed-out': 'need', stale: 'need', error: 'need',
+  checking: 'checking', slow: 'checking', ready: 'done',
+  missing: 'need', 'signed-out': 'need', stale: 'need', error: 'need', unverified: 'need',
 };
 
 const SETTINGS_WORDS: Record<ReadyStripSettingsWord, string> = {

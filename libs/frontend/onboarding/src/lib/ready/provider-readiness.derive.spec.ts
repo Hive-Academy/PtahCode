@@ -110,10 +110,10 @@ describe('provider readiness derivation', () => {
       ({ installed, authenticated, signInHint: 'run agy', ...(version ? { version } : {}) });
     const base = { provider: 'antigravity-cli' as const, authLoaded: true, reading: false, readFailed: false };
 
-    it('keeps the installed CLI ready and defers authentication to ACP', () => {
+    it('keeps the installed CLI unverified while authentication is deferred to ACP', () => {
       expect(deriveProviderSessionReadiness({
         ...base, row: { ...row(true, false), authenticationCheckedOnOpen: true },
-      })).toMatchObject({ state: 'authentication-deferred', source: 'installed' });
+      })).toMatchObject({ state: 'unverified', authenticationCheckedOnOpen: true });
     });
 
     it.each([

@@ -48,6 +48,7 @@ import type {
   AuthGetEffectiveRouteResult,
   AuthVerifyDraftConnectionResult,
   ConnectionCheckRecord,
+  ProviderAmbientClaudeStatus,
 } from '@ptah-extension/shared';
 
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
@@ -65,6 +66,7 @@ interface Harness {
 function makeHarness(
   verified: Partial<AuthVerifyDraftConnectionResult> = {},
   providerSessionAuth?: ProviderSessionAuthStatusProbe,
+  readClaudeStatus?: (options?: { readonly refresh?: boolean }) => Promise<ProviderAmbientClaudeStatus>,
 ): Harness {
   const rpcHandler = createMockRpcHandler();
   const store = new Map<string, unknown>([['authMethod', 'apiKey']]);
@@ -132,6 +134,7 @@ function makeHarness(
     undefined,
     undefined,
     providerSessionAuth,
+    readClaudeStatus ? { read: readClaudeStatus } : undefined,
   );
   handlers.register();
   // The route composes this catalogue read; a real host registers it in LlmRpcHandlers.
@@ -171,8 +174,8 @@ async function rpc(h: Harness, method: string, params: unknown) {
   });
 }
 
-async function routeProvider(h: Harness, id: string) {
-  const response = await rpc(h, 'auth:getEffectiveRoute', {});
+async function routeProvider(h: Harness, id: string, refresh?: boolean) {
+  const response = await rpc(h, 'auth:getEffectiveRoute', { refresh });
   expect(response.success).toBe(true);
   return (response.data as AuthGetEffectiveRouteResult).providers.find(
     (p) => p.id === id,
@@ -431,6 +434,51 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
   });
 });
 
+describe('Claude CLI credential status', () => {
+  it.each([
+    ['connected', 'connected', 'verified'],
+    ['signed-out', 'unauthenticated', 'failed'],
+    ['unknown', 'unknown', 'failed'],
+  ] as const)('maps %s consistently on the route and explicit check', async (state, route, check) => {
+    // The harness always reports that the binary is installed.
+    const h = makeHarness({}, undefined, async () => ({ state, checkedAt: null }));
+    expect((await routeProvider(h, 'claude-cli'))?.status).toBe(route);
+    const result = await rpc(h, 'auth:checkConnection', { providerId: 'claude-cli' });
+    expect(result.success).toBe(true);
+    expect((await routeProvider(h, 'claude-cli'))?.lastCheck?.status).toBe(check);
+  });
+});
+
+describe('Claude CLI route refresh', () => {
+  it.each([
+    [{ state: 'signed-out', checkedAt: '2026-10-01T12:01:00.000Z' }, 'unauthenticated'],
+    [{ state: 'unknown', reason: 'unreadable', checkedAt: '2026-10-01T12:01:00.000Z' }, 'unknown'],
+  ] as const)('drops cached positive evidence when a refresh returns %j', async (next, routeStatus) => {
+    let source: ProviderAmbientClaudeStatus = { state: 'connected', checkedAt: '2026-10-01T12:00:00.000Z' };
+    let memo = source;
+    const probe = jest.fn(() => source);
+    const read = async (options?: { refresh?: boolean }): Promise<ProviderAmbientClaudeStatus> => {
+      if (options?.refresh) memo = probe();
+      return memo;
+    };
+    const h = makeHarness({}, undefined, read);
+
+    const check = await rpc(h, 'auth:checkConnection', { providerId: 'claude-cli' });
+    expect(check.success).toBe(true);
+    expect(await routeProvider(h, 'claude-cli', false)).toMatchObject({
+      status: 'connected',
+      lastCheck: { status: 'verified' },
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    source = next;
+    const refreshed = await routeProvider(h, 'claude-cli', true);
+    expect(refreshed?.status).toBe(routeStatus);
+    expect(refreshed).not.toHaveProperty('lastCheck');
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('auth:getEffectiveRoute - provider-session entries', () => {
   // Live test of PR #1462: Antigravity is not in the API-key catalogue, so
   // the route never listed it and the main-agent picker could not offer it.
@@ -459,11 +507,27 @@ describe('auth:getEffectiveRoute - provider-session entries', () => {
     );
   });
 
-  it('reports a ready CLI with sign-in deferred to ACP', async () => {
-    const h = makeHarness({}, probe({
-      installed: true, authenticated: false, authenticationCheckedOnOpen: true,
-    }));
-    expect((await routeProvider(h, 'antigravity-cli'))?.status).toBe('authentication-deferred');
+  it.each([
+    ['antigravity-cli', 'antigravity'],
+    ['copilot-cli', 'copilot'],
+  ] as const)('keeps %s unverified when ACP sign-in is deferred', async (providerId, profile) => {
+    const h = makeHarness({}, {
+      probe: jest.fn(async () => ({
+        [profile]: {
+          installed: true,
+          authenticated: false,
+          authenticationCheckedOnOpen: true as const,
+          signInHint: 'Complete sign-in in the CLI.',
+        },
+      })),
+    });
+    expect((await routeProvider(h, providerId))?.status).toBe('unknown');
+    const result = await rpc(h, 'auth:checkConnection', { providerId });
+    expect(result.success).toBe(true);
+    expect(await routeProvider(h, providerId)).toMatchObject({
+      status: 'unknown',
+      lastCheck: { status: 'failed', reason: 'authentication-deferred' },
+    });
   });
 
   it('omits the entry when the host admits no provider-session profile', async () => {

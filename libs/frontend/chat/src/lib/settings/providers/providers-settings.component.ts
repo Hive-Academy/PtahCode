@@ -1246,7 +1246,10 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   ): ProviderConnectionCardStatus {
     // Batch 53.2: this connection's own check is running (from its card or its drawer).
     if (this.drawerCheckRunning(entry.id)) return 'checking';
-    if (this.activeId() === entry.id) return 'active';
+    if (
+      this.activeId() === entry.id &&
+      (entry.authMode !== 'cli' || this.hasProbeEvidence(entry.id) === true)
+    ) return 'active';
     if (this.state.route().status !== 'ready')
       return this.state.route().status === 'loading'
         ? 'checking'

@@ -45,7 +45,7 @@ export function overviewStatus(
       return { label: positiveProbeEvidence === true ? 'Connected & verified' : 'Connected', tone: 'success' };
     case 'reachable':
       return positiveProbeEvidence === true ? { label: 'Connected', tone: 'success' } : { label: 'Not checked', tone: 'neutral' };
-    case 'authentication-deferred': return { label: 'Sign-in checked on open', tone: 'neutral' };
+    case 'authentication-deferred': return { label: 'Not verified', tone: 'neutral' };
     case 'needs-key': return { label: 'Needs API key', tone: 'warning' };
     case 'unreachable': return { label: 'Unreachable', tone: 'warning' };
     case 'unauthenticated':
@@ -103,11 +103,7 @@ export function overviewCheckApplies(status: OverviewConnectionStatus, check: Co
 export function overviewCheckedStatus(base: OverviewStatus, status: OverviewConnectionStatus,
   check: ConnectionCheckRecord | null): OverviewStatus {
   if (!check || !overviewCheckApplies(status, check)) return base;
-  if (check.reason === 'authentication-deferred') {
-    return status === 'unauthenticated'
-      ? base
-      : { label: 'Sign-in checked on open', tone: 'neutral' };
-  }
+  if (check.reason === 'authentication-deferred') return { label: 'Not verified', tone: 'neutral' };
   if (check.status !== 'verified') return { label: 'Check failed', tone: 'error' };
   const label = status === 'active' || base.label === 'Active for main agent' ? 'Active for main agent' : 'Connected & verified';
   const latency = check.latencyMs;

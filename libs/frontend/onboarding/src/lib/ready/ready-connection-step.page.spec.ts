@@ -154,6 +154,19 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]')?.style.getPropertyValue('--connection-cols')).toBe('3');
     expect(card?.textContent).toContain('agy');
   });
+  it('shows Antigravity as unverified when sign-in is deferred to ACP', () => {
+    const el = render('ready', 'ready', { kind: 'claude-cli' }, {
+      antigravity: {
+        installed: true, authenticated: false, authenticationCheckedOnOpen: true, signInHint: 'run agy',
+      },
+    });
+    antigravity.set({ ...view('antigravity-cli', 'unverified'), authenticationCheckedOnOpen: true });
+    fixture.detectChanges();
+    const card = el.querySelector('[data-testid="ready-antigravity-panel"]');
+    expect(card?.querySelector('[data-testid="ready-panel-status"]')?.textContent).toContain('Not verified');
+    expect(card?.textContent).toContain('Sign-in not verified.');
+    expect(card?.textContent).not.toContain('Antigravity is signed in');
+  });
   it('Antigravity missing offers its install guide with the sign-in step', () => {
     const el = render('ready', 'ready', { kind: 'claude-cli' }, {
       antigravity: { installed: false, authenticated: false, signInHint: 'run agy' },

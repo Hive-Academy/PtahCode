@@ -76,7 +76,7 @@ export interface ProvidersConnectionSetupHooks {
   readonly commit: ProvidersCommitHooks;
   /** Re-read after an external sign-in, in parallel. */
   refreshConnections(): Promise<void>;
-  refreshRoute(): Promise<void>;
+  refreshRoute(refresh?: boolean): Promise<void>;
   /** Effective main-agent route; removing a custom connection checks its driver. */
   route(): ProvidersSettingsSection<ProvidersEffectiveRoute>;
   /** Refreshes the shared auth-state signals after a confirmed main-agent change. */
@@ -178,8 +178,13 @@ export class ProvidersConnectionSetupService {
       // `require()` throws a fixed message; the host's error text never enters state.
       status = 'failed';
     }
-    // Re-read before publishing, so "Checking…" lasts until the recorded result can be shown.
-    await hooks.refreshRoute();
+    // A completed Claude check already refreshed the shared login reader.
+    // Keep the spinner until the route carries that result.
+    if (providerId === 'claude-cli' && status === 'done') {
+      await hooks.refreshRoute(false);
+    } else {
+      await hooks.refreshRoute();
+    }
     if (generation === this.checkGeneration)
       this.checkState.set({ providerId, status, scopeKey });
   }
@@ -229,16 +234,15 @@ export class ProvidersConnectionSetupService {
           if (generation !== this.externalAuthGeneration)
             throw new Error('Superseded sign-in');
           const row = result.providerSessionStatus?.[sessionProfile];
-          const signedIn = row?.installed === true && row.authenticated;
-          const deferred = row?.installed === true && row.authenticationCheckedOnOpen;
+          const signedIn = row?.installed === true && row.authenticated && !row.authenticationCheckedOnOpen;
           return {
             ...empty,
             signInState: signedIn ? 'signed-in' : 'idle',
             cliInstalled: row?.installed ?? null,
             message: signedIn
               ? SIGN_IN_DETECTED
-              : deferred
-                ? `The CLI checks sign-in when a session opens. ${row.signInHint}`
+              : row?.installed === true && row.authenticationCheckedOnOpen
+                ? `Not verified. ACP checks sign-in when a session opens. ${row.signInHint}`
                 : providerId === 'copilot-cli' && row?.installed !== true
                   ? COPILOT_CLI_INSTALL_SIGN_IN
                   : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
@@ -310,13 +314,18 @@ export class ProvidersConnectionSetupService {
     await this.read(
       this.externalAuthStore,
       async (): Promise<ProvidersExternalAuth> => {
-        const result = await this.require('auth:getAuthStatus', { providerId });
+        const [result, claudeLogin] = await Promise.all([
+          this.require('auth:getAuthStatus', { providerId }),
+          providerId === 'claude-cli'
+            ? this.require('provider:getAmbientClaudeStatus', { provider: 'claude', refresh: true })
+            : undefined,
+        ]);
         if (generation !== this.externalAuthGeneration)
           throw new Error('Superseded sign-in');
         const signedIn =
           providerId === 'openai-codex'
             ? result.codexAuthenticated === true && !result.codexTokenStale
-              : false;
+            : claudeLogin?.ok === true && claudeLogin.status.state === 'connected';
         return {
           ...empty,
           signInState: signedIn ? 'signed-in' : 'idle',
@@ -677,6 +686,8 @@ export class ProvidersConnectionSetupService {
       CHECK_TIMEOUT_MS,
     );
     const deferred = check.reason === 'authentication-deferred';
+    // A deferred sign-in passes the setup gate only. The draft carries the flag and the
+    // "Not verified" detail, and the Providers route keeps the connection unverified.
     return {
       probeId: params.probeId,
       outcome: deferred ? 'verified' : check.status,
@@ -686,8 +697,10 @@ export class ProvidersConnectionSetupService {
         : check.reason === 'signed-out' ? 'credential-rejected' : 'unclassified',
       detail: check.reason === 'not-installed'
         ? 'Install the CLI and check again.'
-        : deferred && params.providerId === 'copilot-cli'
-          ? 'Launch copilot in a terminal and run /login if prompted.'
+        : deferred
+          ? params.providerId === 'copilot-cli'
+            ? 'Not verified. Launch copilot in a terminal and run /login if prompted.'
+            : 'Not verified. ACP checks sign-in when a session opens.'
           : null,
       checkedAt: check.checkedAt,
       latencyMs: check.latencyMs,
