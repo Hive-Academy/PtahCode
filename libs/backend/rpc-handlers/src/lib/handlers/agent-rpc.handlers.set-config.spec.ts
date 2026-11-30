@@ -204,12 +204,11 @@ describe('agent:setConfig reasoning-effort boundary', () => {
     expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
   });
 
-  it('keeps the Copilot bridge switch separate from lane defaults', async () => {
+  it('persists the Copilot lane permission policy', async () => {
     const h = makeHarness();
-    expect(await h.setConfig({ copilotAutoApprove: false,
+    expect(await h.setConfig({
       cliLaneDefaults: { copilot: { permission: 'yolo', network: 'allow' } } })).toMatchObject({ success: true });
     const config = await h.getConfig();
-    expect(config.copilotAutoApprove).toBe(false);
     expect(config.cliLaneDefaults.copilot).toEqual({ permission: 'yolo', network: 'allow' });
   });
 

@@ -53,7 +53,6 @@ const ORCHESTRATION = {
   disabledClis: ['copilot'],
   preferredAgentOrder: ['codex', 'antigravity', 'glm-1', 'copilot'],
   maxConcurrentAgents: 3,
-  copilotAutoApprove: false,
   codexModel: '',
   copilotModel: '',
   cursorModel: '',

@@ -20,6 +20,7 @@ import type {
   LaneComposerCommandOption,
   LaneNetworkMode,
   LaneReportedSession,
+  LaneSessionUsageEvidence,
   LaneTurnContent,
   LaneTurnInputCapabilities,
   LaneTurnSettings,
@@ -27,6 +28,7 @@ import type {
   ProviderAccountBinding,
 } from '@ptah-extension/shared';
 import type { UsageScope } from '@ptah-extension/platform-core';
+import type { AcpPromptError } from '@ptah-extension/acp-runtime';
 
 /** Path-free immutable receipt; the registry run id is the binding id. */
 export interface LaneAccountReference {
@@ -262,6 +264,8 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
 export interface SdkHandle extends LaneAccountBindingFields {
   /** Native session values, when the adapter has a native source. */
   reportedSession?(): LaneReportedSession;
+  /** Subscribes to the latest native session evidence, including while idle. */
+  onSessionUsage?(callback: (evidence: LaneSessionUsageEvidence) => void): void;
   /** Set when the adapter's transport changes or drops the policy effort. */
   readonly effortDelivery?: {
     readonly sent: string | null;
@@ -300,6 +304,8 @@ export interface SdkHandle extends LaneAccountBindingFields {
   readonly usageScope?: UsageScope;
   /** Native thread proven by a provider response, independent of resume hints. */
   readonly getObservedNativeThreadId?: () => string | undefined;
+  /** The latest turn's structured ACP prompt failure, independent of output text. */
+  readonly getPromptError?: () => AcpPromptError | undefined;
   /** Fired when this handle's own MCP startup gate times out. */
   readonly onMcpAttachmentTimeout?: (callback: () => void) => void;
   readonly mcpConfigWriteFailed?: boolean;

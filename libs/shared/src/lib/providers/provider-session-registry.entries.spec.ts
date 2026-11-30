@@ -7,13 +7,14 @@ import {
 const entries: readonly AnthropicProvider[] = ANTHROPIC_PROVIDERS;
 
 describe('built-in provider-session entries', () => {
-  it('admits Antigravity and Kimi so far', () => {
+  it('admits Antigravity, Copilot, and Kimi', () => {
     expect(
       entries
         .filter((provider) => provider.providerSession !== undefined)
         .map((provider) => [provider.id, provider.providerSession]),
     ).toEqual([
       ['antigravity-cli', 'antigravity'],
+      ['copilot-cli', 'copilot'],
       ['kimi-cli', 'kimi'],
     ]);
   });

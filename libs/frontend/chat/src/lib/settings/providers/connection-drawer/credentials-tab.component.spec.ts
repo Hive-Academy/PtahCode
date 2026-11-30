@@ -386,15 +386,14 @@ describe('CredentialsTabComponent', () => {
     });
   });
 
-  it('GitHub Copilot shows the account and signs out after an inline confirm (#12)', () => {
-    const signOut = jest.fn();
-    fixture.componentInstance.signOutRequested.subscribe(signOut);
-    render({ connection: connection({ id: 'github-copilot', name: 'GitHub Copilot', authMode: 'oauth', hasKey: false, accountLabel: 'octocat' }), kind: 'oauth' });
-    expect(query('credentials-account')?.textContent?.trim()).toBe('octocat');
-    query('credentials-sign-out')?.click(); fixture.detectChanges();
-    expect(signOut).not.toHaveBeenCalled();
-    query('credentials-sign-out-confirm-button')?.click();
-    expect(signOut).toHaveBeenCalledTimes(1);
+  it('directs signed-out Copilot users to the CLI and rechecks status on request', () => {
+    const action = jest.fn();
+    fixture.componentInstance.externalActionRequested.subscribe(action);
+    render({ connection: connection({ id: 'copilot-cli', name: 'GitHub Copilot', authMode: 'cli', configured: false, hasKey: false }) });
+    expect(query('credentials-provider-session')?.textContent).toContain('/login');
+    expect(query('credentials-sign-out')).toBeNull();
+    query('credentials-provider-session-check')?.click();
+    expect(action).toHaveBeenCalledWith('cli-check');
   });
 
   it('OpenAI Codex shows token-expired copy and in-app sign-in (#13)', () => {

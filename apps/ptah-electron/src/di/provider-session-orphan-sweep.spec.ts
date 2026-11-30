@@ -141,6 +141,8 @@ describe('provider-session orphan sweep', () => {
   it('maps each profile to its binary image', () => {
     expect(expectedProviderSessionImage('antigravity', 'win32')).toBe('agy.exe');
     expect(expectedProviderSessionImage('antigravity', 'linux')).toBe('agy');
+    expect(expectedProviderSessionImage('copilot', 'win32')).toBe('copilot.exe');
+    expect(expectedProviderSessionImage('copilot', 'linux')).toBe('copilot');
     expect(expectedProviderSessionImage('opencode', 'darwin')).toBe('opencode');
     expect(expectedProviderSessionImage('kimi', 'win32')).toBe('kimi.exe');
     expect(expectedProviderSessionImage('kimi', 'linux')).toBe('kimi');

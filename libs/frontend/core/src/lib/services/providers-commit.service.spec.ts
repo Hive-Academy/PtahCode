@@ -826,7 +826,6 @@ describe('ProvidersCommitService', () => {
           disabledClis: [],
           preferredAgentOrder: [],
           maxConcurrentAgents: 3,
-          copilotAutoApprove: true,
           ...overrides,
         });
 
@@ -837,7 +836,6 @@ describe('ProvidersCommitService', () => {
             disabledClis: ['copilot'],
             preferredAgentOrder: ['codex', 'ptah-cli-1'],
             maxConcurrentAgents: 5,
-            copilotAutoApprove: false,
           }),
         });
         await service.run(
@@ -846,7 +844,6 @@ describe('ProvidersCommitService', () => {
               disabledClis: ['copilot'],
               preferredAgentOrder: ['codex', 'ptah-cli-1'],
               maxConcurrentAgents: 5,
-              copilotAutoApprove: false,
             },
           }),
           context,
@@ -858,7 +855,6 @@ describe('ProvidersCommitService', () => {
             'agentOrchestration.disabledClis',
             'agentOrchestration.preferredAgentOrder',
             'agentOrchestration.maxConcurrentAgents',
-            'agentOrchestration.copilotAutoApprove',
           ],
         });
         expect(call).toHaveBeenCalledWith(

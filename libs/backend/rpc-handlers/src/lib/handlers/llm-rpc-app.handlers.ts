@@ -121,7 +121,6 @@ function validateApiKeyFormat(
  *               authMethod=claudeCli/claude-cli, otherwise `'apiKey'`.
  *   - hasApiKey: secretStorage presence — apiKey providers, plus key-optional
  *               ones (Ollama Cloud) where a stored key means direct access,
- *               plus OAuth providers with a key fallback (Kimi Code)
  *   - baseUrl: registry default OR per-provider override at
  *              `provider.<id>.baseUrl` in ~/.ptah/settings.json
  *   - baseUrlOverridden: true iff the override is set

@@ -176,7 +176,6 @@ function isModelCapability(value: unknown): value is ModelCapability {
  */
 const FILTERED_TIER_CATALOG_PROVIDERS = new Set([
   'openai-codex',
-  'github-copilot',
 ]);
 
 function errorMessage(error: unknown): string {

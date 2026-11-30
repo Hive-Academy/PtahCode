@@ -55,10 +55,10 @@ export type LaneSpawnPolicyTranslation = {
       readonly allowDangerouslySkipPermissions?: boolean;
     }
   | {
-      readonly cli: 'copilot' | 'opencode';
+      readonly cli: 'opencode';
       readonly argv: LaneArgvPolicyTranslation;
     }
-  | { readonly cli: 'antigravity' | 'cursor' | 'grok' | 'kimi' | 'pi' }
+  | { readonly cli: 'antigravity' | 'copilot' | 'cursor' | 'grok' | 'kimi' | 'pi' }
 );
 
 /** Validate an explicit spawn policy against the adapter's declared manifest. */
@@ -149,13 +149,6 @@ export function translateLaneSpawnPolicy(
         allowDangerouslySkipPermissions:
           validated.permission === 'yolo' ? true : undefined,
       };
-    case 'copilot':
-      return {
-        cli,
-        requested: validated,
-        nativeDescription,
-        argv: copilotArgv(validated.permission),
-      };
     case 'opencode':
       return {
         cli,
@@ -164,6 +157,7 @@ export function translateLaneSpawnPolicy(
         argv: opencodeArgv(validated.permission),
       };
     case 'antigravity':
+    case 'copilot':
     case 'cursor':
     case 'grok':
     case 'kimi':
@@ -216,34 +210,6 @@ function claudePermissionMode(
       return 'bypassPermissions';
     default:
       return undefined;
-  }
-}
-
-function copilotArgv(
-  permission: LanePermissionMode | undefined,
-): LaneArgvPolicyTranslation {
-  if (!permission) return { addArgs: [], removeArgs: [] };
-  const removeArgs = ['--allow-all-tools', '--allow-all'];
-  switch (permission) {
-    case 'plan':
-      return { addArgs: ['--mode', 'plan'], removeArgs };
-    case 'auto-edit':
-      return {
-        addArgs: [
-          '--allow-tool=write_file',
-          '--allow-tool=edit',
-          '--allow-tool=replace',
-          '--allow-tool=create_file',
-          '--allow-tool=patch_file',
-          '--allow-tool=write',
-          '--allow-tool=insert',
-        ],
-        removeArgs,
-      };
-    case 'yolo':
-      return { addArgs: ['--allow-all'], removeArgs };
-    default:
-      return { addArgs: [], removeArgs };
   }
 }
 
@@ -388,6 +354,19 @@ export function isReviewerOrTester(
 export function resolveLaneEffort(
   input: LaneEffortInput,
 ): LaneEffortResolution {
+  if (input.cli === 'copilot') {
+    // The ACP session validates the exact selection against its own catalog.
+    const setting = input.setting === INHERIT ? input.chatEffort : input.setting;
+    const effort = input.spawnEffort || setting || undefined;
+    return {
+      effort,
+      step: input.spawnEffort ? 1 : !effort ? 6 : input.setting === INHERIT ? 3 : 2,
+      ignored: [],
+      requested: effort,
+      provenance: 'unknown',
+      disposition: effort ? 'fallback-allowlist' : 'none-requested',
+    };
+  }
   const ignored: IgnoredLaneEffort[] = [];
   const native =
     input.nativeEfforts?.provenance === 'native'
@@ -475,7 +454,6 @@ function effortMapperFor(
   switch (cli) {
     // Grok's `reasoning_effort` config option takes the same low..xhigh scale.
     case 'codex':
-    case 'copilot':
     case 'grok':
       return mapEffortToCli;
     case 'antigravity':
@@ -490,7 +468,7 @@ function effortMapperFor(
 }
 
 /**
- * Allowlist an effort value to what Codex, Copilot and Grok accept (`max` → `xhigh`).
+ * Allowlist an effort value to what Codex and Grok accept (`max` → `xhigh`).
  * `minimal` → `low`: newer OpenAI models reject `minimal` with a 400.
  */
 function mapEffortToCli(effort: string): string | undefined {

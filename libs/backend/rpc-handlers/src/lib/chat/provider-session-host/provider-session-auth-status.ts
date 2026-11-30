@@ -33,7 +33,10 @@ export type ProviderSessionAuthStatusRows = Partial<
 >;
 
 export interface ProviderSessionAuthStatusProbe {
-  probe(): Promise<ProviderSessionAuthStatusRows>;
+  /** A host may actively refresh the profile for an explicit check. */
+  probe(options?: {
+    readonly refreshProfile: ProviderSessionProfileId;
+  }): Promise<ProviderSessionAuthStatusRows>;
 }
 
 export function createProviderSessionAuthStatusProbe(deps: {

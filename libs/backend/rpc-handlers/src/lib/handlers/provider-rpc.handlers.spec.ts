@@ -10,7 +10,7 @@
  *
  *   - Registration: `register()` registers the four RPC methods AND
  *     eagerly wires four dynamic fetchers onto `ProviderModelsService`
- *     (github-copilot, openai-codex, anthropic, ollama, ollama-cloud).
+ *     (openai-codex, anthropic, ollama, ollama-cloud).
  *     These fetchers are registered at startup — not on first provider
  *     selection — so the model dropdown populates independent of the
  *     active provider.
@@ -78,7 +78,6 @@ import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type {
   OllamaModelDiscoveryService,
   ProviderModelsService,
-  CopilotAuthService,
   CodexAuthService,
 } from '@ptah-extension/auth-providers';
 import type {
@@ -162,7 +161,7 @@ const ANTIGRAVITY_OWNER = owner(
   'Antigravity',
 );
 const CLAUDE_OWNER = owner('anthropic', 'account', 'e5', 'Claude account');
-const COPILOT_OWNER = owner('github-copilot', 'unknown', 'f6', 'Unknown owner');
+const COPILOT_OWNER = owner('copilot-cli', 'unknown', 'f6', 'Unknown owner');
 
 const FIVE_HOUR_WINDOW = {
   key: 'five_hour' as const,
@@ -278,17 +277,6 @@ function createMockOllamaDiscovery(): MockOllamaDiscovery {
   };
 }
 
-type MockCopilotAuthService = jest.Mocked<
-  Pick<CopilotAuthService, 'listModels' | 'isAuthenticated'>
->;
-
-function createMockCopilotAuthService(): MockCopilotAuthService {
-  return {
-    listModels: jest.fn().mockResolvedValue([]),
-    isAuthenticated: jest.fn().mockResolvedValue(true),
-  };
-}
-
 type MockCodexAuthService = jest.Mocked<
   Pick<CodexAuthService, 'isAuthenticated'>
 >;
@@ -317,7 +305,6 @@ interface Harness {
   sdkAdapter: MockSdkAdapter;
   authEnv: AuthEnv;
   ollamaDiscovery: MockOllamaDiscovery;
-  copilotAuthService: MockCopilotAuthService;
   codexAuthService: MockCodexAuthService;
   codexAccountUsage: {
     getAccountUsage: jest.Mock;
@@ -382,7 +369,6 @@ function makeHarness(
   const sdkAdapter = createMockSdkAdapter();
   const authEnv: AuthEnv = { ...(opts.authEnv ?? {}) };
   const ollamaDiscovery = createMockOllamaDiscovery();
-  const copilotAuthService = createMockCopilotAuthService();
   const codexAuthService = createMockCodexAuthService();
   const codexAccountUsage = {
     getAccountUsage: jest.fn().mockResolvedValue({
@@ -435,11 +421,9 @@ function makeHarness(
     authSecrets as unknown as IAuthSecretsService,
     providerModels as unknown as ProviderModelsService,
     cliDetection as unknown as CliDetectionService,
-    modelDiscovery as unknown as IModelDiscovery,
     sdkAdapter as unknown as SdkAgentAdapter,
     authEnv,
     ollamaDiscovery as unknown as OllamaModelDiscoveryService,
-    copilotAuthService as unknown as CopilotAuthService,
     codexAuthService as unknown as CodexAuthService,
     codexAccountUsage,
     sentry as unknown as SentryService,
@@ -479,7 +463,6 @@ function makeHarness(
     sdkAdapter,
     authEnv,
     ollamaDiscovery,
-    copilotAuthService,
     codexAuthService,
     codexAccountUsage,
     sentry,
@@ -690,10 +673,10 @@ describe('ProviderRpcHandlers', () => {
       h.handlers.register();
 
       await expect(
-        call(h, 'provider:getAccountUsage', { providerId: 'github-copilot' }),
+        call(h, 'provider:getAccountUsage', { providerId: 'copilot-cli' }),
       ).resolves.toEqual({
         status: 'provider-unsupported',
-        providerId: 'github-copilot',
+        providerId: 'copilot-cli',
         owner: COPILOT_OWNER,
         windows: [],
         ownerEvidence: [],
@@ -986,7 +969,6 @@ describe('ProviderRpcHandlers', () => {
         h.providerModels.registerDynamicFetcher.mock.calls.map((c) => c[0]);
       expect(registeredProviders).toEqual(
         expect.arrayContaining([
-          'github-copilot',
           'openai-codex',
           'anthropic',
           'ollama',
@@ -1250,69 +1232,6 @@ describe('ProviderRpcHandlers', () => {
       },
     );
 
-    it('declares platform API capacity for Copilot models from platform discovery', async () => {
-      const h = makeHarness();
-      h.modelDiscovery.getCopilotModels.mockResolvedValueOnce([
-        { id: 'api-model-418', name: 'API model', contextLength: 200000 },
-      ]);
-      h.handlers.register();
-      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-        ([id]) => id === 'github-copilot',
-      );
-      if (!entry) throw new Error('Missing Copilot fetcher');
-      expect((await entry[1]())[0]).toMatchObject({
-        contextLength: 200000,
-        contextLengthSource: 'provider',
-      });
-    });
-
-    describe('Copilot fetcher with no live answer', () => {
-      function copilotFetcher(h: Harness): () => Promise<unknown[]> {
-        const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-          ([id]) => id === 'github-copilot',
-        );
-        if (!entry) throw new Error('Missing Copilot fetcher');
-        return entry[1];
-      }
-
-      it('throws not-signed-in when the account source has no session', async () => {
-        const h = makeHarness();
-        h.copilotAuthService.isAuthenticated.mockResolvedValue(false);
-        h.handlers.register();
-        await expect(copilotFetcher(h)()).rejects.toEqual(
-          new ModelListError('not-signed-in'),
-        );
-      });
-
-      it('throws empty when signed in and every source listed nothing', async () => {
-        const h = makeHarness();
-        h.handlers.register();
-        await expect(copilotFetcher(h)()).rejects.toEqual(
-          new ModelListError('empty'),
-        );
-      });
-
-      it('throws the classified reason of the last failing source when signed in', async () => {
-        const h = makeHarness();
-        h.modelDiscovery.getCopilotModels.mockRejectedValue(
-          Object.assign(new Error('slow'), { code: 'ETIMEDOUT' }),
-        );
-        const cliAdapter: Pick<CliAdapter, 'name' | 'listModels'> = {
-          name: 'copilot',
-          listModels: jest
-            .fn()
-            .mockRejectedValue(
-              Object.assign(new Error('down'), { code: 'ECONNREFUSED' }),
-            ),
-        };
-        h.cliDetection.getAdapter.mockReturnValue(cliAdapter as CliAdapter);
-        h.handlers.register();
-        await expect(copilotFetcher(h)()).rejects.toEqual(
-          new ModelListError('network'),
-        );
-      });
-    });
-
     it('lists the selected app-server catalog for Codex, including a future ID', async () => {
       const h = makeHarness();
       h.cliDetection.getAdapter.mockReturnValue(
@@ -1402,23 +1321,6 @@ describe('ProviderRpcHandlers', () => {
       if (!entry) throw new Error('Missing Codex fetcher');
 
       await expect(entry[1]()).resolves.toEqual([]);
-    });
-
-    it('keeps the last source reason when the Copilot sign-in check throws', async () => {
-      const h = makeHarness();
-      h.modelDiscovery.getCopilotModels.mockRejectedValue(
-        Object.assign(new Error('slow'), { code: 'ETIMEDOUT' }),
-      );
-      h.copilotAuthService.isAuthenticated.mockRejectedValue(
-        new Error('token store unreadable'),
-      );
-      h.handlers.register();
-      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
-        ([id]) => id === 'github-copilot',
-      );
-      if (!entry) throw new Error('Missing Copilot fetcher');
-
-      await expect(entry[1]()).rejects.toEqual(new ModelListError('timeout'));
     });
 
     /** SDK tier aliases, what the SDK answers under a key /v1/models refused. */

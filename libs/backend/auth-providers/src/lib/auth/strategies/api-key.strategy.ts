@@ -171,8 +171,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
     // Only user-defined entries get a dynamically-built proxy. A BUILT-IN that
     // requires a proxy but has no singleton above is owned by a different
-    // strategy (Copilot/Codex -> OAuthProxyStrategy, LM Studio ->
-    // LocalProxyStrategy), so return undefined and let the caller fall through
+    // strategy (LM Studio -> LocalProxyStrategy), so return undefined and let the caller fall through
     // exactly as it did before this path existed.
     if (isOpenCodeProviderId(providerId)) {
       return {
@@ -537,8 +536,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
   /**
    * Configure a third-party Anthropic-compatible provider via per-provider API key.
-   * Supports: OpenRouter, Z.AI (GLM). Kimi Code routes through
-   * `OAuthProxyStrategy` (CLI sign-in with a stored-key fallback).
+   * Supports OpenRouter and Z.AI (GLM).
    *
    * An id the registry does not know (for example a provider removed in an
    * earlier release) fails closed: no key is read and no env is set, because

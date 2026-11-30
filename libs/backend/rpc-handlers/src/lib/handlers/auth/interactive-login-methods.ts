@@ -6,23 +6,19 @@ import type {
 } from '@ptah-extension/vscode-core';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import type {
-  IPlatformAuthProvider,
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
-  CopilotDeviceLoginInfo,
   ICodexAuthService,
   ICodexLoginService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
-import type { AuthDeviceCodePayload, AuthCodexLoginParams, AuthCodexLoginResponse, AuthCodexLoginCancelParams, AuthCodexLoginCancelResponse, CodexLoginState } from '@ptah-extension/shared';
+import type { AuthCodexLoginParams, AuthCodexLoginResponse, AuthCodexLoginCancelParams, AuthCodexLoginCancelResponse, CodexLoginState } from '@ptah-extension/shared';
 import { asAuthCommandRunner } from '../auth-command-runner';
 import { CodexLoginParamsSchema } from '../provider-account-rpc.schema';
-import { CODEX_PROVIDER_ID, COPILOT_PROVIDER_ID } from './auth-provider-ids';
-import { getGitHubUsername } from './github-username';
+import { CODEX_PROVIDER_ID } from './auth-provider-ids';
 import { autoMapProviderTiers } from './provider-tier-auto-map';
 
 export interface InteractiveLoginMethodsDeps {
@@ -31,168 +27,18 @@ export interface InteractiveLoginMethodsDeps {
   readonly sentryService: SentryService;
   readonly sdkAdapter: SdkAgentAdapter;
   readonly providerModels: ProviderModelsService;
-  readonly copilotAuth: CopilotAuthService;
   readonly codexAuth: ICodexAuthService;
   readonly platformCommands: IPlatformCommands;
-  readonly platformAuth: IPlatformAuthProvider;
   readonly invalidateAuthStatusCache: () => void;
   readonly webviewManager?: WebviewManager;
   readonly codexLogin?: ICodexLoginService;
 }
 
 /**
- * Sign-in flows: `auth:copilotLogin`, `auth:copilotLogout`,
- * `auth:copilotStatus` and `auth:codexLogin`.
+ * Interactive Codex sign-in and cancellation.
  */
 export class InteractiveLoginMethods {
   constructor(private readonly deps: InteractiveLoginMethodsDeps) {}
-
-  /**
-   * auth:copilotLogin - Trigger GitHub OAuth login for Copilot provider.
-   *
-   * Initiates the VS Code GitHub authentication flow,
-   * exchanges the token for a Copilot bearer token, and returns the
-   * connected username.
-   */
-  registerCopilotLogin(): void {
-    const { logger, sentryService, sdkAdapter, copilotAuth } = this.deps;
-    this.deps.rpcHandler.registerMethod<
-      Record<string, never>,
-      { success: boolean; username?: string; error?: string }
-    >('auth:copilotLogin', async () => {
-      try {
-        logger.debug('RPC: auth:copilotLogin called');
-
-        // The device-code flow blocks inside `login()` for up to five minutes.
-        // Broadcasting the code the moment it exists is the only way a surface
-        // without a message dialog (the TUI) can show the user what to do —
-        // `showInformationMessage` still fires for VS Code / Electron.
-        const loginSuccess = await copilotAuth.login({
-          onDeviceCode: (info) => this.broadcastDeviceCode(info),
-        });
-
-        if (!loginSuccess) {
-          return {
-            success: false,
-            error:
-              'GitHub login failed. Ensure you have an active GitHub Copilot subscription.',
-          };
-        }
-        const username = await getGitHubUsername(this.deps.platformAuth);
-        // The fetcher's list is not keyed by account: a list of the account
-        // signed in before must not answer for this one.
-        this.deps.providerModels.clearCache('github-copilot');
-        await autoMapProviderTiers(
-          this.deps.providerModels,
-          logger,
-          'github-copilot',
-        );
-        await sdkAdapter.reset();
-        this.deps.invalidateAuthStatusCache();
-
-        logger.info('RPC: auth:copilotLogin succeeded', { username });
-        return { success: true, username };
-      } catch (error) {
-        logger.error(
-          'RPC: auth:copilotLogin failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'AuthRpcHandlers.registerCopilotLogin' },
-        );
-        // Fixed copy: a thrown error's text can carry tokens or local paths.
-        // The known user-actionable outcomes (device code expired, access
-        // denied) resolve `false` above and never reach this catch.
-        return {
-          success: false,
-          error: 'GitHub sign-in failed. Try again.',
-        };
-      }
-    });
-  }
-
-  /**
-   * auth:copilotLogout - Disconnect GitHub Copilot in Ptah.
-   *
-   * Clears the in-memory Copilot auth state AND persists a Ptah-side logout
-   * tombstone so the next `configure()` does not silently re-authenticate from
-   * the shared `~/.config/github-copilot/hosts.json`. That file is left alone
-   * on purpose — it belongs to the user's editor Copilot integrations too.
-   */
-  registerCopilotLogout(): void {
-    const { logger, sentryService, copilotAuth } = this.deps;
-    this.deps.rpcHandler.registerMethod<
-      Record<string, never>,
-      { success: boolean }
-    >('auth:copilotLogout', async () => {
-      try {
-        logger.debug('RPC: auth:copilotLogout called');
-        // MUST be awaited: logout() persists a logout tombstone to the
-        // settings store (TASK_2026_172 Issue 2). Fire-and-forget would
-        // report success before the write landed and could lose it entirely
-        // if the host exited right after.
-        await copilotAuth.logout();
-        // No list of the signed-out account may answer for the next one.
-        this.deps.providerModels.clearCache('github-copilot');
-        this.deps.invalidateAuthStatusCache();
-        logger.info('RPC: auth:copilotLogout succeeded');
-        return { success: true };
-      } catch (error) {
-        logger.error(
-          'RPC: auth:copilotLogout failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'AuthRpcHandlers.registerCopilotLogout' },
-        );
-        return { success: false };
-      }
-    });
-  }
-
-  /**
-   * auth:copilotStatus - Check if Copilot is already authenticated
-   *
-   * Returns current authentication state without
-   * triggering a login flow.
-   */
-  registerCopilotStatus(): void {
-    const { logger, sentryService, copilotAuth } = this.deps;
-    this.deps.rpcHandler.registerMethod<
-      Record<string, never>,
-      { authenticated: boolean; username?: string }
-    >('auth:copilotStatus', async () => {
-      try {
-        logger.debug('RPC: auth:copilotStatus called');
-
-        const authenticated = await copilotAuth.isAuthenticated();
-
-        if (!authenticated) {
-          return { authenticated: false };
-        }
-
-        const username = await getGitHubUsername(this.deps.platformAuth);
-
-        logger.debug('RPC: auth:copilotStatus result', {
-          authenticated,
-          username,
-        });
-        return { authenticated: true, username };
-      } catch (error) {
-        logger.error(
-          'RPC: auth:copilotStatus failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'AuthRpcHandlers.registerCopilotStatus' },
-        );
-        return { authenticated: false };
-      }
-    });
-  }
 
   /**
    * auth:codexLogin - Start an in-app login where available, or use the CLI runner.
@@ -245,7 +91,7 @@ export class InteractiveLoginMethods {
           };
         }
         codexAuth.clearCache();
-        // The fetcher's list is not keyed by account (see copilotLogin).
+        // Invalidate the model catalog after an account change.
         this.deps.providerModels.clearCache('openai-codex');
         await sdkAdapter.reset();
         this.deps.invalidateAuthStatusCache();
@@ -302,21 +148,4 @@ export class InteractiveLoginMethods {
    * Broadcast a provider device code to every attached surface. Best-effort:
    * a missing webview manager or a rejected send must never fail the login.
    */
-  private broadcastDeviceCode(info: CopilotDeviceLoginInfo): void {
-    const payload: AuthDeviceCodePayload = {
-      provider: COPILOT_PROVIDER_ID,
-      userCode: info.userCode,
-      verificationUri: info.verificationUri,
-      expiresInSeconds: info.expiresIn,
-    };
-    void this.deps.webviewManager
-      ?.broadcastMessage(MESSAGE_TYPES.AUTH_DEVICE_CODE, payload)
-      .catch((error: unknown) => {
-        this.deps.logger.warn(
-          `Failed to broadcast ${MESSAGE_TYPES.AUTH_DEVICE_CODE}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      });
-  }
 }

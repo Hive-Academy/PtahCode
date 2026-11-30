@@ -3,7 +3,7 @@
  *
  * Handles authentication-related RPC methods: auth:getHealth, auth:saveSettings,
  * auth:testConnection, auth:getAuthStatus, and the sign-in flows
- * (auth:copilotLogin, auth:codexLogin).
+ * (auth:codexLogin).
  *
  * This class is the DI-facing composition root of the `auth:*` family: it owns
  * the constructor signature, the method list and registration order, and hands
@@ -24,7 +24,6 @@ import type {
 } from '@ptah-extension/vscode-core';
 import type {
   IPlatformCommands,
-  IPlatformAuthProvider,
 } from '@ptah-extension/platform-core';
 import {
   SdkAgentAdapter,
@@ -40,7 +39,6 @@ import {
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
 import type {
-  CopilotAuthService,
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
@@ -82,9 +80,6 @@ export class AuthRpcHandlers {
     'auth:setDirectAnthropicApiKey',
     'auth:deleteStoredKey',
     'auth:testConnection',
-    'auth:copilotLogin',
-    'auth:copilotLogout',
-    'auth:copilotStatus',
     'auth:codexLogin',
     'auth:codexLoginCancel',
     'auth:getCodexReadiness',
@@ -123,14 +118,10 @@ export class AuthRpcHandlers {
     private readonly providerModels: ProviderModelsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private readonly activeProviderResolver: ActiveProviderResolver,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuth: CopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
     private readonly codexAuth: ICodexAuthService,
     @inject(TOKENS.PLATFORM_COMMANDS)
     private readonly platformCommands: IPlatformCommands,
-    @inject(TOKENS.PLATFORM_AUTH_PROVIDER)
-    private readonly platformAuth: IPlatformAuthProvider,
     @inject(SDK_TOKENS.SDK_CLI_DETECTOR)
     private readonly cliDetector: ClaudeCliDetector,
     @inject(TOKENS.SENTRY_SERVICE)
@@ -172,7 +163,6 @@ export class AuthRpcHandlers {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
       draftVerification,
-      copilotAuth,
       codexAuth,
       ambientLogin,
       readProviderKey: (id) => authSecretsService.getProviderKey(id),
@@ -194,9 +184,7 @@ export class AuthRpcHandlers {
         logger,
         sentryService,
         authSecretsService,
-        copilotAuth,
         codexAuth,
-        platformAuth,
         ...(providerSessionAuth
           ? { providerSessions: providerSessionAuth }
           : {}),
@@ -250,10 +238,8 @@ export class AuthRpcHandlers {
       sentryService,
       sdkAdapter,
       providerModels,
-      copilotAuth,
       codexAuth,
       platformCommands,
-      platformAuth,
       invalidateAuthStatusCache,
       webviewManager,
       codexLogin,
@@ -289,9 +275,6 @@ export class AuthRpcHandlers {
     this.apiKeyMethods.registerSetDirectAnthropicApiKey();
     this.apiKeyMethods.registerDeleteStoredKey();
     this.connectionSettingsMethods.registerTestConnection();
-    this.interactiveLoginMethods.registerCopilotLogin();
-    this.interactiveLoginMethods.registerCopilotLogout();
-    this.interactiveLoginMethods.registerCopilotStatus();
     this.interactiveLoginMethods.registerCodexLogin();
     this.interactiveLoginMethods.registerCodexLoginCancel();
     this.codexReadinessMethod.register();
@@ -318,9 +301,6 @@ export class AuthRpcHandlers {
         'auth:setDirectAnthropicApiKey',
         'auth:deleteStoredKey',
         'auth:testConnection',
-        'auth:copilotLogin',
-        'auth:copilotLogout',
-        'auth:copilotStatus',
         'auth:codexLogin',
         'auth:codexLoginCancel',
         'auth:getCodexReadiness',

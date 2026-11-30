@@ -14,12 +14,8 @@
  *   record `latencyMs: null`.
  * - Provider-session connections (Antigravity) answer from the host's
  *   provider-session auth status row (install and sign-in, read from disk).
- *   No agent process is spawned and no model turn is sent, so they record
- *   `latencyMs: null`; a host that does not admit the profile has no row and
- *   records `not-installed`.
- * - Kimi Code is checked by the credential that serves it: a CLI sign-in by
- *   its token read and refresh (no request), the stored-key fallback by the
- *   stored-key probe above.
+ *   Copilot can initialize an ACP session to check sign-in without a prompt.
+ *   These checks record `latencyMs: null`. Missing profiles record `not-installed`.
  *
  * Every outcome is recorded in {@link ConnectionCheckRecorder} and returned.
  * A check never rejects: a probe that throws records `failed`/`unclassified`.
@@ -36,7 +32,6 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ClaudeAmbientLoginStatusReader,
-  CopilotAuthService,
   DraftVerificationService,
   ICodexAuthService,
 } from '@ptah-extension/auth-providers';
@@ -67,12 +62,10 @@ import {
 export type ConnectionCheckKind =
   | 'apiKey'
   | 'custom'
-  | 'copilot'
   | 'codex'
   | 'claude-cli'
   | 'provider-session';
 
-const COPILOT_PROVIDER_ID = 'github-copilot';
 const CODEX_PROVIDER_ID = 'openai-codex';
 
 /** Classify a saved connection. `undefined` = unknown id; `null` = no check (local servers). */
@@ -84,7 +77,6 @@ export function connectionCheckKind(
   if (!provider) return undefined;
   if (provider.nativeAuth) return 'claude-cli';
   if (getProviderSessionProfile(provider.id)) return 'provider-session';
-  if (provider.id === COPILOT_PROVIDER_ID) return 'copilot';
   if (provider.id === CODEX_PROVIDER_ID) return 'codex';
   if (provider.isCustom) return 'custom';
   // Local servers and key-optional routes (e.g. Ollama Cloud) have no stored-key check.
@@ -96,7 +88,6 @@ export function connectionCheckKind(
 export interface ConnectionCheckerDeps {
   readonly recorder: ConnectionCheckRecorder;
   readonly draftVerification: Pick<DraftVerificationService, 'verify'>;
-  readonly copilotAuth: Pick<CopilotAuthService, 'isAuthenticated'>;
   readonly codexAuth: Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>;
   readonly ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>;
   /** The provider-session auth rows; absent on a host that admits no profile. */
@@ -196,10 +187,6 @@ export class ConnectionChecker {
           ),
         );
       }
-      case 'copilot':
-        return (await this.deps.copilotAuth.isAuthenticated())
-          ? verified(null)
-          : failedCheck('signed-out');
       case 'codex': {
         // An explicit check re-reads ~/.codex/auth.json instead of the cache.
         this.deps.codexAuth.clearCache();
@@ -222,8 +209,8 @@ export class ConnectionChecker {
   }
 
   /**
-   * A provider session is checked using its auth status row. Profiles that
-   * authenticate on open report that the check is deferred to ACP.
+   * A provider session may defer sign-in until ACP opens. An explicit Copilot
+   * check refreshes sign-in with a bounded ACP open and close, without a prompt.
    */
   private async probeProviderSession(
     providerId: string,
@@ -231,10 +218,10 @@ export class ConnectionChecker {
     const profile = getProviderSessionProfile(providerId);
     const row =
       profile && this.deps.providerSessionAuth
-        ? (await this.deps.providerSessionAuth.probe())[profile]
+        ? (await this.deps.providerSessionAuth.probe({ refreshProfile: profile }))[profile]
         : undefined;
+    if (row?.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
     if (!row?.installed) return failedCheck('not-installed');
-    if (row.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
     return row.authenticated ? verified(null) : failedCheck('signed-out');
   }
 }

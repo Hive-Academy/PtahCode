@@ -26,7 +26,6 @@ function surfaceFor(caps: HostCapabilities) {
     hostHandlers: {},
     wiring: {
       worktree: false,
-      copilotPermission: false,
       persistCliSession: false,
       sdkSessionIdLookup: false,
       sessionMetadataEvents: false,
@@ -92,7 +91,6 @@ describe('generation RPC manifest', () => {
         hostHandlers: {},
         wiring: {
           worktree: false,
-          copilotPermission: false,
           persistCliSession: false,
           sdkSessionIdLookup: false,
           sessionMetadataEvents: false,

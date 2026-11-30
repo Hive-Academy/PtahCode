@@ -13,7 +13,7 @@ import type {
   SentryService,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { PLATFORM_TOKENS, WINDOWS_JOB_SETTING_KEY } from '@ptah-extension/platform-core';
+import { PLATFORM_TOKENS, ProcessTerminationError, WINDOWS_JOB_SETTING_KEY } from '@ptah-extension/platform-core';
 import type { IProcessSpawner, IWindowsJobAssigner, IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { CliWindowsJobDependencies } from './cli-adapters/cli-windows-job';
 import type { CliType, CliDetectionResult, EffortSupport } from '@ptah-extension/shared';
@@ -25,8 +25,7 @@ import type {
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import { bestMessagingCapability } from './cli-adapters/cli-adapter.interface';
 import { fixPathReady, isShellPathPending } from './cli-adapters/fix-path';
-import { CopilotSdkAdapter } from './cli-adapters/copilot-sdk.adapter';
-import { CopilotPermissionBridge } from './cli-adapters/copilot-permission-bridge';
+import { CopilotCliAdapter } from './cli-adapters/copilot-cli.adapter';
 import { CursorCliAdapter } from './cli-adapters/cursor-cli.adapter';
 import { AntigravityCliAdapter } from './cli-adapters/antigravity-cli.adapter';
 import { OpencodeCliAdapter } from './cli-adapters/opencode-cli.adapter';
@@ -95,7 +94,10 @@ export class CliDetectionService {
   private detectionCache: Map<CliType, CliDetectionResult> | null = null;
   private readonly lastCompleted = new Map<CliType, CliDetectionResult>();
   private readonly staleClis = new Set<CliType>();
-  private readonly probesInFlight = new Map<CliType, Promise<CliDetectionResult>>();
+  private readonly probesInFlight = new Map<CliType, {
+    generation: number;
+    result: Promise<CliDetectionResult>;
+  }>();
   /** In-flight detection promise to prevent concurrent detection races */
   private detectionInFlight: Promise<CliDetectionResult[]> | null = null;
   /** Cache generation; invalidateCache() bumps it so older scans are not reused. */
@@ -173,10 +175,9 @@ export class CliDetectionService {
       codexAdapter = unavailableCodexAdapter(cause);
     }
     this.adapters.set('codex', codexAdapter);
-    const permissionBridge = new CopilotPermissionBridge();
     this.adapters.set(
       'copilot',
-      new CopilotSdkAdapter(permissionBridge, this.spawner, windowsJob),
+      new CopilotCliAdapter(this.spawner, this.logger),
     );
 
     // The Cursor provider key lives only in the secrets store (TASK_2026_538);
@@ -322,15 +323,20 @@ export class CliDetectionService {
     // binary probe hangs.
     let slowestCli: CliType | null = null;
     let slowestMs = -1;
+    let teardownFailed = false;
     const entries = await Promise.all(
-      [...this.adapters].map(async ([name]): Promise<[CliType, CliDetectionResult]> => {
+      [...this.adapters].map(async ([name, adapter]): Promise<[CliType, CliDetectionResult]> => {
         const started = performance.now();
         // A named detection of this generation already probed this adapter:
         // reuse its result so the scan does not probe the binary again.
-        const known = this.staleClis.has(name)
+        const known = this.staleClis.has(name) || this.probesInFlight.has(name)
           ? undefined
           : this.lastCompleted.get(name);
-        const result = known ?? (await this.probe(name, generation));
+        const result = known ?? await this.probe(name).catch((error: unknown) => {
+          if (!(error instanceof ProcessTerminationError)) throw error;
+          teardownFailed = true;
+          return this.unavailable(adapter);
+        });
         const durationMs = performance.now() - started;
         if (durationMs > slowestMs) {
           slowestMs = durationMs;
@@ -345,17 +351,23 @@ export class CliDetectionService {
     });
 
     const results = new Map(entries);
-    if (this.generation === generation) this.detectionCache = results;
+    if (this.generation === generation && !teardownFailed) this.detectionCache = results;
     return Array.from(results.values());
   }
 
-  private probe(cli: CliType, generation: number): Promise<CliDetectionResult> {
+  private probe(cli: CliType): Promise<CliDetectionResult> {
+    const generation = this.generation;
     const existing = this.probesInFlight.get(cli);
-    if (existing) return existing;
+    if (existing) {
+      if (existing.generation === generation) return existing.result;
+      // Copilot detection owns its version child through exit, across cache generations.
+      if (cli === 'copilot') return existing.result.then(() => this.probe(cli));
+    }
     const adapter = this.adapters.get(cli);
     if (!adapter) throw new Error(`No adapter registered for CLI: ${cli}`);
     const started = performance.now();
     let outcome: 'installed' | 'not-installed' | 'error' = 'error';
+    let surviving: Promise<void> | undefined;
     const probe = (async (): Promise<CliDetectionResult> => {
       try {
         const result: CliDetectionResult = {
@@ -387,17 +399,16 @@ export class CliDetectionService {
           `[CliDetection] Error detecting ${adapter.displayName}`,
           err,
         );
-        return {
-          cli,
-          installed: false,
-          messagingMode: bestMessagingCapability(adapter.capabilities()),
-          manifest: adapter.capabilities(),
-          roleDelivery: 'preamble',
-          roleChannel: adapter.roleChannel,
-        };
+        if (error instanceof ProcessTerminationError) {
+          surviving = error.exited;
+          this.lastCompleted.delete(cli);
+          this.detectionCache = null;
+          throw error;
+        }
+        return this.unavailable(adapter);
       }
     })().then((result) => {
-      if (this.generation === generation && this.probesInFlight.get(cli) === probe) {
+      if (this.generation === generation && this.probesInFlight.get(cli)?.result === probe) {
         if (result.installed) this.lastCompleted.set(cli, result);
         else this.lastCompleted.delete(cli);
         this.staleClis.delete(cli);
@@ -408,20 +419,44 @@ export class CliDetectionService {
       if (durationMs > 1000) this.logger.warn('[CliDetection] slow probe', {
         cli, durationMs, outcome,
       });
-      if (this.probesInFlight.get(cli) === probe) this.probesInFlight.delete(cli);
+      const release = (): void => {
+        if (this.probesInFlight.get(cli)?.result === probe) this.probesInFlight.delete(cli);
+      };
+      if (surviving) void surviving.then(release);
+      else release();
     });
-    this.probesInFlight.set(cli, probe);
+    this.probesInFlight.set(cli, { generation, result: probe });
     return probe;
   }
 
   /**
    * Get detection result for a specific CLI
    */
-  async getDetection(cli: CliType): Promise<CliDetectionResult | undefined> {
+  private unavailable(adapter: CliAdapter): CliDetectionResult {
+    const manifest = adapter.capabilities();
+    return {
+      cli: adapter.name,
+      installed: false,
+      messagingMode: bestMessagingCapability(manifest),
+      manifest,
+      roleDelivery: 'preamble',
+      roleChannel: adapter.roleChannel,
+    };
+  }
+
+  async getDetection(
+    cli: CliType,
+    options?: { readonly waitForFresh?: boolean },
+  ): Promise<CliDetectionResult | undefined> {
+    if (!this.adapters.has(cli)) return undefined;
+    if (options?.waitForFresh) {
+      this.detectionCache = null;
+      return this.probe(cli);
+    }
     const completed = this.lastCompleted.get(cli);
     if (completed) {
       if (this.staleClis.has(cli)) {
-        void this.probe(cli, this.generation).catch((error: unknown) => {
+        void this.probe(cli).catch((error: unknown) => {
           // degradation-audit: reported - stale detection is served immediately while a failed background probe is logged.
           const cause = error instanceof Error ? error : new Error(String(error));
           this.logger.error('[CliDetection] Background probe failed', cause);
@@ -429,15 +464,14 @@ export class CliDetectionService {
       }
       return completed;
     }
-    if (!this.adapters.has(cli)) return undefined;
-    return this.probe(cli, this.generation);
+    return this.probe(cli);
   }
 
   dropDetection(cli: CliType): void {
     this.lastCompleted.delete(cli);
     this.staleClis.delete(cli);
     this.detectionCache = null;
-    this.probesInFlight.delete(cli);
+    this.generation++;
   }
 
   /**
@@ -534,12 +568,10 @@ export class CliDetectionService {
   }
 
   /**
-   * Invalidate cached detection. A scan already running is not joined by
-   * later callers and does not write the cache when it finishes.
+   * Invalidate cached detection and let live probes finish before probing again.
    */
   invalidateCache(): void {
     this.detectionCache = null;
-    this.probesInFlight.clear();
     for (const cli of this.lastCompleted.keys()) this.staleClis.add(cli);
     this.modelCache = null;
     this.modelInFlight = null;

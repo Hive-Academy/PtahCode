@@ -190,7 +190,6 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     'opencode-zen': 'api-key',
     'opencode-go': 'api-key',
     // OAuth + translation proxy — unchanged.
-    'github-copilot': 'oauth-proxy',
     'openai-codex': 'oauth-proxy',
     // Local providers — unchanged. These are the routes claude-cli must NOT share.
     ollama: 'local-native',
@@ -215,7 +214,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       REGISTRY.filter((p) => isProviderSessionProviderId(p.id)).map(
         (p) => p.id,
       ),
-    ).toEqual(['antigravity-cli', 'kimi-cli']);
+    ).toEqual(['antigravity-cli', 'copilot-cli', 'kimi-cli']);
   });
 
   it('covers every Claude-SDK provider in the registry (no unrouted entries)', () => {

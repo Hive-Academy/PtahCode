@@ -838,7 +838,6 @@ describe('CodeExecutionMCP — MCP gateway wiring', () => {
       listTools: jest.fn(async () => []),
       callTool: jest.fn(),
       status: jest.fn(() => []),
-      servedFileServerNames: jest.fn(async () => []),
       onToolsChanged: jest.fn((l: () => void) => {
         listener = l;
         return { dispose: unsubscribe };

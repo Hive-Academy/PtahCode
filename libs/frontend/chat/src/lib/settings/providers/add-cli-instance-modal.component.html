@@ -148,58 +148,6 @@
       </div>
     }
 
-    @if (showSignIn()) {
-      <div
-        class="space-y-2 rounded border border-base-300 bg-base-200 p-3"
-        data-testid="add-cli-instance-copilot"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-semibold text-base-content">GitHub sign-in</span>
-          <span
-            ptahBadge
-            appearance="outline"
-            size="xs"
-            [tone]="signedIn() ? 'ok' : 'warn'"
-            class="h-auto py-0.5 font-medium text-base-content"
-            data-testid="add-cli-instance-copilot-state"
-            >{{ signInLabel() }}</span
-          >
-        </div>
-        <p class="text-base-content-muted">
-          {{
-            editing()
-              ? 'GitHub Copilot is signed out. Sign in so this instance can run.'
-              : 'Sign in with GitHub to use Copilot for this CLI instance. Create is available once sign-in is confirmed.'
-          }}
-        </p>
-        @if (signInMessage(); as message) {
-          <p
-            [attr.role]="signInFailed() ? 'alert' : 'status'"
-            class="text-base-content"
-            data-testid="add-cli-instance-copilot-message"
-          >
-            {{ message }}
-          </p>
-        }
-        <button
-          type="button"
-          ptahButton
-          variant="primary"
-          [disabled]="signingIn() || signedIn()"
-          (click)="signIn()"
-          data-testid="add-cli-instance-copilot-login"
-        >
-          {{
-            signingIn()
-              ? signInBusyLabel()
-              : signInFailed()
-                ? 'Retry login with GitHub'
-                : 'Login with GitHub'
-          }}
-        </button>
-      </div>
-    }
-
     @if (!editing() && providerId() === 'anthropic') {
       <fieldset class="space-y-2" data-testid="add-cli-instance-claude-source">
         <legend class="text-sm font-semibold">

@@ -230,11 +230,11 @@ describe('SettingsSaveFeedbackService', () => {
     }));
     expect(service.toast()?.message).toBe('Could not save Glm Opus tier. Not saved: Main agent opus model.');
     await service.save(request({
-      label: 'Copilot auto-approve',
-      write: writeResolving({ status: 'unconfirmed', unconfirmed: ['agentOrchestration.copilotAutoApprove'] }),
+      label: 'concurrency limit',
+      write: writeResolving({ status: 'unconfirmed', unconfirmed: ['agentOrchestration.maxConcurrentAgents'] }),
     }));
     expect(service.toast()?.message).toBe(
-      'Could not save Copilot auto-approve. It may have been saved; check the current value before retrying.');
+      'Could not save concurrency limit. It may have been saved; check the current value before retrying.');
   });
 
   it('uses the request\'s fixed failure and success copy, and the Undo reports with the default copy', async () => {

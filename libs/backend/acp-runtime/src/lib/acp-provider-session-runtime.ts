@@ -44,7 +44,7 @@ import type {
   AcpTransportFactory,
 } from './acp-process-transport';
 import { toAcpPromptContent } from './acp-prompt-content';
-import { createAcpSession } from './acp-session-runtime';
+import { createAcpSession, type AcpPromptError } from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
 
 /** Bound on `close()` waiting for the agent process after the stop began. */
@@ -71,6 +71,10 @@ export interface AcpProviderSessionRuntimeDeps {
   readonly prepareCommand?: AcpCommandPreparer;
   /** Specs only: an in-memory transport instead of a spawned process. */
   readonly transportFactory?: AcpTransportFactory;
+  readonly onPromptError?: (
+    session: Pick<ProviderSessionOpenRequest, 'profile' | 'runId'>,
+    error: AcpPromptError,
+  ) => void;
 }
 
 /**
@@ -129,7 +133,7 @@ async function openAcpProviderSession(
       `${profile.displayName} open was cancelled`,
     );
   }
-  const { logger } = deps;
+  const { logger, onPromptError } = deps;
   const name = profile.displayName;
   const options: AcpSessionOptions = {
     workingDirectory: request.policy.cwd,
@@ -170,6 +174,10 @@ async function openAcpProviderSession(
     logger,
     signal: lifetime.signal,
     approvals: request.approvals,
+    ...(onPromptError && {
+      onPromptError: (error: AcpPromptError) =>
+        onPromptError({ profile: request.profile, runId: request.runId }, error),
+    }),
     onEvent: (event) => {
       if (!opened && event.type === 'error') setupError ??= event.error;
       hub.publish(event);
@@ -182,6 +190,11 @@ async function openAcpProviderSession(
   let start: Awaited<ReturnType<typeof acp.start>>;
   try {
     start = await acp.start();
+  } catch (error: unknown) {
+    lifetime.abort();
+    hub.end();
+    if (request.waitForProcessExit) await acp.stopped;
+    throw error;
   } finally {
     signal?.removeEventListener('abort', cancelOpen);
   }
@@ -189,6 +202,7 @@ async function openAcpProviderSession(
   if (!start.ok || !nativeSessionId || lifetime.signal.aborted) {
     lifetime.abort();
     hub.end();
+    if (request.waitForProcessExit) await acp.stopped;
     if (signal?.aborted) {
       throw new AcpProviderSessionError(
         'cancelled',
@@ -286,6 +300,10 @@ async function openAcpProviderSession(
       lifetime.abort();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        if (request.waitForProcessExit) {
+          await acp.stopped;
+          return;
+        }
         const outcome = await Promise.race([
           acp.exited.then(() => 'exited' as const),
           new Promise<'late'>((resolve) => {

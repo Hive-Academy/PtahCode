@@ -98,7 +98,7 @@ describe('LaneOwnerResolver', () => {
       resolver.resolveOwnerForLane('opencode', 'opencode-go/kimi-k2'),
     ).resolves.toEqual(ref('opencode-go', 'cli-store'));
     expect(owners.ownerForOpenCode).toHaveBeenCalledWith('opencode-go/kimi-k2');
-    await expect(resolver.resolveOwnerForLane('copilot')).resolves.toBe(
+    await expect(resolver.resolveOwnerForLane('cursor')).resolves.toBe(
       undefined,
     );
     expect(owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
@@ -129,7 +129,15 @@ describe('LaneOwnerResolver', () => {
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
-  it.each(['ptah-cli', 'copilot', 'cursor', 'pi'] as const)(
+  it('keeps the Copilot owner unknown without a credential lookup', () => {
+    const { resolver, owners } = createResolver();
+    expect(resolver.ownerForLane('copilot')).toMatchObject({
+      providerId: 'copilot-cli', identityKind: 'unknown',
+    });
+    expect(owners.ownerForCliStore).not.toHaveBeenCalled();
+  });
+
+  it.each(['ptah-cli', 'cursor', 'pi'] as const)(
     'gives a %s lane no owner at spawn',
     (cli) => {
       const { resolver, owners } = createResolver();

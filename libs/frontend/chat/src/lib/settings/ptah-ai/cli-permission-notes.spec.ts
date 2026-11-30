@@ -8,12 +8,10 @@ const ALL_IDS: readonly CliType[] = [...SYSTEM_CLI_TYPES, 'ptah-cli'];
 
 describe('cliPermissionNote', () => {
   it.each(ALL_IDS)('has a badge, a tone and detail copy for %s', (cli) => {
-    for (const autoApprove of [true, false, null]) {
-      const note = cliPermissionNote(cli, autoApprove);
-      expect(note.badge.trim()).not.toBe('');
-      expect(note.detail.trim()).not.toBe('');
-      expect(['warning', 'info', 'error', 'neutral']).toContain(note.tone);
-    }
+    const note = cliPermissionNote(cli);
+    expect(note.badge.trim()).not.toBe('');
+    expect(note.detail.trim()).not.toBe('');
+    expect(['warning', 'info', 'error', 'neutral']).toContain(note.tone);
   });
 
   it('keeps the pre-#575 wording for Codex, Cursor, Antigravity, opencode and Pi (#70)', () => {
@@ -49,37 +47,11 @@ describe('cliPermissionNote', () => {
     });
   });
 
-  it("shows Copilot's saved auto-approve state", () => {
-    expect(cliPermissionNote('copilot', true)).toMatchObject({
-      badge: 'Auto-approve: On',
-      tone: 'warning',
-    });
-    expect(cliPermissionNote('copilot', false)).toMatchObject({
-      badge: 'Auto-approve: Off',
-      tone: 'neutral',
-    });
-    expect(cliPermissionNote('copilot', false).detail).toContain(
-      'waits for your approval',
-    );
-  });
-
-  it("does not guess Copilot's state when it is not loaded (the host default would be on)", () => {
+  it('describes the policy for Copilot lanes', () => {
     expect(cliPermissionNote('copilot')).toMatchObject({
-      badge: 'Auto-approve: unknown',
-      tone: 'neutral',
+      badge: 'Follows lane policy',
+      tone: 'info',
     });
-    expect(cliPermissionNote('copilot', null).detail).toContain(
-      'has not loaded',
-    );
-  });
-
-  it('ignores the Copilot value for every other CLI', () => {
-    for (const cli of ALL_IDS.filter((id) => id !== 'copilot')) {
-      expect(cliPermissionNote(cli, true)).toEqual(
-        cliPermissionNote(cli, false),
-      );
-      expect(cliPermissionNote(cli, null)).toEqual(cliPermissionNote(cli));
-    }
   });
 
   it('describes Ptah instances by the chat Autopilot level they inherit', () => {
@@ -114,12 +86,10 @@ describe('cliPermissionNote', () => {
 
   it('has no quota wording (D11)', () => {
     for (const cli of ALL_IDS) {
-      for (const autoApprove of [true, false, null]) {
-        const note = cliPermissionNote(cli, autoApprove);
-        expect(`${note.badge} ${note.detail}`.toLowerCase()).not.toContain(
-          'quota',
-        );
-      }
+      const note = cliPermissionNote(cli);
+      expect(`${note.badge} ${note.detail}`.toLowerCase()).not.toContain(
+        'quota',
+      );
     }
   });
 });

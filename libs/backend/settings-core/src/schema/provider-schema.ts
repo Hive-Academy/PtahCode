@@ -35,7 +35,7 @@ export const KNOWN_PROVIDER_AUTH_KEYS = [
   'thirdParty.ollama',
   'thirdParty.ollama-cloud',
   'thirdParty.lm-studio',
-  'thirdParty.github-copilot',
+  'thirdParty.copilot-cli',
   'thirdParty.openai-codex',
 ] as const;
 

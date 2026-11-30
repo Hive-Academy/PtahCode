@@ -84,6 +84,8 @@ import {
   AUTH_PROVIDERS_TOKENS,
   type PlanLimitBilling,
   type PlanLimitLedgerService,
+  quotaOwnerRefFromKey,
+  unknownOwnerKey,
 } from '@ptah-extension/auth-providers';
 import { CliDetectionService } from './cli-detection.service';
 import {
@@ -167,6 +169,7 @@ import {
   previousResumeRecord,
 } from './lane-restore';
 import { findBlockedLaneModel } from './lane-spawn-policy';
+import { copilotPromptLimit, type CopilotPromptLimit } from '@ptah-extension/acp-runtime';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import { MCP_ATTACHMENT_TIMEOUT_MS } from './mcp-attachment-probe.port';
 import {
@@ -218,12 +221,13 @@ const STRUCTURED_EXIT_ZERO_AUTH_ERROR =
 const LANE_SUCCESS_BILLING: Partial<Record<CliType, PlanLimitBilling>> = {
   antigravity: 'plan',
   codex: 'unknown',
+  copilot: 'unknown',
   opencode: 'unknown',
 };
 /** The ledger writes a lane makes. */
 type LanePlanLimitLedger = Pick<
   PlanLimitLedgerService,
-  'recordWindowEvidence' | 'recordOwnerEvidence' | 'recordSuccess'
+  'recordWindowEvidence' | 'recordOwnerEvidence' | 'recordCooldown' | 'recordSuccess'
 > &
   Partial<Pick<PlanLimitLedgerService, 'snapshotFor'>>;
 
@@ -1613,7 +1617,6 @@ export class AgentProcessManager {
         reasoningEffort: laneEffort.effort,
         reasoningEffortResolved: true,
         phaseKind,
-        autoApprove: this.spawnEnvironment.resolveAutoApprove(cli),
         permission: request.permission,
         network: request.network,
         permissionSource: options.effectivePolicy?.requested?.permissionSource,
@@ -2187,6 +2190,10 @@ export class AgentProcessManager {
       };
       void sdkHandle.done.then(onMcpLaneExit, onMcpLaneExit);
     }
+    sdkHandle.onSessionUsage?.(({ sessionId, processGeneration, usage }) => {
+      if (this.agents.get(agentId) !== tracked) return;
+      tracked.info.sessionUsageEvidence = { sessionId, processGeneration, usage };
+    });
     if (sdkHandle.onSegment) {
       // Only a handle that streams segments can show its tool calls, so only
       // such a lane gets a guard.
@@ -4280,12 +4287,17 @@ export class AgentProcessManager {
     if (tracked.info.status === 'running') {
       const status: AgentStatus = code === 0 ? 'completed' : 'failed';
       const observedAt = Date.now();
+      const isCopilot = tracked.info.cli === 'copilot';
+      const copilotLimit = isCopilot
+        ? copilotPromptLimit(tracked.sdkHandle?.getPromptError?.(), observedAt)
+        : undefined;
       // Classified here, BEFORE `outputBuffer.discard` below, while the output
       // is still held. A timeout or a stop never reaches this branch: its
       // status is no longer `running`, so it is never read as a quota failure.
       const failureTexts = code === 0 ? [] : this.laneFailureTexts(tracked);
-      const structuredLimitTexts =
-        code === 0
+      const structuredLimitTexts = isCopilot
+        ? []
+        : code === 0
           ? this.turnErrorTexts(tracked).filter((text) =>
               STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
             )
@@ -4296,10 +4308,8 @@ export class AgentProcessManager {
         structuredLimitTexts,
       );
       const rateLimited =
-        code === 0
-          ? structuredLimitTexts.length > 0 &&
-            this.matchLaneRateLimit(tracked, code)
-          : this.matchLaneRateLimit(tracked, code);
+        (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
+        this.matchLaneRateLimit(tracked, code, copilotLimit);
       const usageMatched = structuredLimitTexts.some((text) =>
         STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
       );
@@ -4316,7 +4326,7 @@ export class AgentProcessManager {
         );
       const stopReason = sessionMismatch
         ? 'session-mismatch'
-        : limit || rateLimited || usageMatched
+        : limit || copilotLimit || rateLimited || usageMatched
           ? 'usage-limit'
           : authMatched
             ? 'auth'
@@ -4342,10 +4352,10 @@ export class AgentProcessManager {
         exitCode: code ?? undefined,
         completedAt: new Date(observedAt).toISOString(),
         lastActivityAt: new Date(observedAt).toISOString(),
-        failureKind: limit ? limit.failureKind : undefined,
+        failureKind: copilotLimit?.kind === 'quota' ? 'quota' : limit?.failureKind,
         stopReason,
         stopResetAt:
-          limit?.resetsAt ??
+          copilotLimit?.resetsAt ?? limit?.resetsAt ??
           (registeredResets.length > 0
             ? Math.min(...registeredResets)
             : undefined),
@@ -4367,13 +4377,14 @@ export class AgentProcessManager {
       } else {
         tracked.authMatched = false;
       }
-      // Also before the discard below. A rate limit is not quota: it never
-      // sets `failureKind` and never reaches `recordLaneLimits`.
+      // A transient 429 is reported separately from quota exhaustion. A
+      // structured Copilot 429 can additionally supply a ledger cooldown.
       tracked.rateLimitMatched = rateLimited;
       this.recordLaneLimits(
         tracked,
         code === 0 && !structuredLimitTexts.length ? null : limit,
         observedAt,
+        copilotLimit,
       );
       this.captureReportedSession(tracked);
     } else {
@@ -4530,7 +4541,9 @@ export class AgentProcessManager {
   private matchLaneRateLimit(
     tracked: TrackedAgent,
     code: number | null,
+    copilotLimit?: CopilotPromptLimit,
   ): boolean {
+    if (tracked.info.cli === 'copilot') return copilotLimit?.kind === 'rate-limit';
     const errors = this.turnErrorTexts(tracked);
     const texts =
       code === 0
@@ -4584,6 +4597,7 @@ export class AgentProcessManager {
     tracked: TrackedAgent,
     limit: LaneLimitClassification | null,
     observedAt: number,
+    copilotLimit?: CopilotPromptLimit,
   ): void {
     const current = tracked.info.quotaOwner;
     // A cli-store owner is re-resolved too: the account it serves may have
@@ -4612,6 +4626,22 @@ export class AgentProcessManager {
     } = tracked.info;
     if (!runOwner) return;
     try {
+      if (copilotLimit) {
+        const owner = runOwner.identityKind === 'unknown'
+          ? quotaOwnerRefFromKey(unknownOwnerKey('copilot-cli', `lane:${agentId}:${tracked.info.turnSeq ?? 0}`))
+          : runOwner;
+        const { kind, resetsAt } = copilotLimit;
+        if (kind === 'quota' || (owner.identityKind === 'unknown' && resetsAt === undefined)) {
+          this.planLimits.recordOwnerEvidence(owner, {
+            observedAt,
+            source: 'error-derived',
+            ...(resetsAt !== undefined && { resetsAt, resetSource: 'error-derived' }),
+          });
+        } else if (resetsAt !== undefined && resetsAt > observedAt) {
+          this.planLimits.recordCooldown(owner, { observedAt, until: resetsAt });
+        }
+        return;
+      }
       if (limit) {
         // "Free usage exceeded" is the Zen free tier, not the Go subscription;
         // filed under Go it would never clear, as OpenCode successes prove

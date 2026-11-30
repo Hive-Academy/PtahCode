@@ -94,6 +94,7 @@ import {
   type QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
+import { copilotLaneOwner } from './lane-owner.resolver';
 import {
   NO_OPEN_SESSION,
   namedSourceMaterial,
@@ -463,8 +464,7 @@ export class PlanLimitOwnerDiscoveryService {
         origin,
       );
     }
-    // A provider-session main agent bills its CLI's own account, the owner its
-    // CLI-store card reads, never an "owner unknown" placeholder (#1459).
+    // The selected provider-session uses the same owner as its CLI lane.
     const profile = getProviderSessionProfile(driver);
     if (profile !== undefined) {
       return this.entryFor(this.providerSessionOwner(profile), origin);
@@ -483,6 +483,8 @@ export class PlanLimitOwnerDiscoveryService {
     switch (profile) {
       case 'antigravity':
         return this.owners.ownerForAntigravity();
+      case 'copilot':
+        return copilotLaneOwner();
       case 'grok':
         return this.owners.ownerForCliStore('grok');
       case 'kimi':
@@ -774,6 +776,9 @@ export class PlanLimitOwnerDiscoveryService {
     origin: PlanOwnerOrigin,
     context: PlanOwnerReadContext = {},
   ): DiscoveredPlanOwner | undefined {
+    if (owner.providerId === 'copilot-cli') {
+      return this.known(owner, { status: 'no-usage-source' }, origin);
+    }
     const plan = planOwnerRead(owner, context);
     if (!plan) return undefined;
     const details = this.owners.detailsFor(owner);

@@ -58,6 +58,7 @@ import { transformAgentBody } from '@ptah-extension/harness-sync';
 import {
   defaultOrphanCleanupDependencies,
   killProcessTree,
+  ProcessTerminationError,
   PROCESS_TREE_KILL_GRACE_MS as KILL_GRACE_PERIOD,
 } from '@ptah-extension/platform-core';
 import {
@@ -1191,6 +1192,40 @@ describe('probeCliVersion', () => {
     expect(mockCrossSpawn).not.toHaveBeenCalled();
     expect(requests[0].command).toBe('agy');
     expect(requests[0].args).toEqual(['--version']);
+  });
+
+  it('releases a strict version probe with a typed failure while keeping the child exit observable', async () => {
+    jest.useFakeTimers();
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const denial = new Error('tree kill denied');
+      mockExecFile.mockImplementationOnce((...args: unknown[]) => {
+        const callback = args.at(-1) as (error: Error, stdout: string, stderr: string) => void;
+        callback(denial, '', '');
+      });
+      const { spawner, handles } = createFakeSpawner();
+      const log = jest.fn();
+      const probe = probeCliVersionDetailed('copilot', ['--version'], 50, spawner, true, log);
+      const failure = probe.catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(4050);
+      const error = await failure;
+      expect(error).toBeInstanceOf(ProcessTerminationError);
+      if (!(error instanceof ProcessTerminationError)) throw new Error('Expected termination failure');
+      expect(handles[0].kill).toHaveBeenCalledWith('SIGKILL');
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ cause: denial }));
+      const exited = jest.fn();
+      void error.exited.then(exited);
+      await Promise.resolve();
+      expect(exited).not.toHaveBeenCalled();
+      handles[0].emit('exit', 0);
+      handles[0].emit('close', 0);
+      await error.exited;
+      expect(exited).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      jest.useRealTimers();
+    }
   });
 
   it('kills the child and resolves undefined when a spawner probe times out', async () => {

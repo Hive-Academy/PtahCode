@@ -357,6 +357,11 @@ const CONTROL =
                 </button>
               </div>
             </div>
+            @if (state.route().data?.driverProviderId === 'github-copilot') {
+              <ptah-alert tone="warning" [compact]="true" data-testid="copilot-migration-notice">
+                <p>GitHub Copilot now uses the official Copilot CLI. Install or update it, launch <code>copilot</code> in a terminal, and run <code>/login</code>. Select GitHub Copilot again and start a new chat.</p>
+              </ptah-alert>
+            }
             @if (
               requestedDrawer()?.tab === 'credentials' &&
               state.connections().status === 'ready' &&
@@ -547,7 +552,6 @@ const CONTROL =
             (setupRequested)="setupFromDrawer($event)"
             (replaceKeyRequested)="replaceKey($event)"
             (deleteKeyRequested)="deleteKey(connection.id)"
-            (signOutRequested)="signOutCopilot()"
             (externalActionRequested)="
               drawerExternalAction(connection.id, $event)
             "
@@ -869,6 +873,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       this.state.connections().data ?? [],
       (entry) =>
         entry.id === selected ||
+        entry.id === 'copilot-cli' ||
         (this.accountsAvailable && this.isClaudeCli(entry)),
     )
       .sort(
@@ -1313,7 +1318,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     const status = route.data?.providers.find(
       (provider) => provider.id === id,
     )?.status;
-    return status === 'connected' || status === 'reachable';
+    return status === 'connected' || status === 'reachable' || status === 'authentication-deferred';
   }
   protected isUncheckable(id: string): boolean {
     const status = this.state
@@ -1385,9 +1390,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     return this.drawerWrite((context) =>
       this.state.deleteStoredKey(providerId, context),
     );
-  }
-  protected signOutCopilot(): Promise<void> {
-    return this.drawerWrite((context) => this.state.disconnectCopilot(context));
   }
   /** The drawer builds the verified Replace draft (`replaceKeyDraft`); this only runs the write. */
   protected replaceKey(draft: ProvidersConnectionDraft): Promise<void> {

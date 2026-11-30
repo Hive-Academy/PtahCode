@@ -36,7 +36,7 @@ type UndoSaveRequest = SettingsSaveRequest & { readonly settled?: (result: Setti
  */
 export type SettingsSaveResult = 'saved' | 'failed' | 'refused';
 
-/** A raw settings key (`agentOrchestration.copilotAutoApprove`, `ptahCliAgents.<id>.tierMappings`): never shown (Minor 3). */
+/** A raw settings key (`agentOrchestration.maxConcurrentAgents`, `ptahCliAgents.<id>.tierMappings`): never shown (Minor 3). */
 const RAW_FIELD_KEY = /^[A-Za-z][\w-]*(\.[^\s.]+)+$/;
 const shownFields = (fields: readonly string[]): readonly string[] => fields.filter((field) => !RAW_FIELD_KEY.test(field));
 

@@ -173,16 +173,6 @@ export class AgentSpawnEnvironment {
     });
   }
 
-  resolveAutoApprove(cli: CliType): boolean | undefined {
-    if (cli === 'codex') return undefined;
-    if (cli !== 'copilot') return undefined;
-    return this.workspace.getConfiguration<boolean>(
-      'ptah',
-      'agentOrchestration.copilotAutoApprove',
-      true,
-    );
-  }
-
   /** Validate explicit spawn controls before an adapter creates a process. */
   resolveLanePolicy(
     adapter: CliAdapter,

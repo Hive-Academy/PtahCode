@@ -376,7 +376,7 @@ export type LlmProviderName =
   | 'anthropic'
   | 'openrouter'
   | 'z-ai'
-  | 'github-copilot'
+  | 'copilot-cli'
   | 'openai-codex'
   | string; // Allow future providers without type updates
 

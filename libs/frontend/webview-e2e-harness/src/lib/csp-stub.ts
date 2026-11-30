@@ -3,7 +3,7 @@ import type { Page, Route } from '@playwright/test';
 export interface CspStubOptions {
   /**
    * If true, strip `Content-Security-Policy` and
-   * `Content-Security-Policy-Report-Only` headers from every response. Real
+   * `Content-Security-Policy-Report-Only` headers from document responses. Real
    * webview HTML ships with a strict CSP that breaks Playwright eval/inject
    * helpers; tests need a permissive surface.
    * @default true
@@ -18,8 +18,8 @@ export interface CspStubOptions {
 }
 
 /**
- * Install a permissive route handler that removes CSP headers from every
- * intercepted response. Call this BEFORE `page.goto(...)`. The webview's
+ * Install a permissive route handler that removes CSP headers from document
+ * responses. Call this BEFORE `page.goto(...)`. The webview's
  * production HTML carries a very strict CSP (`script-src 'nonce-…'`) which
  * prevents Playwright's `addInitScript` and `evaluate` from running; this
  * stub neutralizes it so the harness's bridge install can take effect.
@@ -32,7 +32,7 @@ export async function installCspStub(
   const pattern: string | RegExp = options.urlPattern ?? '**/*';
 
   await page.route(pattern, async (route: Route) => {
-    if (!stripCsp) {
+    if (!stripCsp || route.request().resourceType() !== 'document') {
       await route.continue();
       return;
     }

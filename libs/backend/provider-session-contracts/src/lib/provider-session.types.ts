@@ -106,6 +106,8 @@ export interface ProviderSessionOpenRequest {
    * process of its own may never call it.
    */
   readonly onSpawn?: (process: ProviderSessionSpawnedProcess) => void;
+  /** Join process exit on failed open and close. For callers with their own response deadline. */
+  readonly waitForProcessExit?: boolean;
 }
 
 /** The agent process of one open, as {@link ProviderSessionOpenRequest.onSpawn} reports it. */

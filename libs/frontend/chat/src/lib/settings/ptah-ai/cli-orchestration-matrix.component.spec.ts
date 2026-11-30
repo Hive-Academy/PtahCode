@@ -81,7 +81,6 @@ const ORCHESTRATION: ProvidersOrchestration = {
   disabledClis: ['copilot'],
   preferredAgentOrder: ['codex', 'antigravity', 'glm-1', 'copilot'],
   maxConcurrentAgents: 3,
-  copilotAutoApprove: false,
   codexModel: 'gpt-5.5-codex',
   copilotModel: '',
   cursorModel: '',

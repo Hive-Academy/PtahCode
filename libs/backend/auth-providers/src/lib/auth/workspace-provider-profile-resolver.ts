@@ -17,7 +17,7 @@
  * - Non-proxy providers (direct Anthropic, Ollama / Ollama Cloud, Z.AI, and
  *   other api-key passthroughs) get a fully isolated snapshot — these
  *   work concurrently across workspaces after this change.
- * - Proxy-based providers (Copilot OAuth, OpenRouter/Sakana/LM
+ * - Proxy-based providers (OpenRouter/Sakana/LM
  *   Studio translation proxies) require a running local proxy. Phase 3: this
  *   resolver acquires a pooled proxy from {@link ProviderProxyPool} (one
  *   instance per provider configuration, shared by the workspaces on it,
@@ -83,7 +83,6 @@ import {
 import { API_KEY_RECOVERY_HINT } from './auth-method.utils';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 import { OLLAMA_AUTH_TOKEN_PLACEHOLDER } from '../providers/local';
-import type { ICopilotAuthService } from '../providers/copilot';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
@@ -220,8 +219,6 @@ export class WorkspaceProviderProfileResolver {
     private readonly codexHome: CodexHomeResolver,
     @inject(ClaudeAmbientLoginStatusReader)
     ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH, { isOptional: true })
-    private readonly copilotAuth?: ICopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
     private readonly openRouterAuth?: IOpenRouterAuthService,
   ) {
@@ -754,25 +751,6 @@ export class WorkspaceProviderProfileResolver {
     if (provider.authType === 'none') {
       return true;
     }
-    if (providerId === 'github-copilot') {
-      if (!this.copilotAuth) return false;
-      try {
-        return (
-          (await this.copilotAuth.isAuthenticated()) ||
-          (await this.copilotAuth.tryRestoreAuth())
-        );
-      } catch (error: unknown) {
-        // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
-        this.logger.warn(
-          '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
-          {
-            providerId: 'github-copilot',
-            error: error instanceof Error ? error.name : 'unknown',
-          },
-        );
-        return false;
-      }
-    }
     if (providerId === 'openrouter') {
       if (this.openRouterAuth) {
         try {
@@ -1032,7 +1010,7 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
-   * Proxy-based providers (Copilot/Codex OAuth proxies; OpenRouter/Sakana/LM
+   * Proxy-based providers (OpenRouter/Sakana/LM
    * Studio translation proxies). Phase 3: acquire a pooled proxy from
    * {@link ProviderProxyPool} — one instance per provider configuration on its
    * own ephemeral port, shared by the workspaces on that configuration — so

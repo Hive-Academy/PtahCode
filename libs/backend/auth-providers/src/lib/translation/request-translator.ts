@@ -6,8 +6,6 @@
  *
  * All functions are stateless and exported individually for testability.
  * No classes, no side effects, no external dependencies beyond types.
- *
- * Extracted from copilot-request-translator.ts with parameterized model prefix.
  */
 
 import { resolveImageMediaType } from '@ptah-extension/shared';
@@ -33,7 +31,7 @@ import type {
 export interface TranslateOptions {
   /**
    * Optional prefix to add to model IDs during translation.
-   * For example, Copilot requires 'capi:' prefix (e.g., 'capi:claude-sonnet-4.6').
+   * A provider can configure a prefix for its model identifiers.
    * Codex uses no prefix (model IDs passed as-is).
    * Default: no prefix.
    */

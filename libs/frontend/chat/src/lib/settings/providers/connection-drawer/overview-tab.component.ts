@@ -45,6 +45,7 @@ export function overviewStatus(
       return { label: positiveProbeEvidence === true ? 'Connected & verified' : 'Connected', tone: 'success' };
     case 'reachable':
       return positiveProbeEvidence === true ? { label: 'Connected', tone: 'success' } : { label: 'Not checked', tone: 'neutral' };
+    case 'authentication-deferred': return { label: 'Not verified', tone: 'neutral' };
     case 'needs-key': return { label: 'Needs API key', tone: 'warning' };
     case 'unreachable': return { label: 'Unreachable', tone: 'warning' };
     case 'unauthenticated':
@@ -82,7 +83,7 @@ const CHECK_FAILURE_COPY: Readonly<Record<ConnectionCheckFailureReason, string>>
   unclassified: 'The check failed.',
   'no-stored-credential': 'No key is stored for this connection.',
   'stored-credential-mismatch': 'The stored key does not match this endpoint.',
-  'authentication-deferred': 'Sign-in checked by ACP on open.',
+  'authentication-deferred': 'The CLI checks sign-in when a session opens.',
   'signed-out': 'Not signed in. Sign in again from the Credentials tab.',
   'not-installed': 'The CLI was not found on this machine.',
 };

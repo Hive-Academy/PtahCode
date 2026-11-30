@@ -149,7 +149,6 @@ export const DEFAULT_ALLOWED_RPC_METHODS: ReadonlySet<string> = new Set<string>(
     'auth:getHealth',
     'auth:getAuthStatus',
     'auth:getCodexReadiness',
-    'auth:copilotStatus',
     'auth:getEffectiveRoute',
     'auth:checkConnection',
     'auth:getScope',

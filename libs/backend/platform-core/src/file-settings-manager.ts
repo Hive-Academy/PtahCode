@@ -5,8 +5,8 @@
  * because the marketplace scanner flags trademarked terms ("copilot", "codex", "claude", "gpt")
  * as "suspicious content".
  *
- * Internal storage uses FLAT dot-notation keys (e.g., "provider.github-copilot.clientId")
- * matching the existing getConfiguration('ptah', 'provider.github-copilot.clientId') call pattern.
+ * Internal storage uses FLAT dot-notation keys (e.g., "provider.kimi-code.baseUrl")
+ * matching the existing getConfiguration('ptah', 'provider.kimi-code.baseUrl') call pattern.
  * The on-disk JSON format uses nested objects for human readability; flatten/unflatten
  * conversion happens only during file serialization/deserialization.
  *
@@ -889,8 +889,8 @@ function fsErrorCode(error: unknown): string {
  * Flatten a nested object into dot-notation keys.
  *
  * Example:
- *   { provider: { "github-copilot": { clientId: "abc" } } }
- *   => { "provider.github-copilot.clientId": "abc" }
+ *   { provider: { "kimi-code": { baseUrl: "abc" } } }
+ *   => { "provider.kimi-code.baseUrl": "abc" }
  *
  * Skips metadata keys ($schema, version) that are not settings.
  * Leaf values (primitives, arrays, null) are kept as-is; only plain objects are recursed,
@@ -926,8 +926,8 @@ function flattenObject(
  * Unflatten dot-notation keys back into a nested object.
  *
  * Example:
- *   { "provider.github-copilot.clientId": "abc" }
- *   => { provider: { "github-copilot": { clientId: "abc" } } }
+ *   { "provider.kimi-code.baseUrl": "abc" }
+ *   => { provider: { "kimi-code": { baseUrl: "abc" } } }
  */
 function unflattenObject(
   flat: Readonly<Record<string, unknown>>,
@@ -956,10 +956,10 @@ function unflattenObject(
  * Split a dot-notation key into path segments.
  *
  * This is straightforward: split on '.' characters. Keys like
- * "provider.github-copilot.modelTier.opus" split into
- * ["provider", "github-copilot", "modelTier", "opus"].
+ * "provider.kimi-code.modelTier.opus" split into
+ * ["provider", "kimi-code", "modelTier", "opus"].
  *
- * Hyphens within segments (like "github-copilot") are NOT split points.
+ * Hyphens within segments (like "kimi-code") are NOT split points.
  */
 function splitDotKey(key: string): string[] {
   return key.split('.');

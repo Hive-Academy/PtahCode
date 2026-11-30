@@ -21,14 +21,16 @@ jest.mock('@ptah-extension/platform-core', () => {
   };
 });
 
+import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { Writable } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
-import type {
-  IProcessSpawner,
-  ProcessErrorListener,
-  ProcessExitListener,
-  SpawnedProcessHandle,
+import {
+  ProcessTerminationError,
+  type IProcessSpawner,
+  type ProcessErrorListener,
+  type ProcessExitListener,
+  type SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { spawnAcpProcess } from './acp-process-transport';
@@ -178,7 +180,7 @@ const WAIT_SCRIPT = [
 
 describe('spawnAcpProcess', () => {
   beforeEach(() => {
-    mockKillProcessTree.mockClear();
+    mockKillProcessTree.mockReset();
   });
 
   it('round-trips NDJSON through stdin/stdout and delivers stderr lines', async () => {
@@ -263,10 +265,76 @@ describe('spawnAcpProcess', () => {
     expect(mockKillProcessTree).toHaveBeenCalledWith(
       expect.any(Number),
       'SIGTERM',
-      undefined,
+      expect.any(Function),
       { groupOnly: true },
     );
   }, 15000);
+
+  it('joins the Windows sweep when ending stdin exits before tree-kill dispatch', async () => {
+    await onPlatform('win32', async () => {
+      let finishSweep: () => void = () => undefined;
+      const orphanCleanupDone = new Promise<void>((resolve) => { finishSweep = resolve; });
+      const child = new EventEmitter();
+      const stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+      jest.spyOn(stdin, 'end').mockImplementation(() => {
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+        return stdin;
+      });
+      const handle: SpawnedProcessHandle = Object.assign(child, {
+        stdin, stdout: null, stderr: null, pid: 123, exitCode: null, killed: false,
+        whenSpawned: Promise.resolve(123), kill: jest.fn(), orphanCleanupDone,
+      });
+      const transport = spawnAcpProcess({
+        command: 'copilot', args: ['--acp'], cwd: process.cwd(), ...spawnDefaults(),
+        spawner: { spawnProcess: () => handle },
+      });
+      await transport.spawned;
+      transport.kill();
+      await transport.exited;
+      const completed = jest.fn();
+      const stopped = transport.stopped?.then(completed);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(mockKillProcessTree).not.toHaveBeenCalled();
+      expect(completed).not.toHaveBeenCalled();
+      finishSweep();
+      await stopped;
+      expect(completed).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('reports failed tree termination and keeps observing the child after the fallback times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = new EventEmitter();
+      const kill = jest.fn(() => true);
+      const handle: SpawnedProcessHandle = Object.assign(child, {
+        stdin: null, stdout: null, stderr: null, pid: 123, exitCode: null, killed: false,
+        whenSpawned: Promise.resolve(123), kill,
+      });
+      const denial = new Error('tree kill denied');
+      mockKillProcessTree.mockImplementation((_pid, _signal, onError: (error: Error) => void) => onError(denial));
+      const logger = createMockLogger();
+      const transport = spawnAcpProcess({
+        command: 'copilot', args: ['--acp'], cwd: process.cwd(), ...spawnDefaults(), logger,
+        spawner: { spawnProcess: () => handle },
+      });
+      await transport.spawned;
+      transport.kill();
+      const failed = expect(transport.stopped).rejects.toBeInstanceOf(ProcessTerminationError);
+      await jest.advanceTimersByTimeAsync(4000);
+      await failed;
+      expect(kill).toHaveBeenCalledWith('SIGKILL');
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('termination failed'), { error: denial.message });
+      expect(transport.getPid()).toBe(123);
+      child.emit('exit', 0, null);
+      child.emit('close', 0, null);
+      await expect(transport.exited).resolves.toMatchObject({ code: 0 });
+      expect(transport.getPid()).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('kill() while the command is being prepared settles at once and never spawns', async () => {
     const spawnProcess = jest.fn();
@@ -322,7 +390,7 @@ describe('spawnAcpProcess', () => {
     const exit = await transport.exited;
     expect(exit).toEqual({ code: 0, signal: null });
     expect(mockKillProcessTree).toHaveBeenCalledTimes(1);
-    expect(mockKillProcessTree).toHaveBeenCalledWith(pid);
+    expect(mockKillProcessTree).toHaveBeenCalledWith(pid, 'SIGTERM', expect.any(Function));
     expect(transport.getPid()).toBeUndefined();
   }, 15000);
 
@@ -387,7 +455,7 @@ describe('spawnAcpProcess', () => {
 
     transport.kill();
     await expect(transport.exited).resolves.toEqual({ code: 0, signal: null });
-    expect(mockKillProcessTree).toHaveBeenCalledWith(pid);
+    expect(mockKillProcessTree).toHaveBeenCalledWith(pid, 'SIGTERM', expect.any(Function));
   }, 15000);
 
   it('closes the readable shortly after exit when a descendant keeps stdout open', async () => {

@@ -58,9 +58,9 @@ test.describe('webview > settings > reachability > guards', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  test('the guard covers exactly 64 frozen baseline ids', () => {
-    expect(BASELINE_PRESENT_IDS.length).toBe(64);
-    expect(new Set(BASELINE_PRESENT_IDS).size).toBe(64);
+  test('the guard covers exactly 63 frozen baseline ids', () => {
+    expect(BASELINE_PRESENT_IDS.length).toBe(63);
+    expect(new Set(BASELINE_PRESENT_IDS).size).toBe(63);
   });
 
   test('both hosts are actually run (moderate #6)', () => {

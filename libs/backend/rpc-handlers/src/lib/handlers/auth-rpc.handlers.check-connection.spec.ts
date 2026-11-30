@@ -27,11 +27,9 @@ import {
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
 import type {
-  IPlatformAuthProvider,
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import {
-  createMockAuthProvider,
   createMockPlatformCommands,
 } from '@ptah-extension/platform-core/testing';
 import type {
@@ -39,7 +37,6 @@ import type {
   SdkAgentAdapter,
 } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
   DraftVerificationService,
   ICodexAuthService,
   ProviderModelsService,
@@ -114,17 +111,13 @@ function makeHarness(
       scopeResolver as unknown as WorkspaceScopeResolver,
     ),
     {
-      isAuthenticated: jest.fn(async () => true),
-    } as unknown as CopilotAuthService,
-    {
       getTokenStatus: jest.fn(async () => ({
-        authenticated: false,
+        authenticated: true,
         stale: false,
       })),
       clearCache: jest.fn(),
     } as unknown as ICodexAuthService,
     createMockPlatformCommands() as unknown as IPlatformCommands,
-    createMockAuthProvider() as unknown as IPlatformAuthProvider,
     {
       performHealthCheck: jest.fn(async () => ({
         available: true,
@@ -162,7 +155,7 @@ function makeHarness(
         requiresProxy: false,
       },
       {
-        name: 'github-copilot',
+        name: 'openai-codex',
         authType: 'oauth',
         hasApiKey: false,
         isLocal: false,
@@ -242,6 +235,34 @@ describe('auth:checkConnection — boundary validation', () => {
 });
 
 describe('auth:checkConnection — record and read back', () => {
+  it('publishes a refreshed Copilot verdict through the auth status cache', async () => {
+    let terminalSignedIn = false;
+    let authenticated = false;
+    const h = makeHarness({}, {
+      async probe(options) {
+        if (options?.refreshProfile === 'copilot') authenticated = terminalSignedIn;
+        return { copilot: { installed: true, authenticated, signInHint: 'Run copilot then /login.' } };
+      },
+    });
+    const provider = { providerId: 'copilot-cli' };
+    const status = () => rpc(h, 'auth:getAuthStatus', provider);
+    const check = () => rpc(h, 'auth:checkConnection', provider);
+
+    expect(await status()).toMatchObject({
+      success: true, data: { providerSessionStatus: { copilot: { authenticated: false } } },
+    });
+    terminalSignedIn = true;
+    expect(await check()).toMatchObject({ success: true, data: { status: 'verified' } });
+    expect(await status()).toMatchObject({
+      success: true, data: { providerSessionStatus: { copilot: { authenticated: true } } },
+    });
+    terminalSignedIn = false;
+    expect(await check()).toMatchObject({ success: true, data: { status: 'failed', reason: 'signed-out' } });
+    expect(await status()).toMatchObject({
+      success: true, data: { providerSessionStatus: { copilot: { authenticated: false } } },
+    });
+  });
+
   it('returns the record, which the route then reports as providers[].lastCheck', async () => {
     const h = makeHarness();
 
@@ -276,9 +297,9 @@ describe('auth:checkConnection — record and read back', () => {
 
   it('a sign-in connection records status and time with latencyMs: null', async () => {
     const h = makeHarness();
-    await rpc(h, 'auth:checkConnection', { providerId: 'github-copilot' });
+    await rpc(h, 'auth:checkConnection', { providerId: 'openai-codex' });
 
-    expect((await routeProvider(h, 'github-copilot'))?.lastCheck).toMatchObject(
+    expect((await routeProvider(h, 'openai-codex'))?.lastCheck).toMatchObject(
       {
         status: 'verified',
         latencyMs: null,
@@ -486,14 +507,24 @@ describe('auth:getEffectiveRoute - provider-session entries', () => {
     );
   });
 
-  it('keeps Antigravity unverified when its ACP sign-in check is deferred', async () => {
-    const h = makeHarness({}, probe({
-      installed: true, authenticated: false, authenticationCheckedOnOpen: true,
-    }));
-    expect((await routeProvider(h, 'antigravity-cli'))?.status).toBe('unknown');
-    const result = await rpc(h, 'auth:checkConnection', { providerId: 'antigravity-cli' });
+  it.each([
+    ['antigravity-cli', 'antigravity'],
+    ['copilot-cli', 'copilot'],
+  ] as const)('keeps %s unverified when ACP sign-in is deferred', async (providerId, profile) => {
+    const h = makeHarness({}, {
+      probe: jest.fn(async () => ({
+        [profile]: {
+          installed: true,
+          authenticated: false,
+          authenticationCheckedOnOpen: true as const,
+          signInHint: 'Complete sign-in in the CLI.',
+        },
+      })),
+    });
+    expect((await routeProvider(h, providerId))?.status).toBe('unknown');
+    const result = await rpc(h, 'auth:checkConnection', { providerId });
     expect(result.success).toBe(true);
-    expect(await routeProvider(h, 'antigravity-cli')).toMatchObject({
+    expect(await routeProvider(h, providerId)).toMatchObject({
       status: 'unknown',
       lastCheck: { status: 'failed', reason: 'authentication-deferred' },
     });
