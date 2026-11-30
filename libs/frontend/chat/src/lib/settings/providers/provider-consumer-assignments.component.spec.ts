@@ -469,6 +469,74 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(document.activeElement).toBe(trigger(modelSelect('setup')));
   });
 
+  it("loads Setup's own active provider for 'Active provider (default)', not the main route's OpenRouter (#1546)", async () => {
+    // A fresh Claude Code profile: Setup follows the workspace and resolves to direct Anthropic,
+    // while the main route reports another provider.
+    mockState.setupModel.set({
+      status: 'ready',
+      data: {
+        state: { kind: 'unset', effective: { provider: 'anthropic', model: 'sonnet' } },
+        committed: null,
+        commitSeq: 0,
+      },
+      error: null,
+    });
+    const route = mockState.routeStore().data;
+    if (!route) throw new Error('Missing initial route');
+    mockState.routeStore.set({ status: 'ready', data: { ...route, driverProviderId: 'openrouter' }, error: null });
+    await openRow('setup');
+
+    expect(selectValue(providerSelect('setup'))).toBe('');
+    expect(trigger(providerSelect('setup')).textContent).toContain('(inherited)');
+    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenRouter');
+    expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic']]);
+    expect(options(modelSelect('setup')).map(({ value }) => value)).toEqual(
+      expect.arrayContaining(['claude-3-5-sonnet', 'claude-3-5-haiku']),
+    );
+
+    // A model picked under the inherited provider saves against that provider.
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'anthropic', model: 'claude-3-5-haiku' });
+  });
+
+  it("does not inherit or save a workspace provider Setup cannot run, and offers a supported one instead (#1544)", async () => {
+    // The main connection is Codex: Setup cannot use it, but must not silently pin it either.
+    mockState.setupModel.set({
+      status: 'ready',
+      data: {
+        state: {
+          kind: 'invalid',
+          source: 'workspace',
+          cause: 'provider-unsupported',
+          provider: 'openai-codex',
+          model: null,
+        },
+        committed: null,
+        commitSeq: 0,
+      },
+      error: null,
+    });
+    await openRow('setup');
+
+    expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
+      'uses OpenAI Codex, which Setup cannot run. Choose Claude or another Anthropic-compatible provider.',
+    );
+    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenAI Codex');
+    expect(mockModelsLoader.listModels).not.toHaveBeenCalledWith('openai-codex');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(true);
+
+    // Picking a supported provider explicitly still saves normally.
+    await choose(providerSelect('setup'), 'anthropic');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'anthropic', model: 'claude-3-5-haiku' });
+  });
+
   it('keeps provider and model choices local until Save, then shows the receipt and can Undo to Unset', async () => {
     const originalCalls = mockRpc.call.mock.calls.length;
     await openRow('setup');

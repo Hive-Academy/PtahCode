@@ -58,6 +58,7 @@ import {
   formatProviderDisplayName,
   inheritedConsumerProvider,
   providerReadiness,
+  setupInheritedProvider,
   setupModelIssue,
   type ProviderConsumerId,
   type BackgroundConsumerRow,
@@ -269,7 +270,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                         [label]="row.name"
                         [provider]="currentDraft().provider"
                         [model]="currentDraft().model"
-                        [inheritedProvider]="row.id === 'setup' ? null : inheritedProvider()"
+                        [inheritedProvider]="row.id === 'setup' ? setupInheritedProvider() : inheritedProvider()"
                         [savedProviderFallback]="fallback?.id ?? ''"
                         [defaultTier]="row.defaultTier"
                         [richSelect]="true"
@@ -869,6 +870,15 @@ export class ProviderConsumerAssignmentsComponent {
   protected readonly setupIssue = computed(() =>
     setupModelIssue(this.setupState()),
   );
+  /** The provider Setup's "Active provider (default)" option loads models for (#1546). */
+  protected readonly setupInheritedProvider = computed(() =>
+    setupInheritedProvider(this.setupState(), this.effectiveRoute()),
+  );
+  /** The pair Save commits: a blank provider means the inherited one, so a model chosen under it is saveable. */
+  private readonly setupDraftPair = computed<ModelPair>(() => ({
+    provider: this.currentDraft().provider || this.setupInheritedProvider()?.id || '',
+    model: this.currentDraft().model,
+  }));
   protected readonly setupDisplayProvider = computed(() => {
     const state = this.setupState();
     if (state?.kind === 'unset') return state.effective.provider;
@@ -882,7 +892,7 @@ export class ProviderConsumerAssignmentsComponent {
       this.state.setupCommit().status === 'saving',
   );
   protected readonly setupDraftComplete = computed(
-    () => !!this.currentDraft().provider && !!this.currentDraft().model,
+    () => !!this.setupDraftPair().provider && !!this.setupDraftPair().model,
   );
   private readinessFor(row: BackgroundConsumerRow) {
     const route = this.state.route().data;
@@ -980,7 +990,7 @@ export class ProviderConsumerAssignmentsComponent {
     if (document.activeElement === control) this.setupFocusTarget.set(null);
   }
   protected saveSetupDraft(): void {
-    if (this.setupDraftComplete()) void this.commitSetup(this.currentDraft());
+    if (this.setupDraftComplete()) void this.commitSetup(this.setupDraftPair());
   }
   protected async commitSetup(pair: ModelPair | null | 'undo'): Promise<void> {
     if (this.setupActionsDisabled()) return;

@@ -1115,7 +1115,15 @@ export class SetupRpcHandlers {
           'SKILLS_RECOMMEND_FAILED',
         );
       }
-      await this.persistSkillReview(workspaceRoot, runId, review);
+      // A review whose judge only failed is not cached, so a revisit judges
+      // again instead of replaying the failure.
+      if (judgeOnlyFailed(review.judge)) {
+        this.logger.warn('Skill review not stored: every judge stage failed.', {
+          runId,
+        });
+      } else {
+        await this.persistSkillReview(workspaceRoot, runId, review);
+      }
       return review;
     });
   }
@@ -1176,9 +1184,10 @@ export class SetupRpcHandlers {
         'AnalysisStorageService',
       );
       const stored = await storage.readSkillReview(workspaceRoot, runId);
-      return stored
-        ? { review: stored.review, reviewedAt: stored.reviewedAt }
-        : none;
+      // A review saved before the judge retry fix, or one that never got a
+      // working judge, must be judged again rather than replayed forever.
+      if (!stored || judgeOnlyFailed(stored.review.judge)) return none;
+      return { review: stored.review, reviewedAt: stored.reviewedAt };
     });
   }
 
@@ -2047,6 +2056,19 @@ export class SetupRpcHandlers {
       `\nSource: .ptah/analysis/${manifest.slug}/`;
     return capUtf8(out, 2048);
   }
+}
+
+/**
+ * True when the judge judged nothing because a stage failed (not merely
+ * skipped). Such a review is retryable, so it is not cached.
+ */
+function judgeOnlyFailed(
+  judge: WizardRecommendAnalysisSkillsResult['judge'],
+): boolean {
+  return (
+    judge.method === 'none' &&
+    (judge.stages ?? []).some(({ status }) => status === 'failed')
+  );
 }
 
 /**

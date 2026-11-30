@@ -8,6 +8,7 @@ import {
   consumerPatch,
   formatResolvedSummary,
   providerReadiness,
+  setupInheritedProvider,
   setupModelIssue,
   toBackendEnhancementModel,
   toPickerModel,
@@ -143,11 +144,39 @@ describe('provider consumer rows', () => {
       canUseWorkspace: false,
       message: 'The workspace model has no provider selected.',
     });
+    expect(setupModelIssue({ ...issue, cause: 'provider-unsupported', provider: 'openai-codex', source: 'workspace' })).toMatchObject({
+      action: 'provider',
+      provider: 'openai-codex',
+      message: expect.stringMatching(/Setup cannot run\. Choose Claude or another Anthropic-compatible provider\.$/),
+    });
     const [row] = buildConsumerRows({
       ...sources(),
       setup: ready({ state: { ...issue, source: 'setup' }, committed: { provider: '', model: 'custom-model' }, commitSeq: 0 }),
     }, route, () => null);
     expect(row.cellLabel).toBe('(no provider) / custom-model');
+  });
+
+  it('has nothing usable to inherit for a workspace provider Setup cannot run or no longer offers (#1544)', () => {
+    const codexRoute = { driverProviderId: 'openai-codex', resolvedAuthModality: 'api-key' };
+    expect(
+      setupInheritedProvider(
+        { kind: 'invalid', source: 'workspace', cause: 'provider-unsupported', provider: 'openai-codex', model: null },
+        codexRoute,
+      ),
+    ).toBeNull();
+    expect(
+      setupInheritedProvider(
+        { kind: 'invalid', source: 'workspace', cause: 'provider-unknown', provider: 'retired-vendor', model: null },
+        route,
+      ),
+    ).toBeNull();
+    // A workspace provider that is merely missing a model is still usable to inherit.
+    expect(
+      setupInheritedProvider(
+        { kind: 'invalid', source: 'workspace', cause: 'model-missing', provider: 'anthropic', model: null },
+        route,
+      ),
+    ).toEqual({ id: 'anthropic', name: 'anthropic' });
   });
 
   it('blocks an unsupported provider even when it is connected, with no setup action', () => {

@@ -1883,6 +1883,65 @@ describe('SetupRpcHandlers', () => {
       );
     });
 
+    it.each([
+      [
+        'does not store a review whose judge stages all failed',
+        [
+          { stage: 'decision', status: 'skipped', category: 'not-configured' },
+          { stage: 'normal', status: 'failed', category: 'invalid-output' },
+        ],
+        false,
+      ],
+      [
+        'stores a review whose judge stages were only skipped',
+        [
+          { stage: 'decision', status: 'skipped', category: 'not-configured' },
+          { stage: 'normal', status: 'skipped', category: 'unavailable' },
+        ],
+        true,
+      ],
+    ])('%s (#1549)', async (_name, stages, stored) => {
+      const h = makeHarness();
+      const review = {
+        analysisPair: null,
+        judge: {
+          method: 'none',
+          counts: { decision: 0, normal: 0, notJudged: 1 },
+          items: [],
+          candidates: [],
+          proposals: [],
+          stages: stages.map((stage) => ({
+            ...stage,
+            itemsJudged: 0,
+            invalidItemIds: [],
+          })),
+        },
+        skills: [],
+        detectedItems: [],
+        unmatchedItems: [],
+        searchFailures: [],
+        summarySource: 'structured',
+      };
+      const writeSkillReview = jest.fn().mockResolvedValue('/stored');
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        loadByRunId: jest.fn().mockResolvedValue({
+          stackSummary: { source: 'structured', items: [{ name: 'Angular' }] },
+        }),
+        writeSkillReview,
+      });
+      h.container.__register(SKILL_RECOMMENDATION_SERVICE, {
+        recommendAnalysis: jest.fn().mockResolvedValue(review),
+      });
+      h.handlers.register();
+      const result = await call<WizardRecommendAnalysisSkillsResult>(
+        h,
+        'wizard:recommend-analysis-skills',
+        { runId: 'run-1' },
+      );
+      expect(result).toEqual(review);
+      expect(writeSkillReview).toHaveBeenCalledTimes(stored ? 1 : 0);
+    });
+
     it('returns a typed failure when the run is missing in the pinned workspace', async () => {
       const h = makeHarness();
       const writeSkillReview = jest.fn();

@@ -237,7 +237,7 @@ export class MessageDispatchService {
       view.sessionId !== null && tab.claudeSessionId !== view.sessionId;
     if (!reset && !replaced) return null;
     this.returnToComposer(view.tabId, content, options);
-    return { success: false, cancelled: true };
+    return { success: false, cancelled: true, draftAlreadyRestored: true };
   }
 
   /** What a waiting message was typed for: the tab, its session, its reset count. */

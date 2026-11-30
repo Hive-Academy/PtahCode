@@ -156,6 +156,38 @@ export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
   };
 }
 
+/**
+ * The provider Setup's "Active provider (default)" option stands for: the workspace provider that Setup's own
+ * resolution reports (`wizard:get-setup-model`), not the main agent's route. While Setup follows the workspace the
+ * RPC names that provider; once Setup is pinned it no longer reports the workspace provider, so the main route
+ * identity stands in. `null` only when neither is known.
+ */
+export function setupInheritedProvider(
+  state: SetupPairState | undefined,
+  route: ConsumerRouteInfo | null,
+): { readonly id: string; readonly name: string } | null {
+  if (
+    state?.kind === 'invalid' &&
+    state.source === 'workspace' &&
+    (state.cause === 'provider-unsupported' || state.cause === 'provider-unknown')
+  ) {
+    // The workspace's own active provider cannot run Setup, or no longer
+    // exists (#1544). Loading its models, or letting Save silently pin it,
+    // is the same dead end the issue banner already names a way out of —
+    // there is nothing usable to inherit, and the main route is the same
+    // unsupported provider, so it is not a fallback either.
+    return null;
+  }
+  const id =
+    state?.kind === 'unset'
+      ? state.effective.provider
+      : (state?.kind === 'invalid' || state?.kind === 'unavailable') && state.source === 'workspace'
+        ? state.provider
+        : null;
+  if (id) return { id, name: formatProviderDisplayName(id) };
+  return inheritedConsumerProvider(route);
+}
+
 /** A setting key's source as `ProvidersSettingsStateService.scopeEntry` reports it. */
 export interface ScopeSource {
   readonly scope: SettingScopeDisplay;
@@ -392,10 +424,13 @@ export function setupModelIssue(state: SetupPairState | undefined): {
       canUseWorkspace,
     };
   }
+  // #1544: name the way out, so a Codex main connection does not read as a dead end.
   const problem =
     cause === 'provider-missing'
       ? 'has no provider selected'
-      : `uses ${name}, a provider that is ${cause === 'provider-unknown' ? 'no longer offered' : 'unsupported'}`;
+      : cause === 'provider-unknown'
+        ? `uses ${name}, a provider that is no longer offered`
+        : `uses ${name}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     message: `${subject} ${problem}.`,
     action: 'provider',
