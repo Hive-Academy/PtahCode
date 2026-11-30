@@ -574,6 +574,34 @@ describe('ProvidersConnectionSetupService', () => {
       });
     });
 
+    it('lets a deferred ACP sign-in pass setup while it stays Not verified', async () => {
+      const checkedAt = '2026-11-29T00:00:00.000Z';
+      handlers.set('auth:checkConnection', async () =>
+        success({ status: 'failed', reason: 'authentication-deferred', checkedAt, latencyMs: null }),
+      );
+      await service.verifyDraft({ providerId: 'antigravity-cli', authMode: 'cli', probeId: 'agy-check' });
+      expect(service.verification().data).toMatchObject({
+        probeId: 'agy-check',
+        outcome: 'verified',
+        authenticationCheckedOnOpen: true,
+        reason: null,
+        detail: 'Not verified. ACP checks sign-in when a session opens.',
+      });
+    });
+
+    it.each([
+      ['signed-out', 'credential-rejected'],
+      ['not-installed', 'unclassified'],
+    ] as const)('keeps a %s provider-session check failed', async (reason, expected) => {
+      handlers.set('auth:checkConnection', async () =>
+        success({ status: 'failed', reason, checkedAt: '2026-11-29T00:00:00.000Z', latencyMs: null }),
+      );
+      await service.verifyDraft({ providerId: 'antigravity-cli', authMode: 'cli', probeId: 'agy-fail' });
+      const data = service.verification().data;
+      expect(data).toMatchObject({ outcome: 'failed', reason: expected });
+      expect(data?.authenticationCheckedOnOpen).toBeUndefined();
+    });
+
     it('refreshes Copilot through the host before reading sign-in on Check again', async () => {
       let terminalSignedIn = false;
       let cachedSignedIn = false;

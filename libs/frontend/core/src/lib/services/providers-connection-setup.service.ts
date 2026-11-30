@@ -686,11 +686,13 @@ export class ProvidersConnectionSetupService {
       CHECK_TIMEOUT_MS,
     );
     const deferred = check.reason === 'authentication-deferred';
+    // A deferred sign-in passes the setup gate only. The draft carries the flag and the
+    // "Not verified" detail, and the Providers route keeps the connection unverified.
     return {
       probeId: params.probeId,
-      outcome: check.status,
+      outcome: deferred ? 'verified' : check.status,
       ...(deferred && { authenticationCheckedOnOpen: true as const }),
-      reason: check.status === 'verified'
+      reason: deferred || check.status === 'verified'
         ? null
         : check.reason === 'signed-out' ? 'credential-rejected' : 'unclassified',
       detail: check.reason === 'not-installed'
