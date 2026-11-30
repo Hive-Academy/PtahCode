@@ -209,10 +209,9 @@ export function buildUsageViewModel(
     (acc) => ({
       providerId: acc.providerId,
       modelId: acc.modelId,
-      modelDisplayName: resolveModelDisplayName(
-        acc.modelId,
-        availableModels,
-      ),
+      modelDisplayName: acc.modelId
+        ? resolveModelDisplayName(acc.modelId, availableModels)
+        : 'Model not recorded',
       costUsd: finalizeCost(acc),
       shareOfCost: shareOf(finalizeCost(acc), totalCostUsd),
       tokens: acc.tokens,
@@ -308,7 +307,9 @@ export function buildUsageViewModel(
     }),
     topSessions: (summary.topSessions ?? []).map((session) => ({
       ...session,
-      modelDisplayName: resolveModelDisplayName(session.modelId, availableModels),
+      modelDisplayName: session.modelId
+        ? resolveModelDisplayName(session.modelId, availableModels)
+        : 'Model not recorded',
     })),
     range: days.length === 7 || days.length === 30 || days.length === 90
       ? (days.length as UsageRangeDays)

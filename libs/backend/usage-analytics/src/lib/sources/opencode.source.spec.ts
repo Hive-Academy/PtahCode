@@ -51,6 +51,6 @@ describe('OpenCodeSource', () => {
     db.close();
     const result = await new OpenCodeSource(dataHome).read('/work', at, at + 1);
     expect(result.contributions).toHaveLength(1);
-    expect(result.contributions[0]).toMatchObject({ sessionId: 's', sessionTitle: 'Important task' });
+    expect(result.contributions[0]).toMatchObject({ sessionId: 's', sessionTitle: 'Important task', modelId: '' });
   });
 });

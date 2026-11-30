@@ -44,7 +44,7 @@ export class CodexSource implements UsageSource {
 
   private async parse(lines: AsyncIterable<string>, file: string, signal?: AbortSignal): Promise<ParsedFile> {
     const facts: UsageContribution[] = []; let malformed = 0;
-    let model = 'unknown'; let cwd: string | undefined; let sessionId: string | undefined;
+    let model = ''; let cwd: string | undefined; let sessionId: string | undefined;
     let lastYield = performance.now();
     for await (const line of lines) {
       if (performance.now() - lastYield >= 20) {

@@ -253,6 +253,21 @@ describe('pricing.utils', () => {
         expect.stringContaining('totally-unknown-model-xyz'),
       );
     });
+
+    it('resolves claude-haiku-5-5 only when the caller supplies a request context size', () => {
+      expect(findModelPricing('claude-haiku-5-5')).toBeNull();
+      expect(findModelPricing('claude-haiku-5-5', 1000)).toMatchObject({
+        inputCostPerToken: 0.1e-6,
+      });
+      expect(findModelPricing('claude-haiku-5-5', 150_000)).toMatchObject({
+        inputCostPerToken: 0.5e-6,
+      });
+    });
+
+    it('keeps a variant-tagged claude-haiku-5-5 id unpriced even with a context size, never falling back to the base tariff', () => {
+      expect(findModelPricing('claude-haiku-5-5[1m]', 1000)).toBeNull();
+      expect(findModelPricing('claude-haiku-5.5[1m]', 1000)).toBeNull();
+    });
   });
 
   describe('variant-tagged and provider-prefixed ids (TASK_2026_575)', () => {
@@ -1418,7 +1433,7 @@ describe('pricing.utils', () => {
       const anthropic = entries.filter(
         ([, pricing]) => pricing.provider === 'anthropic',
       );
-      expect(anthropic).toHaveLength(7);
+      expect(anthropic).toHaveLength(14);
       expect(anthropic.every(([, rate]) => rate.catalogVersion === '2026-11-18')).toBe(true);
       expect(DEFAULT_MODEL_PRICING['claude-haiku-5-5']).toBeUndefined();
     });

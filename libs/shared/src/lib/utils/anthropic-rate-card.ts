@@ -13,7 +13,14 @@ const rates = {
   'claude-fable-5-2': [8, 40, 10, 0.20],
   'claude-fable-5-1': [10, 50, 12.50, 0.25],
   'claude-opus-4-8': [5, 25, 6.25, 0.50],
+  'claude-opus-4-7': [5, 25, 6.25, 0.50],
+  'claude-opus-4-6': [5, 25, 6.25, 0.50],
+  'claude-opus-4-5': [5, 25, 6.25, 0.50],
+  'claude-opus-4-1': [15, 75, 18.75, 1.50],
+  'claude-opus-4': [15, 75, 18.75, 1.50],
   'claude-sonnet-4-6': [3, 15, 3.75, 0.30],
+  'claude-sonnet-4-5': [3, 15, 3.75, 0.30],
+  'claude-sonnet-4': [3, 15, 3.75, 0.30],
   'claude-haiku-4-5': [1, 5, 1.25, 0.10],
 } as const;
 

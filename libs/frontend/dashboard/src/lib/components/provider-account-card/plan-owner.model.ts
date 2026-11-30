@@ -75,9 +75,13 @@ export function subtitleFor(owner: PlanLimitOwnerSnapshot): string {
     return reasons[owner.unknownReason ?? ''] ?? 'Account identity unavailable';
   }
   const base =
-    owner.activity !== undefined
-      ? 'Subscription quota and account activity'
-      : 'Subscription quota';
+    owner.owner.identityKind === 'credential'
+      ? owner.activity !== undefined
+        ? 'API key · pay-as-you-go and account activity'
+        : 'API key · pay-as-you-go'
+      : owner.activity !== undefined
+        ? 'Subscription quota and account activity'
+        : 'Subscription quota';
   const plan = owner.account?.planType;
   return plan ? `${base} · Plan: ${plan}` : base;
 }
