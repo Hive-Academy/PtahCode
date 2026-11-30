@@ -27,6 +27,7 @@ import {
   buildLspDefinitionsTool,
   buildLspReferencesTool,
   buildTaskCheckTool,
+  buildTaskCreateTool,
   buildTaskListTool,
   DESCRIPTION_LANGUAGE_NAMES,
 } from './tool-description.builder';
@@ -43,6 +44,22 @@ import {
 } from '@ptah-extension/workspace-intelligence';
 import type { MCPToolDefinition } from '../types';
 import { buildAgentWaitTool } from './agent-wait.tool';
+
+describe('task create request identity', () => {
+  it('advertises an optional request ID for retry reconciliation', () => {
+    const schema = buildTaskCreateTool().inputSchema;
+    expect(schema).toMatchObject({
+      properties: {
+        requestId: {
+          type: 'string',
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+          description: expect.stringContaining('Reuse the same value on a retry'),
+        },
+      },
+    });
+    expect(schema.required).toEqual(['title', 'type']);
+  });
+});
 
 describe('clamped tool limits', () => {
   it('omits schema maxima for limits that the handlers clamp', () => {

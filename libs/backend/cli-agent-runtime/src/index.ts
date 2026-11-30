@@ -16,7 +16,15 @@ export * from './lib/mcp-directory';
 export * from './lib/skills-directory';
 export * from './lib/roles';
 export * from './lib/session-children';
-export type { SessionChildEligibility } from './lib/session-children/session-spawner.port';
+export type {
+  SessionChildEligibility,
+  SessionChildReconciliation,
+  SessionChildStartupCancelResult,
+  SessionChildStartupRow,
+  SessionChildStartupSnapshot,
+  SessionChildStartupState,
+  SessionChildStartupUpdate,
+} from './lib/session-children/session-spawner.port';
 export {
   CapabilityToggleStore,
   CapabilityToggleStoreError,

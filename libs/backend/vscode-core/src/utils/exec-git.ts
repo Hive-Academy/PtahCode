@@ -303,6 +303,11 @@ export class GitProcessGate {
     return MIN_GIT_MAX_CONCURRENT;
   }
 
+  /** A git-related notice from outside the gate; held until a logger exists. */
+  warnHost(message: string): void {
+    this.notify(message);
+  }
+
   private notify(message: string): void {
     if (this.warn) this.warn(message);
     else this.heldNotices.push(message);
@@ -464,6 +469,11 @@ export function configureGitProcessGate(config: GitProcessGateConfig): void {
   gitProcessGate().configure(config);
 }
 
+/** Warn through the host logger wired by {@link configureGitProcessGate}. */
+export function warnThroughGitProcessGate(message: string): void {
+  gitProcessGate().warnHost(message);
+}
+
 /**
  * Drop the process gate so the next call builds a fresh one (re-reading
  * `PTAH_GIT_MAX_CONCURRENT`). Exists for tests; a slot held by a child of the
@@ -551,6 +561,12 @@ const GIT_DETERMINISTIC_ENV: Readonly<Record<string, string>> = {
 };
 
 export interface ExecGitOptions {
+  /** Persist a managed mutation fence before a Git child may be started. */
+  beforeSpawn?: () => void;
+  /** Observe the PID once the spawning thread reports it. */
+  onSpawn?: (pid: number) => void | Promise<void>;
+  /** Observe closure of the Git child and its inherited output pipes. */
+  onClose?: () => void | Promise<void>;
   timeoutMs?: number;
   /** Absolute wall-clock time at which a queued call is no longer useful. */
   queueDeadline?: number;
@@ -817,6 +833,7 @@ function runGitChild(
     }
     let child: GitChildHandle;
     try {
+      options?.beforeSpawn?.();
       child = spawnGitChild(
         args,
         cwd,
@@ -839,6 +856,14 @@ function runGitChild(
     let exitNotified = false;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
 
+    if (options?.onSpawn) {
+      // degradation-audit: optional-capability — spawn observers do not determine the Git result.
+      void child.whenSpawned
+        .then((pid) => {
+          if (pid !== undefined) return options.onSpawn?.(pid);
+        })
+        .catch(() => undefined);
+    }
     if (options?.priority === 'background') {
       void child.whenSpawned.then((pid) => lowerProcessPriority(pid, exited));
     }
@@ -1006,6 +1031,12 @@ function runGitChild(
 
     child.onClose((code: number | null) => {
       exited = true;
+      try {
+        // degradation-audit: optional-capability — an async observer can fail after closure.
+        void Promise.resolve(options?.onClose?.()).catch(() => undefined);
+      } catch {
+        // degradation-audit: optional-capability — release the slot even if the closure observer throws.
+      }
       if (graceTimer) clearTimeout(graceTimer);
       release();
       notifyExit(); // `close` without a prior `exit` still counts, once

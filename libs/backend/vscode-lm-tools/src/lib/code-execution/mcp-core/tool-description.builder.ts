@@ -128,6 +128,13 @@ export function buildTaskCreateTool(): MCPToolDefinition {
           type: 'string',
           description: 'Registered worktree path; defaults to workspace.',
         },
+        requestId: {
+          type: 'string',
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$',
+          description:
+            'Optional. Reuse the same value on a retry to join the original create; ' +
+            'a new id starts a new create. Generated when omitted and returned in the result.',
+        },
         title: { type: 'string', description: 'Short imperative title' },
         type: {
           type: 'string',

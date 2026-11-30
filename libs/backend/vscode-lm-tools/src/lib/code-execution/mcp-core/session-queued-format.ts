@@ -1,25 +1,30 @@
 import type { SessionChildSnapshot } from '@ptah-extension/cli-agent-runtime';
 
-/** A child admitted to the memory queue has no tab or worktree yet. */
 export function formatQueuedChild(child: SessionChildSnapshot): string {
-  return `- ${child.label} (${child.childSessionId}): queued for memory; branch ${child.branch}; no worktree or tab yet`;
+  const queued = child.startup?.kind === 'queued' ? child.startup : undefined;
+  return [
+    `- ${child.label} (${child.childSessionId}): queued for ${queued?.reason ?? 'memory'}; branch ${child.branch}`,
+    queued?.detail ?? 'no worktree or tab yet',
+    'Check ptah_session_status for progress or cancel with ptah_session_stop.',
+  ].filter(Boolean).join(' ');
 }
 
 export function queuedStartText(child: SessionChildSnapshot): string {
   return [
-    `Queued child session "${child.label}" (sessionId ${child.childSessionId}) for memory admission.`,
+    `Queued child session "${child.label}" (sessionId ${child.childSessionId}).`,
     formatQueuedChild(child),
-    'Check ptah_session_status for its outcome or cancel with ptah_session_stop. It will start when memory is available.',
   ].join('\n\n');
 }
 
 /** A child being provisioned may already have its planned worktree path. */
 export function formatStartingChild(child: SessionChildSnapshot): string {
+  const stage = child.startup?.kind === 'provisioning' ? child.startup.stage : undefined;
   const lines = [
-    `- ${child.label} (${child.childSessionId}): starting`,
+    `- ${child.label} (${child.childSessionId}): ${stage ? `provisioning (${stage})` : 'starting'}`,
     `  branch ${child.branch}; started ${child.startedAt}`,
   ];
   if (child.worktreePath) lines.push(`  worktree ${child.worktreePath}`);
   if (child.taskId) lines.push(`  task ${child.taskId}`);
+  lines.push('  Check ptah_session_status for progress.');
   return lines.join('\n');
 }

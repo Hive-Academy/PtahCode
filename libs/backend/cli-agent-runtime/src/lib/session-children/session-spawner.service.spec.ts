@@ -21,6 +21,7 @@ jest.mock('node:fs/promises', () => {
   >('./__fixtures__/session-spawner-fs-access');
   return {
     ...actual,
+    readFile: jest.fn(actual.readFile),
     realpath: jest.fn(async (path: string) => path),
     access: (path: Parameters<typeof actual.access>[0]) => {
       const override = accessHolder.sessionSpawnerFsAccess.current;
@@ -36,7 +37,7 @@ jest.mock('node:fs/promises', () => {
   };
 });
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import {
   sessionSpawnerFsAccess,
   sessionSpawnerFsKind,
@@ -122,6 +123,7 @@ export function makeHarness(
     /** `null` builds the spawner with no recorder bound (VS Code). */
     recorder?: { recordAgentStartedSession: jest.Mock } | null;
     memoryProbe?: () => number;
+    globalStoragePath?: string;
     wasStoppedSince?: IChildChatSessionHost['wasStoppedSince'];
   } = {},
 ) {
@@ -192,7 +194,8 @@ export function makeHarness(
     })),
   };
   const provisioner = {
-    create: jest.fn(async (root: string, branch: string) => {
+    create: jest.fn(async (root: string, branch: string, _base?: string, _signal?: AbortSignal, onLeaseAcquired?: () => void, _childStartId?: string) => {
+      onLeaseAcquired?.();
       jest.setSystemTime(PROVISIONED_AT);
       return {
         ok: true as const,
@@ -210,6 +213,8 @@ export function makeHarness(
         worktree: { root, branch, worktreePath, baseSha: SHA, owned: false },
       }),
     ),
+    reconcile: jest.fn().mockResolvedValue({ kind: 'liveness-unknown' }),
+    commitCheckout: jest.fn().mockResolvedValue(undefined),
     rollback: jest.fn().mockResolvedValue([
       { step: 'remove-worktree', ok: true },
       { step: 'delete-branch', ok: true },
@@ -343,6 +348,7 @@ export function makeHarness(
       logger,
       ('router' in overrides ? overrides.router : null) as never,
       options.memoryProbe ?? ampleFreeMemory,
+      options.globalStoragePath ? { globalStoragePath: options.globalStoragePath } : null,
     );
   const spawner = build();
   const request = (
@@ -521,12 +527,18 @@ describe('registered same-task attach', () => {
     const h = makeHarness({ root: directory });
     try {
       writeFileSync(join(directory, 'SKILL.md'), 'Run focused checks.');
-      const result = await h.spawner.start(
-        h.request({
-          skills: [{ name: 'coding', path: 'SKILL.md' }],
-        }),
-      );
+      const request = h.request({ skills: [{ name: 'coding', path: 'SKILL.md' }] });
+      const [result, joined] = await Promise.all([
+        h.spawner.start(request),
+        h.spawner.start(request),
+      ]);
       expect(result.ok).toBe(true);
+      expect(joined.ok).toBe(true);
+      if (result.ok && joined.ok) {
+        expect(joined.child.childSessionId).toBe(result.child.childSessionId);
+        expect([result.alreadyExists, joined.alreadyExists]).toContain(true);
+      }
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
       expect(h.host.startChildSession.mock.calls[0][0].prompt).toContain(
         'Run focused checks.',
       );
@@ -535,6 +547,33 @@ describe('registered same-task attach', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  it('refuses admission when the parent ends during a skill read', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ptah-ended-skill-parent-'));
+    const h = makeHarness({ root: directory });
+    try {
+      writeFileSync(join(directory, 'SKILL.md'), 'Run focused checks.');
+      let finishRead!: (text: string) => void;
+      const reading = new Promise<string>(resolve => { finishRead = resolve; });
+      let enteredRead!: () => void;
+      const entered = new Promise<void>(resolve => { enteredRead = resolve; });
+      jest.mocked(readFile).mockImplementationOnce(() => {
+        enteredRead();
+        return reading;
+      });
+      const start = h.spawner.start(h.request({ skills: [{ name: 'coding', path: 'SKILL.md' }] }));
+      await entered;
+      h.active.delete(PARENT);
+      h.sessionEnd.notifyAll({ sessionId: PARENT, workspaceRoot: directory, cause: 'user-stop' });
+      finishRead('Run focused checks.');
+      await expect(start).resolves.toMatchObject({ ok: false, refusal: 'unattributed-caller' });
+      expect(h.provisioner.create).not.toHaveBeenCalled();
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+    } finally {
+      h.spawner.dispose();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an unavailable skill path before host dispatch', async () => {
     const h = makeHarness();
     const skillPath = join(ROOT, `missing-skill-${randomUUID()}.md`);
@@ -1140,7 +1179,8 @@ describe('SessionSpawnerService.start — guards in order', () => {
       h.spawner.start(h.request({ branch: 'feat/child-2' })),
     ]);
     expect(first.ok).toBe(true);
-    expect(second).toMatchObject({ ok: false, refusal: 'cap-reached' });
+    expect(second).toMatchObject({ ok: true, child: { status: 'queued', startup: { reason: 'slot' } } });
+    h.spawner.dispose();
     expect(h.provisioner.create).toHaveBeenCalledTimes(1);
   });
   it('reads a full cap without reserving another slot', async () => {
@@ -1161,14 +1201,167 @@ describe('SessionSpawnerService.start — guards in order', () => {
     expect(h.registry.liveCount()).toBe(6);
     expect(h.provisioner.create).toHaveBeenCalledTimes(6);
   });
-  it('names the caller own live children in the cap-reached detail', async () => {
+  it('wakes the slot FIFO on release and does not admit the third start ahead of the second', async () => {
     const h = makeHarness({ config: { 'agentSessions.maxConcurrent': 1 } });
     const child = await h.startChild();
-    const result = await h.spawner.start(h.request({ branch: 'feat/child-2' }));
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.refusal).toBe('cap-reached');
-    expect(result.detail).toContain(`parser fix (${child.childSessionId})`);
+    const second = await h.spawner.start(h.request({ branch: 'feat/second' }));
+    const third = await h.spawner.start(h.request({ branch: 'feat/third' }));
+    expect(second).toMatchObject({ ok: true, child: { startup: { kind: 'queued', reason: 'slot' } } });
+    expect(third).toMatchObject({ ok: true, child: { startup: { kind: 'queued', reason: 'slot' } } });
+    if (!second.ok || !third.ok) throw new Error('expected two queued children');
+    const started = jest.fn();
+    h.spawner.onQueuedStart(second.child.childSessionId, started);
+    h.registry.markEnded(child.childSessionId, 'ended', 'done');
+    for (let microtask = 0; microtask < 50; microtask++) await Promise.resolve();
+    expect(started).toHaveBeenCalledWith(expect.objectContaining({ childSessionId: second.child.childSessionId }));
+    expect(h.provisioner.create).toHaveBeenCalledTimes(2);
+    expect(await h.spawner.cancelQueuedStart(ROOT, third.child.childSessionId)).toEqual({ kind: 'cancelled' });
+    h.spawner.dispose();
+  });
+
+  it('refuses checkout when configured startup storage cannot be written', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ptah-unwritable-start-history-'));
+    const blocked = join(directory, 'file-in-place-of-store-directory');
+    writeFileSync(blocked, '');
+    const h = makeHarness({ globalStoragePath: blocked });
+    try {
+      await expect(h.spawner.start(h.request())).resolves.toMatchObject({
+        ok: false, refusal: 'session-start-failed', detail: expect.stringContaining('persist'),
+      });
+      expect(h.provisioner.create).not.toHaveBeenCalled();
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+    } finally {
+      h.spawner.dispose();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('retains an owned worktree failure with exact rollback after a host restart', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ptah-child-history-'));
+    try {
+      const first = makeHarness({ globalStoragePath: directory });
+      const rollback = [{ step: 'remove-worktree', ok: false, phase: 'index-lock', status: 'failed', resource: 'index.lock' }];
+      first.provisioner.create.mockResolvedValueOnce({
+        ok: false, refusal: 'worktree-failed', detail: 'disk full', rollback,
+      } as never);
+      const result = await first.spawner.start(first.request());
+      if (result.ok || !result.childSessionId) throw new Error('expected retained start failure');
+      first.spawner.dispose();
+
+      const second = makeHarness({ globalStoragePath: directory });
+      expect(second.spawner.status({ callerSessionId: PARENT, childSessionId: result.childSessionId })).toMatchObject({
+        ok: true, children: [{
+          status: 'failed', endReason: 'disk full', startup: { kind: 'failed', rollback },
+        }],
+      });
+      expect(second.spawner.status({ callerSessionId: result.childSessionId, childSessionId: result.childSessionId }))
+        .toMatchObject({ ok: false, reason: 'not-a-child-of-caller' });
+      expect(second.provisioner.create).not.toHaveBeenCalled();
+      expect(second.spawner.clearFinished({ callerSessionId: PARENT, childSessionIds: [result.childSessionId] }))
+        .toMatchObject({ ok: true, cleared: [result.childSessionId] });
+      second.spawner.dispose();
+      const third = makeHarness({ globalStoragePath: directory });
+      expect(third.spawner.status({ callerSessionId: PARENT })).toEqual({ ok: true, children: [] });
+      third.spawner.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('retains checkout reconciliation identity after restarting without replaying Git', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ptah-child-reconciliation-'));
+    try {
+      const first = makeHarness({ globalStoragePath: directory });
+      const worktree = { branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA };
+      first.provisioner.create.mockResolvedValueOnce({
+        ok: false, refusal: 'worktree-failed', detail: 'Checkout outcome unproven',
+        reconciliationRequired: worktree,
+      } as never);
+      const result = await first.spawner.start(first.request());
+      if (result.ok || !result.childSessionId) throw new Error('expected an unresolved start');
+      first.spawner.dispose();
+
+      const restarted = makeHarness({ globalStoragePath: directory });
+      expect(restarted.spawner.status({ callerSessionId: PARENT, childSessionId: result.childSessionId }))
+        .toMatchObject({ ok: true, children: [{
+          status: 'reconciliation-required', startup: { kind: 'reconciliation-required', worktree },
+        }] });
+      expect(await restarted.spawner.start(restarted.request())).toMatchObject({
+        ok: false, childSessionId: result.childSessionId, reconciliationRequired: worktree,
+      });
+      expect(restarted.provisioner.create).not.toHaveBeenCalled();
+      restarted.spawner.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['timeout', 'disposal'])('cancels recovery lease waiting on %s without finalizing the interrupted start', async (reason) => {
+    const h = makeHarness({ config: { 'agentOrchestration.spawnQueueTimeoutMs': 60_000 } });
+    try {
+      h.provisioner.create.mockResolvedValueOnce({
+        ok: false, refusal: 'worktree-failed', detail: 'Checkout outcome unproven',
+        reconciliationRequired: { branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA },
+      } as never);
+      const first = await h.spawner.start(h.request());
+      if (first.ok || !first.childSessionId) throw new Error('expected an unresolved start');
+      let enteredRecovery!: () => void;
+      const entered = new Promise<void>(resolve => { enteredRecovery = resolve; });
+      h.provisioner.reconcile.mockImplementationOnce((_root, _branch, _id, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          enteredRecovery();
+        }));
+      const retry = h.spawner.start(h.request());
+      await entered;
+      if (reason === 'disposal') h.spawner.dispose();
+      else jest.advanceTimersByTime(60_000);
+      await expect(retry).resolves.toMatchObject({
+        ok: false, detail: expect.stringContaining(reason === 'timeout' ? 'timed out' : 'shutting down'),
+      });
+      expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+      expect(h.provisioner.rollback).not.toHaveBeenCalled();
+      if (reason === 'timeout') {
+        h.provisioner.reconcile.mockResolvedValueOnce({ kind: 'complete' });
+        await expect(h.spawner.start(h.request())).resolves.toMatchObject({
+          ok: true, child: { childSessionId: first.childSessionId },
+        });
+      }
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it.each([
+    { kind: 'complete' },
+    { kind: 'absent' },
+    { kind: 'incomplete', cleaned: true, rollback: [] },
+    { kind: 'incomplete', cleaned: false, rollback: [] },
+  ])('retries a previous checkout with reconciliation outcome $kind', async (outcome) => {
+    const h = makeHarness();
+    try {
+      const worktree = { branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA };
+      h.provisioner.create.mockResolvedValueOnce({
+        ok: false, refusal: 'worktree-failed', detail: 'Checkout outcome unproven',
+        reconciliationRequired: worktree,
+      } as never);
+      const first = await h.spawner.start(h.request());
+      if (first.ok || !first.childSessionId) throw new Error('expected an unresolved start');
+      h.provisioner.reconcile.mockResolvedValueOnce(outcome);
+      const retry = await h.spawner.start(h.request());
+      if (outcome.kind === 'incomplete' && !outcome.cleaned) {
+        expect(retry).toMatchObject({ ok: false, childSessionId: first.childSessionId });
+        expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+      } else {
+        expect(retry.ok).toBe(true);
+        if (retry.ok) {
+          if (outcome.kind === 'complete') expect(retry.child.childSessionId).toBe(first.childSessionId);
+          else expect(retry.child.childSessionId).not.toBe(first.childSessionId);
+        }
+      }
+    } finally {
+      h.spawner.dispose();
+    }
   });
   it.each([
     ['no root', () => undefined],
@@ -1219,6 +1412,7 @@ describe('SessionSpawnerService.start — guards in order', () => {
       refusal: 'worktree-failed',
       detail: 'fatal: disk full',
       rollback,
+      childSessionId: expect.any(String),
     });
     expect(h.registry.reserveSlot(1)).not.toBeNull();
   });
@@ -1519,6 +1713,9 @@ describe('SessionSpawnerService.start — success', () => {
       ROOT,
       BRANCH,
       'origin/main',
+      expect.any(AbortSignal),
+      expect.any(Function),
+      child.childSessionId,
     );
     expect(child).toMatchObject({
       parentSessionId: PARENT,
@@ -1592,6 +1789,61 @@ describe('SessionSpawnerService.start — success', () => {
     const child = await h.startChild();
     expect(child.subagentPtahTools).toBe('unavailable');
   });
+
+  it('cancels provider setup and releases a root retained after the parent stops the child', async () => {
+    const h = makeHarness();
+    try {
+      let finishRetain!: (retention: { registered: boolean }) => void;
+      const retention = new Promise<{ registered: boolean }>(resolve => { finishRetain = resolve; });
+      let enteredRetain!: () => void;
+      const entered = new Promise<void>(resolve => { enteredRetain = resolve; });
+      h.registrar.retainRoot.mockImplementationOnce(() => {
+        enteredRetain();
+        return retention;
+      });
+      const starting = h.spawner.start(h.request());
+      await entered;
+      const [child] = h.registry.live();
+      if (!child) throw new Error('expected a child in provider setup');
+      await expect(h.spawner.stop({ callerSessionId: PARENT, childSessionId: child.childSessionId }))
+        .resolves.toMatchObject({ ok: true, child: { status: 'stopped' } });
+      finishRetain({ registered: true });
+      await expect(starting).resolves.toMatchObject({ ok: false, refusal: 'session-start-failed' });
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+      expect(h.registrar.releaseRoot).toHaveBeenCalledTimes(1);
+      expect(h.registrar.releaseRoot).toHaveBeenCalledWith(WORKTREE);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
+  it('keeps failed provider rollback retryable under the checkout owner', async () => {
+    const h = makeHarness();
+    try {
+      h.provisioner.create.mockImplementationOnce(async (_root, _branch, _base, _signal, onLeaseAcquired, childStartId) => {
+        onLeaseAcquired?.();
+        return {
+          ok: true,
+          worktree: {
+            root: ROOT, branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA,
+            childStartId,
+          },
+        };
+      });
+      h.host.startChildSession.mockRejectedValueOnce(new Error('provider setup failed'));
+      h.provisioner.rollback.mockResolvedValueOnce([{ step: 'remove-worktree', ok: false }]);
+      const first = await h.spawner.start(h.request());
+      if (first.ok || !first.childSessionId) throw new Error('expected a failed start');
+      expect(first.reconciliationRequired).toEqual({ branch: BRANCH, worktreePath: WORKTREE, baseSha: SHA });
+      expect(h.provisioner.commitCheckout).not.toHaveBeenCalled();
+      h.provisioner.reconcile.mockResolvedValueOnce({ kind: 'complete' });
+      await expect(h.spawner.start(h.request())).resolves.toMatchObject({
+        ok: true, child: { childSessionId: first.childSessionId },
+      });
+    } finally {
+      h.spawner.dispose();
+    }
+  });
 });
 
 describe('SessionSpawnerService.start — host failure rollback', () => {
@@ -1616,6 +1868,7 @@ describe('SessionSpawnerService.start — host failure rollback', () => {
       ok: false,
       refusal: 'session-start-failed',
       detail: 'sdk down',
+      childSessionId: expect.any(String),
       rollback: [
         { step: 'release-mcp-root', ok: true },
         { step: 'release-policy', ok: true },
@@ -1630,7 +1883,7 @@ describe('SessionSpawnerService.start — host failure rollback', () => {
       h.registrar.retainRoot.mock.calls[0][0],
     );
     expect(h.policies.get(tabId)).toBeUndefined();
-    expect(h.registry.get(tabId)).toBeUndefined();
+    expect(h.registry.get(tabId)).toMatchObject({ terminalStatus: 'failed', endReason: 'sdk down' });
     expect(h.provisioner.rollback).toHaveBeenCalledWith(
       expect.objectContaining({ worktreePath: WORKTREE, branch: BRANCH }),
     );

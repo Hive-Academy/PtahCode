@@ -74,7 +74,13 @@ describe('child account refusal transport', () => {
       expect(h.adapter.interruptSession).not.toHaveBeenCalled();
       expect(h.budget.release).not.toHaveBeenCalledWith(PARENT);
       expect(h.budget.release).not.toHaveBeenCalledWith(PARENT_SDK);
-      expect(h.registry.childrenOf([PARENT])).toHaveLength(0);
+      const children = h.registry.childrenOf([PARENT]);
+      expect(children).toHaveLength(1);
+      expect(children[0]).toMatchObject({
+        terminalStatus: 'failed',
+        endReason: accountRefusal.summary,
+        startup: { kind: 'failed', refusal: 'session-start-failed' },
+      });
       h.service.dispose();
     });
 

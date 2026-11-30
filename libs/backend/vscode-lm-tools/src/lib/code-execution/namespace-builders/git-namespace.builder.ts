@@ -11,7 +11,10 @@
 
 import type { GitNamespace } from '../types';
 import {
+  addManagedWorktree,
+  assertSafeRef,
   execGit,
+  removeManagedWorktree,
   resolveWorktreePath,
   WORKTREE_GIT_TIMEOUT_MS,
 } from '@ptah-extension/vscode-core';
@@ -169,7 +172,12 @@ export function buildGitNamespace(
       branch: string;
       path?: string;
       createBranch?: boolean;
-    }): Promise<{ success: boolean; worktreePath?: string; error?: string }> {
+    }): Promise<{
+      success: boolean;
+      worktreePath?: string;
+      error?: string;
+      dependencyLink?: string;
+    }> {
       try {
         const workspaceRoot = getWorkspaceRoot();
         if (!workspaceRoot) {
@@ -183,21 +191,14 @@ export function buildGitNamespace(
           params.path,
         );
 
-        const args = ['worktree', 'add'];
-        if (params.createBranch) {
-          args.push('-b', params.branch, worktreePath);
-        } else {
-          args.push(worktreePath, params.branch);
-        }
-
-        const { exitCode, stderr } = await runGit(args);
-
-        if (exitCode !== 0) {
-          return {
-            success: false,
-            error: stderr.trim() || 'Failed to add worktree',
-          };
-        }
+        assertSafeRef(params.branch);
+        const link = await addManagedWorktree(
+          workspaceRoot,
+          worktreePath,
+          params.branch,
+          params.createBranch ?? false,
+          execGit,
+        );
         const sessionId = captureForCaller(worktreePath, params.branch);
         notifyWorktreeChanged({
           action: 'created',
@@ -206,7 +207,7 @@ export function buildGitNamespace(
           ...(sessionId ? { sessionId } : {}),
         });
 
-        return { success: true, worktreePath };
+        return { success: true, worktreePath, dependencyLink: link.status };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return { success: false, error: message };
@@ -218,20 +219,17 @@ export function buildGitNamespace(
       force?: boolean;
     }): Promise<{ success: boolean; error?: string }> {
       try {
-        const args = ['worktree', 'remove'];
-        if (params.force) {
-          args.push('--force');
-        }
-        args.push(params.path);
-
-        const { exitCode, stderr } = await runGit(args);
-
-        if (exitCode !== 0) {
-          return {
-            success: false,
-            error: stderr.trim() || 'Failed to remove worktree',
-          };
-        }
+        const workspaceRoot = getWorkspaceRoot();
+        if (!workspaceRoot)
+          throw new Error(
+            'Cannot remove worktree: workspace root is not resolved.',
+          );
+        await removeManagedWorktree(
+          workspaceRoot,
+          params.path,
+          params.force ?? false,
+          execGit,
+        );
         notifyWorktreeChanged({
           action: 'removed',
           worktreePath: params.path,

@@ -114,7 +114,7 @@ import type {
 } from '../sdk-hook.types';
 import type { SessionMcpStatusPayload } from './session-mcp-status';
 import type { PlanLimitsSnapshot } from '../plan-limit.types';
-import type { AgentSessionOpenedPayload } from './agent-session';
+import type { AgentSessionOpenedPayload, AgentSessionStartupUpdate } from './agent-session';
 import type {
   AgentMonitorActionNoticePayload,
   SessionActivityOverduePayload,
@@ -461,6 +461,7 @@ export interface MessagePayloadMap {
   'planLimits:changed': PlanLimitsSnapshot;
   'session:organizationChanged': SessionOrganizationChangedPayload;
   'agentSession:opened': AgentSessionOpenedPayload;
+  'agentSession:startupChanged': AgentSessionStartupUpdate;
   'sessionHandoff:opened': SessionHandoffOpenedPayload;
   'sessionHandoff:closePredecessor': SessionHandoffClosePredecessorPayload;
   'sessionHandoff:linked': SessionHandoffLinkedPayload;

@@ -946,9 +946,17 @@ describe('git process supervision', () => {
     process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
     resetGitProcessGateForTests();
 
-    const first = execGit(['status'], WS, { ...BG, timeoutMs: 20 });
+    const beforeSpawn = jest.fn();
+    const onSpawn = jest.fn();
+    const onClose = jest.fn();
+    const first = execGit(['status'], WS, {
+      ...BG, timeoutMs: 20, beforeSpawn, onSpawn, onClose,
+    });
     await expect(first).rejects.toThrow('git status timed out after 20ms');
     await expectTerminated(held[0]);
+    expect(beforeSpawn).toHaveBeenCalledTimes(1);
+    expect(onSpawn).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
 
     const second = execGit(['rev-parse', 'HEAD'], WS, BG);
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -957,8 +965,30 @@ describe('git process supervision', () => {
 
     held[0].emit('close', null);
     await drain();
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(mockSpawn).toHaveBeenCalledTimes(2);
 
+    held[1].emit('close', 0);
+    await expect(second).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it('isolates throwing spawn and close observers and releases the Git slot', async () => {
+    process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+    resetGitProcessGateForTests();
+
+    const onSpawn = jest.fn(() => { throw new Error('spawn observer'); });
+    const onClose = jest.fn(() => { throw new Error('close observer'); });
+    const first = execGit(['status'], WS, { ...BG, onSpawn, onClose });
+    const second = execGit(['rev-parse', 'HEAD'], WS, BG);
+    await drain();
+    expect(onSpawn).toHaveBeenCalledTimes(1);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+    held[0].emit('close', 0);
+    await expect(first).resolves.toMatchObject({ exitCode: 0 });
+    await drain();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
     held[1].emit('close', 0);
     await expect(second).resolves.toMatchObject({ exitCode: 0 });
   });

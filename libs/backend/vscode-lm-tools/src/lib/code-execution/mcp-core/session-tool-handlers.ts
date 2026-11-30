@@ -246,6 +246,16 @@ function formatFinishedShort(child: SessionChildSnapshot): string {
 }
 
 function formatChild(child: SessionChildSnapshot): string {
+  if (child.startup?.kind === 'reconciliation-required') {
+    const { detail, worktree, rollback } = child.startup;
+    return joinBlocks(
+      `- ${child.label} (${child.childSessionId}): reconciliation required. ${detail}`,
+      `  branch ${worktree?.branch ?? child.branch}; worktree ${worktree?.worktreePath ?? child.worktreePath}` +
+        (worktree ? `; expected commit ${worktree.baseSha}` : ''),
+      rollback?.length ? formatRollback(rollback) : '',
+      'Verify the worktree and branch before retrying.',
+    );
+  }
   if (child.status === 'queued')
     return formatQueuedChild(child);
   if (child.status === 'starting') return formatStartingChild(child);
@@ -261,6 +271,11 @@ function formatChild(child: SessionChildSnapshot): string {
   ];
   if (isFinishedChild(child)) {
     lines.push(`  outcome: ${formatOutcome(outcomeOf(child))}`);
+  }
+  if (child.startup?.kind === 'failed') {
+    lines.push(`  start outcome (${child.startup.refusal}): ${child.startup.detail}`);
+    if (child.startup.rollback?.length) lines.push(formatRollback(child.startup.rollback));
+    lines.push('  Review the start error and any remaining resources before retrying.');
   }
   if (child.undeliveredHeldMessages?.length) {
     lines.push(
@@ -312,7 +327,7 @@ function formatRollback(steps: readonly SessionChildRollbackStep[]): string {
     '| --- | --- | --- |',
     ...steps.map(
       (step) =>
-        `| ${step.step} | ${step.ok ? 'done' : 'FAILED'} | ${step.detail ?? ''} |`,
+        `| ${step.phase ?? step.step} | ${step.status === 'skipped' ? 'skipped' : step.ok ? 'done' : 'FAILED'} | ${[step.resource, step.detail].filter(Boolean).join(' — ')} |`,
     ),
   ].join('\n');
 }
@@ -355,11 +370,28 @@ export function sessionStartReply(
       ),
     };
   }
-  const head = `${SESSION_START_TOOL_NAME} refused (${result.refusal}): ${result.detail}`;
+  const head = `${SESSION_START_TOOL_NAME} refused (${result.refusal}): ${result.detail}` +
+    (result.childSessionId ? ` (sessionId ${result.childSessionId})` : '');
+  if (result.reconciliationRequired) {
+    const { branch, worktreePath, baseSha } = result.reconciliationRequired;
+    return {
+      isError: true,
+      text: joinBlocks(
+        head,
+        `Reconciliation required for branch ${branch} at ${worktreePath} (expected commit ${baseSha}). Verify both before retrying.`,
+        result.rollback?.length ? formatRollback(result.rollback) : '',
+      ),
+    };
+  }
   if (START_FAULTS.has(result.refusal)) {
     return {
       isError: true,
-      text: joinBlocks(head, formatRollback(result.rollback ?? [])),
+      text: joinBlocks(
+        head,
+        result.childSessionId && !result.rollback
+          ? 'Check ptah_session_status for startup details before retrying.'
+          : formatRollback(result.rollback ?? []),
+      ),
     };
   }
   return { isError: false, text: head };
@@ -494,9 +526,18 @@ export function sessionStopReply(
   }
   const child = outcome.child;
   if (child.endReason?.startsWith('cancelled before start')) {
-    return { isError: false, text: outcome.alreadyEnded
-      ? `Session ${child.childSessionId} was already cancelled before start.`
-      : `Session ${child.childSessionId} cancelled before start. No worktree or tab was created.` };
+    const rollback = child.startup?.kind === 'failed' ? child.startup.rollback : undefined;
+    return {
+      isError: false,
+      text: joinBlocks(
+        outcome.alreadyEnded
+          ? `Session ${child.childSessionId} was already cancelled before start.`
+          : `Session ${child.childSessionId} cancelled before start.`,
+        rollback?.length
+          ? formatRollback(rollback)
+          : outcome.alreadyEnded ? '' : 'No worktree or tab was created.',
+      ),
+    };
   }
   const followedSuffix = outcome.followed
     ? ` (followed the handoff from ${outcome.requestedSessionId})`
