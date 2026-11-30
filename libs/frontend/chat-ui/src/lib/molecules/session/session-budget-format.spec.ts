@@ -209,6 +209,13 @@ describe('inspectorBudgetDisplay', () => {
     expect(display.detail).toContain('at least $17.54 of $30.13');
   });
 
+  it('keeps a sub-cent cost lower bound visible in the detail', () => {
+    const display = inspectorBudgetDisplay({
+      ...COST_BUDGET, measure: 'cost-lower-bound', used: 0.0042, limit: 30, lowerBound: true,
+    });
+    expect(display.detail).toContain('at least $0.004 of $30.00');
+  });
+
   it('uses the fallback limit and discloses SDK scope even when cost is the configured unit', () => {
     const display = inspectorBudgetDisplay(WEIGHTED_BUDGET);
     expect(display).toMatchObject({

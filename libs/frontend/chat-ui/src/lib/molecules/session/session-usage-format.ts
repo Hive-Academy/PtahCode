@@ -42,6 +42,20 @@ export function floorDecimal(value: number, decimals: number, scale = 0): string
   return decimals === 0 ? whole : `${whole}.${padded.slice(-decimals)}`;
 }
 
+/**
+ * A known positive minimum, truncated to `decimals` and widened (up to 8 decimals)
+ * when truncation would hide it as zero. Never rounds above `value`.
+ */
+export function floorLowerBound(value: number, decimals: number): { value: number; decimals: number } {
+  let places = decimals;
+  let shown = Number(floorDecimal(value, places));
+  while (value > 0 && shown === 0 && places < 8) {
+    places += 1;
+    shown = Number(floorDecimal(value, places));
+  }
+  return { value: shown, decimals: places };
+}
+
 export function formatUsageTokens(figure: UsageFigure): string {
   const { value } = figure;
   if (value === null) return '—';
@@ -69,13 +83,17 @@ export function usageDetailsText(figure: UsageFigure, metric: UsageMetric, scope
     // A lower bound must never round above the known subtotal, so it truncates.
     const lowerBound = state === 'lower-bound' || state === 'both';
     const value = figure.value;
-    const decimals = metric === 'cost' ? (value > 0 && value < 1 ? 3 : 2) : 0;
-    const shown = lowerBound ? Number(floorDecimal(value, decimals)) : value;
+    const base = metric === 'cost' ? (value > 0 && value < 1 ? 3 : 2) : 0;
+    const { value: shown, decimals } = !lowerBound
+      ? { value, decimals: base }
+      : metric === 'cost'
+        ? floorLowerBound(value, base)
+        : { value: Number(floorDecimal(value, 0)), decimals: 0 };
     if (metric === 'cost' && !lowerBound && value > 0 && value < 0.0005) {
       spoken = `${SPOKEN_MARKERS[state]}less than $0.001`;
     } else {
       const reported = metric === 'cost'
-        ? `$${formatNumber(shown, 'en-US', decimals === 3 ? '1.2-3' : '1.2-2')}`
+        ? `$${formatNumber(shown, 'en-US', `1.2-${Math.max(2, decimals)}`)}`
         : `${formatNumber(shown, 'en-US', '1.0-0')} tokens`;
       spoken = `${SPOKEN_MARKERS[state]}${reported}`;
     }

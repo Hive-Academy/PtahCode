@@ -52,4 +52,12 @@ describe('session usage formatting', () => {
   ])('speaks cost %s as the rounded value %s', (value, expected) => {
     expect(usageDetailsText(figure(value), 'cost', 'Session')).toBe(`Session: ${expected}`);
   });
+
+  it.each([
+    [0.00000003, 'at least $0.00000003'],
+    [0.00042, 'at least $0.0004'],
+    [17.548, 'at least $17.54'],
+  ])('keeps a positive cost lower bound %s visible as %s', (value, expected) => {
+    expect(usageDetailsText(figure(value, 'lower-bound'), 'cost', 'Session')).toBe(`Session: ${expected}`);
+  });
 });
