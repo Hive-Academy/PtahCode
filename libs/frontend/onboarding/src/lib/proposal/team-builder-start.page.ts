@@ -741,6 +741,10 @@ export class TeamBuilderStartPage {
       const pending = this.reviewLoadInFlight;
       if (pending) await pending;
       if (this.destroyRef.destroyed) return;
+      // Back-to-intent during the wait clears loading and leaves "review"
+      // (#1548 follow-up): resume only if the user is still on review, so a
+      // stale click cannot launch after they left it without a new Continue.
+      if (this.viewStage() !== 'review') return;
       if (this.state.loading()) {
         this.state.setError(
           'The skill review is still loading. Try again in a moment.',

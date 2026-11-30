@@ -3082,6 +3082,62 @@ describe('TeamBuilderStartPage', () => {
       }
     });
 
+    it('does not launch after the user returns to intent while project guidance was still loading', async () => {
+      let resolveGuidance: (value: unknown) => void = () => undefined;
+      const guidance = new Promise((resolve) => {
+        resolveGuidance = resolve;
+      });
+      call.mockImplementation(async (method: string) => {
+        if (method === 'wizard:get-project-guidance') {
+          await guidance;
+          return {
+            isSuccess: () => true,
+            data: { facts: [], ownerDecisionPrompt: '' },
+          };
+        }
+        return {
+          isSuccess: () => true,
+          data:
+            method === 'wizard:list-analyses'
+              ? { analyses: [] }
+              : method === 'wizard:recommend-skills'
+                ? { skills: [1, 2, 3].map(recommendation) }
+                : method === 'harness:workflow-prompt'
+                  ? { prompt: 'CONFIGURE_PREAMBLE' }
+                  : { skills: [] },
+        };
+      });
+      const fixture = TestBed.createComponent(TeamBuilderStartPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      try {
+        page.onIntentChange(
+          'Create a small team to perform a weekly dependency-audit report.',
+        );
+        const submitting = page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.state.recommendations()).toHaveLength(3);
+        expect(page.state.loading()).toBe(true);
+
+        const launching = page.launchChat();
+        await Promise.resolve();
+        page.backToIntent();
+        resolveGuidance(undefined);
+        await launching;
+        await submitting;
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.viewStage()).toBe('intent');
+      } finally {
+        resolveGuidance(undefined);
+        fixture.destroy();
+      }
+    });
+
     it('returns to the review with a reason when another run owns the workspace', async () => {
       mockReview([]);
       const { fixture, page, primary } = await openReview();
