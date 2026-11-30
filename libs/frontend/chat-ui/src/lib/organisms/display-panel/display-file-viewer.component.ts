@@ -9,6 +9,7 @@ import {
 } from '@ptah-extension/git-ui/open-in';
 import { MarkdownBlockComponent } from '@ptah-extension/markdown';
 import { PtahButtonDirective } from '@ptah-extension/ui';
+import { decodeBase64, withHtmlPreviewCsp } from './display-file-decode';
 import type { DisplayFileItem, DisplayFileKind } from './display-file-item';
 
 /** The `file:viewBinary` result `kind` expected for each binary display kind. */
@@ -257,7 +258,7 @@ export class DisplayFileViewerComponent {
         if (generation !== this.generation) return;
         if (!reply.success || !reply.data?.success) throw new Error('Could not read this file.');
         if (file.kind === 'html-file') {
-          const url = URL.createObjectURL(new Blob([reply.data.content], { type: 'text/html' }));
+          const url = URL.createObjectURL(new Blob([withHtmlPreviewCsp(reply.data.content)], { type: 'text/html' }));
           this.objectUrl.set(url);
           this.htmlUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(url));
         } else {
@@ -268,8 +269,9 @@ export class DisplayFileViewerComponent {
         if (generation !== this.generation) return;
         if (!reply.success || !reply.data?.success) throw new Error('Could not read this file.');
         if (reply.data.kind !== BINARY_KIND_FOR[file.kind]) throw new Error('The file type changed.');
-        const bytes = Uint8Array.from(atob(reply.data.dataBase64), (char) => char.charCodeAt(0));
-        const url = URL.createObjectURL(new Blob([bytes], { type: reply.data.mime }));
+        const url = URL.createObjectURL(
+          new Blob([decodeBase64(reply.data.dataBase64)], { type: reply.data.mime }),
+        );
         this.objectUrl.set(url);
         if (file.kind === 'pdf-file') this.pdfUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(url));
       }

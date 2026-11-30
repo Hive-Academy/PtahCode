@@ -225,19 +225,15 @@ test.describe('agent file links', () => {
         return published.includes('a.ts') && published.includes('text-file');
       })
       .toBe(true);
-    // The router resolved the chat tab's workspace, not a guess, and it is
-    // `text-file` that reads — the same backend call as `b` below, not the
-    // `file:viewBinary` a binary display kind would use.
+    // The router resolved the chat tab's workspace, not a guess. The read
+    // itself (`file:viewContent`) runs in the display file viewer, which
+    // renders only inside the detached Display window this fixture never
+    // opens, so the published state is what this window can observe.
     await expect
-      .poll(async () => ui.getObservedCalls('file:viewContent'))
-      .toEqual([
-        expect.objectContaining({
-          params: expect.objectContaining({
-            path: 'src/a.ts',
-            workspaceRoot: WORKSPACE,
-          }),
-        }),
-      ]);
+      .poll(async () =>
+        JSON.stringify(await ui.getObservedCalls('displayWindow:publishState')),
+      )
+      .toContain(JSON.stringify(WORKSPACE).slice(1, -1));
     expect(await ui.getObservedCalls('file:viewBinary')).toHaveLength(0);
     // The fix for #1524: the link never reaches the Git panel's review shell.
     await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
@@ -251,9 +247,6 @@ test.describe('agent file links', () => {
     // The fake RPC listener of this fixture answers every renderer call, so no
     // native Display window opens here. The assertions are on the open request
     // and on the state that the renderer publishes for that window.
-    const viewContentCallsBeforeB = (
-      await ui.getObservedCalls('file:viewContent')
-    ).length;
     await bubble.getByRole('link', { name: 'b', exact: true }).click();
     await expect
       .poll(async () => (await ui.getObservedCalls('displayWindow:open')).length)
@@ -263,11 +256,6 @@ test.describe('agent file links', () => {
         JSON.stringify(await ui.getObservedCalls('displayWindow:publishState')),
       )
       .toContain('readme.md');
-    // `b` reads too, through the same `file:viewContent` call as `a` — one
-    // more call than before `b` was clicked.
-    await expect
-      .poll(async () => (await ui.getObservedCalls('file:viewContent')).length)
-      .toBe(viewContentCallsBeforeB + 1);
     await expect(mainWindow.locator('ptah-display-panel')).toHaveCount(0);
     expect(mainWindow.url()).toBe(urlBefore);
 
@@ -374,14 +362,9 @@ test.describe('agent file links', () => {
         );
       })
       .toBe(true);
-    // The dock DID try to read it — the backend is what refuses, on path.
-    await expect
-      .poll(async () => ui.getObservedCalls('file:viewContent'))
-      .toEqual([
-        expect.objectContaining({
-          params: expect.objectContaining({ path: 'C:\\outside\\blocked.ts' }),
-        }),
-      ]);
+    // The read and the backend's on-path refusal happen in the detached
+    // Display window's viewer (component-level coverage); nothing in this
+    // window reads the file.
 
     // Never the Git panel, and nothing opened externally without a click on
     // the (unopened, detached-window) "Open in editor" button.
