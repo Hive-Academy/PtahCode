@@ -438,6 +438,9 @@ export class TeamBuilderStartPage {
   ): Promise<boolean> {
     const load = this.runLoadReview(options);
     this.reviewLoadInFlight = load;
+    // degradation-audit: reported - the caller observes a rejection through
+    // the returned `load` promise; this orphaned branch only clears
+    // reviewLoadInFlight and must not raise an unhandled rejection of its own.
     load
       .finally(() => {
         if (this.reviewLoadInFlight === load) this.reviewLoadInFlight = null;
