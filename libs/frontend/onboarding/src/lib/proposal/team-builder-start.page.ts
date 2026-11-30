@@ -739,8 +739,16 @@ export class TeamBuilderStartPage {
       // The review is still loading (project guidance arrives after the
       // recommendations). Wait for that load instead of dropping the click.
       const pending = this.reviewLoadInFlight;
+      const clickVersion = this.requestVersion;
       if (pending) await pending;
       if (this.destroyRef.destroyed) return;
+      // Back-to-intent during the wait clears loading and leaves "review"
+      // (#1548 follow-up): resume only if the user is still on the same
+      // review, so a stale click cannot launch after they left it, or launch
+      // a newer review they reached through Back and Continue, without a new
+      // Continue.
+      if (this.viewStage() !== 'review') return;
+      if (clickVersion !== this.requestVersion) return;
       if (this.state.loading()) {
         this.state.setError(
           'The skill review is still loading. Try again in a moment.',

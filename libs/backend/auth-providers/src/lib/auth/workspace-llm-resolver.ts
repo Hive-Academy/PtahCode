@@ -473,6 +473,20 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         },
         catalogueProviderId: ANTHROPIC_DIRECT_PROVIDER_ID,
       };
+    } else if (provider === 'claude-cli') {
+      // The inherited Setup picker reports the main route's driver id for a
+      // Claude Subscription route, which is this kebab spelling, not
+      // 'claudeCli' (`effective-route.ts`). Keep this id as the catalogue id
+      // too: the picker loaded native models under it, and the generic
+      // ANTHROPIC_DIRECT_PROVIDER_ID catalogue is not guaranteed to match.
+      mapped = {
+        kind: 'fixed',
+        activeAuth: {
+          authMethod: 'claudeCli',
+          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+        },
+        catalogueProviderId: 'claude-cli',
+      };
     } else if (provider === 'apiKey') {
       mapped = {
         kind: 'fixed',
@@ -507,9 +521,15 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     }
 
     // Direct Anthropic also accepts a bare tier alias, which the Claude CLI
-    // resolves; every other provider needs a concrete id.
+    // resolves; every other provider needs a concrete id. Keyed on the raw
+    // `provider` input, not `mapped.catalogueProviderId`: the native
+    // 'claude-cli' route keeps its own catalogue id above, so it would
+    // otherwise miss this exemption.
     const directAnthropic =
-      mapped.catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID;
+      provider === 'claudeCli' ||
+      provider === 'claude-cli' ||
+      provider === 'apiKey' ||
+      provider === ANTHROPIC_DIRECT_PROVIDER_ID;
     const tierAlias = directAnthropic && isTierAliasModelId(model);
     if (!isConcreteModelId(model) && !tierAlias) {
       return {
