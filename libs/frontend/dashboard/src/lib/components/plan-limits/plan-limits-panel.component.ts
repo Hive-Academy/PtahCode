@@ -60,18 +60,15 @@ const STATE_ORDER: Readonly<Record<ProviderLimitCardState, number>> = {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
-  // Cards grow to fill each row: two across, four from 1120px of panel
-  // width, one below 560px. The panel host is the size container.
+  // Each card gets its own track; a short last row never stretches to fill
+  // the row like a flex-wrap layout does.
   styles: [`
-    :host { container-type: inline-size; }
-    .plan-limit-card-slot { flex: 1 1 calc(50% - 8px); min-width: 15rem; }
+    .plan-limit-card-grid {
+      display: grid;
+      gap: var(--ptah-gap-field);
+      grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+    }
     .plan-limit-chip-slot { flex: 1 1 18rem; min-width: 0; }
-    @container (min-width: 1120px) {
-      .plan-limit-card-slot { flex-basis: calc(25% - 12px); }
-    }
-    @container (max-width: 559px) {
-      .plan-limit-card-slot { flex-basis: 100%; }
-    }
   `],
   template: `
     <section
@@ -126,10 +123,9 @@ const STATE_ORDER: Readonly<Record<ProviderLimitCardState, number>> = {
           </p>
         }
         @if (cards().length > 0) {
-          <div class="flex flex-wrap gap-ptah-field">
+          <div class="plan-limit-card-grid">
             @for (card of cards(); track card.key) {
               <ptah-provider-limit-card
-                class="plan-limit-card-slot"
                 [card]="card"
                 (openChat)="openChat()"
                 (openSettings)="openSettings($event)"

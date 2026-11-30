@@ -159,8 +159,30 @@ export interface FindPricingOptions {
   readonly subscriptionCovered?: boolean;
 }
 
-/** Find pricing for a model by ID. */
-export function findModelPricing(modelId: string): ModelPricing | null {
+/**
+ * Claude Haiku 5.5 has no static rate: its tariff depends on prompt context
+ * size. A variant-tagged id (e.g. `[1m]`) must stay unpriced here, never
+ * resolve to the untagged base tariff: unlike `normalizeModelKey`, this does
+ * not strip variant tags before comparing.
+ */
+function findConditionalAnthropicRate(
+  modelId: string,
+  contextTokens?: number,
+): ModelPricing | null {
+  const lower = modelId.trim().toLowerCase();
+  const baseId = stripProviderPrefix(lower)
+    .replace(TRAILING_DATE_SNAPSHOT, '')
+    .replace(/(\d)\.(\d)/g, '$1-$2');
+  return baseId === 'claude-haiku-5-5'
+    ? findAnthropicRate(baseId, contextTokens)
+    : null;
+}
+
+/** Find pricing for a model by ID. `contextTokens` resolves Claude Haiku */
+export function findModelPricing(
+  modelId: string,
+  contextTokens?: number,
+): ModelPricing | null {
   if (!modelId) {
     return null;
   }
@@ -168,7 +190,9 @@ export function findModelPricing(modelId: string): ModelPricing | null {
     return null;
   }
 
-  const found = lookupPricingEntry(modelId);
+  const found =
+    lookupPricingEntry(modelId) ??
+    findConditionalAnthropicRate(modelId, contextTokens);
   if (found) {
     return found;
   }

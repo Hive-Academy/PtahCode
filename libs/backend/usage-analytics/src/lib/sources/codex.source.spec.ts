@@ -36,6 +36,18 @@ describe('CodexSource', () => {
     expect((await source.read('/work', start, end)).contributions).toHaveLength(2);
   });
 
+  it('records no model id, not the literal "unknown", before the model is learned', async () => {
+    const folder = path.join(home, 'sessions', '2026', '10', '20');
+    await fs.mkdir(folder, { recursive: true });
+    const line = (timestamp: string, payload: object, type = 'event_msg') => JSON.stringify({ timestamp, type, payload });
+    await fs.writeFile(path.join(folder, 'rollout-a.jsonl'), [
+      line('2026-10-20T00:00:00Z', { type: 'token_count', info: { last_token_usage: { input_tokens: 4, output_tokens: 1 } } }),
+    ].join('\n'));
+    const result = await new CodexSource(home).read('', Date.parse('2026-10-20T00:00:00Z'), Date.parse('2026-10-21T00:00:00Z'));
+    expect(result.contributions).toHaveLength(1);
+    expect(result.contributions[0].modelId).toBe('');
+  });
+
   it('keeps a stable event key when a session is copied to another rollout file', async () => {
     const folder = path.join(home, 'sessions', '2026', '10', '20');
     await fs.mkdir(folder, { recursive: true });

@@ -16,7 +16,8 @@ export class UsagePricingService {
       if (pricing) priceSource = 'openrouter';
     } catch { /* The bundled card is the offline fallback. */ }
     if (!pricing) {
-      pricing = findModelPricing(contribution.modelProviderId ? contribution.modelId : `${contribution.providerId}/${contribution.modelId}`);
+      const contextTokens = contribution.inputUncachedTokens + contribution.cacheReadTokens + contribution.cacheWriteTokens;
+      pricing = findModelPricing(contribution.modelProviderId ? contribution.modelId : `${contribution.providerId}/${contribution.modelId}`, contextTokens);
       if (pricing) priceSource = 'bundled';
     }
     const savings = pricing?.inputCostPerToken !== undefined && contribution.cacheReadTokens === 0 ? 0

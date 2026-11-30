@@ -273,9 +273,11 @@ export function buildDayRows(
       tokens: dayTokens,
       unpricedFactCount: dayUnpricedCount.get(day) ?? 0,
       topModelId: topAcc?.modelId ?? null,
-      topModelDisplayName: topAcc
-        ? resolveModelDisplayName(topAcc.modelId, availableModels)
-        : null,
+      topModelDisplayName: !topAcc
+        ? null
+        : topAcc.modelId
+          ? resolveModelDisplayName(topAcc.modelId, availableModels)
+          : 'Model not recorded',
       cacheSavingsUsd: daySavingsKnown ? daySavings : null,
       savingsUnknownFactCount: daySavingsUnknown,
     };
