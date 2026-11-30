@@ -138,6 +138,7 @@ import {
   type AgentRoleErrorCode,
 } from '@ptah-extension/cli-agent-runtime';
 import { AgentMessageControlIdentityError } from '../namespace-builders/agent-message-control-actor';
+import { McpCallerTokenRegistry } from '../mcp-http/mcp-caller-token-registry';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -11070,7 +11071,7 @@ describe('protocol-handlers › MCP gateway', () => {
     sessionId: 'tab-1',
     workspaceRoot: '/ws',
     capability: 'privileged',
-    gatewayApproval: true,
+    gatewayApproval: { mode: 'host-prompted' },
   };
 
   interface FakeGateway extends IMcpGateway {
@@ -11164,6 +11165,141 @@ describe('protocol-handlers › MCP gateway', () => {
     const withGateway = await list(fakeGateway(), bound(SESSION_BINDING));
     expect(withGateway.slice(0, without.length)).toEqual(without);
     expect(withGateway).toHaveLength(without.length + 2);
+  });
+
+  function authenticate(binding: McpCallerBinding): Partial<MCPRequest> {
+    const registry = new McpCallerTokenRegistry({ logger: createMockLogger() });
+    const token = registry.issue(binding, 'test-caller', 60_000);
+    const auth = registry.authorize({
+      token,
+      sessionId: binding.sessionId,
+      agentId: binding.agentId,
+      workspaceRoot: binding.workspaceRoot,
+    });
+    if (!auth.ok) throw new Error('Expected the test credential to authenticate');
+    return bound(auth.binding);
+  }
+
+  it('authorizes one Codex connector invocation for one approved prompt', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const codexGatewayPrompt = jest.fn().mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true).mockResolvedValue(false);
+    const request = authenticate({ ...SESSION_BINDING,
+      gatewayApproval: { mode: 'per-call-callback', prompt: codexGatewayPrompt },
+    });
+    const names = (await list(gateway, request)).map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['ptah_workspace_analyze', ALPHA.name]));
+    expect(codexGatewayPrompt).not.toHaveBeenCalled();
+
+    const args = { query: 'benign' };
+    const invoke = () => call(gateway, request, ALPHA.name, args);
+    expect((await invoke()).error?.message).toContain('approval denied');
+    expect(gateway.callTool).not.toHaveBeenCalled();
+    expect((await invoke()).result).toBeDefined();
+    expect((await invoke()).error?.message).toContain('approval denied');
+    expect(codexGatewayPrompt).toHaveBeenCalledTimes(3);
+    expect(codexGatewayPrompt).toHaveBeenCalledWith(ALPHA.name, args, undefined);
+    expect(gateway.callTool).toHaveBeenCalledTimes(1);
+    expect(gateway.callTool).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'session', gatewayApproval: true }),
+      ALPHA.name,
+      args,
+      undefined,
+    );
+  });
+
+  it('refuses a Codex connector call after cancellation while approval is pending', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const controller = new AbortController();
+    const request = authenticate({
+      ...SESSION_BINDING,
+      gatewayApproval: {
+        mode: 'per-call-callback',
+        prompt: async () => {
+          controller.abort();
+          return true;
+        },
+      },
+    });
+    await list(gateway, request);
+    const response = await call(
+      gateway,
+      { ...request, _abortSignal: controller.signal },
+      ALPHA.name,
+    );
+    expect(response.error?.code).toBe(MCP_CALLER_FORBIDDEN_CODE);
+    expect(gateway.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['throws', (): never => { throw new Error('Prompt failure'); }],
+    ['cannot be delivered', async (): Promise<'unavailable'> => 'unavailable'],
+  ] as const)(
+    'refuses a Codex connector call when its prompt %s',
+    async (_, prompt) => {
+      const gateway = fakeGateway([ALPHA]);
+      const request = authenticate({
+        ...SESSION_BINDING,
+        gatewayApproval: { mode: 'per-call-callback', prompt },
+      });
+      await list(gateway, request);
+      expect((await call(gateway, request, ALPHA.name)).error).toMatchObject({
+        code: MCP_CALLER_FORBIDDEN_CODE,
+        message: expect.stringContaining('could not be delivered'),
+      });
+      expect(gateway.callTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a connector call when its approval timer expires', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const approvalWindow = 100;
+    const prompt = jest.fn(() => new Promise<'timed-out'>((resolve) => {
+      setTimeout(() => resolve('timed-out'), approvalWindow);
+    }));
+    const request = authenticate({
+      ...SESSION_BINDING,
+      gatewayApproval: { mode: 'per-call-callback', prompt },
+    });
+    await list(gateway, request);
+    jest.useFakeTimers();
+    try {
+      const pending = call(gateway, request, ALPHA.name);
+      await jest.advanceTimersByTimeAsync(approvalWindow);
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect((await pending).error).toMatchObject({
+        code: MCP_CALLER_FORBIDDEN_CODE,
+        message: expect.stringContaining('timed out without a response'),
+      });
+      expect(gateway.callTool).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('withholds connectors when a malformed Codex credential has no callback', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const malformed = {
+      ...SESSION_BINDING,
+      gatewayApproval: { mode: 'per-call-callback' as const },
+    };
+    // @ts-expect-error Simulate a malformed runtime credential at the boundary.
+    const request = authenticate(malformed);
+    const names = (await list(gateway, request)).map((tool) => tool.name);
+    expect(names).toContain('ptah_workspace_analyze');
+    expect(names).not.toContain(ALPHA.name);
+    expect((await call(gateway, request, ALPHA.name)).error?.code).toBe(-32602);
+    expect(gateway.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each<McpCallerBinding>([
+    SESSION_BINDING,
+    { kind: 'agent', agentId: 'lane-a', capability: 'privileged', workspaceRoot: '/ws' },
+  ])('preserves connector dispatch for $kind callers with existing authorization', async (binding) => {
+    const gateway = fakeGateway([ALPHA]);
+    const request = authenticate(binding);
+    expect((await call(gateway, request, ALPHA.name)).result).toBeDefined();
+    expect(gateway.callTool).toHaveBeenCalledTimes(1);
   });
 
   it.each<[string, McpCallerBinding]>([

@@ -8,6 +8,7 @@ import {
   type PermissionPromptLifecycleEvent,
 } from '@ptah-extension/agent-sdk';
 import type { CodexApprovalRequest } from '@ptah-extension/codex-runtime';
+import type { McpCallerBinding } from '@ptah-extension/platform-core';
 import {
   MESSAGE_TYPES,
   SessionId,
@@ -33,6 +34,12 @@ export interface CodexApprovalPresentationPorts {
 /** node:timers clamps a delay past this to a near-immediate fire (32-bit signed int). */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+type GatewayPrompt = Extract<
+  McpCallerBinding['gatewayApproval'],
+  { mode: 'per-call-callback' }
+>['prompt'];
+type GatewayPromptOutcome = Awaited<ReturnType<GatewayPrompt>>;
+
 type PromptOutcome = 'allowed' | 'denied' | 'timed-out' | 'aborted';
 interface PendingPrompt {
   sessionId: SessionId;
@@ -48,8 +55,13 @@ export function createCodexChatApprovalPresentation(
   ports: CodexApprovalPresentationPorts,
 ): Pick<CodexChatAdapterPorts, 'presentation'> & {
   handlePermissionResponse(response: PermissionResponse): boolean;
+  gatewayPrompt(
+    tabId: TabId | null,
+    sessionId: SessionId | null,
+  ): GatewayPrompt;
 } {
   const pending = new Map<string, PendingPrompt>();
+  const gatewayPrompts = new Map<string, (response: PermissionResponse) => void>();
   const wireIds = new Map<string, string>();
   const failed = (reason: unknown) => {
     ports.logger.error(
@@ -128,6 +140,76 @@ export function createCodexChatApprovalPresentation(
     }
   };
   return {
+    gatewayPrompt: (tabId, sessionId) => (toolName, toolInput, signal) => {
+      if (signal?.aborted) return Promise.resolve(false);
+      const id = randomUUID();
+      const timestamp = Date.now();
+      const route = {
+        ...(tabId && { tabId }),
+        ...(sessionId && { sessionId }),
+      };
+      const payload: PermissionRequest = {
+        ...route,
+        id,
+        timestamp,
+        timeoutAt: timestamp + UNROUTABLE_PERMISSION_TIMEOUT_MS,
+        toolName,
+        toolInput,
+        description: `Allow the workspace connector tool ${toolName} to run?`,
+        canAlwaysAllow: false,
+      };
+      return new Promise<GatewayPromptOutcome>((resolve) => {
+        const finish = (outcome: GatewayPromptOutcome) => {
+          if (!gatewayPrompts.delete(id)) return false;
+          ports.clearTimer(timer);
+          signal?.removeEventListener('abort', cancel);
+          resolve(outcome);
+          ports.hostAttention?.resolve(
+            attentionRequestKey('permission', id),
+            timestamp,
+          );
+          return true;
+        };
+        const dismiss = (outcome: GatewayPromptOutcome) => {
+          if (!finish(outcome)) return false;
+          send(MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED, { ...route, id, toolName });
+          return true;
+        };
+        const cancel = () => dismiss(false);
+        const timer = ports.setTimer(() => {
+          if (!dismiss('timed-out')) return;
+          ports.logger.warn('Codex connector approval prompt timed out.', {
+            code: 'codex-gateway-approval-timed-out',
+            ...route,
+          });
+        }, UNROUTABLE_PERMISSION_TIMEOUT_MS);
+        gatewayPrompts.set(id, (response) => {
+          finish(
+            response.decision === 'allow' &&
+              response.modifiedInput === undefined,
+          );
+        });
+        signal?.addEventListener('abort', cancel, { once: true });
+        void Promise.resolve()
+          .then(() => {
+            if (gatewayPrompts.has(id)) {
+              // The manager's attention observer also receives this request.
+              return ports.webviewManager.broadcastMessage(
+                MESSAGE_TYPES.PERMISSION_REQUEST,
+                payload,
+              );
+            }
+            return undefined;
+          })
+          .catch(() => {
+            if (!dismiss('unavailable')) return;
+            ports.logger.warn(
+              'Codex connector approval prompt could not be delivered.',
+              { code: 'codex-gateway-approval-delivery-failed', ...route },
+            );
+          });
+      });
+    },
     presentation: {
       present(sessionId, request) {
         const correlationKey = key(sessionId, request);
@@ -235,6 +317,11 @@ export function createCodexChatApprovalPresentation(
       },
     },
     handlePermissionResponse(response) {
+      const gatewayPrompt = gatewayPrompts.get(response.id);
+      if (gatewayPrompt) {
+        gatewayPrompt(response);
+        return true;
+      }
       const entry = pending.get(response.id);
       if (!entry) return false;
       const outcome: PromptOutcome =

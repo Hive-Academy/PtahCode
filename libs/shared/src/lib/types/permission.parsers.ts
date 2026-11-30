@@ -96,6 +96,13 @@ export function parsePermissionRequest(
     return null;
   }
   if (
+    !readOptional(payload, 'canAlwaysAllow', isWireBoolean, (v) => {
+      out['canAlwaysAllow'] = v;
+    })
+  ) {
+    return null;
+  }
+  if (
     !readOptional(payload, 'surfaceMode', isWireBoolean, (v) => {
       out['surfaceMode'] = v;
     })

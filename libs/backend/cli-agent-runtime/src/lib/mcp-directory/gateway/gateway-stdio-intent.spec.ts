@@ -14,10 +14,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { McpGatewayScope } from '@ptah-extension/platform-core';
-import type {
-  EffectiveCapabilitySet,
-  McpServerConfig,
+import { gatewayScopeFromBinding } from '@ptah-extension/platform-core';
+import {
+  HARNESS_DEFAULT_MCP_TARGETS,
+  type EffectiveCapabilitySet,
+  type McpServerConfig,
 } from '@ptah-extension/shared';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
 import {
@@ -107,57 +108,71 @@ describe('workspace-scoped stdio install through the gateway', () => {
     };
   }
 
-  it('records the workspace bucket, keeps the server enabled, and spawns it on the first tools/list', async () => {
-    const store = new McpIntentStore(intentPath);
-    const installer = new McpInstallService(null, store, {
-      homeDir: home,
-      mainCheckoutRoot: () => null,
-    });
-    const results = await installer.install(
-      'stdiocheck',
-      'stdiocheck',
-      config,
-      ['claude'],
-      root,
-      'workspace',
-    );
-    expect(results.every((result) => result.success)).toBe(true);
+  it.each([
+    'explicit Claude target',
+    'legacy Claude and VS Code intent',
+    'fresh default install',
+  ] as const)(
+    'serves the workspace connector for a %s',
+    async (source) => {
+      const store = new McpIntentStore(intentPath);
+      const options = { homeDir: home, mainCheckoutRoot: () => null };
+      const installer = new McpInstallService(null, store, options);
+      const targets = {
+        'explicit Claude target': ['claude'],
+        'legacy Claude and VS Code intent': ['claude', 'vscode'],
+        'fresh default install': HARNESS_DEFAULT_MCP_TARGETS,
+      } as const;
+      const results = await installer.install(
+        'stdiocheck',
+        'stdiocheck',
+        config,
+        [...targets[source]],
+        root,
+        'workspace',
+      );
+      expect(results.every((result) => result.success)).toBe(true);
 
-    // The live file shape: a v2 workspace bucket and no global record.
-    const file = JSON.parse(readFileSync(intentPath, 'utf-8'));
-    expect(file.version).toBe(2);
-    expect(file.servers.stdiocheck.global).toBeUndefined();
-    const buckets = Object.values(file.servers.stdiocheck.workspaces);
-    expect(buckets).toEqual([{ root, targets: ['claude'], config }]);
+      const file = JSON.parse(readFileSync(intentPath, 'utf-8'));
+      expect(file.version).toBe(2);
+      expect(file.servers.stdiocheck.global).toBeUndefined();
+      const buckets = Object.values(file.servers.stdiocheck.workspaces);
+      expect(buckets).toEqual([{ root, targets: targets[source], config }]);
 
-    const capabilities = policyFrom(installer);
-    const policy = await capabilities.resolve(root);
-    expect(policy.status).toBe('verified');
-    expect(policy.deniedMcpServers).not.toContain('stdiocheck');
+      const intents = source === 'legacy Claude and VS Code intent'
+        ? new McpIntentStore(intentPath)
+        : store;
+      const capabilities = policyFrom(new McpInstallService(null, intents, options));
+      const policy = await capabilities.resolve(root);
+      expect(policy.status).toBe('verified');
+      expect(policy.deniedMcpServers).not.toContain('stdiocheck');
 
-    const sources = new GatewayServerSources({
-      intents: store,
-      capabilities,
-      homeDir: home,
-      claudeConfigDir: join(home, '.claude'),
-      mainCheckoutRoot: () => null,
-      env: {},
-    });
-    const host = fakeHost();
-    const gateway = new McpGateway({ sources, capabilities, stdioHost: host });
-    const scope: McpGatewayScope = {
-      kind: 'session',
-      capability: 'privileged',
-      workspaceRoot: root,
-      gatewayApproval: true,
-    };
-
-    const tools = await gateway.listTools(scope);
-
-    expect(host.createClient).toHaveBeenCalledTimes(1);
-    expect(host.createClient.mock.calls[0][0].spec.cwd).toBe(root);
-    expect(host.listTools).toHaveBeenCalledTimes(1);
-    expect(tools.map((tool) => tool.name)).toEqual(['stdiocheck__echo']);
-    await gateway.dispose();
-  });
+      const sources = new GatewayServerSources({
+        intents,
+        capabilities,
+        ...options,
+        claudeConfigDir: join(home, '.claude'),
+        env: {},
+      });
+      const host = fakeHost();
+      const gateway = new McpGateway({ sources, capabilities, stdioHost: host });
+      try {
+        const tools = await gateway.listTools(gatewayScopeFromBinding({
+          kind: 'session',
+          capability: 'privileged',
+          workspaceRoot: root,
+          gatewayApproval: {
+            mode: 'per-call-callback',
+            prompt: async () => true,
+          },
+        }));
+        expect(host.createClient).toHaveBeenCalledTimes(1);
+        expect(host.createClient.mock.calls[0][0].spec.cwd).toBe(root);
+        expect(host.listTools).toHaveBeenCalledTimes(1);
+        expect(tools.map((tool) => tool.name)).toEqual(['stdiocheck__echo']);
+      } finally {
+        await gateway.dispose();
+      }
+    },
+  );
 });

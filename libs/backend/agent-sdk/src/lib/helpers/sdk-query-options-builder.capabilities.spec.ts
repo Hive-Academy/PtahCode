@@ -621,7 +621,7 @@ describe('SdkQueryOptionsBuilder: MCP gateway (TASK_2026_979)', () => {
       kind: 'session',
       capability: 'privileged',
       cronWriteApproval: true,
-      gatewayApproval: true,
+      gatewayApproval: { mode: 'host-prompted' },
     });
   });
 

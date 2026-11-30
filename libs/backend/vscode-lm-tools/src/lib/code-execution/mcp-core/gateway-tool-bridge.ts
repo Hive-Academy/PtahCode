@@ -95,25 +95,32 @@ function gatewayScopeOf(
   context: GatewayBridgeContext,
 ): McpGatewayScope | undefined {
   const binding = request._callerBinding;
+  const scope = binding && gatewayScopeFromBinding(binding);
   const reason =
     binding === undefined
       ? 'no-caller-binding'
-      : !isGatewayCallerPermitted(binding)
-        ? 'caller-not-permitted'
-        : context.capability !== 'privileged'
-          ? 'request-not-privileged'
-          : undefined;
+      : binding.gatewayApproval?.mode === 'per-call-callback' &&
+          typeof binding.gatewayApproval.prompt !== 'function'
+        ? 'codex-gateway-approval-unavailable'
+        : !isGatewayCallerPermitted(scope)
+          ? 'caller-not-permitted'
+          : context.capability !== 'privileged'
+            ? 'request-not-privileged'
+            : undefined;
   if (reason !== undefined) {
     context.debug('[MCP] gateway tools withheld from caller', {
       reason,
       callerKind: binding?.kind,
       agentId: binding?.agentId,
+      ...(reason === 'codex-gateway-approval-unavailable' && {
+        sessionId: binding?.sessionId,
+      }),
       bindingCapability: binding?.capability,
       capability: context.capability,
     });
     return undefined;
   }
-  return binding === undefined ? undefined : gatewayScopeFromBinding(binding);
+  return scope;
 }
 
 function gatewayScopeKey(scope: McpGatewayScope): string {
@@ -324,12 +331,41 @@ export async function routeGatewayCall(
       },
     };
   }
+  const toolInput = (args ?? {}) as Readonly<Record<string, unknown>>;
+  const approval = request._callerBinding?.gatewayApproval;
+  if (approval?.mode === 'per-call-callback') {
+    let outcome: Awaited<ReturnType<typeof approval.prompt>> = 'unavailable';
+    try {
+      if (typeof approval.prompt === 'function' && !request._abortSignal?.aborted) {
+        outcome = await approval.prompt(name, toolInput, request._abortSignal);
+      }
+    } catch {
+      context.warn('[MCP] Gateway approval prompt failed', { tool: name });
+    }
+    if (outcome !== true || request._abortSignal?.aborted) {
+      const reason = request._abortSignal?.aborted
+        ? 'request cancelled'
+        : outcome === 'timed-out'
+          ? 'approval prompt timed out without a response'
+          : outcome === 'unavailable'
+            ? 'approval prompt could not be delivered'
+            : 'approval denied';
+      return {
+        jsonrpc: '2.0',
+        id: request.id,
+        error: {
+          code: MCP_CALLER_FORBIDDEN_CODE,
+          message: `Workspace connector call not approved: ${reason}.`,
+        },
+      };
+    }
+  }
   let result: McpGatewayCallResult;
   try {
     result = await gateway.callTool(
       scope,
       name,
-      (args ?? {}) as Readonly<Record<string, unknown>>,
+      toolInput,
       request._abortSignal,
     );
   } catch (error) {

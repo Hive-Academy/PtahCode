@@ -33,7 +33,7 @@ export interface McpGatewayScope {
   readonly capability: McpCallerCapability;
   /** Workspace whose intents, project files and deny list are sourced. */
   readonly workspaceRoot?: string;
-  /** See `McpCallerBinding.gatewayApproval`. */
+  /** Eligibility projected from the session credential. */
   readonly gatewayApproval?: boolean;
   /** See `McpCallerBinding.includeConnectors`. */
   readonly includeConnectors?: boolean;

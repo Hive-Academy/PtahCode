@@ -25,7 +25,8 @@ import {
   DEFAULT_CODEX_SANDBOX_MODE,
   type PermissionResponse,
   type PermissionLevel,
-  type SessionId,
+  SessionId,
+  TabId,
   MESSAGE_TYPES,
 } from '@ptah-extension/shared';
 import {
@@ -366,6 +367,18 @@ export function createCodexChatHostPorts(
         try {
           if (!deps.mcpCredentials || !routingId)
             throw new Error('Codex chat credential port is unavailable');
+          const tab = TabId.safeParse(input.tabId ?? '');
+          const session = SessionId.safeParse(sessionId);
+          const codexGatewayPrompt =
+            consumer === 'chat' && (tab || session)
+              ? approval.gatewayPrompt(tab, session)
+              : null;
+          if (!codexGatewayPrompt) {
+            deps.logger.warn(
+              'Workspace MCP connectors withheld from Codex chat because no approval route is available.',
+              { code: 'codex-gateway-approval-unavailable', sessionId: routingId },
+            );
+          }
           const token = z
             .string()
             .regex(/^[A-Za-z0-9_-]{43}$/)
@@ -376,6 +389,12 @@ export function createCodexChatHostPorts(
                   sessionId: routingId,
                   workspaceRoot: cwd,
                   capability: 'privileged',
+                  ...(codexGatewayPrompt && {
+                    gatewayApproval: {
+                      mode: 'per-call-callback',
+                      prompt: codexGatewayPrompt,
+                    },
+                  }),
                 },
                 routingId,
                 INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,

@@ -457,11 +457,19 @@ export class McpGateway implements IMcpGateway {
         this.deps.sources.list(root),
         this.deps.capabilities.resolve(root),
       ]);
-      endpoints = set.endpoints.filter(
-        (endpoint) =>
-          endpoint.serverName !== PTAH_MCP_SERVER_NAME &&
-          isMcpServerEnabled(policy, endpoint.serverName),
-      );
+      endpoints = set.endpoints.filter((endpoint) => {
+        if (endpoint.serverName === PTAH_MCP_SERVER_NAME) return false;
+        if (isMcpServerEnabled(policy, endpoint.serverName)) return true;
+        this.deps.logger?.debug(
+          'MCP gateway excluded a connector disabled by workspace capability policy',
+          {
+            workspaceRoot: root,
+            serverName: endpoint.serverName,
+            reason: 'connector-capability-disabled',
+          },
+        );
+        return false;
+      });
     } catch (error: unknown) {
       // degradation-audit: reported - logged; the last known list keeps
       // serving (or none), and the next list or poll tries again.

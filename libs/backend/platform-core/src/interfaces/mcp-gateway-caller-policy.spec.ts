@@ -107,16 +107,16 @@ describe('isGatewayCallerPermitted', () => {
     expect(isGatewayCallerPermitted(unknownCapability)).toBe(false);
   });
 
-  it('accepts a full McpCallerBinding structurally', () => {
+  it('permits the scope projected from a host-prompted credential', () => {
     const binding: McpCallerBinding = {
       kind: 'session',
       sessionId: 's-1',
       workspaceRoot: '/ws',
       capability: 'privileged',
       cronWriteApproval: true,
-      gatewayApproval: true,
+      gatewayApproval: { mode: 'host-prompted' },
     };
-    expect(isGatewayCallerPermitted(binding)).toBe(true);
+    expect(isGatewayCallerPermitted(gatewayScopeFromBinding(binding))).toBe(true);
   });
 });
 
@@ -170,7 +170,6 @@ describe('gatewayScopeFromBinding', () => {
     phaseKind: 'implement',
     disallowedTools: ['ptah_agent_spawn'],
     cronWriteApproval: true,
-    gatewayApproval: false,
     includeConnectors: true,
   };
 
@@ -179,7 +178,6 @@ describe('gatewayScopeFromBinding', () => {
       kind: 'agent',
       capability: 'privileged',
       workspaceRoot: '/bound',
-      gatewayApproval: false,
       includeConnectors: true,
     });
   });
@@ -201,7 +199,10 @@ describe('gatewayScopeFromBinding', () => {
 
   it('keeps the permission verdict of its binding', () => {
     for (const c of MATRIX) {
-      expect(isGatewayCallerPermitted(gatewayScopeFromBinding(c))).toBe(
+      expect(isGatewayCallerPermitted(gatewayScopeFromBinding({
+        ...c,
+        gatewayApproval: c.gatewayApproval ? { mode: 'host-prompted' } : undefined,
+      }))).toBe(
         isGatewayCallerPermitted(c),
       );
     }
