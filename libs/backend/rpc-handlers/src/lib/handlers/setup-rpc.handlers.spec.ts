@@ -2329,6 +2329,34 @@ describe('SetupRpcHandlers', () => {
       ).toEqual({ review, reviewedAt: '2026-11-27T10:00:00.000Z' });
     });
 
+    it.each([
+      { label: 'a null judge', review: { skills: [], judge: null } },
+      { label: 'no judge', review: { skills: [] } },
+      { label: 'a null review', review: null },
+    ])(
+      'treats a disk record with $label as a cache miss instead of throwing',
+      async ({ review }) => {
+        const h = makeHarness();
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            readSkillReview: jest.fn().mockResolvedValue({
+              review,
+              reviewedAt: '2026-11-27T10:00:00.000Z',
+            }),
+          },
+        );
+        h.handlers.register();
+        expect(
+          await call<WizardGetSkillReviewResult>(
+            h,
+            'wizard:get-skill-review',
+            { runId: 'run-1' },
+          ),
+        ).toEqual({ review: null, reviewedAt: null });
+      },
+    );
+
     it('fails without reading when no workspace is open', async () => {
       const h = makeHarness({ workspaceFolders: [] });
       h.handlers.register();

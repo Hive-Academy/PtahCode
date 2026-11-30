@@ -1188,7 +1188,17 @@ export class SetupRpcHandlers {
       const stored = await storage.readSkillReview(workspaceRoot, runId);
       // A review saved before the judge retry fix, or one that never got a
       // working judge, must be judged again rather than replayed forever.
-      if (!stored || judgeOnlyFailed(stored.review.judge)) return none;
+      // The record is read back loosely typed, so a malformed one without a
+      // review or judge is a cache miss too, not a throw.
+      const storedJudge: unknown = stored?.review?.judge;
+      if (
+        !stored ||
+        !storedJudge ||
+        typeof storedJudge !== 'object' ||
+        judgeOnlyFailed(stored.review.judge)
+      ) {
+        return none;
+      }
       return { review: stored.review, reviewedAt: stored.reviewedAt };
     });
   }
