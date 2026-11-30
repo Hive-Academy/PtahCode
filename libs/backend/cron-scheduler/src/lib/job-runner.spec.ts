@@ -36,6 +36,10 @@ import type {
   IMcpGateway,
   McpGatewayServerStatus,
 } from '@ptah-extension/platform-core';
+import {
+  AuthRequiredError,
+  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+} from '@ptah-extension/agent-sdk';
 import { JobRunner } from './job-runner';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
@@ -65,6 +69,9 @@ function drainJob(): ScheduledJob {
     nextRunAt: null,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
   };
 }
 
@@ -345,6 +352,38 @@ describe('JobRunner prompt jobs — workspace provider and model', () => {
 
     expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith(undefined);
     expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('glm-5.3');
+  });
+
+  /**
+   * #1530: a job whose workspace resolves to Codex (or a provider-session id)
+   * used to fail on EVERY fire with "Codex chat requires a host with the
+   * native Codex runtime.", because `resolveForPath` deliberately throws for
+   * those providers instead of handing back a usable snapshot — the same
+   * refusal the SDK's one-shot launch guards against. Interactive Codex chat
+   * never hits this: it reaches Codex's native runtime directly and never
+   * calls `resolveForPath` at all. No retry fixes this on any host, so the
+   * run is skipped with a clear reason instead of recorded as a failure.
+   */
+  it('skips (not fails) a job whose workspace provider has no background route', async () => {
+    const h = makeHarness(null);
+    h.workspaceLlm.resolveForPath.mockRejectedValue(
+      new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+        providerId: 'openai-codex',
+      }),
+    );
+
+    await h.runner.run(
+      { ...drainJob(), prompt: 'Summarise the repo', workspaceRoot: '/ws/a' },
+      1_700_000_000_000,
+    );
+
+    expect(h.internalQuery.execute).not.toHaveBeenCalled();
+    expect(h.runs.markFailed).not.toHaveBeenCalled();
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+    expect(h.runs.markSkipped).toHaveBeenCalledTimes(1);
+    const [, reason] = h.runs.markSkipped.mock.calls[0];
+    expect(reason).toContain('openai-codex');
+    expect(reason).toContain('background');
   });
 });
 

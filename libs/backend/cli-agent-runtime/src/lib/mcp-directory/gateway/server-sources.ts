@@ -44,6 +44,13 @@
  * authenticated entry wins (a connector, or an entry with an `Authorization`
  * header), then source order.
  *
+ * ## Stdio approval (#1506)
+ *
+ * An install intent whose stdio command an AGENT recorded is served only after
+ * the user allowed it (`isMcpIntentServable`). A pending or denied intent
+ * contributes no endpoint, so `stdio-server-host.ts` never gets a spec to
+ * spawn. HTTP and SSE intents are unaffected.
+ *
  * ## Project approval
  *
  * A `.mcp.json` / `.vscode/mcp.json` entry is a repository file, so it is
@@ -77,7 +84,7 @@ import type {
   McpHttpServerOverride,
   McpServerConfig,
 } from '@ptah-extension/shared';
-import { jsonToConfig } from '@ptah-extension/harness-sync';
+import { isMcpIntentServable, jsonToConfig } from '@ptah-extension/harness-sync';
 import type { HarnessMcpIntent } from '@ptah-extension/harness-sync';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
@@ -363,9 +370,27 @@ export class GatewayServerSources {
       });
       return [];
     }
-    return list.flatMap((intent) =>
-      this.configCandidate(intent.serverKey, intent.config, 'intent', cwd),
-    );
+    return list.flatMap((intent) => {
+      // #1506: an agent-recorded stdio command is served only after the user
+      // allowed it in the Installed tab. No endpoint, no spawn: this is the
+      // one place intents become stdio endpoints.
+      if (!isMcpIntentServable(intent)) {
+        this.skipped(
+          intent.serverKey,
+          'intent',
+          intent.approval?.state === 'denied'
+            ? 'blocked by the user'
+            : 'waiting for user approval',
+        );
+        return [];
+      }
+      return this.configCandidate(
+        intent.serverKey,
+        intent.config,
+        'intent',
+        cwd,
+      );
+    });
   }
 
   private claudeUserCandidates(root: string, cwd: string): GatewayEndpoint[] {

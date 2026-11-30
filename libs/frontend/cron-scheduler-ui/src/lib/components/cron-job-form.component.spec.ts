@@ -21,6 +21,9 @@ function makeJob(overrides: Partial<ScheduledJobDto> = {}): ScheduledJobDto {
     nextRunAt: null,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
     ...overrides,
   };
 }
@@ -122,9 +125,30 @@ describe('CronJobFormComponent', () => {
       workspaceRoot: '/repos/default',
       timezone: expect.any(String),
       enabled: true,
+      maxTurns: null,
+      providerId: null,
+      model: null,
     });
     expect(stateMock.update).not.toHaveBeenCalled();
     expect(saved).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the budget/provider fields when filled, and null when left empty', async () => {
+    setup({ defaultWorkspaceRoot: '/repos/default' });
+    fillValidForm();
+    type('cron-form-max-turns', '80');
+    type('cron-form-provider-id', 'z-ai');
+    type('cron-form-model', 'glm-5.3');
+
+    await submit();
+
+    expect(stateMock.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxTurns: 80,
+        providerId: 'z-ai',
+        model: 'glm-5.3',
+      }),
+    );
   });
 
   it('sends a null workspace root when the field is empty', async () => {
@@ -170,6 +194,15 @@ describe('CronJobFormComponent', () => {
     ).toContain('Pacific/Auckland');
     expect(stateMock.create).not.toHaveBeenCalled();
     expect(saved).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends only the budget/provider field that changed on an edit', async () => {
+    setup({ job: makeJob({ id: 'job-1', providerId: 'z-ai', maxTurns: 50 }) });
+
+    type('cron-form-max-turns', '80');
+    await submit();
+
+    expect(stateMock.update).toHaveBeenCalledWith('job-1', { maxTurns: 80 });
   });
 
   it('keeps typed values when a list refresh replaces the job object', () => {

@@ -35,12 +35,17 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { CRON_TOKENS } from './di/tokens';
 import { CronConfigError } from './errors';
+import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
 import type { RunId } from '@ptah-extension/shared';
 import type { IHandlerRegistry, JobHandlerResult, ScheduledJob } from './types';
-import { SDK_TOKENS, redactMcpErrorText } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  redactMcpErrorText,
+  isNativeRuntimeRefusal,
+} from '@ptah-extension/agent-sdk';
 import {
   PLATFORM_TOKENS,
   internalQueryGatewayScope,
@@ -441,14 +446,68 @@ export class JobRunner {
     // on that workspace's files, so it runs on that workspace's provider too,
     // whichever workspace is active when it fires. A rootless job resolves the
     // app/global provider and model explicitly.
-    const { model, auth } = await this.workspaceLlm.resolveForPath(
-      job.workspaceRoot ?? undefined,
-    );
+    let model: string;
+    let auth: Awaited<
+      ReturnType<IWorkspaceLlmResolver['resolveForPath']>
+    >['auth'];
+    try {
+      // A job that pins its own provider (#1531 Phase A) resolves THAT
+      // provider's credentials instead of the workspace's active one;
+      // `providerId` was validated at save time to be a `claude-sdk`-runtime
+      // provider (never Codex / a provider-session id, never direct
+      // Anthropic — see `assertProviderId` in `cron-job.service.ts`), so
+      // `resolveForProvider` is always defined when `job.providerId` is set.
+      const resolved = job.providerId
+        ? await this.workspaceLlm.resolveForProvider?.(
+            job.providerId,
+            job.workspaceRoot ?? undefined,
+            job.model ?? undefined,
+          )
+        : job.model
+          ? await this.workspaceLlm.resolveForPath(
+              job.workspaceRoot ?? undefined,
+              { requestedModel: job.model },
+            )
+          : await this.workspaceLlm.resolveForPath(
+              job.workspaceRoot ?? undefined,
+            );
+      if (!resolved) {
+        throw new Error(
+          `[cron-scheduler] workspaceLlm.resolveForProvider is unavailable on this host for job ${job.id}`,
+        );
+      }
+      model = resolved.model;
+      auth = resolved.auth;
+    } catch (error: unknown) {
+      // Codex and provider-session chat have no background route: only an
+      // interactive session can reach their native runtime (#1530). That is
+      // true of every host, so retrying this job gains nothing — the job is
+      // skipped, not failed, so the run history reads as a clear warning
+      // instead of a recurring crash every time the job fires.
+      if (isNativeRuntimeRefusal(error)) {
+        this.logger.warn(
+          '[cron-scheduler] job workspace provider cannot run in the background; run skipped',
+          { jobId: job.id, providerId: error.providerId },
+        );
+        return {
+          outcome: 'skipped',
+          reason: `provider '${error.providerId}' needs an interactive session and cannot run scheduled jobs in the background`,
+        };
+      }
+      throw error;
+    }
     const cwd = job.workspaceRoot ?? process.cwd();
     const handle = await this.internalQuery.execute({
       cwd,
       model,
       ...(auth ? { auth } : {}),
+      // `null`/unset keeps the one-shot runner's own default (25). Capped
+      // again here (not just at `CronJobService` save time): `JobStore`
+      // also serves `upsert`, the system-job path that bypasses that
+      // validation.
+      ...(job.maxTurns
+        ? { maxTurns: Math.min(job.maxTurns, CRON_JOB_MAX_TURNS_CEILING) }
+        : {}),
       prompt: job.prompt,
       // A cron job used to run with MCP hard-disabled, so it could not call a
       // single Ptah tool on a host where the server was listening the whole

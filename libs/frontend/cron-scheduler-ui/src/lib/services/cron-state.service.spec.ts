@@ -25,6 +25,9 @@ function makeJob(over: Partial<ScheduledJobDto>): ScheduledJobDto {
     nextRunAt: over.nextRunAt ?? null,
     createdBy: over.createdBy ?? { kind: 'user' },
     lastRunStatus: over.lastRunStatus ?? null,
+    maxTurns: over.maxTurns ?? null,
+    providerId: over.providerId ?? null,
+    model: over.model ?? null,
   };
 }
 

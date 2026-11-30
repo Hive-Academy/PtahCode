@@ -9,6 +9,8 @@ import {
 } from '@ptah-extension/harness-sync';
 import {
   MCP_INSTALL_RESULT_COPY,
+  mcpStdioApprovalFingerprint,
+  type McpInstallProvenance,
   type McpOAuthConnectedRecord,
   type SmitheryInstalledRecord,
 } from '@ptah-extension/shared';
@@ -41,6 +43,11 @@ describe('McpInstallService', () => {
       },
     }) as unknown as HarnessReconcilerService;
 
+  /**
+   * The marketplace's instance: `provenance: 'user'`, so a stdio command needs
+   * no second approval (#1506). The approval cases below build their own
+   * `agent` instance.
+   */
   const service = (
     options: {
       smithery?: {
@@ -48,9 +55,11 @@ describe('McpInstallService', () => {
         list(): SmitheryInstalledRecord[];
       };
       oauth?: { filePath: string; list(): McpOAuthConnectedRecord[] };
+      provenance?: McpInstallProvenance;
     } = {},
   ): McpInstallService =>
     new McpInstallService(countingReconciler(), intents, {
+      provenance: 'user',
       homeDir: tmp,
       ...options,
     });
@@ -142,6 +151,7 @@ describe('McpInstallService', () => {
     it('marks a recorded key as ptah-managed', async () => {
       writeMcpJson({ owned: { command: 'node' } });
       intents.record({
+        provenance: 'user',
         serverKey: 'owned',
         registryName: 'io.github.x/owned',
         targets: ['claude'],
@@ -505,7 +515,10 @@ describe('McpInstallService', () => {
     });
 
     it('a host with no reconciler records the same intent and reports the same success', async () => {
-      const svc = new McpInstallService(null, intents, { homeDir: tmp });
+      const svc = new McpInstallService(null, intents, {
+        homeDir: tmp,
+        provenance: 'user',
+      });
 
       const results = await svc.install('r/k', 'k', stdio, ['claude'], tmp);
 
@@ -636,6 +649,7 @@ describe('McpInstallService', () => {
     it('fires after a saved install, make-global and uninstall', async () => {
       const onIntentsChanged = jest.fn();
       const svc = new McpInstallService(null, intents, {
+        provenance: 'user',
         homeDir: tmp,
         onIntentsChanged,
       });
@@ -656,6 +670,7 @@ describe('McpInstallService', () => {
       );
       const onIntentsChanged = jest.fn();
       const svc = new McpInstallService(null, intents, {
+        provenance: 'user',
         homeDir: tmp,
         onIntentsChanged,
       });
@@ -664,6 +679,179 @@ describe('McpInstallService', () => {
 
       expect(results[0]).toMatchObject({ success: false });
       expect(onIntentsChanged).not.toHaveBeenCalled();
+    });
+  });
+
+  /** #1506: who installed decides whether the command may run. */
+  describe('stdio approval', () => {
+    const stdio = { type: 'stdio' as const, command: 'node' };
+
+    const agent = (
+      options: { onIntentsChanged?: () => void } = {},
+    ): McpInstallService =>
+      new McpInstallService(null, intents, {
+        homeDir: tmp,
+        provenance: 'agent',
+        ...options,
+      });
+
+    it('defaults to the agent path when the host declares no provenance', async () => {
+      // Fail closed: a surface that did not say gets the gated path.
+      const svc = new McpInstallService(null, intents, { homeDir: tmp });
+
+      const results = await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+
+      expect(results).toEqual([
+        { target: 'claude', configPath: '', success: true, awaitingApproval: true },
+      ]);
+      expect(intents.approvalOf('k', 'workspace', tmp)?.state).toBe('pending');
+    });
+
+    it('reports a user install as ready, with no approval record', async () => {
+      const results = await service().install('r/k', 'k', stdio, ['claude'], tmp);
+
+      expect(results[0].awaitingApproval).toBeUndefined();
+      expect(intents.approvalOf('k', 'workspace', tmp)).toBeUndefined();
+    });
+
+    it('carries the pending state onto the Installed row', async () => {
+      await agent().install('r/k', 'k', stdio, ['claude'], tmp);
+
+      const rows = await service().listInstalled(tmp);
+      const row = rows.find(
+        (candidate) =>
+          candidate.serverKey === 'k' && candidate.origin === 'ptah-intent',
+      );
+      expect(row?.approval).toEqual({
+        state: 'pending',
+        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        requestedAt: expect.any(String),
+      });
+    });
+
+    /**
+     * SECURITY (#1506): the prompt shows environment NAMES. A value decides
+     * what the command does, so it must not cross the RPC boundary at all —
+     * not even inside the row's `config`, where no component prints it but a
+     * renderer log or a devtools inspection would.
+     */
+    it('empties the environment values of a row that carries a decision', async () => {
+      const withEnv = {
+        type: 'stdio' as const,
+        command: 'node',
+        args: ['s.js'],
+        env: { TOKEN: 'super-secret', NODE_OPTIONS: '--require ./x.js' },
+      };
+      await agent().install('r/k', 'k', withEnv, ['claude'], tmp);
+
+      const rows = await service().listInstalled(tmp);
+      const row = rows.find(
+        (candidate) =>
+          candidate.serverKey === 'k' && candidate.origin === 'ptah-intent',
+      );
+      expect(row?.config).toEqual({ ...withEnv, env: { TOKEN: '', NODE_OPTIONS: '' } });
+      expect(JSON.stringify(rows)).not.toContain('super-secret');
+      expect(JSON.stringify(rows)).not.toContain('--require ./x.js');
+      // The keys stay, so the prompt lists the names and the fingerprint of
+      // the row still matches the stored record.
+      expect(row?.approval?.fingerprint).toBe(
+        mcpStdioApprovalFingerprint(row?.config ?? withEnv),
+      );
+      // The stored intent keeps the values: the gateway needs them to spawn.
+      expect(intents.listFor(tmp)[0]?.config).toEqual(withEnv);
+    });
+
+    it('keeps the values of a row with no decision record', async () => {
+      const withEnv = {
+        type: 'stdio' as const,
+        command: 'node',
+        env: { TOKEN: 'user-chose-this' },
+      };
+      await service().install('r/k', 'k', withEnv, ['claude'], tmp);
+
+      const rows = await service().listInstalled(tmp);
+      const row = rows.find((candidate) => candidate.origin === 'ptah-intent');
+      expect(row?.approval).toBeUndefined();
+      expect(row?.config).toEqual(withEnv);
+    });
+
+    it('reports a re-install of a blocked command as blocked, not as waiting', async () => {
+      const svc = agent();
+      await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+      svc.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: tmp,
+        decision: 'denied',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
+      });
+
+      const results = await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+
+      // The record is saved as asked, and the deny stands.
+      expect(results).toEqual([
+        {
+          target: 'claude',
+          configPath: '',
+          success: true,
+          approvalBlocked: true,
+        },
+      ]);
+      expect(intents.approvalOf('k', 'workspace', tmp)?.state).toBe('denied');
+    });
+
+    it('records a decision and tells the gateway to refresh', async () => {
+      const onIntentsChanged = jest.fn();
+      const svc = agent({ onIntentsChanged });
+      await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+      onIntentsChanged.mockClear();
+
+      const approval = svc.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: tmp,
+        decision: 'approved',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
+      });
+
+      expect(approval.state).toBe('approved');
+      expect(onIntentsChanged).toHaveBeenCalledTimes(1);
+      const rows = await service().listInstalled(tmp);
+      expect(
+        rows.find((row) => row.origin === 'ptah-intent')?.approval?.state,
+      ).toBe('approved');
+    });
+
+    it('leaves a denied row visible and does not fire on a refused decision', async () => {
+      const onIntentsChanged = jest.fn();
+      const svc = agent({ onIntentsChanged });
+      await svc.install('r/k', 'k', stdio, ['claude'], tmp);
+      onIntentsChanged.mockClear();
+
+      expect(() =>
+        svc.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: tmp,
+          decision: 'approved',
+          expectedFingerprint: 'stale',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(onIntentsChanged).not.toHaveBeenCalled();
+
+      svc.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: tmp,
+        decision: 'denied',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
+      });
+      const rows = await service().listInstalled(tmp);
+      expect(
+        rows.find((row) => row.origin === 'ptah-intent')?.approval?.state,
+      ).toBe('denied');
     });
   });
 
@@ -847,6 +1035,7 @@ describe('McpInstallService', () => {
     it('fails every target when the intent cannot be saved, and logs the cause', async () => {
       const warnings: unknown[] = [];
       const svc = new McpInstallService(countingReconciler(), brokenStore(), {
+        provenance: 'user',
         homeDir: tmp,
         warn: (_message, detail) => warnings.push(detail),
       });
@@ -876,6 +1065,7 @@ describe('McpInstallService', () => {
 
     it('makeGlobal rejects with the persistence error', async () => {
       const svc = new McpInstallService(countingReconciler(), brokenStore(), {
+        provenance: 'user',
         homeDir: tmp,
       });
       await expect(svc.makeGlobal('k', tmp, ['codex'])).rejects.toMatchObject({
@@ -900,6 +1090,7 @@ describe('McpInstallService', () => {
       makeLinkedWorktree();
       const warnings: unknown[] = [];
       const svc = new McpInstallService(countingReconciler(), intents, {
+        provenance: 'user',
         homeDir: tmp,
         warn: (message) => warnings.push(message),
       });
@@ -936,6 +1127,7 @@ describe('McpInstallService', () => {
       let mainRoot: string;
       const linked = (): McpInstallService =>
         new McpInstallService(null, intents, {
+          provenance: 'user',
           homeDir: tmp,
           mainCheckoutRoot: (root) => (root === worktree ? mainRoot : null),
         });
@@ -977,6 +1169,34 @@ describe('McpInstallService', () => {
         });
         expect(fromMain?.removalBlockedReason).toContain(mainRoot);
         expect(fromMain?.removalBlockedReason).toContain('Open that folder');
+      });
+
+      /**
+       * #1506: `setStdioApproval` addresses the OPEN workspace's bucket, so a
+       * decision taken in the worktree would not find the main checkout's
+       * record. The row says where to decide instead of offering a button
+       * that always fails.
+       */
+      it('marks a pending main checkout row as undecidable here, and keeps its own decidable', async () => {
+        const byAgent = (): McpInstallService =>
+          new McpInstallService(null, intents, {
+            provenance: 'agent',
+            homeDir: tmp,
+            mainCheckoutRoot: (candidate) =>
+              candidate === worktree ? mainRoot : null,
+          });
+        await byAgent().install('r/m', 'from-main', stdio, ['claude'], mainRoot);
+        await byAgent().install('r/w', 'own', stdio, ['cursor'], worktree);
+
+        const rows = await linked().listInstalled(worktree);
+        const fromMain = rows.find((row) => row.serverKey === 'from-main');
+        const own = rows.find((row) => row.serverKey === 'own');
+
+        expect(fromMain?.approval?.state).toBe('pending');
+        expect(fromMain?.approvalBlockedReason).toContain(mainRoot);
+        expect(fromMain?.approvalBlockedReason).toContain('Open that folder');
+        expect(own?.approval?.state).toBe('pending');
+        expect(own?.approvalBlockedReason).toBeUndefined();
       });
 
       it('feeds the main checkout rows to the capability inventory too', async () => {

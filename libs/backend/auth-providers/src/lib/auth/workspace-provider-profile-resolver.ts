@@ -567,6 +567,31 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
+   * Build the isolated profile for an EXPLICIT third-party provider id,
+   * instead of whichever provider `workspacePath` resolves to. Used by a
+   * caller that pins its own provider rather than following the workspace's
+   * active one (#1531 Phase A: a scheduled job's `providerId`).
+   *
+   * `authMethod: 'thirdParty'` is always correct here: `buildProfile` only
+   * reads `authMethod` to pick the direct-Anthropic branches (`claudeCli` /
+   * `apiKey`), and an explicit provider id is never direct Anthropic — the
+   * caller validates that before this is reached (`#1531`'s
+   * `assertProviderId`). Codex and provider-session ids still reject inside
+   * `buildProfile`, same as `buildProfileForPath`.
+   */
+  async buildProfileForProvider(
+    providerId: string,
+    workspacePath: string,
+    requestedModel: string,
+  ): Promise<ProviderProfile | undefined> {
+    return this.buildProfile(
+      { authMethod: 'thirdParty', providerId },
+      workspacePath,
+      requestedModel,
+    );
+  }
+
+  /**
    * Build an isolated {@link ProviderProfile} for Setup execution with a
    * discriminated error classification (`undefined` never classifies auth).
    *

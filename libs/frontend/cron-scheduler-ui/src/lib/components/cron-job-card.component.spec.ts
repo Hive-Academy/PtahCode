@@ -20,6 +20,9 @@ function makeJob(overrides: Partial<ScheduledJobDto> = {}): ScheduledJobDto {
     nextRunAt: null,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
     ...overrides,
   };
 }

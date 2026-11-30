@@ -315,6 +315,7 @@ describe('PluginConfigSourceResolver — workspace scope and retirement', () => 
 
   it('never reads the intent store: an install leaves the state and manifest MCP-free', async () => {
     store.record({
+      provenance: 'user',
       serverKey: 'only-a',
       registryName: 'io.test/only-a',
       config: stdio,

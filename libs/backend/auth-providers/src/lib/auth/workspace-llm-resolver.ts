@@ -51,6 +51,10 @@ import {
   type WorkspaceProviderProfileResolver,
 } from './workspace-provider-profile-resolver';
 import type { ProviderQuotaStore } from './provider-quota.store';
+import {
+  ProviderAuthError,
+  unavailableProviderMessage,
+} from './provider-auth.error';
 
 const TIER_ALIASES: ReadonlySet<string> = new Set([
   'default',
@@ -157,6 +161,109 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       model: this.ensureAvailable(profile, catalog),
       auth,
       // The cooldown belongs to the provider the snapshot targets.
+      ...this.cooldownFor(profile.providerId),
+    };
+  }
+
+  /**
+   * {@inheritDoc IWorkspaceLlmResolver.resolveForProvider}
+   *
+   * Mirrors {@link resolveForPath}'s tail (model lookup, isolated-snapshot
+   * build, degrade-or-rethrow, cooldown) but skips
+   * `ActiveProviderResolver.resolveActiveAuthForPath`: `providerId` is the
+   * caller's, not the workspace's active one.
+   */
+  async resolveForProvider(
+    providerId: string,
+    workspaceRoot: string | undefined,
+    requestedModel?: string,
+  ): Promise<WorkspaceLlmSnapshot> {
+    const path = workspaceRoot?.trim() ?? '';
+    const catalog = this.providerModels.getCachedModelIds(providerId);
+
+    const savedModel =
+      this.scope
+        .readForPath<string>(
+          `provider.${resolveAuthProviderKey('thirdParty', providerId)}.selectedModel`,
+          path,
+          true,
+        )
+        ?.trim() || 'default';
+    const trimmedRequested = requestedModel?.trim();
+    let modelForProfile: string;
+    if (!trimmedRequested) {
+      modelForProfile = savedModel;
+    } else {
+      // A pinned tier alias is honored for any provider: every
+      // `buildProfile*` path resolves it against that provider's own tier
+      // mapping. Kept local to job pins so `resolveForPath` callers keep
+      // their existing soft-preference behavior.
+      const accepted = TIER_ALIASES.has(trimmedRequested.toLowerCase())
+        ? trimmedRequested
+        : this.acceptRequestedModel(
+            trimmedRequested,
+            true,
+            catalog,
+            providerId,
+          );
+      if (!accepted) {
+        // Unlike `resolveForPath`'s `requestedModel` (a soft preference),
+        // `requestedModel` here is the job's own pinned model: silently
+        // substituting `savedModel` would run the job on a DIFFERENT model
+        // than the one it pins, with no record of the substitution.
+        throw new ProviderAuthError(
+          providerId,
+          `The model "${trimmedRequested}" pinned for provider '${providerId}' is not available. Choose a different model for this job.`,
+        );
+      }
+      modelForProfile = accepted;
+    }
+
+    let profile: ProviderProfile | undefined;
+    try {
+      profile = await this.profileResolver.buildProfileForProvider(
+        providerId,
+        path,
+        modelForProfile,
+      );
+    } catch (error: unknown) {
+      if (
+        error instanceof AuthRequiredError &&
+        error.providerId !== null &&
+        (error.providerId === 'openai-codex' ||
+          isProviderSessionProviderId(error.providerId))
+      ) {
+        throw error;
+      }
+      this.logger.warn(
+        '[WorkspaceLlmResolver] Could not build the pinned provider snapshot',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+    }
+
+    if (!profile) {
+      // Unlike `resolveForPath`, `providerId` here is the job's own pinned
+      // choice, not the workspace's active provider — it can go stale if the
+      // provider is renamed or uninstalled after the job was created. Riding
+      // the process-wide auth would run the job under a DIFFERENT provider
+      // than the one it pins, paired with a model id that belongs to the
+      // stale provider: the same class of silent misbehavior #1530 fixed by
+      // failing explicitly instead of running with a wrong configuration.
+      this.logger.warn(
+        '[WorkspaceLlmResolver] No isolated snapshot for the pinned provider — refusing to run under a different provider',
+        { providerId, workspaceRoot: path || '(none)' },
+      );
+      throw new ProviderAuthError(providerId, unavailableProviderMessage(providerId));
+    }
+
+    const auth: OneShotAuthOverride = {
+      env: { ...profile.authEnv },
+      ...(profile.baseUrl ? { baseUrl: profile.baseUrl } : {}),
+    };
+    return {
+      providerId: profile.providerId,
+      model: this.ensureAvailable(profile, catalog),
+      auth,
       ...this.cooldownFor(profile.providerId),
     };
   }
@@ -389,6 +496,20 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         },
         catalogueProviderId: ANTHROPIC_DIRECT_PROVIDER_ID,
       };
+    } else if (provider === 'claude-cli') {
+      // The inherited Setup picker reports the main route's driver id for a
+      // Claude Subscription route, which is this kebab spelling, not
+      // 'claudeCli' (`effective-route.ts`). Keep this id as the catalogue id
+      // too: the picker loaded native models under it, and the generic
+      // ANTHROPIC_DIRECT_PROVIDER_ID catalogue is not guaranteed to match.
+      mapped = {
+        kind: 'fixed',
+        activeAuth: {
+          authMethod: 'claudeCli',
+          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+        },
+        catalogueProviderId: 'claude-cli',
+      };
     } else if (provider === 'apiKey') {
       mapped = {
         kind: 'fixed',
@@ -423,9 +544,15 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     }
 
     // Direct Anthropic also accepts a bare tier alias, which the Claude CLI
-    // resolves; every other provider needs a concrete id.
+    // resolves; every other provider needs a concrete id. Keyed on the raw
+    // `provider` input, not `mapped.catalogueProviderId`: the native
+    // 'claude-cli' route keeps its own catalogue id above, so it would
+    // otherwise miss this exemption.
     const directAnthropic =
-      mapped.catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID;
+      provider === 'claudeCli' ||
+      provider === 'claude-cli' ||
+      provider === 'apiKey' ||
+      provider === ANTHROPIC_DIRECT_PROVIDER_ID;
     const tierAlias = directAnthropic && isTierAliasModelId(model);
     if (!isConcreteModelId(model) && !tierAlias) {
       return {
@@ -550,9 +677,10 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
 
   /**
    * A caller-supplied model is kept only when the snapshot's provider offers
-   * it: in its cached catalogue for a third-party provider, or a Claude id /
-   * tier alias for direct Anthropic. Anything else (typically a model the
-   * frontend still holds for the previous provider) is ignored.
+   * it: in its cached catalogue for a third-party provider, or a Claude id
+   * for direct Anthropic. Anything else (typically a model the frontend
+   * still holds for the previous provider) is ignored. Job pins accept tier
+   * aliases before calling this (see `resolveForProvider`).
    */
   private acceptRequestedModel(
     requested: string | undefined,
