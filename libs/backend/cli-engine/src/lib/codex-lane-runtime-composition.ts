@@ -21,7 +21,9 @@ import {
   type CodexLaneRuntimeProvider,
 } from '@ptah-extension/cli-agent-runtime';
 import {
+  buildCodexAccountProbeProfile,
   CODEX_RUNTIME_TOKENS,
+  CodexAccountProbe,
   CodexAccountUsageClient,
   CodexSelectionSnapshot,
   createNodeCodexExecutableProbes,
@@ -199,7 +201,21 @@ export function registerCliCodexLaneFactory(
       return { ...selected, selection };
     },
   };
+  let accountProbe: CodexAccountProbe | undefined;
   const runtime: CodexLaneRuntimeProvider = {
+    probeAccount: async (binaryPath, accountHome, selection) => {
+      const executable = selection?.selected ?? (await selectionSnapshot().selectForOpen()).selected;
+      if (executable.path !== binaryPath)
+        throw new Error('Codex executable does not match the selected executable');
+      accountProbe ??= CodexAccountProbe.forHost({
+        spawner: container.resolve<CodexRuntimeRegistrationPorts['spawner']>(
+          SDK_TOKENS.SDK_PROCESS_SPAWNER,
+        ),
+        executable: async () => (await selectionSnapshot().selectForOpen()).selected,
+        profileForHome: buildCodexAccountProbeProfile,
+      });
+      return accountProbe.probe(canonical(accountHome), { executable });
+    },
     open: async (
       profile,
       resume,

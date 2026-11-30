@@ -285,7 +285,7 @@ describe('DraftVerificationService reports the provider-session refusal', () => 
 
 function oauthStrategy() {
   const codexAuth = {
-    stopWatchingAuthFile: jest.fn(),
+    getBillingMode: jest.fn(),
     clearCache: jest.fn(),
   };
   return new OAuthProxyStrategy(codexAuth as never);

@@ -278,12 +278,12 @@ function createMockOllamaDiscovery(): MockOllamaDiscovery {
 }
 
 type MockCodexAuthService = jest.Mocked<
-  Pick<CodexAuthService, 'isAuthenticated'>
+  Pick<CodexAuthService, 'getSignInOutcome'>
 >;
 
 function createMockCodexAuthService(): MockCodexAuthService {
   return {
-    isAuthenticated: jest.fn().mockResolvedValue(true),
+    getSignInOutcome: jest.fn().mockResolvedValue('signed-in'),
   };
 }
 
@@ -1271,6 +1271,7 @@ describe('ProviderRpcHandlers', () => {
 
     it('throws the classified catalog failure reason, never a static fallback', async () => {
       const h = makeHarness();
+      h.codexAuthService.getSignInOutcome.mockResolvedValue('unreadable');
       h.cliDetection.getAdapter.mockReturnValue(
         codexCatalogAdapter(
           jest
@@ -1292,12 +1293,12 @@ describe('ProviderRpcHandlers', () => {
       );
     });
 
-    it('throws not-signed-in for a signed-out Codex account instead of an empty list', async () => {
+    it.each(['signed-out', 'unreadable'] as const)('throws not-signed-in for a %s Codex account with an empty catalog', async (outcome) => {
       const h = makeHarness();
       h.cliDetection.getAdapter.mockReturnValue(
         codexCatalogAdapter(jest.fn().mockResolvedValue([])),
       );
-      h.codexAuthService.isAuthenticated.mockResolvedValue(false);
+      h.codexAuthService.getSignInOutcome.mockResolvedValue(outcome);
       h.handlers.register();
       const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
         ([id]) => id === 'openai-codex',
@@ -1321,6 +1322,18 @@ describe('ProviderRpcHandlers', () => {
       if (!entry) throw new Error('Missing Codex fetcher');
 
       await expect(entry[1]()).resolves.toEqual([]);
+    });
+
+    it('throws no-live-source when signed in and no Codex catalog is available', async () => {
+      const h = makeHarness();
+      h.cliDetection.getAdapter.mockReturnValue(undefined);
+      h.handlers.register();
+      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
+        ([id]) => id === 'openai-codex',
+      );
+      if (!entry) throw new Error('Missing Codex fetcher');
+
+      await expect(entry[1]()).rejects.toEqual(new ModelListError('no-live-source'));
     });
 
     /** SDK tier aliases, what the SDK answers under a key /v1/models refused. */

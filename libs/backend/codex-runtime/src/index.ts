@@ -66,6 +66,7 @@ export {
 export { CodexAccountUsageClient } from './lib/codex-account-usage-client';
 export {
   CodexAccountProbe,
+  buildCodexAccountProbeProfile,
   codexQuotaExhausted,
   CODEX_ACCOUNT_PROBE_CACHE_MS,
   CODEX_ACCOUNT_PROBE_TIMEOUT_MS,
@@ -120,6 +121,7 @@ export {
 export {
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
+  resolveCodexHome,
 } from './lib/codex-home-path';
 
 export {

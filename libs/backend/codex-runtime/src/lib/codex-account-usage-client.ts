@@ -501,7 +501,12 @@ export class CodexAccountUsageClient {
 
       child = this.createProcess(home, {
         onNotification: (frame) => {
-          if (frame.method !== LIMITS_UPDATED || !current()) return;
+          if (!current()) return;
+          if (frame.method === 'account/updated') {
+            this.clearCache(home);
+            return;
+          }
+          if (frame.method !== LIMITS_UPDATED) return;
           // Use the shared notification contract. The read response remains the
           // authoritative snapshot; an update makes the previous cache obsolete.
           if (

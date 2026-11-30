@@ -106,7 +106,6 @@ export type {
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
-  CodexAuthFile,
   ICodexAccountUsageService,
   CodexAccountUsageResult,
   CodexAccountUsageStatus,

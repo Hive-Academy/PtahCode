@@ -1,6 +1,7 @@
 import {
   buildCodexExecutionProfile,
   codexQuotaExhausted,
+  resolveCodexHome,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
   type ApprovalSink,
@@ -76,12 +77,10 @@ import {
 } from './codex-app-server-lane-rejection';
 import {
   NativeCodexLaneBinaryProbe,
+  type CodexLaneBinary,
   type CodexLaneBinaryProbe,
 } from './codex-app-server-lane-binary';
-import {
-  FileCodexLaneCredentialProbe,
-  type CodexLaneCredentialProbe,
-} from './codex-app-server-lane-auth';
+import type { CodexLaneCredentialProbe } from './codex-app-server-lane-auth';
 import {
   codexAdvertisedEfforts,
   codexLaneModels,
@@ -128,7 +127,7 @@ export interface CodexLaneRuntimeProvider {
     secrets: CodexMcpSecrets,
   ): Promise<CodexContext>;
   /**
-   * Sign-in and quota of one Codex home, read without a model turn. Hosts
+   * Sign-in and optional quota of one Codex home, read without a model turn. Hosts
    * that omit it skip the pre-lane account check.
    */
   probeAccount?(
@@ -222,7 +221,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     private readonly identities: CodexLaneIdentityStore,
     private readonly logger: Logger,
     private readonly binary: CodexLaneBinaryProbe = new NativeCodexLaneBinaryProbe(),
-    private readonly credentials: CodexLaneCredentialProbe = new FileCodexLaneCredentialProbe(),
+    private readonly credentials?: CodexLaneCredentialProbe,
     private readonly home: () => Promise<string | undefined> = async () =>
       undefined,
     private readonly writers: Map<
@@ -303,7 +302,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     try {
       const binary = await this.binary.resolve();
       if (!binary) return { cli: 'codex', installed: false, messagingMode };
-      await this.ensureTokensFresh();
+      await this.checkCredentials(await this.home(), binary);
       return {
         cli: 'codex',
         installed: true,
@@ -327,13 +326,46 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
   }
 
   async ensureTokensFresh(): Promise<boolean> {
-    const status = await this.credentials.check(await this.home());
+    return this.checkCredentials(await this.home());
+  }
+
+  private async checkCredentials(
+    home: string | undefined,
+    binary?: CodexLaneBinary,
+  ): Promise<boolean> {
+    let status: Awaited<ReturnType<CodexLaneCredentialProbe['check']>>;
+    try {
+      status = this.credentials
+        ? await this.credentials.check(home)
+        : await this.readAccountStatus(home, binary);
+    } catch {
+      // degradation-audit: reported - the unreadable status is logged below.
+      status = 'unreadable';
+    }
     if (status === 'stale' || status === 'unreadable')
       this.logger.warn(
         '[CodexAppServerLaneAdapter] Codex credentials are not usable',
         { status },
       );
     return status === 'fresh';
+  }
+
+  private async readAccountStatus(
+    home: string | undefined,
+    selected?: CodexLaneBinary,
+  ): Promise<'fresh' | 'missing' | 'unreadable'> {
+    const accountHome = home ?? resolveCodexHome();
+    if (!accountHome || !this.runtime.probeAccount) return 'unreadable';
+    const binary = selected ?? (await this.binary.resolve());
+    if (!binary) return 'unreadable';
+    const result = await this.runtime.probeAccount(
+      binary.path,
+      accountHome,
+      binary.selection,
+    );
+    if (result.status === 'signed-in') return 'fresh';
+    if (result.status === 'signed-out') return 'missing';
+    return 'unreadable';
   }
 
   async listModels(): Promise<CliModelInfo[]> {

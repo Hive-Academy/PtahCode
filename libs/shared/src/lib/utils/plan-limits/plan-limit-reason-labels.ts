@@ -19,8 +19,6 @@ import type {
 export const PLAN_LIMIT_REASON_LABELS: Readonly<
   Record<PlanLimitStatusReason, string>
 > = {
-  'no-oauth': 'Not signed in (OAuth)',
-  'no-local-server': 'Provider app is not running',
   'cli-unavailable': 'Provider usage unavailable',
   'cli-not-found': 'Provider CLI not found',
   'cli-timeout': 'Usage read did not respond in time',
@@ -51,11 +49,6 @@ export const PROVIDER_REASON_LABELS: Readonly<
   Record<string, Readonly<Partial<Record<PlanLimitStatusReason, string>>>>
 > = {
   antigravity: {
-    // A missing `acp_token.json` is not a sign-out: plain `agy acp` keeps its
-    // sign-in in the OS keyring and never writes that file. A sign-out is
-    // reported as `cli-not-signed-in` by the agy sign-in check.
-    'no-oauth': 'Antigravity quota token file not found',
-    'no-local-server': 'Antigravity app is not running',
     'cli-unavailable': 'Antigravity CLI usage unavailable',
     'cli-not-found': 'Antigravity CLI (agy) not found',
     'cli-timeout': 'Antigravity CLI did not respond in time',
@@ -79,11 +72,8 @@ export const NO_OPEN_SESSION_LABEL =
   'No open session to read this account’s usage from.';
 
 /**
- * The label for a typed reason, or `null` when the reason is not known.
- * Covers `PlanLimitStatusReason` and `PlanLimitUnavailableReason`; a runtime
- * value the map does not know falls back to `null`, never to a fabricated
- * sentence. `providerId` (the plan owner's) picks the provider's own wording
- * when it has one; every other provider gets the neutral label.
+ * Use provider wording when available and a generic label for unknown
+ * reasons from persisted snapshots. An absent reason has no label.
  */
 export function planLimitReasonLabel(
   reason: PlanLimitStatusReason | PlanLimitUnavailableReason | undefined,
@@ -91,7 +81,8 @@ export function planLimitReasonLabel(
 ): string | null {
   if (reason === undefined) return null;
   if (reason === 'no-open-session') return NO_OPEN_SESSION_LABEL;
-  if (!Object.hasOwn(PLAN_LIMIT_REASON_LABELS, reason)) return null;
+  if (!Object.hasOwn(PLAN_LIMIT_REASON_LABELS, reason))
+    return PLAN_LIMIT_REASON_LABELS['cli-unavailable'];
   const own = Object.hasOwn(PROVIDER_REASON_LABELS, providerId)
     ? PROVIDER_REASON_LABELS[providerId][reason]
     : undefined;

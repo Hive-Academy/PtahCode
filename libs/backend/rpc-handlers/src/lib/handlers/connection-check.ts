@@ -188,9 +188,10 @@ export class ConnectionChecker {
         );
       }
       case 'codex': {
-        // An explicit check re-reads ~/.codex/auth.json instead of the cache.
+        // An explicit check requests a fresh account snapshot.
         this.deps.codexAuth.clearCache();
         const token = await this.deps.codexAuth.getTokenStatus();
+        if (token.unavailable) return failedCheck('unclassified');
         return token.authenticated && !token.stale
           ? verified(null)
           : failedCheck('signed-out');

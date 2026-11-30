@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { z } from 'zod';
+import type { CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import { PTAH_MCP_PORT, PTAH_UI_HINT_CODEX } from '@ptah-extension/agent-sdk';
 import type {
   CodexChatAdapterPorts,
@@ -52,6 +53,7 @@ export interface CodexChatHostPortsDeps
     sessionId: SessionId,
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
+  readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome'>;
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
@@ -187,44 +189,18 @@ function userMcpServers(
   return { servers, secrets };
 }
 
-const billingAuthSchema = z
-  .object({
-    auth_mode: z.string().nullable().optional(),
-    OPENAI_API_KEY: z.string().nullable().optional(),
-    openai_api_key: z.string().nullable().optional(),
-    tokens: z
-      .object({ access_token: z.string().nullable().optional() })
-      .passthrough()
-      .nullable()
-      .optional(),
-  })
-  .passthrough();
-
 export async function resolveBillingMode(
   home: string,
-  logger: CodexChatHostPortsDeps['logger'],
+  auth: CodexChatHostPortsDeps['billingAuth'],
+  logger: Pick<CodexChatHostPortsDeps['logger'], 'error'>,
 ): Promise<'api-key' | 'subscription' | 'unknown'> {
   try {
-    const raw = await readFile(join(home, 'auth.json'), 'utf8');
-    const auth = billingAuthSchema.parse(JSON.parse(raw));
-    const mode = auth.auth_mode?.toLowerCase();
-    const hasKey = !!(
-      auth.OPENAI_API_KEY?.trim() || auth.openai_api_key?.trim()
-    );
-    const hasPlanToken = !!auth.tokens?.access_token?.trim();
-    if (mode === 'apikey') return hasKey ? 'api-key' : 'unknown';
-    if (mode === 'chatgpt') return hasPlanToken ? 'subscription' : 'unknown';
-    if (hasKey && !hasPlanToken) return 'api-key';
-    if (hasPlanToken && !hasKey) return 'subscription';
-    return 'unknown';
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      // auth.json may be absent for this home; the billing mode is unknown.
-      return 'unknown';
-    }
+    return (await auth?.forHome(home).getBillingMode()) ?? 'unknown';
+  } catch {
+    // degradation-audit: reported - billing falls back to unknown and the failure is logged.
     logger.error(
       '[CodexChatHostPorts] Native billing mode resolution failed.',
-      new Error('Codex auth metadata could not be read or validated.'),
+      new Error('Codex App Server account status is unavailable.'),
     );
     return 'unknown';
   }
@@ -520,6 +496,7 @@ export function createCodexChatHostPorts(
         throw new Error('Native resume identity mismatch');
       const billingMode = await resolveBillingMode(
         profile.normalizedHome,
+        deps.billingAuth,
         deps.logger,
       );
       return secrets.size > 0

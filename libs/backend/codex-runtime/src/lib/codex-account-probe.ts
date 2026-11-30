@@ -1,3 +1,8 @@
+import { randomUUID } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { buildCodexExecutionProfile, type CodexExecutionProfileInput } from './codex-execution-profile';
+import type { CodexHomeAuthEvent } from './codex-home-auth-reader';
 import { usageResult } from './codex-account-usage-client';
 import type { CodexAccountUsageResult } from './codex-account-usage.types';
 import {
@@ -94,6 +99,36 @@ export class CodexAccountProbe {
   private readonly homes = new Map<string, HomeState>();
   private readonly active = new Set<Promise<CodexAccountProbeResult>>();
   private closed = false;
+  private readonly listeners = new Map<string, Set<(event: CodexHomeAuthEvent) => void>>();
+  private generation = 0;
+
+  watch(home: string, listener: (event: CodexHomeAuthEvent) => void) {
+    const key = normalizeCodexHomeKey(home, process.platform);
+    const listeners = this.listeners.get(key) ?? new Set();
+    this.listeners.set(key, listeners);
+    const subscription = (event: CodexHomeAuthEvent) => listener(event);
+    listeners.add(subscription);
+    return {
+      dispose: () => {
+        listeners.delete(subscription);
+        if (listeners.size === 0) this.listeners.delete(key);
+      },
+    };
+  }
+
+  accountUpdated(home: string): void {
+    const key = normalizeCodexHomeKey(home, process.platform);
+    this.clearCache(key);
+    const event: CodexHomeAuthEvent = { home: key, generation: ++this.generation, kind: 'changed' };
+    for (const listener of this.listeners.get(key) ?? []) {
+      try {
+        listener(event);
+      } catch {
+        // degradation-audit: reported - warn without exposing listener error data.
+        this.logger.warn('Codex account update listener failed');
+      }
+    }
+  }
 
   static forHost(host: {
     readonly spawner: IProcessSpawner;
@@ -113,6 +148,7 @@ export class CodexAccountProbe {
       Date.now,
       CODEX_ACCOUNT_PROBE_TIMEOUT_MS,
       host.executable,
+      host.logger,
     );
   }
 
@@ -125,6 +161,7 @@ export class CodexAccountProbe {
     private readonly now: () => number = Date.now,
     private readonly timeoutMs = CODEX_ACCOUNT_PROBE_TIMEOUT_MS,
     private readonly selectExecutable?: () => Promise<CodexExecutableSource>,
+    private readonly logger: Pick<CodexRuntimeLogger, 'warn'> = console,
   ) {}
 
   async probe(
@@ -169,6 +206,7 @@ export class CodexAccountProbe {
       this.now() - cached.checkedAt < CODEX_ACCOUNT_PROBE_CACHE_MS &&
       (!includeQuota ||
         cached.status === 'signed-out' ||
+        cached.account === undefined ||
         cached.quota !== undefined)
     )
       return cached;
@@ -208,6 +246,7 @@ export class CodexAccountProbe {
   async close(): Promise<void> {
     this.closed = true;
     this.homes.clear();
+    this.listeners.clear();
     await Promise.all(this.active);
   }
 
@@ -244,6 +283,7 @@ export class CodexAccountProbe {
       child = this.createProcess(
         home,
         {
+          // The account read is authoritative for this short-lived child.
           onNotification: () => undefined,
           onRequest: async () => {
             throw new Error('Unexpected Codex account probe server request');
@@ -320,14 +360,16 @@ export class CodexAccountProbe {
       // degradation-audit: reported - a failed account read is the `request` stage of the result.
       return this.result({ status: 'unavailable', stage: 'request' });
     }
-    if (read.account === null && read.requiresOpenaiAuth !== false)
-      return this.result({ status: 'signed-out' });
-    const account = read.account
-      ? {
-          type: read.account.type,
-          ...(read.account.planType ? { planType: read.account.planType } : {}),
-        }
-      : undefined;
+    if (read.account === null) {
+      // An auth-free provider has no OpenAI account or quota to report.
+      return this.result({
+        status: read.requiresOpenaiAuth === false ? 'signed-in' : 'signed-out',
+      });
+    }
+    const account = {
+      type: read.account.type,
+      ...(read.account.planType ? { planType: read.account.planType } : {}),
+    };
     let quota: CodexAccountUsageResult | undefined;
     if (includeQuota) {
       try {
@@ -342,8 +384,53 @@ export class CodexAccountProbe {
     }
     return this.result({
       status: 'signed-in',
-      ...(account ? { account } : {}),
+      account,
       ...(quota ? { quota } : {}),
     });
   }
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    // degradation-audit: optional-capability - a missing home is valid before sign-in; its lexical path is its identity.
+    return path;
+  }
+}
+
+function pathEntry(
+  path: string,
+): { kind: 'directory'; realpath: string } | { kind: 'missing' } {
+  try {
+    const realpath = realpathSync(path);
+    return statSync(realpath).isDirectory()
+      ? { kind: 'directory', realpath }
+      : { kind: 'missing' };
+  } catch {
+    // degradation-audit: optional-capability - the profile builder receives an explicit missing path and decides.
+    return { kind: 'missing' };
+  }
+}
+
+export function buildCodexAccountProbeProfile(home: string): CodexExecutionProfile {
+  const cwd = realPath(tmpdir());
+  const paths: CodexExecutionProfileInput['paths'] = {
+    platform: process.platform === 'win32' ? 'win32' : 'posix',
+    baseDirectory: cwd,
+    entries: { [home]: pathEntry(home), [cwd]: pathEntry(cwd) },
+  };
+  return buildCodexExecutionProfile({
+    session: {
+      contextId: randomUUID(),
+      consumer: 'usage',
+      normalizedHome: home,
+      providerId: 'codex',
+      workspaceId: cwd,
+      cwd,
+      model: undefined,
+      permissionLevel: 'ask',
+    },
+    paths,
+  });
 }

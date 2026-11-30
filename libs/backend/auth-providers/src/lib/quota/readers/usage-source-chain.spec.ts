@@ -68,8 +68,8 @@ describe('failure ranking', () => {
     id: reason, label: 'provider-api', read: async () => ({ ok: false, source: 'provider-api', reason }),
   });
   it.each([
-    [['no-oauth', 'no-local-server', 'cli-not-signed-in'], 'cli-not-signed-in'],
-    [['source-not-applicable', 'no-local-server', 'cli-not-found'], 'cli-not-found'],
+    [['no-usage-windows', 'usage-auth-rejected', 'cli-not-signed-in'], 'cli-not-signed-in'],
+    [['source-not-applicable', 'no-usage-windows', 'cli-not-found'], 'cli-not-found'],
     [['source-not-applicable', 'cli-exit-error'], 'cli-exit-error'],
   ] as const)('prefers the last applicable stage', async (reasons, expected) => {
     const result = await readUsageSourceChain(reasons.map(failed), request);

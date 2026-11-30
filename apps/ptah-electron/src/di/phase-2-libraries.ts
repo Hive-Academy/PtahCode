@@ -13,6 +13,7 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { resolve, join } from 'node:path';
 import { resolveReviewRootsForPath } from '../services/review/resolve-review-roots-for-path';
+import { registerElectronCodexAccountProbe } from './codex-account-probe-composition';
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerTaskEndHookComposition } from './task-end-hook-composition';
 import { registerElectronTreeSitterWorker } from './tree-sitter-worker-composition';
@@ -289,6 +290,8 @@ export function registerPhase2Libraries(
     getProcessSpawner: () =>
       container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
   });
+  // Install the Electron executable selection before auth providers register their fallback.
+  registerElectronCodexAccountProbe(container, logger);
   registerAuthProvidersServices(container, logger);
   registerUsageAnalytics(container);
   container.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, {

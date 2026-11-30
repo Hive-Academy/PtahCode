@@ -55,9 +55,7 @@ import {
 import {
   CODEX_AUTH_SOURCE_ENV,
   ISOLATED_FILE_SETTINGS_FILE,
-  ISOLATED_PRODUCT_CONFIG_FILE,
   RECORDING_DEADLINE_ENV,
-  UNREACHABLE_OAUTH_TOKEN_ENDPOINT,
 } from './recording-bootstrap';
 import {
   MEMORY_SKILLS_PLAN_ENV,
@@ -803,16 +801,11 @@ describe('runMemorySkillsHost', () => {
     );
   });
 
-  it('sets the unreachable oauth endpoint only in record mode', async () => {
+  it('leaves product settings empty when record mode has no plan settings', async () => {
     writePlan({ cassetteMode: 'record' });
     const settings = new MemorySettings();
     await runMemorySkillsHost(deps({ boot: bootWith(settings, true) }));
-    expect(
-      settings.written.get('ptah.provider.openai-codex.oauthTokenEndpoint'),
-    ).toBe(UNREACHABLE_OAUTH_TOKEN_ENDPOINT);
-    expect(completion().settings?.names).toEqual([
-      'provider.openai-codex.oauthTokenEndpoint',
-    ]);
+    expect(completion().settings).toBeUndefined();
   });
 
   it('discards a staged cassette when provenance is an alias', async () => {
@@ -1026,18 +1019,14 @@ describe('runMemorySkillsHost', () => {
     }
   });
 
-  it('seeds active Codex auth into file settings and the oauth endpoint into config.json before the engine starts', async () => {
+  it('seeds active Codex auth into file settings while preserving config.json before the engine starts', async () => {
     writePlan({ cassetteMode: 'record' });
-    const configPath = join(
-      isolation.userDataPath,
-      ISOLATED_PRODUCT_CONFIG_FILE,
-    );
+    const configPath = join(isolation.userDataPath, 'config.json');
     const settingsPath = join(
       isolation.userDataPath,
       ISOLATED_FILE_SETTINGS_FILE,
     );
     writeFileSync(configPath, `${JSON.stringify({ ptah: { mcpPort: 1 } })}\n`);
-    let endpointBeforeEngine = '';
     let authMethodBeforeEngine = '';
     let providerBeforeEngine = '';
     let preserved: unknown;
@@ -1050,9 +1039,6 @@ describe('runMemorySkillsHost', () => {
       const config = JSON.parse(readFileSync(configPath, 'utf8')) as {
         ptah: Record<string, unknown>;
       };
-      endpointBeforeEngine = String(
-        config.ptah['provider.openai-codex.oauthTokenEndpoint'],
-      );
       const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<
         string,
         unknown
@@ -1084,7 +1070,6 @@ describe('runMemorySkillsHost', () => {
     await runMemorySkillsHost(deps({ boot }));
     expect(events.indexOf('boot')).toBeLessThan(events.indexOf('engine'));
     expect(events.indexOf('engine')).toBeLessThan(events.indexOf('mcp'));
-    expect(endpointBeforeEngine).toBe(UNREACHABLE_OAUTH_TOKEN_ENDPOINT);
     expect(authMethodBeforeEngine).toBe('thirdParty');
     expect(providerBeforeEngine).toBe('openai-codex');
     expect(preserved).toBe(1);
@@ -1092,10 +1077,7 @@ describe('runMemorySkillsHost', () => {
 
   it('does not seed isolated config.json before the engine in replay', async () => {
     writePlan();
-    const configPath = join(
-      isolation.userDataPath,
-      ISOLATED_PRODUCT_CONFIG_FILE,
-    );
+    const configPath = join(isolation.userDataPath, 'config.json');
     let configExisted = true;
     const boot: MemorySkillsHostDeps['boot'] = async (options) => {
       await options.beforeEngineBoot?.({

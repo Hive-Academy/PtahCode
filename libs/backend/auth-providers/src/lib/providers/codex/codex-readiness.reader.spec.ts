@@ -69,6 +69,22 @@ describe('CodexReadinessReader', () => {
     expect(result.signIn).toEqual({ outcome: 'signed-out' });
   });
 
+  it('queues an ordinary read behind an invalidated in-flight read', async () => {
+    const priorSignIn = deferred<'signed-out'>();
+    const { reader, signIn } = setup({ signIn: async () => 'signed-in' });
+    signIn.mockReturnValueOnce(priorSignIn.promise);
+
+    const prior = reader.read();
+    reader.clearCache();
+    const next = reader.read();
+    priorSignIn.resolve('signed-out');
+
+    await expect(prior).resolves.toMatchObject({ signIn: { outcome: 'signed-out' } });
+    await expect(next).resolves.toMatchObject({ signIn: { outcome: 'signed-in' } });
+    await expect(reader.read()).resolves.toMatchObject({ signIn: { outcome: 'signed-in' } });
+    expect(signIn).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a found binary when auth is stale or the home is explicitly empty', async () => {
     const stale = setup({ signIn: async () => 'stale' });
     expect((await stale.reader.read()).signIn).toEqual({ outcome: 'stale' });
@@ -85,10 +101,9 @@ describe('CodexReadinessReader', () => {
       outcome: 'unreadable',
       unreadable: 'home',
     });
-    const unreadableFile = setup({ signIn: async () => 'unreadable' });
-    expect((await unreadableFile.reader.read()).signIn).toEqual({
+    const unreadable = setup({ signIn: async () => 'unreadable' });
+    expect((await unreadable.reader.read()).signIn).toEqual({
       outcome: 'unreadable',
-      unreadable: 'auth-file',
     });
   });
 
@@ -222,7 +237,7 @@ describe('CodexReadinessReader', () => {
       [
         'request failure',
         probed({ status: 'unavailable', stage: 'request' }),
-        { outcome: 'unreadable', unreadable: 'auth-file' },
+        { outcome: 'unreadable' },
       ],
     ])(
       'maps a %s answer without reading auth.json',
@@ -240,8 +255,7 @@ describe('CodexReadinessReader', () => {
       );
       expect((await reader.read()).signIn).toEqual({
         outcome: 'unreadable',
-        unreadable: 'auth-file',
-      });
+        });
       expect(signIn).not.toHaveBeenCalled();
     });
 

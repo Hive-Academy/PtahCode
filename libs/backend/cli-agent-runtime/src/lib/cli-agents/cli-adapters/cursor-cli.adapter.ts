@@ -246,7 +246,7 @@ export class CursorCliAdapter implements CliAdapter {
    *
    * Order: CURSOR_API_KEY env var, then the injected resolver's secret.
    * Resolved lazily (per call) so changes applied after construction are
-   * honoured, mirroring FileCodexLaneCredentialProbe.check(). A resolver failure is
+   * honoured. A resolver failure is
    * the ordinary "not configured" state: the fixed-text log line deliberately
    * carries no error detail, which may embed secret material.
    */
