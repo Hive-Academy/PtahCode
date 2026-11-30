@@ -66,4 +66,14 @@ describe('SessionChildStartStore', () => {
     await store.save([record]);
     expect(store.load()).toMatchObject([{ startup: { kind: 'queued', reason: 'memory' } }]);
   });
+
+  it('reports a failed write to the caller and keeps later saves usable', async () => {
+    const store = new SessionChildStartStore(join(file, 'startup.json'), report);
+    await writeFile(file, 'file blocks the store directory');
+    await expect(store.save([record])).resolves.toBe(false);
+    expect(report).toHaveBeenCalledTimes(1);
+    await rm(file);
+    await expect(store.save([record])).resolves.toBe(true);
+    expect(store.load()).toMatchObject([{ childSessionId: record.childSessionId }]);
+  });
 });

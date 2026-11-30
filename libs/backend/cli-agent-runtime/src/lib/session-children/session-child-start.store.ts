@@ -90,21 +90,28 @@ export class SessionChildStartStore {
     }
   }
 
-  save(records: readonly SessionChildRecord[]): Promise<void> {
+  save(records: readonly SessionChildRecord[]): Promise<boolean> {
     const generation = this.generation;
-    this.writes = this.writes.then(async () => {
-      if (generation !== this.generation) return;
+    const saved = this.writes.then(async () => {
+      if (generation !== this.generation) return false;
       const document = this.serialize(records);
       const temporary = `${this.file}.${randomUUID()}.tmp`;
       await mkdir(dirname(this.file), { recursive: true });
       try {
         await writeFile(temporary, document, { flag: 'wx', mode: 0o600 });
-        if (generation === this.generation) renameSync(temporary, this.file);
+        if (generation !== this.generation) return false;
+        renameSync(temporary, this.file);
+        return true;
       } finally {
         await rm(temporary, { force: true });
       }
-    }).catch(this.report);
-    return this.writes;
+    }).catch((error: unknown) => {
+      // degradation-audit: reported — log the write failure and return false to the start caller.
+      this.report(error);
+      return false;
+    });
+    this.writes = saved.then(() => undefined);
+    return saved;
   }
 
   /** Explicit synchronous history clearing must survive an immediate host restart. */

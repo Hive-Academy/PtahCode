@@ -18,7 +18,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
-import { execGit } from '@ptah-extension/vscode-core';
+import { addManagedWorktree, execGit, removeManagedWorktree } from '@ptah-extension/vscode-core';
 import { ChildWorktreeProvisioner } from './child-worktree.provisioner';
 
 jest.mock('@ptah-extension/vscode-core', () => {
@@ -174,17 +174,18 @@ describe('ChildWorktreeProvisioner (real git)', () => {
     let path = '';
     let retry: ReturnType<typeof provisioner.create> | undefined;
     const branch = 'feat/timeout-retry';
+    const create = () => provisioner.create(root, branch, undefined, undefined, undefined, 'original-start');
     jest.mocked(execGit).mockImplementation(async (args, cwd, options) => {
       const result = await realGit(args, cwd, options);
       if (args[0] === 'worktree' && args[1] === 'add') {
         path = args[4];
         await git(root, 'worktree', 'lock', '--reason', 'initializing', path);
-        retry = provisioner.create(root, branch);
+        retry = create();
         throw new Error('git worktree timed out');
       }
       return result;
     });
-    const first = await provisioner.create(root, branch);
+    const first = await create();
     expect(first).toMatchObject({
       ok: false,
       reconciliationRequired: { branch },
@@ -195,7 +196,10 @@ describe('ChildWorktreeProvisioner (real git)', () => {
       reconciliationRequired: { branch },
     });
     await git(root, 'worktree', 'unlock', path);
-    const complete = await provisioner.create(root, branch);
+    await expect(
+      provisioner.create(root, branch, 'another-base', undefined, undefined, 'independent-start'),
+    ).resolves.toMatchObject({ ok: false, refusal: 'branch-exists' });
+    const complete = await create();
     expect(complete).toMatchObject({ ok: true });
     expect(
       jest
@@ -205,6 +209,29 @@ describe('ChildWorktreeProvisioner (real git)', () => {
         ),
     ).toHaveLength(1);
     if (complete.ok) await provisioner.rollback(complete.worktree);
+  });
+
+  it('keeps a normal checkout recoverable until the provider commits it', async () => {
+    const branch = 'feat/provider-settlement';
+    const owner = 'provider-start';
+    const result = await provisioner.create(root, branch, undefined, undefined, undefined, owner);
+    if (!result.ok) throw new Error(result.detail);
+    const restarted = new ChildWorktreeProvisioner(output, null);
+    const reconcile = (id: string) =>
+      restarted.reconcile(root, branch, id, new AbortController().signal, () => undefined);
+    try {
+      await expect(reconcile('another-start')).resolves.toEqual({ kind: 'liveness-unknown' });
+      const path = result.worktree.worktreePath;
+      await expect(addManagedWorktree(root, path, branch, false, realGit))
+        .rejects.toThrow('Checkout requires reconciliation');
+      await expect(removeManagedWorktree(root, path, true, realGit))
+        .rejects.toThrow('Checkout requires reconciliation');
+      await expect(reconcile(owner)).resolves.toEqual({ kind: 'complete' });
+      await restarted.commitCheckout(result.worktree);
+      await expect(reconcile(owner)).resolves.toEqual({ kind: 'absent' });
+    } finally {
+      await restarted.rollback(result.worktree);
+    }
   });
 
   it('refuses a name git rejects and a base ref that is not a commit', async () => {

@@ -54,6 +54,7 @@ export interface ChildWorktree {
   readonly worktreePath: string;
   /** The commit the branch was created at. */
   readonly baseSha: string;
+  readonly childStartId?: string;
   /** Only a worktree created by this start may be rolled back. */
   readonly owned?: boolean;
 }
@@ -112,6 +113,7 @@ export class ChildWorktreeProvisioner {
     baseRef?: string,
     signal?: AbortSignal,
     onLeaseAcquired?: () => void,
+    childStartId?: string,
   ): Promise<ChildWorktreeCreateResult> {
     // A leading '-' would reach git as an option, never as a name.
     if (!branch.trim() || branch.startsWith('-')) {
@@ -143,9 +145,14 @@ export class ChildWorktreeProvisioner {
           }
 
           const worktreePath = resolveWorktreePath(root, branch);
-          const pending = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git);
+          const journal = await readPendingWorktreeCheckout(commonDir, worktreePath);
+          if (journal && journal.phase !== 'prepared' &&
+            (!childStartId || journal.childStartId !== childStartId)) {
+            return refuse('branch-exists', 'A different operation owns the pending checkout');
+          }
+          const pending = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git, childStartId);
           if (pending.kind !== 'absent') {
-            const worktree = { ...pending.checkout, root, owned: true };
+            const worktree = { ...pending.checkout, root, owned: true, childStartId };
             if (
               worktree.branch !== branch ||
               pending.kind !== 'complete'
@@ -206,6 +213,7 @@ export class ChildWorktreeProvisioner {
             worktreePath,
             baseSha,
             owned: true,
+            ...(childStartId ? { childStartId } : {}),
           };
           return this.addAndVerify(worktree, commonDir);
         },
@@ -274,10 +282,21 @@ export class ChildWorktreeProvisioner {
   }
 
   /** Reconcile the previous checkout while excluding managed mutations. */
-  async reconcile(root: string, branch: string): Promise<ChildCheckoutReconciliation> {
+  async reconcile(
+    root: string,
+    branch: string,
+    childStartId: string,
+    signal: AbortSignal,
+    onLeaseAcquired: () => void,
+  ): Promise<ChildCheckoutReconciliation> {
     const worktreePath = resolveWorktreePath(root, branch);
     return withWorktreeMutationLease(root, async (commonDir) => {
-      const outcome = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git);
+      onLeaseAcquired();
+      const journal = await readPendingWorktreeCheckout(commonDir, worktreePath);
+      if (!journal) return { kind: 'absent' };
+      if (journal.phase !== 'prepared' && journal.childStartId !== childStartId)
+        return { kind: 'liveness-unknown' };
+      const outcome = await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git, childStartId);
       if (outcome.kind === 'absent') return outcome;
       if (outcome.checkout.branch !== branch) return { kind: 'liveness-unknown' };
       if (outcome.kind !== 'incomplete') return { kind: outcome.kind };
@@ -285,6 +304,17 @@ export class ChildWorktreeProvisioner {
       const cleaned = rollback.every((step) => step.status !== 'failed');
       if (cleaned) await clearPendingWorktreeCheckout(commonDir, worktreePath);
       return { kind: 'incomplete', cleaned, rollback };
+    }, this.git, signal);
+  }
+
+  /** Release the startup journal after the provider has accepted the child. */
+  async commitCheckout(worktree: ChildWorktree): Promise<void> {
+    const { childStartId } = worktree;
+    if (!childStartId) return;
+    await withWorktreeMutationLease(worktree.root, async (commonDir) => {
+      const journal = await readPendingWorktreeCheckout(commonDir, worktree.worktreePath);
+      if (journal?.childStartId === childStartId)
+        await clearPendingWorktreeCheckout(commonDir, worktree.worktreePath);
     }, this.git);
   }
 
@@ -297,9 +327,8 @@ export class ChildWorktreeProvisioner {
       return await withWorktreeMutationLease(
         worktree.root,
         async (commonDir) => {
-          if (
-            await readPendingWorktreeCheckout(commonDir, worktree.worktreePath)
-          ) {
+          const journal = await readPendingWorktreeCheckout(commonDir, worktree.worktreePath);
+          if (journal && (!worktree.childStartId || journal.childStartId !== worktree.childStartId)) {
             return [
               rollbackStep(
                 worktree,
@@ -309,7 +338,10 @@ export class ChildWorktreeProvisioner {
               ),
             ];
           }
-          return this.rollbackOwned(worktree, commonDir, false);
+          const steps = await this.rollbackOwned(worktree, commonDir, false);
+          if (journal && steps.every((step) => step.status !== 'failed'))
+            await clearPendingWorktreeCheckout(commonDir, worktree.worktreePath);
+          return steps;
         },
         this.git,
       );
@@ -322,8 +354,10 @@ export class ChildWorktreeProvisioner {
     worktree: ChildWorktree,
     commonDir: string,
   ): Promise<ChildWorktreeCreateResult> {
-    const { root, branch, worktreePath, baseSha } = worktree;
-    const tracking = await recordPendingWorktreeCheckout(commonDir, worktree, this.git);
+    const { root, branch, worktreePath, baseSha, childStartId } = worktree;
+    const tracking = await recordPendingWorktreeCheckout(
+      commonDir, { root, branch, worktreePath, baseSha, childStartId }, this.git,
+    );
     let added;
     try {
       added = await this.git(
@@ -337,7 +371,7 @@ export class ChildWorktreeProvisioner {
         return refuse('worktree-failed', error.message);
       }
       if (
-        (await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git))
+        (await reconcilePendingWorktreeCheckout(commonDir, root, worktreePath, this.git, childStartId))
           .kind === 'complete'
       ) {
         return this.finishCheckout(worktree, commonDir);
@@ -382,7 +416,7 @@ export class ChildWorktreeProvisioner {
       const link = await linkWorktreeNodeModules(root, worktreePath, this.git);
       if (link.status === 'source-absent')
         this.log(`Skipped dependency link at ${link.linkPath}: source absent`);
-      await clearPendingWorktreeCheckout(commonDir, worktreePath);
+      if (!worktree.childStartId) await clearPendingWorktreeCheckout(commonDir, worktreePath);
       this.log(`created ${worktreePath} on ${branch} at ${baseSha}`);
       return { ok: true, worktree };
     } catch (error) {

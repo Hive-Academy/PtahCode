@@ -204,6 +204,66 @@ export async function unlinkWorktreeNodeModules(
   return { status: 'removed', linkPath };
 }
 
+async function resolveCheckoutBase(
+  root: string,
+  branch: string,
+  createBranch: boolean,
+  run: GitWriteRunner,
+): Promise<{ baseSha: string; trackingRef?: string }> {
+  const verify = (ref: string) =>
+    run(['rev-parse', '--verify', '--end-of-options', ref], root);
+  const base = await verify(createBranch ? 'HEAD' : `refs/heads/${branch}`);
+  if (base.exitCode === 0 && base.stdout.trim()) {
+    return { baseSha: base.stdout.trim() };
+  }
+  const resolutionError = () =>
+    new Error(base.stderr.trim() || 'Cannot resolve checkout commit');
+  if (createBranch) throw resolutionError();
+
+  const remotes = await run(['remote'], root);
+  if (remotes.exitCode !== 0) throw resolutionError();
+  const source = `refs/heads/${branch}`;
+  const candidates: Array<{ remote: string; baseSha: string; trackingRef: string }> = [];
+  for (const remote of remotes.stdout.trim().split(/\r?\n/).filter(Boolean)) {
+    const fetch = await run(['config', '--get-all', `remote.${remote}.fetch`], root);
+    if (fetch.exitCode === 1) continue;
+    if (fetch.exitCode !== 0) throw resolutionError();
+    // Git resolves the branch through the remote's fetch mapping.
+    for (const refspec of fetch.stdout.trim().split(/\r?\n/)) {
+      const [from, to] = refspec.replace(/^\+/, '').split(':');
+      if (!to?.startsWith('refs/')) continue;
+      const star = from.indexOf('*');
+      let trackingRef: string;
+      if (star === -1) {
+        if (from !== source) continue;
+        trackingRef = to;
+      } else {
+        const prefix = from.slice(0, star);
+        const suffix = from.slice(star + 1);
+        if (!source.startsWith(prefix) || !source.endsWith(suffix) ||
+          source.length < prefix.length + suffix.length) continue;
+        trackingRef = to.replace('*', () =>
+          source.slice(prefix.length, source.length - suffix.length),
+        );
+      }
+      const resolved = await verify(trackingRef);
+      if (resolved.exitCode === 0 && resolved.stdout.trim()) {
+        candidates.push({ remote, trackingRef, baseSha: resolved.stdout.trim() });
+      }
+      break;
+    }
+  }
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length > 1) {
+    const preferred = await run(['config', '--get', 'checkout.defaultRemote'], root);
+    const selected = preferred.exitCode === 0 &&
+      candidates.find(({ remote }) => remote === preferred.stdout.trim());
+    if (selected) return selected;
+    throw new Error(`Multiple remotes track branch: ${branch}`);
+  }
+  throw resolutionError();
+}
+
 export async function addManagedWorktree(
   root: string,
   worktreePath: string,
@@ -237,35 +297,24 @@ export async function addManagedWorktree(
         });
         if (target && !target.isDirectory())
           throw new Error(`Worktree path is not a directory: ${worktreePath}`);
-        const base = await run(
-          [
-            'rev-parse',
-            '--verify',
-            '--end-of-options',
-            createBranch ? 'HEAD' : `refs/heads/${branch}`,
-          ],
-          root,
-        );
-        if (base.exitCode !== 0 || !base.stdout.trim())
-          throw new Error(
-            base.stderr.trim() || 'Cannot resolve checkout commit',
-          );
+        const { baseSha, trackingRef } = await resolveCheckoutBase(root, branch, createBranch, run);
         const checkout = {
           root,
           worktreePath,
           branch,
-          baseSha: base.stdout.trim(),
+          baseSha,
         };
         const tracking = await recordPendingWorktreeCheckout(commonDir, checkout, run);
-        const args = createBranch
+        const args = createBranch || trackingRef
           ? [
               'worktree',
               'add',
+              ...(trackingRef ? ['--track'] : []),
               '-b',
               branch,
               '--end-of-options',
               worktreePath,
-              checkout.baseSha,
+              trackingRef ?? checkout.baseSha,
             ]
           : ['worktree', 'add', '--end-of-options', worktreePath, branch];
         const added = await run(args, root, {
@@ -337,6 +386,25 @@ export async function removeManagedWorktree(
         throw new Error(
           `Worktree is locked${entry.lockReason ? ` (${entry.lockReason})` : ''}; unlock it before removing it.`,
         );
+      if (!force) {
+        const dependencies = await inspectWorktreeNodeModules(root, target, run);
+        if (dependencies.status === 'linked') {
+          const status = await run(
+            ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'],
+            target,
+            { timeoutMs: WORKTREE_GIT_TIMEOUT_MS },
+          );
+          if (status.exitCode !== 0) {
+            throw new Error(status.stderr.trim() || 'Cannot verify worktree cleanliness');
+          }
+          const dirty = status.stdout.split('\0').some((record) =>
+            record && record !== '?? node_modules' && !record.startsWith('?? node_modules/'),
+          );
+          if (dirty) {
+            throw new Error('Worktree contains modified or untracked files');
+          }
+        }
+      }
       const link = await unlinkWorktreeNodeModules(root, target, run);
       const args = [
         'worktree',

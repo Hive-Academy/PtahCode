@@ -59,9 +59,15 @@ describe('ReviewWorktreeService.create', () => {
     expect(run.mock.calls.some((call) => call[2][0] === 'fetch')).toBe(false);
   });
 
-  it('fetches a missing PR head and rechecks the commit', async () => {
+  it('fetches and verifies a missing PR head before acquiring the worktree lease', async () => {
     let probes = 0;
     const { service, run } = setup((args) => {
+      if (args[0] === 'cat-file' || args[0] === 'fetch') {
+        expect(withWorktreeMutationLease).not.toHaveBeenCalled();
+      }
+      if (args[0] === 'worktree' && args[1] === 'add') {
+        expect(withWorktreeMutationLease).toHaveBeenCalledTimes(1);
+      }
       if (args[0] === 'cat-file') return ++probes === 1 ? { ...ok(), exitCode: 1 } : ok();
       return args[0] === 'rev-parse' ? ok(sha) : ok();
     });

@@ -254,4 +254,23 @@ describe('TaskWriterService.create deadlines and request identity', () => {
     expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(1);
     expect(fs.writeFile).toHaveBeenCalledTimes(1);
   });
+
+  it('retains a settled request at capacity and admits new requests after expiry', async () => {
+    const { writer, fs } = makeWriter();
+    const first = await writer.create(ROOT, input, options('retained'));
+    expect(first.success).toBe(true);
+    for (let index = 0; index < 127; index += 1) {
+      await expect(writer.create(ROOT, input, options(`fill-${index}`)))
+        .resolves.toMatchObject({ success: true });
+    }
+
+    await expect(writer.create(ROOT, input, options('new-request')))
+      .resolves.toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+    await expect(writer.create(ROOT, input, options('retained'))).resolves.toEqual(first);
+    expect(fs.createDirectoryExclusive).toHaveBeenCalledTimes(128);
+
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    await expect(writer.create(ROOT, input, options('new-request')))
+      .resolves.toMatchObject({ success: true });
+  });
 });

@@ -9,7 +9,7 @@ import {
 } from '@ptah-extension/shared';
 import { DEFAULT_GIT_TIMEOUT_MS, execGit, type ExecGitOptions } from './exec-git';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
-import { readProcessStartTime } from './process-start-time';
+import { readProcessScope, readProcessStartTime } from './process-start-time';
 
 export function worktreePathKey(value: string): string {
   const normalized = path.resolve(value);
@@ -51,10 +51,16 @@ export async function readManagedWorktrees(
   const result = await run(['worktree', 'list', '--porcelain', '-z'], root, {
     timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
   });
-  if (result.exitCode !== 0)
+  if (result.exitCode !== 0) {
+    if (/unknown (?:switch|option)\s+['`"]-?z['`"]/i.test(result.stderr)) {
+      throw new Error(
+        'Git 2.36 or later is required to manage worktrees (worktree list --porcelain -z).',
+      );
+    }
     throw new Error(
       result.stderr.trim() || 'Cannot verify worktree registrations',
     );
+  }
   const entries = parseWorktreeList(result.stdout);
   if (!entries.length)
     throw new Error('Git reported no worktree registrations');
@@ -70,7 +76,7 @@ function ownerIsDead(pid: number): boolean {
   }
 }
 
-const ticketPattern = /^(choosing|\d+)-(\d+)-(\d+)-([a-f0-9-]+)$/;
+const ticketPattern = /^(choosing|\d+)-(\d+)-(\d+)-((?:([a-f0-9]{64})-)?[a-f0-9-]+)$/;
 const processIdentityPrefix = '000';
 
 function startTimeKey(startTime: string): string {
@@ -78,17 +84,29 @@ function startTimeKey(startTime: string): string {
   return processIdentityPrefix + BigInt(`0x${hash}`).toString(10);
 }
 
-async function queueEntries(queue: string, localIdentity: string) {
+async function processScopeKey(): Promise<string | undefined> {
+  const scope = await readProcessScope();
+  return scope && createHash('sha256').update(scope).digest('hex');
+}
+
+async function queueEntries(
+  queue: string,
+  localIdentity: string,
+  localScope: string | undefined,
+) {
   const entries = await fs.readdir(queue);
   const live = [];
   for (const name of entries) {
     const match = ticketPattern.exec(name);
     if (!match) continue;
     const pid = Number(match[2]);
-    const dead = ownerIsDead(pid);
-    const currentTicket = match[3].startsWith(processIdentityPrefix);
-    const startTime = dead || !currentTicket ? undefined
-      : pid === process.pid ? localIdentity : await readProcessStartTime(pid);
+    // Legacy tickets and tickets from other PID namespaces stay in the queue.
+    const local = localScope !== undefined && match[5] === localScope &&
+      Number.isSafeInteger(pid) && pid > 0;
+    const dead = local && ownerIsDead(pid);
+    const startTime = local && !dead && match[3].startsWith(processIdentityPrefix)
+      ? pid === process.pid ? localIdentity : await readProcessStartTime(pid)
+      : undefined;
     const reused = startTime && startTimeKey(startTime) !== match[3];
     if (dead || reused) {
       await fs.unlink(path.join(queue, name)).catch((error: unknown) => {
@@ -119,14 +137,18 @@ export async function withWorktreeMutationLease<T>(
   if (!(await fs.lstat(queue)).isDirectory()) {
     throw new Error(`Expected a directory for the worktree lease: ${queue}`);
   }
-  const id = randomUUID();
-  const startTime = await readProcessStartTime(process.pid);
+  const [startTime, localScope] = await Promise.all([
+    readProcessStartTime(process.pid),
+    processScopeKey(),
+  ]);
   if (!startTime) throw new Error('Cannot establish worktree lease owner identity');
+  const attempt = randomUUID();
+  const id = localScope ? `${localScope}-${attempt}` : attempt;
   const identity = `${process.pid}-${startTimeKey(startTime)}-${id}`;
   let entry = path.join(queue, `choosing-${identity}`);
   await fs.writeFile(entry, '', { flag: 'wx' });
   try {
-    const entries = await queueEntries(queue, startTime);
+    const entries = await queueEntries(queue, startTime, localScope);
     // Publish intent before choosing a number. Other holders wait for that
     // choice, and a later arrival sees all already-published ticket numbers.
     const number =
@@ -138,7 +160,7 @@ export async function withWorktreeMutationLease<T>(
     await fs.rename(entry, published);
     entry = published;
     while (true) {
-      const waiting = await queueEntries(queue, startTime);
+      const waiting = await queueEntries(queue, startTime, localScope);
       signal?.throwIfAborted();
       if (
         !waiting.some(
@@ -163,12 +185,13 @@ export interface ManagedCheckout {
   readonly worktreePath: string;
   readonly branch: string;
   readonly baseSha: string;
+  readonly childStartId?: string;
 }
 
 interface CheckoutJournal extends ManagedCheckout {
   readonly attempt?: string;
   readonly phase?: 'prepared' | 'spawning' | 'closed';
-  readonly process?: { readonly pid: number; readonly startTime: string };
+  readonly process?: { readonly pid: number; readonly startTime: string; readonly scope?: string };
 }
 
 function pendingCheckoutPath(commonDir: string, worktreePath: string): string {
@@ -204,6 +227,8 @@ export async function readPendingWorktreeCheckout(
         worktreePath: record.worktreePath,
         branch: record.branch,
         baseSha: record.baseSha,
+        ...('childStartId' in record && typeof record.childStartId === 'string'
+          ? { childStartId: record.childStartId } : {}),
         attempt: 'attempt' in record && typeof record.attempt === 'string' ? record.attempt : undefined,
         phase: 'phase' in record &&
           (record.phase === 'prepared' || record.phase === 'spawning' || record.phase === 'closed')
@@ -212,7 +237,12 @@ export async function readPendingWorktreeCheckout(
           typeof record.process === 'object' &&
           'pid' in record.process && typeof record.process.pid === 'number' &&
           'startTime' in record.process && typeof record.process.startTime === 'string'
-          ? { pid: record.process.pid, startTime: record.process.startTime }
+          ? {
+              pid: record.process.pid,
+              startTime: record.process.startTime,
+              ...('scope' in record.process && typeof record.process.scope === 'string'
+                ? { scope: record.process.scope } : {}),
+            }
           : undefined,
       };
     }
@@ -255,16 +285,31 @@ export async function recordPendingWorktreeCheckout(
     const outcome = prior && await reconcilePendingWorktreeCheckout(
       commonDir, checkout.root, candidate.worktreePath, run,
     );
-    if (!outcome || outcome.kind === 'liveness-unknown' ||
-      (outcome.kind === 'incomplete' && prior?.branch === checkout.branch)) {
+    if (!outcome || (
+      (outcome.kind === 'liveness-unknown' || outcome.kind === 'incomplete') &&
+      prior?.branch === checkout.branch
+    )) {
       throw new Error(
         `Another checkout requires reconciliation: ${candidate.worktreePath}`,
       );
     }
   }
+  const scope = await processScopeKey();
   const attempt = randomUUID();
   const initial: CheckoutJournal = { ...checkout, attempt, phase: 'prepared' };
-  await fs.writeFile(destination, JSON.stringify(initial), { flag: 'wx' });
+  const staging = `${destination}.${attempt}.prepared`;
+  const file = await fs.open(staging, 'wx');
+  try {
+    try {
+      await file.writeFile(JSON.stringify(initial));
+    } finally {
+      await file.close();
+    }
+    // Publish the complete file in one step and preserve any existing attempt.
+    await fs.link(staging, destination);
+  } finally {
+    await fs.unlink(staging);
+  }
   let journal = initial;
   const update = (fields: Partial<CheckoutJournal>): void => {
     const current: unknown = JSON.parse(readFileSync(destination, 'utf8'));
@@ -290,10 +335,9 @@ export async function recordPendingWorktreeCheckout(
   };
   return {
     beforeSpawn: () => update({ phase: 'spawning' }),
-    onSpawn: (pid) => {
-      void readProcessStartTime(pid).then((startTime) => {
-        if (startTime) observe({ process: { pid, startTime } });
-      });
+    onSpawn: async (pid) => {
+      const startTime = await readProcessStartTime(pid);
+      if (startTime) observe({ process: { pid, startTime, scope } });
     },
     onClose: () => observe({ phase: 'closed' }),
   };
@@ -309,6 +353,7 @@ export async function reconcilePendingWorktreeCheckout(
   root: string,
   worktreePath: string,
   run: GitWriteRunner,
+  childStartId?: string,
 ): Promise<ManagedCheckoutReconciliation> {
   const journal = await readPendingWorktreeCheckout(commonDir, worktreePath);
   if (!journal) return { kind: 'absent' };
@@ -317,9 +362,13 @@ export async function reconcilePendingWorktreeCheckout(
     await clearPendingWorktreeCheckout(commonDir, worktreePath);
     return { kind: 'absent' };
   }
+  if (journal.childStartId !== undefined && journal.childStartId !== childStartId) {
+    return { kind: 'liveness-unknown', checkout };
+  }
   if (journal.phase === 'spawning') {
     const owner = journal.process;
-    if (!owner) return { kind: 'liveness-unknown', checkout };
+    if (!owner?.scope || await processScopeKey() !== owner.scope)
+      return { kind: 'liveness-unknown', checkout };
     if (!ownerIsDead(owner.pid)) {
       const startTime = await readProcessStartTime(owner.pid);
       if (!startTime || startTime === owner.startTime)

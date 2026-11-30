@@ -135,6 +135,8 @@ describe('SessionChildRegistry', () => {
       const registry = new SessionChildRegistry();
       addChild(registry, 'a');
       registry.succeed('a', record('b', { sdkSessionId: 'sdk-b' }), 'x');
+      const reserveWaiter = jest.fn(() => registry.reserveSlot(1));
+      registry.onSlotReleased(reserveWaiter);
       expect(registry.revertSuccession('a', 'wrong')).toBeUndefined();
       expect(registry.revertSuccession('a', 'b')).toMatchObject({ childSessionId: 'a' });
       expect(registry.get('a')?.terminalStatus).toBeUndefined();
@@ -143,6 +145,11 @@ describe('SessionChildRegistry', () => {
       expect(registry.get('sdk-b')).toBeUndefined();
       expect(registry.liveCount()).toBe(1);
       expect(registry.resolveLatest('a')?.childSessionId).toBe('a');
+      expect(reserveWaiter).not.toHaveBeenCalled();
+      expect(registry.reserveSlot(1)).toBeNull();
+      registry.remove('a');
+      expect(reserveWaiter).toHaveBeenCalledTimes(1);
+      expect(reserveWaiter.mock.results[0]?.value).toMatchObject({ id: expect.any(Number) });
     });
 
     it('resolves a three-child chain from tab and SDK ids', () => {

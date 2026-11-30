@@ -972,6 +972,27 @@ describe('git process supervision', () => {
     await expect(second).resolves.toMatchObject({ exitCode: 0 });
   });
 
+  it('isolates throwing spawn and close observers and releases the Git slot', async () => {
+    process.env['PTAH_GIT_MAX_CONCURRENT'] = '2';
+    resetGitProcessGateForTests();
+
+    const onSpawn = jest.fn(() => { throw new Error('spawn observer'); });
+    const onClose = jest.fn(() => { throw new Error('close observer'); });
+    const first = execGit(['status'], WS, { ...BG, onSpawn, onClose });
+    const second = execGit(['rev-parse', 'HEAD'], WS, BG);
+    await drain();
+    expect(onSpawn).toHaveBeenCalledTimes(1);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+    held[0].emit('close', 0);
+    await expect(first).resolves.toMatchObject({ exitCode: 0 });
+    await drain();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    held[1].emit('close', 0);
+    await expect(second).resolves.toMatchObject({ exitCode: 0 });
+  });
+
   it('drops a short call that outwaits the default queue deadline without spawning it', async () => {
     jest.useFakeTimers({
       doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'],

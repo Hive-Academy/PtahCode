@@ -738,7 +738,7 @@ interface TaskCreateReadinessContext {
 
 function readinessTimeout(context: TaskCreateReadinessContext): Error {
   const error = new Error(
-    'Task create timed out during readiness; no task folder was claimed.',
+    'Task create timed out during readiness.',
   );
   error.name = 'TASK_CREATE_TIMEOUT';
   Object.assign(error, {
@@ -1001,7 +1001,9 @@ export function buildTasksNamespace(
           requestId,
           phase: context.phase,
           deadlineMs: context.deadlineMs,
-          outcome: context.outcome,
+          outcome: context.outcome === 'no-claim' && parsed.data.requestId !== undefined
+            ? 'unknown'
+            : context.outcome,
         };
       }
       if (!context.writer) {

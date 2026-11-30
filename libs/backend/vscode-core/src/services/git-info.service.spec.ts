@@ -343,7 +343,7 @@ describe('GitInfoService — new git methods (TASK_2026_111)', () => {
 
       expect(result).toEqual({
         success: false,
-        error: 'Git 2.24 or later is required for this action.',
+        error: 'Git 2.36 or later is required to manage worktrees.',
       });
     });
   });

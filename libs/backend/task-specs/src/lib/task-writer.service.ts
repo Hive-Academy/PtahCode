@@ -485,19 +485,12 @@ export class TaskWriterService {
       this.createOperations.delete(key);
     }
     if (this.createOperations.size >= MAX_CREATE_OPERATIONS) {
-      for (const [settledKey, settled] of this.createOperations) {
-        if (settled.settledAt === undefined) continue;
-        this.createOperations.delete(settledKey);
-        break;
-      }
-    }
-    if (this.createOperations.size >= MAX_CREATE_OPERATIONS) {
       return {
         success: false,
         requestId,
         error: {
           code: 'WRITE_FAILED',
-          message: 'Too many task create operations are in flight. Retry later.',
+          message: 'Task create request capacity reached. Retry later.',
         },
       };
     }

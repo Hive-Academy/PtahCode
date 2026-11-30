@@ -267,10 +267,12 @@ interface StartGuardPass {
 type ReservedStart = StartGuardPass & { readonly reservation: SessionChildReservation };
 
 interface StartAdmission {
+  providerInvoked?: boolean;
   readonly controller: AbortController;
   readonly slot: SessionSlotTicket;
   readonly memory: SessionMemoryTicket;
   returnedQueued: boolean;
+  persistenceFailed?: boolean;
   leaseTimeout?: string;
   cancelled?: string;
   terminal?: SessionChildRecord;
@@ -452,6 +454,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private readonly recoveringStarts = new Map<string, Promise<SessionChildStartResult>>();
+  private readonly recoveryControllers = new Set<AbortController>();
 
   /** Release the worktree claim of one start; safe to call more than once. */
   private releaseAttachClaim(reservation: SessionChildReservation): void {
@@ -653,6 +656,8 @@ export class SessionSpawnerService implements ISessionSpawner {
 
     if (this.disposed)
       return this.refuseStart('chat-runtime-unavailable', 'the host is shutting down');
+    if (!guard.adapter.isSessionActive(guard.caller))
+      return this.refuseStart('unattributed-caller', 'The parent session ended before the child was admitted.');
     const existing = !request.attachToSessionId &&
       this.existingStart([guard.caller, this.sdkIdOf(guard.caller)], branch, root);
     if (existing && existing !== reuse) {
@@ -690,11 +695,15 @@ export class SessionSpawnerService implements ISessionSpawner {
       publishQueued = resolve;
     });
     const queue = async (reason: 'slot' | 'memory', detail: string) => {
-      admission.returnedQueued = true;
       const saved = this.setStartup(record, { kind: 'queued', reason, detail });
       const child = this.snapshotOf(record);
-      await saved;
-      publishQueued({ ok: true, child });
+      if (await saved) {
+        admission.returnedQueued = true;
+        publishQueued({ ok: true, child });
+      } else {
+        admission.persistenceFailed = true;
+        this.cancelAdmission(admission, 'Could not persist the child startup record.');
+      }
     };
     const run = this.runAcceptedStart(
       record, request, guard, { root, branch, task, paths, skillPrompts, resolvedSkills },
@@ -716,11 +725,34 @@ export class SessionSpawnerService implements ISessionSpawner {
   ): Promise<SessionChildStartResult> {
     if (this.pendingStarts.has(existing.childSessionId))
       return this.joinPendingStart(joined);
-    const outcome = await this.provisioner.reconcile(existing.workspaceRoot, existing.branch)
-      .catch((error: unknown) => {
+    const controller = new AbortController();
+    this.recoveryControllers.add(controller);
+    const timeoutDetail = 'Session waited for the repository checkout lease during recovery and timed out';
+    const deadline = setTimeout(() => controller.abort(), guard.settings.spawnQueueTimeoutMs);
+    deadline.unref?.();
+    let outcome;
+    try {
+      outcome = await this.provisioner.reconcile(
+        existing.workspaceRoot, existing.branch, existing.childSessionId,
+        controller.signal, () => clearTimeout(deadline),
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported — log unexpected reconciliation errors and preserve the retryable start.
+      if (!controller.signal.aborted)
         this.log(`Child checkout reconciliation failed: ${errorMessage(error)}`);
-        return { kind: 'liveness-unknown' as const };
-      });
+      outcome = { kind: 'liveness-unknown' as const };
+    } finally {
+      clearTimeout(deadline);
+      this.recoveryControllers.delete(controller);
+    }
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: this.disposed ? 'the host is shutting down' : timeoutDetail,
+        childSessionId: existing.childSessionId,
+      };
+    }
     if (outcome.kind === 'complete') {
       const started = await this.provisionAndStart(request, guard, existing);
       return started.ok ? { ...started, alreadyExists: true } : started;
@@ -766,7 +798,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       await memoryReady;
       admission.memory.admitted();
       if (admission.cancelled) throw new Error(admission.cancelled);
-      await this.setStartup(record, { kind: 'provisioning', stage: 'routing' });
+      if (!(await this.setStartup(record, { kind: 'provisioning', stage: 'routing' }))) {
+        admission.persistenceFailed = true;
+        throw new Error('Could not persist the child startup record.');
+      }
+      if (admission.persistenceFailed) throw new Error('Could not persist the child startup record.');
       result = await this.routeAndStart(id, request, { ...guard, reservation }, prepared, admission);
     } catch (error: unknown) {
       const detail = errorMessage(error);
@@ -796,10 +832,20 @@ export class SessionSpawnerService implements ISessionSpawner {
       const child = this.registry.get(id);
       return child ? { ...result, child: this.snapshotOf(child) } : result;
     }
+    if (record.startup?.kind === 'reconciliation-required' &&
+      !result.rollback && !result.reconciliationRequired) {
+      await this.setStartup(record, record.startup);
+      return { ...result, childSessionId: id };
+    }
     const detail = admission.cancelled ?? admission.leaseTimeout ?? result.detail;
-    const status = admission.cancelled ? 'stopped' : timedOut || admission.leaseTimeout ? 'timed-out' : 'failed';
+    const status = admission.persistenceFailed ? 'failed'
+      : admission.cancelled ? 'stopped'
+      : timedOut || admission.leaseTimeout ? 'timed-out' : 'failed';
     const latest = this.startupRecords.get(id) ?? record;
     if (result.reconciliationRequired) {
+      // Provider setup may already have promoted the pending entry. Restore
+      // it so a retry can use the same checkout owner after failed rollback.
+      this.registry.returnToPending(latest);
       await this.setStartup(latest, {
         kind: 'reconciliation-required',
         detail: result.detail,
@@ -1064,6 +1110,7 @@ export class SessionSpawnerService implements ISessionSpawner {
             clearDeadline();
             void this.setStartup(startupRecord, { kind: 'provisioning', stage: 'checkout' });
           },
+          childTabId,
         );
       } finally {
         clearDeadline();
@@ -1088,29 +1135,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { worktree } = provisioned;
     const afterProvision = admission.cancelled ?? admission.leaseTimeout;
     if (afterProvision)
-      return {
-        ok: false,
-        refusal: 'session-start-failed',
-        detail: afterProvision,
-        rollback:
-          worktree.owned === false
-            ? []
-            : await this.provisioner.rollback(worktree),
-      };
+      return this.failAfterCheckout(worktree, afterProvision);
     let canonicalWorktreePath: string;
     try {
       canonicalWorktreePath = await realpath(worktree.worktreePath);
     } catch (error: unknown) {
       // degradation-audit: reported - a vanished worktree is rolled back and refused.
-      return {
-        ok: false,
-        refusal: 'session-start-failed',
-        detail: `Could not resolve the child worktree: ${errorMessage(error)}`,
-        rollback:
-          worktree.owned === false
-            ? []
-            : await this.provisioner.rollback(worktree),
-      };
+      return this.failAfterCheckout(worktree, `Could not resolve the child worktree: ${errorMessage(error)}`);
     }
 
     const parentSdkSessionId = this.sdkIdOf(guard.caller);
@@ -1165,6 +1196,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         { ...record, startedAt: startupRecord.startedAt },
         { kind: 'provisioning', stage: 'provider' },
       );
+      if (admission.cancelled)
+        return await this.failStart(childTabId, runtime, admission.cancelled);
       this.registry.add(record, guard.reservation);
       this.runtimes.set(childTabId, runtime);
       runtime.releasePolicy = this.policies.register(
@@ -1172,7 +1205,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         runtime.policy,
       );
       await this.retainMcpRoot(childTabId, runtime, worktree.worktreePath);
-      const beforeHostStart = admission.cancelled;
+      const beforeHostStart = admission.cancelled ??
+        (this.runtimes.get(childTabId) !== runtime ? 'child runtime released before start' : undefined);
       if (beforeHostStart)
         return await this.failStart(childTabId, runtime, beforeHostStart);
       if (this.disposed)
@@ -1193,6 +1227,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         deliverables: paths.deliverables,
       });
       const stored = this.registry.get(childTabId) ?? record;
+      admission.providerInvoked = true;
       const outcome = await this.startOnHost(guard.host, {
         tabId: childTabId,
         workspaceRoot: root,
@@ -1233,6 +1268,12 @@ export class SessionSpawnerService implements ISessionSpawner {
 
       this.armRuntimeCap(runtime, childTabId, guard.settings.maxRuntimeMinutes);
       this.armFirstTurnWatchdog(runtime, childTabId);
+      if (worktree.childStartId) {
+        // degradation-audit: reported — log the failure and preserve the checkout journal for diagnosis.
+        await this.provisioner.commitCheckout(worktree).catch((error: unknown) => {
+          this.log(`Completed child checkout journal could not be cleared: ${errorMessage(error)}`);
+        });
+      }
       this.log(
         `started ${childTabId} (${label}) for ${guard.caller} on ${branch} in ` +
           `${worktree.worktreePath}; tab announced: ${outcome.uiAnnounced}`,
@@ -1302,6 +1343,10 @@ export class SessionSpawnerService implements ISessionSpawner {
     try {
       const retention = await this.rootRegistrar.retainRoot(worktreePath);
       if (retention.registered) {
+        if (this.runtimes.get(childTabId) !== runtime) {
+          await this.releaseMcpRoot(worktreePath);
+          return;
+        }
         runtime.mcpRoot = worktreePath;
         this.registry.update(childTabId, { subagentPtahTools: 'available' });
       } else {
@@ -1338,15 +1383,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     this.runtimes.delete(childTabId);
     const linked = this.registry.get(childTabId) !== undefined;
+    const checkoutRollback = runtime.worktree.owned === false
+      ? []
+      : await this.provisioner.rollback(runtime.worktree);
     rollback.push(
       {
         step: 'remove-link',
         ok: linked,
         ...(linked ? {} : { detail: 'the child link was never recorded' }),
       },
-      ...(runtime.worktree.owned === false
-        ? []
-        : await this.provisioner.rollback(runtime.worktree)),
+      ...checkoutRollback,
     );
     for (const step of rollback) {
       this.log(`rollback ${step.step}: ${rollbackStepOutcome(step)}`);
@@ -1356,7 +1402,22 @@ export class SessionSpawnerService implements ISessionSpawner {
       refusal: 'session-start-failed',
       detail: error,
       ...(accountRefusal ? { accountRefusal } : {}),
+      ...this.checkoutReconciliation(runtime.worktree, checkoutRollback),
       rollback,
+    };
+  }
+
+  private checkoutReconciliation(worktree: ChildWorktree, rollback: readonly SessionChildRollbackStep[]) {
+    if (!worktree.childStartId || !rollback.some(step => !step.ok)) return {};
+    const { branch, worktreePath, baseSha } = worktree;
+    return { reconciliationRequired: { branch, worktreePath, baseSha } };
+  }
+
+  private async failAfterCheckout(worktree: ChildWorktree, detail: string): Promise<SessionChildStartResult> {
+    const rollback = worktree.owned === false ? [] : await this.provisioner.rollback(worktree);
+    return {
+      ok: false, refusal: 'session-start-failed', detail, rollback,
+      ...this.checkoutReconciliation(worktree, rollback),
     };
   }
 
@@ -1708,6 +1769,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       };
     }
     const runtime = this.runtimes.get(id);
+    const admission = this.admissions.get(id);
+    if (admission && !admission.providerInvoked && runtime)
+      this.cancelAdmission(admission, 'cancelled before start: stopped by parent');
     if (runtime) {
       runtime.stopping = true;
       this.watchdogRecovery.cancel(this.firstInputKey(target, runtime));
@@ -1737,6 +1801,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         detail: `session ${id} is still active after interrupt and hard end; it was NOT marked stopped. Try again or end it from its tab.`,
       };
     }
+    if (admission && this.pendingStarts.has(id))
+      this.cancelAdmission(admission, 'cancelled during start: stopped by parent');
     this.registry.markEnded(id, 'stopped', reason, undefined, 'parent-stop');
     this.releaseResources(id);
     // After the awaited interrupt: the run is over, so no late result can
@@ -1928,6 +1994,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const controller of this.recoveryControllers) controller.abort();
     for (const admission of this.admissions.values())
       this.cancelAdmission(admission, 'cancelled before start: host disposed');
     this.startupListeners.clear();
@@ -2786,11 +2853,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { revision: ++this.startupRevision, childSessionId, workspaceRoot, label, branch, startedAt, state };
   }
 
-  private saveStartup(): Promise<void> {
-    return this.startStore?.save([...this.startupRecords.values()]) ?? Promise.resolve();
+  private saveStartup(): Promise<boolean> {
+    return this.startStore?.save([...this.startupRecords.values()]) ?? Promise.resolve(true);
   }
 
-  private setStartup(record: SessionChildRecord, state: SessionChildStartupState): Promise<void> {
+  private setStartup(record: SessionChildRecord, state: SessionChildStartupState): Promise<boolean> {
     const updated = { ...record, startup: state };
     const row = this.startupRow(updated, state);
     // Reload terminal records in completion order so pruning retains the same history.
@@ -2812,7 +2879,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     this.publishStartup({
       kind: 'removed', revision: ++this.startupRevision, workspaceRoot: row.workspaceRoot, childSessionId,
     });
-    return saved;
+    return saved.then(() => undefined);
   }
 
   private publishStartup(update: SessionChildStartupUpdate): void {

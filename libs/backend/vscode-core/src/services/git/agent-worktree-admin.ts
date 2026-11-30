@@ -134,7 +134,7 @@ export class AgentWorktreeAdmin {
       return {
         success: false,
         error: /unknown option .end-of-options'/.test(message)
-          ? 'Git 2.24 or later is required for this action.'
+          ? 'Git 2.36 or later is required to manage worktrees.'
           : message,
       };
     }

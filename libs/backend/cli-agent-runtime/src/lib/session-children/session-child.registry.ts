@@ -275,6 +275,12 @@ export class SessionChildRegistry {
       this.pending.set(record.childSessionId, record);
   }
 
+  /** Keep startup history when a failed provider launch needs reconciliation. */
+  returnToPending(record: SessionChildRecord): void {
+    if (this.removeRecord(record.childSessionId, true, false))
+      this.addPending(record);
+  }
+
   restoreStartup(record: SessionChildRecord): void {
     if (!record.terminalStatus) {
       this.addPending(record);
@@ -331,6 +337,10 @@ export class SessionChildRegistry {
 
   /** Remove a child entirely (start rollback). Returns whether it existed. */
   remove(childSessionId: string): boolean {
+    return this.removeRecord(childSessionId, true);
+  }
+
+  private removeRecord(childSessionId: string, releasesSlot: boolean, notifyRemoval = true): boolean {
     const record = this.records.get(childSessionId);
     if (!record) return false;
     this.records.delete(childSessionId);
@@ -338,8 +348,9 @@ export class SessionChildRegistry {
     if (record.sdkSessionId) this.bySdkId.delete(record.sdkSessionId);
     const index = this.endedOrder.indexOf(childSessionId);
     if (index >= 0) this.endedOrder.splice(index, 1);
-    for (const listener of this.removalListeners) listener(childSessionId);
-    if (!record.terminalStatus) this.slotReleased();
+    if (notifyRemoval)
+      for (const listener of this.removalListeners) listener(childSessionId);
+    if (releasesSlot && !record.terminalStatus) this.slotReleased();
     return true;
   }
 
@@ -680,7 +691,7 @@ export class SessionChildRegistry {
     ) {
       return undefined;
     }
-    this.remove(successorId);
+    this.removeRecord(successorId, false);
     const restored: SessionChildRecord = { ...predecessor };
     delete (restored as { terminalStatus?: SessionChildTerminalStatus })
       .terminalStatus;

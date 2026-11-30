@@ -1334,6 +1334,22 @@ describe('ptah_task_create deadlines', () => {
     expect(writer.create).not.toHaveBeenCalled();
   });
 
+  it('reports an unknown outcome when readiness stalls for a supplied request ID', async () => {
+    const { tasks, writer, index } = build();
+    const requestId = 'create-retry';
+    index.ensureStarted.mockImplementation(() => new Promise(() => undefined));
+    const pending = tasks.create({ title: 'Cold index retry', type: 'FEATURE', requestId });
+    await jest.runAllTimersAsync();
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      code: 'TASK_CREATE_TIMEOUT',
+      phase: 'readiness',
+      outcome: 'unknown',
+      requestId,
+    });
+    expect(writer.create).not.toHaveBeenCalled();
+  });
+
   it('preserves the supplied request ID and writer timeout details', async () => {
     const { tasks, writer } = build();
     const requestId = 'create-retry';

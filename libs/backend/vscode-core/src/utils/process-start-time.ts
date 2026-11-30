@@ -1,6 +1,42 @@
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { readFile, readlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { promisify } from 'node:util';
+
+/** Identity of the host and PID namespace used for local process probes. */
+export async function readProcessScope(): Promise<string | undefined> {
+  try {
+    if (process.platform === 'linux') {
+      const [boot, namespace, procPid] = await Promise.all([
+        readFile('/proc/sys/kernel/random/boot_id', 'utf8'),
+        readlink('/proc/self/ns/pid'),
+        readlink('/proc/self'),
+      ]);
+      if (procPid === String(process.pid) && boot.trim() && /^pid:\[\d+\]$/.test(namespace)) {
+        return `linux:${boot.trim()}:${namespace}`;
+      }
+      return undefined;
+    }
+    const run = promisify(execFile);
+    if (process.platform === 'win32') {
+      const { stdout } = await run('reg.exe', [
+        'query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid', '/reg:64',
+      ], { timeout: 5000, windowsHide: true });
+      const machine = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(stdout)?.[1];
+      return machine ? `win32:${hostname()}:${machine.toLowerCase()}` : undefined;
+    }
+    if (process.platform === 'darwin') {
+      const { stdout } = await run('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
+        timeout: 5000,
+      });
+      const machine = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(stdout)?.[1];
+      return machine ? `darwin:${hostname()}:${machine}` : undefined;
+    }
+  } catch {
+    // degradation-audit: optional-capability — a missing scope prevents PID-based recovery.
+  }
+  return undefined;
+}
 
 /** OS process identity. Undefined means the identity could not be established. */
 export async function readProcessStartTime(pid: number): Promise<string | undefined> {

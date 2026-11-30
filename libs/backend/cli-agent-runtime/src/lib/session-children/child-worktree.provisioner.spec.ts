@@ -352,7 +352,7 @@ describe('ChildWorktreeProvisioner.create', () => {
     expect(gitCalls()).toContain(`update-ref -d refs/heads/${BRANCH} ${SHA}`);
   });
 
-  it('preserves an unknown checkout and reconciles a retry without adding again', async () => {
+  it('preserves an unknown checkout and refuses an unowned retry', async () => {
     scriptGit({
       ...structuredClone(HAPPY),
       'check-ref-format': [
@@ -374,8 +374,12 @@ describe('ChildWorktreeProvisioner.create', () => {
     jest.mocked(reconcilePendingWorktreeCheckout).mockResolvedValue({
       kind: 'complete', checkout: CHECKOUT,
     });
+    jest.mocked(readPendingWorktreeCheckout).mockResolvedValue({
+      ...CHECKOUT, phase: 'closed',
+    });
     await expect(provisioner.create(ROOT, BRANCH)).resolves.toMatchObject({
-      ok: true,
+      ok: false,
+      refusal: 'branch-exists',
     });
     expect(
       gitCalls().filter((call) => call.startsWith('worktree add')),

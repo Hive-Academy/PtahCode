@@ -2,11 +2,13 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import {
+  addManagedWorktree,
   inspectWorktreeNodeModules,
   linkWorktreeNodeModules,
   removeManagedWorktree,
   unlinkWorktreeNodeModules,
 } from './worktree-node-modules';
+import { readPendingWorktreeCheckout } from './worktree-mutation';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
 
 let root: string;
@@ -132,25 +134,79 @@ it.each(['wrong', 'dangling'])('preserves a %s link', async (kind) => {
   expect((await fs.lstat(leaf)).isSymbolicLink()).toBe(true);
 });
 
-it('unlinks before a dirty removal refusal and leaves the dependency target intact', async () => {
+it('leaves the managed dependency link intact when the checkout is dirty', async () => {
   await fs.mkdir(path.dirname(suffix), { recursive: true });
   await fs.writeFile(suffix, 'protected');
   await linkWorktreeNodeModules(root, child, run);
-  const dirty: GitWriteRunner = async (args, cwd, options) => {
+  const dirty = jest.fn<ReturnType<GitWriteRunner>, Parameters<GitWriteRunner>>(async (args, cwd, options) => {
     if (args[0] === 'rev-parse')
       return { stdout: root, stderr: '', exitCode: 0 };
+    if (args[0] === 'status') {
+      expect(cwd).toBe(child);
+      expect((await fs.lstat(leaf)).isSymbolicLink()).toBe(true);
+      return { stdout: '?? node_modules\0 M tracked.ts\0', stderr: '', exitCode: 0 };
+    }
+    return run(args, cwd, options);
+  });
+  await expect(
+    removeManagedWorktree(root, child, false, dirty),
+  ).rejects.toThrow(/contains modified or untracked files/);
+  expect(dirty.mock.calls.some(([args]) => args[1] === 'remove')).toBe(false);
+  expect((await fs.lstat(leaf)).isSymbolicLink()).toBe(true);
+  await expect(fs.readFile(suffix, 'utf8')).resolves.toBe('protected');
+});
+
+it('allows unforced removal when only the verified dependency link is untracked', async () => {
+  await fs.mkdir(source);
+  await linkWorktreeNodeModules(root, child, run);
+  const clean: GitWriteRunner = async (args, cwd, options) => {
+    if (args[0] === 'rev-parse') return { stdout: root, stderr: '', exitCode: 0 };
+    if (args[0] === 'status') return { stdout: '?? node_modules\0', stderr: '', exitCode: 0 };
     if (args[1] === 'remove') {
       await expect(fs.lstat(leaf)).rejects.toMatchObject({ code: 'ENOENT' });
-      return {
-        stdout: '',
-        stderr: 'contains modified or untracked files',
-        exitCode: 1,
-      };
+      return { stdout: '', stderr: '', exitCode: 0 };
     }
     return run(args, cwd, options);
   };
-  await expect(
-    removeManagedWorktree(root, child, false, dirty),
-  ).rejects.toThrow(/Unlinked .* then Git removal failed: contains modified/);
-  await expect(fs.readFile(suffix, 'utf8')).resolves.toBe('protected');
+  await expect(removeManagedWorktree(root, child, false, clean))
+    .resolves.toMatchObject({ status: 'removed' });
+});
+
+it.each([
+  { remotes: 'origin', preferred: '', selected: 'origin' },
+  { remotes: 'origin\nupstream', preferred: 'upstream', selected: 'upstream' },
+  { remotes: 'origin\nupstream', preferred: '', selected: '' },
+])('resolves a remote-only branch with remotes $remotes and preference $preferred', async ({
+  remotes, preferred, selected,
+}) => {
+  const target = path.join(root, 'topic');
+  const sha = 'a'.repeat(40);
+  const ok = (stdout: string) => ({ stdout, stderr: '', exitCode: 0 });
+  const miss = { stdout: '', stderr: '', exitCode: 1 };
+  const remoteRunner = jest.fn<ReturnType<GitWriteRunner>, Parameters<GitWriteRunner>>(async (args) => {
+    if (args[1] === '--git-common-dir') return ok(root);
+    if (args[0] === 'remote') return ok(remotes);
+    if (args[1] === '--get-all') {
+      const remote = args[2] === 'remote.origin.fetch' ? 'origin' : 'upstream';
+      return ok(`+refs/heads/*:refs/tracking/${remote}/*`);
+    }
+    if (args[1] === '--get') return preferred ? ok(preferred) : miss;
+    if (args[1] === '--verify') {
+      return args[3]?.startsWith('refs/tracking/') ? ok(sha) : miss;
+    }
+    if (args[1] === 'add') {
+      expect(args).toEqual([
+        'worktree', 'add', '--track', '-b', 'topic', '--end-of-options', target,
+        `refs/tracking/${selected}/topic`,
+      ]);
+      await expect(readPendingWorktreeCheckout(root, target))
+        .resolves.toMatchObject({ baseSha: sha, branch: 'topic' });
+      return { ...miss, stderr: 'stop after recording checkout' };
+    }
+    return run(args, root);
+  });
+  await expect(addManagedWorktree(root, target, 'topic', false, remoteRunner))
+    .rejects.toThrow(selected ? 'stop after recording checkout' : 'Multiple remotes track branch');
+  expect(remoteRunner.mock.calls.some(([args]) => args[1] === 'add'))
+    .toBe(Boolean(selected));
 });

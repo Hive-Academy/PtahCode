@@ -66,6 +66,16 @@ export class ReviewWorktreeService {
     const root = resolve(attemptsRoot, id);
     const paths = { root, src: resolve(root, 'src'), out: resolve(root, 'out'), meta: resolve(root, 'meta') };
     if (!insideRoot(attemptsRoot, root) || !insideRoot(root, paths.src)) throw new Error('Attempt path escapes root');
+    const headRef = `${headSha}^{commit}`;
+    let present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
+    if (present.timedOut) throw new ReviewGitTimeoutError();
+    if (present.exitCode !== 0 || present.unavailable) {
+      const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
+      if (fetched.timedOut) throw new ReviewGitTimeoutError();
+      present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
+      if (present.timedOut) throw new ReviewGitTimeoutError();
+      if (present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
+    }
     return withWorktreeMutationLease(repoRoot, async () => {
       if (await this.files.exists(root)) {
         if (await this.files.exists(paths.src)) {
@@ -73,16 +83,6 @@ export class ReviewWorktreeService {
         }
         await this.pruneWorktrees(repo, repoRoot);
         await this.files.remove(root);
-      }
-      const headRef = `${headSha}^{commit}`;
-      let present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
-      if (present.timedOut) throw new ReviewGitTimeoutError();
-      if (present.exitCode !== 0 || present.unavailable) {
-        const fetched = await this.commands.run(repo, 'git', ['fetch', '--no-tags', 'origin', `+refs/pull/${prNumber}/head`], repoRoot, WorktreeTimeoutMs, signal);
-        if (fetched.timedOut) throw new ReviewGitTimeoutError();
-        present = await this.commands.run(repo, 'git', ['cat-file', '-e', headRef], repoRoot, GitTimeoutMs, signal);
-        if (present.timedOut) throw new ReviewGitTimeoutError();
-        if (present.exitCode !== 0 || present.unavailable) throw new ReviewGitHeadMissingError();
       }
       await this.files.mkdir(root);
       try {
