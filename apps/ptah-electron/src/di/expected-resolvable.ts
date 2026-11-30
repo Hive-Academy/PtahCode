@@ -91,6 +91,7 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ],
   // Backend-owned follow-up queue (TASK_2026_884), bound by registerChatServices.
   ['FOLLOW_UP_QUEUE', CHAT_TOKENS.FOLLOW_UP_QUEUE],
+  ['PARENT_ACTIVATION_HOST', CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST],
   // Null default from registerChatServices; the provider-session binding
   // replaces it with the probe before AuthRpcHandlers resolves (P8).
   ['PROVIDER_SESSION_AUTH_STATUS', CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS],

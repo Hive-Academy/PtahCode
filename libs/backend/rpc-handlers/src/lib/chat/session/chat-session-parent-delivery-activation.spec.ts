@@ -1,0 +1,386 @@
+import 'reflect-metadata';
+
+// Same stub as chat-session-session-folder.spec: the barrel pulls a module
+// that ts-jest's CJS transform cannot parse.
+jest.mock('@ptah-extension/workspace-intelligence', () => ({
+  ProjectType: {},
+  Framework: {},
+  MonorepoType: {},
+  FileType: {},
+  TreeSitterParserService: class TreeSitterParserServiceStub {},
+  AstAnalysisService: class AstAnalysisServiceStub {},
+  DependencyGraphService: class DependencyGraphServiceStub {},
+  WorkspaceAnalyzerService: class WorkspaceAnalyzerServiceStub {},
+  ContextService: class ContextServiceStub {},
+  ContextOrchestrationService: class ContextOrchestrationServiceStub {},
+  WorkspaceService: class WorkspaceServiceStub {},
+  TokenCounterService: class TokenCounterServiceStub {},
+  FileSystemService: class FileSystemServiceStub {},
+  FileSystemError: class FileSystemErrorStub extends Error {},
+  ProjectDetectorService: class ProjectDetectorServiceStub {},
+  FrameworkDetectorService: class FrameworkDetectorServiceStub {},
+  DependencyAnalyzerService: class DependencyAnalyzerServiceStub {},
+  MonorepoDetectorService: class MonorepoDetectorServiceStub {},
+  PatternMatcherService: class PatternMatcherServiceStub {},
+  IgnorePatternResolverService: class IgnorePatternResolverServiceStub {},
+  WorkspaceIndexerService: class WorkspaceIndexerServiceStub {},
+  FileTypeClassifierService: class FileTypeClassifierServiceStub {},
+  FileRelevanceScorerService: class FileRelevanceScorerServiceStub {},
+  ContextSizeOptimizerService: class ContextSizeOptimizerServiceStub {},
+  ContextEnrichmentService: class ContextEnrichmentServiceStub {},
+}));
+import { container } from 'tsyringe';
+import { SessionTurnStateRegistry } from '@ptah-extension/agent-sdk';
+import { CLI_AGENT_RUNTIME_TOKENS, ParentDeliveryDrainerService } from '@ptah-extension/cli-agent-runtime';
+import { PLATFORM_TOKENS, type IStateStorage } from '@ptah-extension/platform-core';
+import { MESSAGE_TYPES, type FlatStreamEventUnion, type IAgentAdapter, type SessionId } from '@ptah-extension/shared';
+import { TOKENS } from '@ptah-extension/vscode-core';
+
+import { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
+import { ChatFollowUpQueueService } from '../follow-up/chat-follow-up-queue.service';
+import { SessionRpcHandlers } from '../../handlers/session-rpc.handlers';
+import { ChatSessionService } from './chat-session.service';
+import { ParentActivationHostAdapter } from './parent-activation-host.adapter';
+
+const sessionId = 'b572d211-51fb-4569-bcac-bec17c12cbb8' as SessionId;
+const tabId = 'parent-tab';
+const deliveryId = 'lane-delivery:fixed-parent-completion';
+const body = 'The CLI lane finished.';
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((fulfill) => { resolve = fulfill; });
+  return { promise, resolve };
+}
+
+type UserIntent = { readonly end: () => void };
+type UserActivation = {
+  beginUserIntent(keys: readonly string[]): UserIntent;
+  withUserActivation<T>(
+    intent: UserIntent, session: SessionId, tab: string, run: () => Promise<T>,
+  ): Promise<T>;
+};
+
+function harness() {
+  type BroadcasterArgs = ConstructorParameters<typeof ChatStreamBroadcaster>;
+  let token: string | null = 'initial';
+  const closeInitial = deferred<Error | undefined>();
+  const turnComplete = deferred<void>();
+  const closeReplacement = deferred<void>();
+  const replacementInput = deferred<{ body: string; deliveryId: string | undefined }>();
+  const yielded = deferred<{ body: string; deliveryId: string | undefined }>();
+  const broadcasts = jest.fn(async (type: string) => {
+    if (type === MESSAGE_TYPES.CHAT_COMPLETE) turnComplete.resolve();
+  });
+  const logger = {
+    debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
+  } satisfies Pick<BroadcasterArgs[0], 'debug' | 'info' | 'warn' | 'error'>;
+  const ptahCli = {
+    hasSession: () => false,
+    deleteSession: jest.fn(),
+    handleAbort: jest.fn(async () => ({ success: true })),
+  } satisfies Pick<BroadcasterArgs[6], 'hasSession' | 'deleteSession' | 'handleAbort'>;
+  const sentry = { captureException: jest.fn() } satisfies Pick<BroadcasterArgs[4], 'captureException'>;
+  const adapter = {
+    isSessionActive: () => token !== null,
+    getSessionToken: () => token,
+    endSessionIfTokenMatches: jest.fn(async (_id: SessionId, expected: string) => {
+      if (token !== expected) return false;
+      token = null;
+      return true;
+    }),
+    interruptSession: jest.fn(async () => {
+      token = null;
+      closeReplacement.resolve();
+    }),
+    sendMessageToSession: jest.fn(async (
+      _id: SessionId, message: string, options?: Parameters<IAgentAdapter['sendMessageToSession']>[2],
+    ) => {
+      if (token !== 'replacement') throw new Error('No replacement SDK iterator');
+      replacementInput.resolve({ body: message, deliveryId: options?.clientMessageId });
+    }),
+    resumeSession: jest.fn(async () => {
+      token = 'replacement';
+      return replacementEvents();
+    }),
+  };
+  const turnState = new SessionTurnStateRegistry();
+  const broadcast = new ChatStreamBroadcaster(
+    logger as unknown as BroadcasterArgs[0],
+    { broadcastMessage: broadcasts, sendMessage: jest.fn(async () => undefined) },
+    adapter as unknown as IAgentAdapter,
+    {} as BroadcasterArgs[3],
+    sentry as unknown as BroadcasterArgs[4],
+    {} as BroadcasterArgs[5],
+    ptahCli as unknown as BroadcasterArgs[6],
+    turnState,
+  );
+  const turnEnd = {
+    eventType: 'message_complete', sessionId, messageId: 'turn', id: 'turn-end', timestamp: Date.now(),
+  } satisfies FlatStreamEventUnion;
+  async function* initialEvents(): AsyncGenerator<FlatStreamEventUnion> {
+    yield turnEnd;
+    const error = await closeInitial.promise;
+    if (error) throw error;
+  }
+  async function* replacementEvents(): AsyncGenerator<FlatStreamEventUnion> {
+    const input = await Promise.race([replacementInput.promise, closeReplacement.promise]);
+    if (input) {
+      yielded.resolve(input);
+      yield turnEnd;
+    }
+    await closeReplacement.promise;
+  }
+
+  let replacementLoop: Promise<void> | undefined;
+  const initialLoop = broadcast.streamEventsToWebview(tabId as SessionId, initialEvents(), tabId);
+  const autoResumeIfInactive = async () => {
+    if (adapter.isSessionActive()) return { justResumed: false };
+    const events = await adapter.resumeSession();
+    replacementLoop = broadcast.streamEventsToWebview(sessionId, events, tabId);
+    return { justResumed: true };
+  };
+  const historyRead = {
+    resolveSessionFolder: jest.fn(async () => '/work/tree'),
+    readForResume: jest.fn(async () => ({ events: [], resolvedWorkspacePath: '/work/tree' })),
+  };
+  type QueueArgs = ConstructorParameters<typeof ChatFollowUpQueueService>;
+  const followUpQueue = new ChatFollowUpQueueService(
+    logger as unknown as QueueArgs[0], {} as QueueArgs[1], adapter as unknown as QueueArgs[2],
+  );
+  followUpQueue.noteTabSession(sessionId, tabId);
+  const metadataStore = {
+    get: jest.fn(async (): Promise<object | undefined> => undefined),
+    getCliSessionsForRestore: jest.fn(async () => []),
+  };
+  const service = Object.assign(Object.create(ChatSessionService.prototype), {
+    logger,
+    ptahCli,
+    sdkAdapter: adapter,
+    streamBroadcaster: broadcast,
+    sessionMetadataStore: metadataStore,
+    followUpQueue,
+    subagentRegistry: {
+      hydrateResumeState: () => 0,
+      registerFromHistoryEvents: () => 0,
+      getResumableBySession: () => [],
+    },
+    historyRead,
+    gateAccount: jest.fn(async () => undefined),
+    driverLock: {
+      beginDrive: jest.fn(async () => 'attempt'),
+      abandonDrive: jest.fn(async () => undefined),
+      settleDrive: jest.fn(async () => undefined),
+    },
+    autoResumeIfInactive,
+  }) as ChatSessionService;
+  const host = new ParentActivationHostAdapter(service);
+
+  return {
+    adapter, host, historyRead, followUpQueue, yielded: yielded.promise,
+    resumeHistory: (id: SessionId) => service.resumeSession({
+      sessionId: id, tabId, workspacePath: '/work/tree', activate: false,
+    }),
+    deleteSession: async () => {
+      let deleteRpc: ((params: { sessionId: SessionId }) => Promise<unknown>) | undefined;
+      const handlers = Object.assign(Object.create(SessionRpcHandlers.prototype), {
+        rpcHandler: {
+          registerMethod: (_name: string, handler: typeof deleteRpc) => { deleteRpc = handler; },
+        },
+        logger,
+        metadataStore,
+        chatSession: service,
+        authorizeSessionAccess: async () => undefined,
+        beginMessagingPurge: async () => {
+          expect(followUpQueue.stopGeneration(sessionId)).toBeGreaterThan(0);
+        },
+        sessionFileLock: { run: (_id: string, cleanup: () => Promise<void>) => cleanup() },
+        deleteMetadataAndTranscripts: async () => { metadataStore.get.mockResolvedValue(undefined); },
+        finishMessagingPurge: async () => undefined,
+        removeTurnChangeSets: async () => undefined,
+      }) as { registerSessionDelete(): void };
+      handlers.registerSessionDelete();
+      if (!deleteRpc) throw new Error('Missing session:delete handler');
+      return deleteRpc({ sessionId });
+    },
+    activate: () => host.activateParentForDelivery({ parentSessionId: sessionId, deliveryId }),
+    async endInitial(error?: Error) {
+      await turnComplete.promise;
+      closeInitial.resolve(error);
+      await initialLoop;
+    },
+    async resumeAsUser() {
+      const activation = service as unknown as UserActivation;
+      const intent = activation.beginUserIntent([sessionId, tabId]);
+      try {
+        await activation.withUserActivation(intent, sessionId, tabId, autoResumeIfInactive);
+      } finally {
+        intent.end();
+      }
+    },
+    stop: (id: string, source: 'stop-button' | 'tab-close' | 'tab-reset') =>
+      service.abortSession({ sessionId: id as SessionId, source }),
+    async dispose() {
+      closeInitial.resolve(undefined);
+      closeReplacement.resolve();
+      await Promise.all([initialLoop, replacementLoop]);
+    },
+  };
+}
+
+describe('offline parent delivery activation', () => {
+  let h: ReturnType<typeof harness>;
+  beforeEach(() => { h = harness(); });
+  afterEach(async () => { await h.dispose(); });
+
+  it('delivers a durable completion to the replacement SDK iterator after normal EOF', async () => {
+    await h.endInitial();
+    expect(h.adapter.isSessionActive()).toBe(false);
+    const state = new Map<string, unknown>();
+    const storage = {
+      get: <T>(key: string) => state.get(key) as T | undefined,
+      keys: () => [...state.keys()],
+      update: async (key: string, value: unknown) => {
+        if (value === undefined) state.delete(key);
+        else state.set(key, value);
+      },
+    } satisfies Pick<IStateStorage, 'get' | 'keys' | 'update'>;
+    const child = container.createChildContainer();
+    child.register(TOKENS.LOGGER, { useValue: { info: jest.fn(), warn: jest.fn(), error: jest.fn() } });
+    child.register(PLATFORM_TOKENS.STATE_STORAGE, { useValue: storage });
+    child.register(TOKENS.AGENT_ADAPTER, { useValue: h.adapter });
+    child.registerInstance(PLATFORM_TOKENS.DI_CONTAINER, child);
+    child.registerInstance(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, h.host);
+    expect(container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST)).toBe(false);
+    const drainer = child.resolve(ParentDeliveryDrainerService);
+    try {
+      const queued = await drainer.enqueue({
+        id: deliveryId, parentSessionId: sessionId, agentId: 'cli-lane',
+        kind: 'completion', dedupeKey: deliveryId, body, createdAt: Date.now(),
+      });
+      expect(queued).toMatchObject({ id: deliveryId });
+      await drainer.drain(sessionId);
+      expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+      expect(h.adapter.sendMessageToSession).toHaveBeenCalledTimes(1);
+      await expect(h.yielded).resolves.toEqual({ body, deliveryId });
+    } finally {
+      drainer.dispose();
+    }
+  });
+
+  it('shares one runtime with a concurrent user resume', async () => {
+    await h.endInitial();
+    const reading = deferred<void>();
+    const folder = deferred<string>();
+    h.historyRead.resolveSessionFolder.mockImplementation(async () => {
+      reading.resolve();
+      return folder.promise;
+    });
+    const activation = h.activate();
+    await reading.promise;
+    const user = h.resumeAsUser();
+    folder.resolve('/work/tree');
+    await expect(activation).resolves.toEqual({ activated: false, reason: 'user-active' });
+    await user;
+    expect(h.adapter.resumeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [sessionId, 'stop-button'],
+    [tabId, 'tab-close'],
+  ] as const)('declines after chat:abort of %s from %s', async (id, source) => {
+    await h.endInitial();
+    await h.stop(id, source);
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'stopped' });
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('ends a session relaunched after a stop during resume', async () => {
+    await h.endInitial();
+    const launched = deferred<void>();
+    const release = deferred<void>();
+    const resume = h.adapter.resumeSession.getMockImplementation();
+    if (!resume) throw new Error('Missing fake resume');
+    h.adapter.resumeSession.mockImplementation(async () => {
+      launched.resolve();
+      await release.promise;
+      return resume();
+    });
+    const activation = h.activate();
+    await launched.promise;
+    await h.stop(tabId, 'tab-close');
+    release.resolve();
+    await expect(activation).resolves.toEqual({ activated: false, reason: 'stopped' });
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(sessionId, 'user-stop');
+    expect(h.adapter.isSessionActive()).toBe(false);
+  });
+
+  it('declines when the recorded tab now owns another session', async () => {
+    await h.endInitial();
+    const other = 'dddddddd-2222-4333-8444-555555555555' as SessionId;
+    h.followUpQueue.noteTabSession(other, tabId);
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'not-owned' });
+    await expect(h.resumeHistory(other)).resolves.toMatchObject({ success: true });
+    await expect(h.resumeHistory(sessionId)).resolves.toMatchObject({ success: true });
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'not-owned' });
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('declines after tab-reset even after the follow-up stop receipt expires', async () => {
+    await h.endInitial();
+    await h.stop(sessionId, 'tab-reset');
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'stopped' });
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 600_001);
+    try {
+      expect(h.followUpQueue.stopGeneration(sessionId)).toBe(0);
+      await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'stopped' });
+      expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('ends the relaunched SDK session when session:delete runs during launch', async () => {
+    await h.endInitial();
+    const launched = deferred<void>();
+    const release = deferred<void>();
+    const resume = h.adapter.resumeSession.getMockImplementation();
+    if (!resume) throw new Error('Missing fake resume');
+    h.adapter.resumeSession.mockImplementation(async () => {
+      launched.resolve();
+      await release.promise;
+      return resume();
+    });
+    const activation = h.activate();
+    await launched.promise;
+    try {
+      await expect(h.deleteSession()).resolves.toMatchObject({ success: true });
+    } finally {
+      release.resolve();
+    }
+    await expect(activation).resolves.toEqual({ activated: false, reason: 'stopped' });
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(sessionId, 'user-stop');
+    expect(h.adapter.isSessionActive()).toBe(false);
+  });
+
+  it.each(['Provider failed', 'Operation aborted'])('declines an unclean end (%s)', async (message) => {
+    await h.endInitial(new Error(message));
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'no-clean-end' });
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('does not treat EOF after a streaming user stop as a clean end', async () => {
+    await h.stop(tabId, 'stop-button');
+    await h.endInitial();
+    await expect(h.activate()).resolves.toEqual({ activated: false, reason: 'no-clean-end' });
+    expect(h.adapter.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it('returns a resume failure to the caller', async () => {
+    await h.endInitial();
+    h.adapter.resumeSession.mockRejectedValueOnce(new Error('resume failed'));
+    await expect(h.activate()).resolves.toEqual({
+      activated: false, reason: 'resume-failed', detail: 'resume failed',
+    });
+  });
+});

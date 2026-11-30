@@ -230,6 +230,7 @@ function createMockSdkAdapter(): MockSdkAdapter {
 }
 
 type MockChatSession = {
+  recordSessionStop: jest.MockedFunction<ChatSessionService['recordSessionStop']>;
   gateSessionAccount: jest.MockedFunction<
     ChatSessionService['gateSessionAccount']
   >;
@@ -238,6 +239,7 @@ type MockChatSession = {
 
 function createMockChatSession(): MockChatSession {
   return {
+    recordSessionStop: jest.fn(),
     gateSessionAccount: jest
       .fn<Promise<void>, [SessionId]>()
       .mockResolvedValue(undefined),
@@ -2049,6 +2051,7 @@ describe('SessionRpcHandlers', () => {
       });
 
       expect(result.success).toBe(true);
+      expect(h.chatSession.recordSessionStop).toHaveBeenCalledWith(VALID_SESSION_ID);
       expect(h.metadataStore.delete).toHaveBeenCalledWith(VALID_SESSION_ID);
     });
 

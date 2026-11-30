@@ -948,6 +948,7 @@ export class SessionRpcHandlers {
         await this.authorizeSessionAccess(sessionId);
 
         this.logger.info('RPC: session:delete called', { sessionId });
+        this.chatSession.recordSessionStop(sessionId);
         const metadata = await this.metadataStore.get(sessionId);
         const workspacePath = metadata?.workspaceId;
         await this.releaseProviderSession(sessionId, metadata);

@@ -121,7 +121,34 @@ export class ChatStreamBroadcaster {
     private readonly handoffTurnFlush: HandoffTurnFlushHook | null = null,
   ) {}
 
-  private readonly streamingSessionIds = new Set<string>();
+  private readonly streamingSessionIds = new Map<string, object>();
+  private readonly streamRunsByTab = new Map<string, { sessionId: string; stopped: boolean }>();
+  private readonly streamEnds = new Map<string, {
+    readonly tabId: string;
+    readonly endedAt: number;
+    readonly clean: boolean;
+    stopped: boolean;
+    tabRebound?: boolean;
+  }>();
+
+  getStreamEnd(sessionId: string) {
+    return this.streamEnds.get(sessionId);
+  }
+
+  invalidateStreamEndsForTab(tabId: string, boundSessionId: string): void {
+    for (const [sessionId, end] of this.streamEnds) {
+      if (end.tabId === tabId && sessionId !== boundSessionId) end.tabRebound = true;
+    }
+  }
+
+  noteUserStop(id: string): void {
+    for (const [tabId, run] of this.streamRunsByTab) {
+      if (tabId === id || run.sessionId === id) run.stopped = true;
+    }
+    for (const [sessionId, end] of this.streamEnds) {
+      if (sessionId === id || end.tabId === id) end.stopped = true;
+    }
+  }
 
   /**
    * True while a broadcast loop is attached to this id — the liveness signal
@@ -165,11 +192,17 @@ export class ChatStreamBroadcaster {
     let endCause: SessionEndCause = 'stream-exit';
     let recordReplaced = false;
     let sessionConfirmedEnded = false;
+    let endedByThisLoop = false;
     // The id the turn state is keyed under. `sessionId` is the tabId for a
     // fresh session; the events carry the real SDK UUID once known, and the
     // registry's alias (`rekey`) covers the gap either way (TASK_2026_360).
     let turnSessionId: string = sessionId;
-    this.streamingSessionIds.add(sessionId as string);
+    const run = { sessionId: turnSessionId, stopped: false };
+    this.streamRunsByTab.set(tabId, run);
+    for (const [id, end] of this.streamEnds) {
+      if (id === sessionId || end.tabId === tabId) this.streamEnds.delete(id);
+    }
+    this.streamingSessionIds.set(sessionId, run);
     // Identity of the record this loop is the consumer OF, captured before the
     // first event. The finally block compares against it so teardown can only
     // ever hit the record streamed here.
@@ -240,8 +273,10 @@ export class ChatStreamBroadcaster {
     try {
       for await (const event of stream) {
         eventCount++;
-        if (event.sessionId) {
+        if (event.sessionId && event.sessionId !== turnSessionId) {
           turnSessionId = event.sessionId;
+          run.sessionId = turnSessionId;
+          if (this.streamRunsByTab.get(tabId) === run) this.streamEnds.delete(turnSessionId);
         }
         if (eventCount % DEBUG_LOG_EVERY_N_EVENTS === 0) {
           this.logger.debug(
@@ -435,6 +470,7 @@ export class ChatStreamBroadcaster {
         });
       }
     } finally {
+      const endedAt = Date.now();
       // A loop that exits mid-turn (clean end with no `result`) leaves the UI
       // believing the agent still generates. Settle it before teardown.
       if (this.turnState.get(turnSessionId)?.phase === 'generating') {
@@ -445,7 +481,7 @@ export class ChatStreamBroadcaster {
       // flight land before teardown ends the session underneath it.
       batch?.dispose();
       await settle();
-      this.streamingSessionIds.delete(sessionId as string);
+      if (this.streamingSessionIds.get(sessionId) === run) this.streamingSessionIds.delete(sessionId);
       this.ptahCli.deleteSession(sessionId as string);
       this.ptahCli.deleteSession(tabId);
       // This loop is the session's ONLY consumer, so its exit — for any
@@ -473,6 +509,7 @@ export class ChatStreamBroadcaster {
             endCause,
           );
           if (ended) {
+            endedByThisLoop = true;
             sessionConfirmedEnded = true;
             this.logger.info(
               `[RPC] Session ${sessionId} cleaned up after stream exit`,
@@ -515,6 +552,22 @@ export class ChatStreamBroadcaster {
       }
       // The turn state dies with the session — but not when a newer record
       // under the same id is already streaming its own (slash follow-up race).
+      if (this.streamRunsByTab.get(tabId) === run) {
+        this.streamRunsByTab.delete(tabId);
+        if (!recordReplaced && this.sdkAdapter.getSessionToken(sessionId) === null) {
+          this.streamEnds.delete(turnSessionId);
+          this.streamEnds.set(turnSessionId, {
+            tabId,
+            endedAt,
+            clean: streamExitedNormally && endedByThisLoop && !run.stopped,
+            stopped: run.stopped,
+          });
+          if (this.streamEnds.size > 128) {
+            const oldest = this.streamEnds.keys().next();
+            if (!oldest.done) this.streamEnds.delete(oldest.value);
+          }
+        }
+      }
       if (!recordReplaced) {
         this.turnState.clear(turnSessionId);
         this.turnState.clear(sessionId);

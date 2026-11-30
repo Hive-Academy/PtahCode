@@ -1,12 +1,14 @@
-import { inject, injectable } from 'tsyringe';
+import { type DependencyContainer, inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, SessionActivityRegistry } from '@ptah-extension/agent-sdk';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   SessionId,
   type IAgentAdapter,
   type ParentDeliveryView,
 } from '@ptah-extension/shared';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
+import type { IParentActivationHost, ParentActivationDeclineReason, ParentActivationResult } from './parent-activation-host.port';
 import {
   ParentEnvelopeStoreService,
   type NewParentDeliveryEnvelope,
@@ -63,6 +65,16 @@ interface RetryFloor {
   readonly delayMs: number;
 }
 
+type ActivationDeferralReason = ParentActivationDeclineReason |
+  'no-activation-host' | 'activation-threw' | 'inactive-after-activation';
+
+interface ActivationDeferral {
+  readonly signature: string;
+  readonly reason: ActivationDeferralReason;
+  readonly retryAt?: number;
+  readonly failedAttempts: number;
+}
+
 @injectable()
 export class ParentDeliveryDrainerService {
   private readonly draining = new Map<string, Promise<void>>();
@@ -79,6 +91,8 @@ export class ParentDeliveryDrainerService {
   private readonly unsentClaims = new Map<string, string>();
   /** Rows whose last state write failed are not retried before this time. */
   private readonly retryNotBefore = new Map<string, RetryFloor>();
+  private readonly activationDeferrals = new Map<string, ActivationDeferral>();
+  private readonly activationActivity = new Set<string>();
   private readonly unregisterActivity?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
   private timerAt?: number;
@@ -100,8 +114,12 @@ export class ParentDeliveryDrainerService {
     private readonly sessionChildren: SessionChildRegistry | null = null,
     @inject(CLI_AGENT_RUNTIME_TOKENS.SESSION_HANDOFF_ACK_STORE, { isOptional: true })
     private readonly handoffAcks: SessionHandoffAckStore | null = null,
+    @inject(PLATFORM_TOKENS.DI_CONTAINER, { isOptional: true })
+    private readonly owningContainer: DependencyContainer | null = null,
   ) {
     this.unregisterActivity = activity?.register(({ sessionId }) => {
+      if (this.activationDeferrals.has(sessionId) || this.draining.has(sessionId))
+        this.activationActivity.add(sessionId);
       void this.drain(sessionId).catch((error: unknown) => this.logCallbackError(error));
     });
     void this.startupDrain();
@@ -114,6 +132,8 @@ export class ParentDeliveryDrainerService {
     this.timerAt = undefined;
     this.retryTickListeners.clear();
     this.unsaved.clear();
+    this.activationDeferrals.clear();
+    this.activationActivity.clear();
     this.unregisterActivity?.();
   }
 
@@ -190,6 +210,8 @@ export class ParentDeliveryDrainerService {
   ): Promise<ParentMutationResult> {
     const result = await this.store.retry(id, options);
     if ('refused' in result) return result;
+    this.activationDeferrals.delete(result.parentSessionId);
+    this.activationActivity.delete(result.parentSessionId);
     this.emitSafely(result);
     void this.drain(result.parentSessionId).catch((error: unknown) => this.logCallbackError(error));
     return result;
@@ -230,6 +252,11 @@ export class ParentDeliveryDrainerService {
           await this.drainOnce(parentSessionId);
         } while (this.dirty.has(parentSessionId));
       } finally {
+        if ((this.activationDeferrals.has(parentSessionId) || this.activationActivity.has(parentSessionId)) &&
+          !this.store.list(parentSessionId).some((entry) => this.isPendingCompletion(entry))) {
+          this.activationDeferrals.delete(parentSessionId);
+          this.activationActivity.delete(parentSessionId);
+        }
         this.draining.delete(parentSessionId);
         if (this.dirty.delete(parentSessionId)) await this.drain(parentSessionId);
       }
@@ -274,11 +301,22 @@ export class ParentDeliveryDrainerService {
     await this.releaseUnsentClaims();
     if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
     const id = SessionId.safeParse(parentSessionId);
-    if (!id || !this.adapter?.isSessionActive(id)) {
+    if (!id) {
       // Polling cannot resolve an id that is not a session id: no recheck.
-      await this.waitForParent(parentSessionId, id !== null);
+      await this.waitForParent(parentSessionId, false);
       return;
     }
+    if (!this.adapter?.isSessionActive(id)) {
+      const activated = await this.activateParent(id);
+      if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
+      if (!activated) {
+        await this.waitForParent(parentSessionId, true);
+        return;
+      }
+    }
+    this.activationDeferrals.delete(parentSessionId);
+    this.activationActivity.delete(parentSessionId);
+    if (!this.adapter) return;
     for (const pending of this.store.list(parentSessionId).filter((entry) =>
       entry.state === 'pending' || entry.state === 'blocked-retryable')) {
       if (this.disposed || this.store.isParentFrozen(parentSessionId)) return;
@@ -369,6 +407,59 @@ export class ParentDeliveryDrainerService {
       }
       await this.recordDelivered(sending);
     }
+  }
+
+  private isPendingCompletion(entry: ParentDeliveryEnvelope): boolean {
+    return entry.kind === 'completion' && (entry.state === 'pending' || entry.state === 'blocked-retryable');
+  }
+
+  private async activateParent(parentSessionId: SessionId): Promise<boolean> {
+    const deliveryIds = this.store.list(parentSessionId)
+      .filter((entry) => this.isPendingCompletion(entry) && !this.unsentClaims.has(entry.id) &&
+        Math.max(entry.nextRetryAt ?? 0, this.retryNotBefore.get(entry.id)?.at ?? 0) <= Date.now())
+      .map((entry) => entry.id);
+    const [deliveryId] = deliveryIds;
+    if (deliveryId === undefined) return false;
+    const signature = JSON.stringify([...deliveryIds].sort());
+    const previous = this.activationDeferrals.get(parentSessionId);
+    if (previous?.retryAt !== undefined && previous.retryAt > Date.now()) {
+      this.schedule(previous.retryAt - Date.now(), { keepAlive: false });
+      return false;
+    }
+    if (previous?.signature === signature && !this.activationActivity.has(parentSessionId) &&
+      previous.retryAt === undefined) return false;
+    this.activationActivity.delete(parentSessionId);
+
+    let reason: ActivationDeferralReason = 'no-activation-host';
+    let detail: string | undefined;
+    let result: ParentActivationResult | undefined;
+    try {
+      // Resolve on demand because the host can depend on the drainer.
+      const token = CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST;
+      if (this.owningContainer?.isRegistered(token, true)) {
+        result = await this.owningContainer.resolve<IParentActivationHost>(token)
+          .activateParentForDelivery({ parentSessionId, deliveryId });
+      }
+    } catch (error: unknown) {
+      reason = 'activation-threw';
+      detail = this.reason(error);
+    }
+    if (this.disposed || this.store.isParentFrozen(parentSessionId)) return false;
+    if (result?.activated && this.adapter?.isSessionActive(parentSessionId)) return true;
+    if (result?.activated) reason = 'inactive-after-activation';
+    else if (result) ({ reason, detail } = result);
+    if (previous?.signature !== signature || previous.reason !== reason) {
+      this.logger.info('[ParentDeliveryDrainer] Completion deferred', { parentSessionId, deliveryIds, reason, detail });
+    }
+    const retryable = reason === 'user-active' || reason === 'resume-failed' ||
+      reason === 'inactive-after-activation' || reason === 'activation-threw';
+    const failedAttempts = retryable ? Math.min((previous?.failedAttempts ?? 0) + 1, BACKOFF_MS.length) : 0;
+    const delay = this.backoff(failedAttempts);
+    this.activationDeferrals.set(parentSessionId, {
+      signature, reason, failedAttempts, retryAt: retryable ? Date.now() + delay : undefined,
+    });
+    if (retryable) this.schedule(delay, { keepAlive: false });
+    return false;
   }
 
   /**
@@ -634,6 +725,16 @@ export class ParentDeliveryDrainerService {
   /** The earliest due row; a retry floor after a failed write moves a row's due time later. */
   private scheduleNext(): void {
     const entries = this.store.list();
+    if (this.activationDeferrals.size > 0) {
+      const completionParents = new Set(entries.filter((entry) => this.isPendingCompletion(entry))
+        .map((entry) => entry.parentSessionId));
+      for (const id of this.activationDeferrals.keys()) {
+        if (!completionParents.has(id)) {
+          this.activationDeferrals.delete(id);
+          this.activationActivity.delete(id);
+        }
+      }
+    }
     const live = new Set<string>(entries.map((entry) => entry.id));
     for (const id of [...this.unsentClaims.keys()]) if (!live.has(id)) this.unsentClaims.delete(id);
     for (const id of [...this.retryNotBefore.keys()]) if (!live.has(id)) this.retryNotBefore.delete(id);
