@@ -196,6 +196,12 @@ describe('inspectorBudgetDisplay', () => {
     expect(display.detail).toContain('at least 12% used. at least 1,299 of 50,000,000');
   });
 
+  it('rounds full cost amounts in the accessible detail', () => {
+    const display = inspectorBudgetDisplay({ ...COST_BUDGET, used: 17.548, limit: 30.129 });
+    expect(display.detail).toContain('$17.55 of $30.13');
+    expect(display.detail).not.toContain('17.548');
+  });
+
   it('uses the fallback limit and discloses SDK scope even when cost is the configured unit', () => {
     const display = inspectorBudgetDisplay(WEIGHTED_BUDGET);
     expect(display).toMatchObject({

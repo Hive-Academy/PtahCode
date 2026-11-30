@@ -1,3 +1,4 @@
+import { DecimalPipe, formatNumber } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective } from '@ptah-extension/ui';
 import { Clock, Info, OctagonAlert, TriangleAlert, LucideAngularModule } from 'lucide-angular';
@@ -18,7 +19,7 @@ const SOURCES = {
 @Component({
   selector: 'ptah-provider-lane-limit-tile',
   standalone: true,
-  imports: [LucideAngularModule, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective],
+  imports: [DecimalPipe, LucideAngularModule, PtahBadgeDirective, PtahMeterComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @let p = provider();
@@ -83,7 +84,11 @@ const SOURCES = {
               @if (tile.chip; as chip) {
                 <span aria-hidden="true" [attr.title]="row.markerTitle">{{ chip.glyph }}</span>
               }
-              {{ row.displayValue }}
+              @if (row.displayPercent !== undefined) {
+                {{ row.displayPercent | number: '1.0-2' }}%
+              } @else {
+                {{ row.displayValue }}
+              }
             </span>
             <span class="inline-flex min-w-0 items-center justify-end gap-0.5 text-base-content-muted">
               <lucide-angular [img]="ResetIcon" class="size-2.5 shrink-0" aria-hidden="true" />
@@ -169,9 +174,10 @@ export class ProviderLaneLimitTileComponent {
   protected windowRowModel(tile: PlanLimitTileModel) {
     const window = tile.window;
     const range = windowMeter(window);
-    const displayValue = range && window
-      ? window.amount ? tile.value : `${window.percent}%`
-      : '—';
+    const displayPercent = range && window && !window.amount ? window.percent : undefined;
+    const displayValue = displayPercent !== undefined
+      ? `${formatNumber(displayPercent, 'en-US', '1.0-2')}%`
+      : range && window ? tile.value : '—';
     const usage = displayValue === '—' ? 'Usage unknown'
       : window?.amount ? displayValue : `${displayValue} used`;
     const valueText = [tile.label, usage, tile.chip?.text, tile.resetLine || 'Reset unknown', window?.reset?.full]
@@ -183,6 +189,7 @@ export class ProviderLaneLimitTileComponent {
       markerTitle: window?.state === 'not-confirmed' && window.note
         ? `Not confirmed: ${window.note}`
         : tile.chip?.text,
+      displayPercent,
       displayValue,
       description,
       valueText,

@@ -1,3 +1,4 @@
+import { formatNumber } from '@angular/common';
 import { formatDuration as clockDuration, type PtahStatAccuracy } from '@ptah-extension/ui';
 import { trustedContextWindow, type SessionBudgetState, type SessionStatsEntry } from '@ptah-extension/shared';
 import type { LiveModelStats } from './session-stats-summary.component';
@@ -123,7 +124,7 @@ export function sessionContextCue(live: LiveModelStats | null): SessionContextCu
     hasLive: !!live,
     known,
     percent: known ? live.contextPercent : null,
-    label: known ? `${live.contextPercent}%` : '—',
+    label: known ? `${formatNumber(live.contextPercent, 'en-US', '1.0-2')}%` : '—',
     usedTokens: known ? live.contextUsed : null,
   };
 }
@@ -135,7 +136,7 @@ export function contextDetailsText(live: LiveModelStats | null, compactions: num
     : [
         `Context used (latest main request): ${live.contextUsed.toLocaleString()} tokens`,
         `Context Window: ${live.contextWindow.toLocaleString()} tokens`,
-        `Usage: ${live.contextPercent}%`,
+        `Usage: ${formatNumber(live.contextPercent, 'en-US', '1.0-2')}%`,
       ].join('\n');
   return compactions > 0
     ? `${text}\nNumber of context compactions during this session: ${compactions}`

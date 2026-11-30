@@ -1,3 +1,4 @@
+import { formatNumber } from '@angular/common';
 import { type UsageAmount, type UsageMetric, type UsageState, type UsageTotal, usageState } from './session-usage-totals';
 
 type UsageFigure = UsageAmount | Pick<UsageTotal, 'value' | 'state' | 'causes'>;
@@ -30,7 +31,7 @@ function visibleMarker(figure: UsageFigure): string {
 }
 
 /** Truncate the reported decimal digits without a binary floating-point multiplication. */
-function floorDecimal(value: number, decimals: number, scale = 0): string {
+export function floorDecimal(value: number, decimals: number, scale = 0): string {
   const [mantissa, exponent = '0'] = String(value).split('e');
   const [integer, fraction = ''] = mantissa.split('.');
   const digits = integer + fraction;
@@ -64,10 +65,20 @@ export function formatUsageCost(figure: UsageFigure): string {
 export function usageDetailsText(figure: UsageFigure, metric: UsageMetric, scope: string): string {
   let spoken = `${metric === 'cost' ? 'Cost' : 'Tokens'} unavailable`;
   if (figure.value !== null) {
-    const value = figure.value.toLocaleString('en-US', { maximumSignificantDigits: 21 });
-    const [whole, fraction = ''] = value.split('.');
-    const reported = metric === 'cost' ? `$${whole}.${fraction.padEnd(2, '0')}` : `${value} tokens`;
-    spoken = `${SPOKEN_MARKERS[stateOf(figure)]}${reported}`;
+    const state = stateOf(figure);
+    // A lower bound must never round above the known subtotal, so it truncates.
+    const lowerBound = state === 'lower-bound' || state === 'both';
+    const value = figure.value;
+    const decimals = metric === 'cost' ? (value > 0 && value < 1 ? 3 : 2) : 0;
+    const shown = lowerBound ? Number(floorDecimal(value, decimals)) : value;
+    if (metric === 'cost' && !lowerBound && value > 0 && value < 0.0005) {
+      spoken = `${SPOKEN_MARKERS[state]}less than $0.001`;
+    } else {
+      const reported = metric === 'cost'
+        ? `$${formatNumber(shown, 'en-US', decimals === 3 ? '1.2-3' : '1.2-2')}`
+        : `${formatNumber(shown, 'en-US', '1.0-0')} tokens`;
+      spoken = `${SPOKEN_MARKERS[state]}${reported}`;
+    }
   }
   return [`${scope}: ${spoken}`, ...figure.causes].join('. ');
 }

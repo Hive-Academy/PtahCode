@@ -1,12 +1,12 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, input, output, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DisplayDockState, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import { ArtifactStore, DisplayDockState, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
+import { MODEL_REFRESH_CONTROL, TabManagerService } from '@ptah-extension/chat-state';
 import { sessionContextCue } from '@ptah-extension/chat-ui';
-import { VSCodeService } from '@ptah-extension/core';
+import { SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
 import type { SessionStatsEntry } from '@ptah-extension/shared';
 import {
   CommandCenterStore,
@@ -14,6 +14,8 @@ import {
 } from '../model/command-center.store';
 import type { ProjectionResult } from '../model/work-projection';
 import { CommandSceneComponent } from '../scene/command-scene.component';
+import { CommandSceneRenderer } from '../scene/command-scene-renderer';
+import { SpriteCache } from '../scene/sprite-cache';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
 import { CommandSessionControlsComponent } from './command-session-controls.component';
@@ -1564,5 +1566,85 @@ describe('CommandCenterPageComponent', () => {
       otherWorkspaceTabIds.clear();
       fixture.destroy();
     });
+  });
+});
+
+describe('CommandCenterPageComponent new Electron session', () => {
+  it('supplies the canvas with the provisional root when starting and replacing a session', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: SURFACE_ACTIVE, useValue: signal(true) },
+        {
+          provide: MODEL_REFRESH_CONTROL,
+          useValue: { refreshModels: jest.fn(async () => undefined) },
+        },
+        ArtifactStore,
+        TabManagerService,
+      ],
+    });
+    const electron = jest.spyOn(VSCodeService.prototype, 'isElectron', 'get')
+      .mockReturnValue(true);
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: false,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    });
+    const context = Object.assign({} as CanvasRenderingContext2D, {
+      setTransform: jest.fn(),
+      clearRect: jest.fn(),
+      setLineDash: jest.fn(),
+      drawImage: jest.fn(),
+      beginPath: jest.fn(),
+      arc: jest.fn(),
+      fill: jest.fn(),
+      stroke: jest.fn(),
+    });
+    const getContext = jest.spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(context);
+    const snapshot = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const createSprite = jest.spyOn(SpriteCache.prototype, 'get')
+      .mockImplementation(() => document.createElement('canvas'));
+    const createHalo = jest.spyOn(SpriteCache.prototype, 'getVoiceHalo')
+      .mockImplementation(() => document.createElement('canvas'));
+    try {
+      const tabManager = TestBed.inject(TabManagerService);
+      tabManager.switchWorkspace('/new-command-center-test');
+      const fixture = TestBed.createComponent(CommandCenterPageComponent);
+      fixture.detectChanges();
+      const host: HTMLElement = fixture.nativeElement;
+      const startButton = Array.from(host.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'New session',
+      );
+      expect(startButton).toBeDefined();
+      startButton?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const firstId = fixture.componentInstance.page.store.markedTabId();
+      expect(firstId).toBeTruthy();
+      expect(host.querySelector('canvas')).not.toBeNull();
+      expect(snapshot.mock.lastCall?.[0].layout.nodes[0]?.node.id).toBe(`root:${firstId}`);
+      const nextButton = host.querySelector<HTMLButtonElement>(
+        'ptah-command-dock .session-new',
+      );
+      expect(nextButton).not.toBeNull();
+      nextButton?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const nextId = fixture.componentInstance.page.store.markedTabId();
+      expect(nextId).toBeTruthy();
+      expect(nextId).not.toBe(firstId);
+      expect(snapshot.mock.lastCall?.[0].layout.nodes[0]?.node.id).toBe(`root:${nextId}`);
+      fixture.destroy();
+    } finally {
+      electron.mockRestore();
+      window.matchMedia = originalMatchMedia;
+      getContext.mockRestore();
+      snapshot.mockRestore();
+      createSprite.mockRestore();
+      createHalo.mockRestore();
+    }
   });
 });

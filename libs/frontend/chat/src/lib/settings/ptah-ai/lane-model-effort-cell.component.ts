@@ -4,6 +4,7 @@ import {
   computed,
   input,
   output,
+  signal,
 } from '@angular/core';
 import {
   NativePopoverComponent,
@@ -52,6 +53,46 @@ export function splitModelId(id: string): readonly [string, string] | null {
   return best;
 }
 
+export type LanePopoverPlacement = 'bottom-start' | 'bottom-end';
+
+/**
+ * Panel widths in rem: `CliModelEffortPopoverComponent` is 17rem wide (24rem for an instance model) inside the
+ * `ptah-native-popover` panel's 2 x 0.5rem padding.
+ */
+const PANEL_REM = 18;
+const INSTANCE_MODEL_PANEL_REM = 25;
+/**
+ * `CONNECTED_OVERLAY_POLICY.viewportMargin` (8px). On the start side the CDK subtracts it twice: once in the
+ * narrowed viewport its fit test uses and again for the flexible bounding box, so a panel that fits by less than
+ * that is squeezed and scrolls sideways.
+ */
+const VIEWPORT_MARGIN_PX = 8;
+
+/**
+ * `bottom-start` while the panel fits after the trigger's left edge, otherwise `bottom-end` (the panel grows
+ * leftwards from the trigger's right edge) when that side has more room. The popover's `bottom-start` positions have
+ * no end-aligned fallback, so a trigger near the right edge of the window opened a clipped, scrolling panel.
+ */
+export function lanePopoverPlacement(
+  trigger: HTMLElement,
+  panelRem: number,
+): LanePopoverPlacement {
+  const doc = trigger.ownerDocument;
+  const view = doc.defaultView;
+  if (!view) return 'bottom-start';
+  const rootPx =
+    Number.parseFloat(view.getComputedStyle(doc.documentElement).fontSize) ||
+    16;
+  const viewportWidth = Math.min(
+    view.innerWidth,
+    doc.documentElement.clientWidth || view.innerWidth,
+  );
+  const rect = trigger.getBoundingClientRect();
+  const after = viewportWidth - rect.left;
+  const needed = panelRem * rootPx + 2 * VIEWPORT_MARGIN_PX;
+  return after >= needed || after >= rect.right ? 'bottom-start' : 'bottom-end';
+}
+
 /**
  * Model and effort triggers shared by the table row, expanded detail, and instance editor.
  * The parent coordinates the open field and the cell reports trigger clicks.
@@ -84,7 +125,7 @@ export function splitModelId(id: string): readonly [string, string] | null {
         [class.inline-flex]="place() === 'edit'"
         [class.min-w-0]="place() === 'edit'"
         [class]="place() === 'edit' ? '[&>.popover-trigger]:min-w-0 [&>.popover-trigger]:max-w-full' : ''"
-        placement="bottom-start"
+        [placement]="placement()"
         [hasBackdrop]="true"
         backdropClass="transparent"
         (closed)="closed.emit()"
@@ -108,7 +149,7 @@ export function splitModelId(id: string): readonly [string, string] | null {
           [attr.aria-label]="'Model default for ' + row.name"
           [attr.aria-expanded]="openField() === 'model'"
           [title]="model.title"
-          (click)="toggled.emit('model')"
+          (click)="toggle('model', $event)"
         >
           @if (place() !== 'edit' ? modelParts() : null; as parts) {
             <span class="lane-model-id"
@@ -124,6 +165,7 @@ export function splitModelId(id: string): readonly [string, string] | null {
         @if (openField() === 'model') {
           <ptah-cli-model-effort-popover
             content
+            class="block max-w-full [&>div]:max-w-full"
             [row]="row"
             field="model"
             (closed)="closed.emit()"
@@ -144,7 +186,7 @@ export function splitModelId(id: string): readonly [string, string] | null {
         [keepInViewport]="true"
         [class.inline-flex]="place() === 'edit'"
         [class.shrink-0]="place() === 'edit'"
-        placement="bottom-start"
+        [placement]="placement()"
         [hasBackdrop]="true"
         backdropClass="transparent"
         (closed)="closed.emit()"
@@ -164,13 +206,14 @@ export function splitModelId(id: string): readonly [string, string] | null {
           [attr.aria-label]="'Effort default for ' + row.name"
           [attr.aria-expanded]="openField() === 'effort'"
           [title]="effort()"
-          (click)="toggled.emit('effort')"
+          (click)="toggle('effort', $event)"
         >
           {{ place() !== 'cell' ? 'Effort: ' : '' }}{{ effort() }}
         </button>
         @if (openField() === 'effort') {
           <ptah-cli-model-effort-popover
             content
+            class="block max-w-full [&>div]:max-w-full"
             [row]="row"
             field="effort"
             (closed)="closed.emit()"
@@ -220,4 +263,19 @@ export class LaneModelEffortCellComponent {
   protected readonly modelParts = computed(() =>
     this.hasModelId() ? splitModelId(this.model().label) : null,
   );
+  /** Side the open popover grows to, measured from the trigger on each open. */
+  protected readonly placement = signal<LanePopoverPlacement>('bottom-start');
+
+  protected toggle(field: 'model' | 'effort', event: Event): void {
+    const trigger = event.currentTarget;
+    if (trigger instanceof HTMLElement) {
+      const row = this.row();
+      const panelRem =
+        field === 'model' && row.kind === 'instance'
+          ? INSTANCE_MODEL_PANEL_REM
+          : PANEL_REM;
+      this.placement.set(lanePopoverPlacement(trigger, panelRem));
+    }
+    this.toggled.emit(field);
+  }
 }

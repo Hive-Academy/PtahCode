@@ -10,7 +10,7 @@ import { ChangeDetectorRef, Component, input, output, signal } from '@angular/co
 import { ProvidersSettingsStateService } from '@ptah-extension/core';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { By } from '@angular/platform-browser';
-import { PtahTableComponent } from '@ptah-extension/ui';
+import { NativePopoverComponent, PtahTableComponent } from '@ptah-extension/ui';
 import { CliModelEffortPopoverComponent } from './cli-model-effort-popover.component';
 import type { CliMatrixCellField, CliMatrixRow } from './cli-matrix-rows';
 import { LaneModelEffortCellComponent } from './lane-model-effort-cell.component';
@@ -280,12 +280,35 @@ describe('LanesTableComponent', () => {
       'lane-order',
       'lane-identity',
       'lane-status',
+      'lane-model',
       'lane-permission',
       'lane-network',
-      'lane-model',
       'lane-enabled',
       'lane-expander',
     ]);
+    // TASK_2026_2371: Model is the first column after Status, in the header and in every lane row.
+    expect(
+      Array.from(host.querySelectorAll('thead th')).map((cell) =>
+        cell.textContent?.trim(),
+      ),
+    ).toEqual([
+      'Order',
+      'Lane',
+      'Status',
+      'Model',
+      'Permission',
+      'Network',
+      'Enabled',
+      'Details',
+    ]);
+    const cells = Array.from(
+      host.querySelectorAll(
+        '[data-testid="cli-provider-card-codex"] > :is(th, td)',
+      ),
+    );
+    expect(cells).toHaveLength(8);
+    expect(cells[2].hasAttribute('data-lane-status')).toBe(true);
+    expect(cells[3].getAttribute('data-testid')).toBe('cli-matrix-model');
     expect(q(host, '[data-testid="lanes-colgroup-collapsed"]')).toBeNull();
     narrow(fixture);
     expect(q(host, '[data-testid="lanes-colgroup"]')).toBeNull();
@@ -1295,6 +1318,51 @@ describe('LanesTableComponent', () => {
         )?.textContent?.trim();
       expect(model('a')).toContain('Provider default');
       expect(model('b')).toContain('—');
+    });
+  });
+
+  describe('model popover placement (TASK_2026_2371)', () => {
+    const openModelAt = async (left: number, right: number) => {
+      const { fixture, host } = await mount([system('codex')]);
+      const trigger = q(
+        host,
+        '[data-testid="cli-matrix-model"] [data-popover-kind="model"]',
+      ) as HTMLButtonElement;
+      jest.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+        left,
+        right,
+        top: 0,
+        bottom: 20,
+        width: right - left,
+        height: 20,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      trigger.click();
+      fixture.detectChanges();
+      const popover = fixture.debugElement
+        .queryAll(By.directive(NativePopoverComponent))
+        .map((el) => el.componentInstance as NativePopoverComponent)
+        .find((instance) => instance.isOpen());
+      const content = fixture.debugElement.query(
+        By.directive(StubModelEffortPopoverComponent),
+      );
+      return { popover, content: content.nativeElement as HTMLElement };
+    };
+
+    it('opens to the right while the panel fits after the trigger', async () => {
+      const { popover, content } = await openModelAt(100, 180);
+      expect(popover?.placement()).toBe('bottom-start');
+      // The panel content shrinks with a narrowed panel instead of scrolling sideways.
+      expect(content.classList).toContain('max-w-full');
+      expect(content.classList).toContain('[&>div]:max-w-full');
+    });
+
+    it('flips to grow leftwards near the right edge of the window', async () => {
+      const edge = window.innerWidth;
+      const { popover } = await openModelAt(edge - 90, edge - 10);
+      expect(popover?.placement()).toBe('bottom-end');
     });
   });
 });
