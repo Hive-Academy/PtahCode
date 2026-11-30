@@ -7,7 +7,12 @@ import {
   parseWorktreeList,
   type GitWorktreeInfo,
 } from '@ptah-extension/shared';
-import { DEFAULT_GIT_TIMEOUT_MS, execGit, type ExecGitOptions } from './exec-git';
+import {
+  DEFAULT_GIT_TIMEOUT_MS,
+  execGit,
+  warnThroughGitProcessGate,
+  type ExecGitOptions,
+} from './exec-git';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
 import { readProcessScope, readProcessStartTime } from './process-start-time';
 
@@ -78,6 +83,8 @@ function ownerIsDead(pid: number): boolean {
 
 const ticketPattern = /^(choosing|\d+)-(\d+)-(\d+)-((?:([a-f0-9]{64})-)?[a-f0-9-]+)$/;
 const processIdentityPrefix = '000';
+/** Age after which a lease from an unidentifiable host counts as abandoned. */
+const staleUnknownHostLeaseMs = 30 * 60_000;
 
 function startTimeKey(startTime: string): string {
   const hash = createHash('sha256').update(startTime).digest('hex');
@@ -108,7 +115,30 @@ async function queueEntries(
       ? pid === process.pid ? localIdentity : await readProcessStartTime(pid)
       : undefined;
     const reused = startTime && startTimeKey(startTime) !== match[3];
-    if (dead || reused) {
+    // A ticket whose host cannot be identified (no local scope, or a legacy
+    // ticket without one) has no liveness evidence; reclaim it once stale.
+    // A ticket from a known foreign host is never reclaimed here.
+    const own = pid === process.pid && match[3] === startTimeKey(localIdentity);
+    const unknownHost = (localScope === undefined || match[5] === undefined) && !own;
+    let stale = false;
+    if (!dead && !reused && unknownHost) {
+      const age = await fs.stat(path.join(queue, name)).then(
+        ({ mtimeMs }) => Date.now() - mtimeMs,
+        (error: unknown) => {
+          if (isMissing(error)) return undefined;
+          throw error;
+        },
+      );
+      if (age === undefined) continue; // released while this pass read the queue
+      stale = age > staleUnknownHostLeaseMs;
+      if (stale) {
+        warnThroughGitProcessGate(
+          `[worktree-lease] clearing lease ${path.join(queue, name)} from an ` +
+            `unidentified host; age ${Math.round(age / 60_000)} min`,
+        );
+      }
+    }
+    if (dead || reused || stale) {
       await fs.unlink(path.join(queue, name)).catch((error: unknown) => {
         if (!isMissing(error)) throw error;
       });
@@ -306,7 +336,12 @@ export async function recordPendingWorktreeCheckout(
       await file.close();
     }
     // Publish the complete file in one step and preserve any existing attempt.
-    await fs.link(staging, destination);
+    await fs.link(staging, destination).catch(async (error: unknown) => {
+      if (hasErrorCode(error, 'EEXIST')) throw error;
+      // No hard links here (FAT/exFAT, some network shares): an exclusive
+      // create still preserves an existing attempt, at the cost of atomicity.
+      await fs.writeFile(destination, JSON.stringify(initial), { flag: 'wx' });
+    });
   } finally {
     await fs.unlink(staging);
   }

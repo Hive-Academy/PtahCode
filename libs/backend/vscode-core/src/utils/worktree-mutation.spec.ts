@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { promises as fsModule } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
+import { configureGitProcessGate, resetGitProcessGateForTests } from './exec-git';
 import { readProcessScope, readProcessStartTime } from './process-start-time';
 import {
   readManagedWorktrees,
@@ -164,5 +166,96 @@ describe('worktree mutation lease process identity', () => {
       await expect(readPendingWorktreeCheckout(commonDir, checkout.worktreePath))
         .resolves.toMatchObject({ phase: 'prepared', baseSha: 'abc' });
     }, run);
+  });
+
+  it('falls back to an exclusive create where hard links are unsupported', async () => {
+    const checkout = { root, worktreePath: join(root, 'child'), branch: 'child', baseSha: 'abc' };
+    // The namespace import is frozen; patch the module object it reads from.
+    const link = jest.spyOn(fsModule, 'link').mockRejectedValue(
+      Object.assign(new Error('operation not permitted'), { code: 'EPERM' }),
+    );
+    try {
+      await withWorktreeMutationLease(root, async (commonDir) => {
+        await recordPendingWorktreeCheckout(commonDir, checkout, run);
+        await expect(readPendingWorktreeCheckout(commonDir, checkout.worktreePath))
+          .resolves.toMatchObject({ phase: 'prepared', baseSha: 'abc' });
+        await expect(recordPendingWorktreeCheckout(commonDir, { ...checkout, baseSha: 'def' }, run))
+          .rejects.toMatchObject({ code: 'EEXIST' });
+        await expect(readPendingWorktreeCheckout(commonDir, checkout.worktreePath))
+          .resolves.toMatchObject({ baseSha: 'abc' });
+      }, run);
+      expect(link).toHaveBeenCalled();
+      expect((await fs.readdir(queue)).filter((name) => name.endsWith('.prepared'))).toEqual([]);
+    } finally {
+      link.mockRestore();
+    }
+  });
+});
+
+describe('worktree mutation lease from an unidentified host', () => {
+  let root: string;
+  let queue: string;
+  const run: GitWriteRunner = async () => ({ exitCode: 0, stdout: '.', stderr: '' });
+  const logger = { warn: jest.fn() };
+  const thirtyOneMinutesAgo = () => new Date(Date.now() - 31 * 60_000);
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(join(tmpdir(), 'ptah-worktree-lease-'));
+    queue = join(root, 'ptah-worktree.lock');
+    await fs.mkdir(queue);
+    jest.mocked(readProcessStartTime).mockResolvedValue('current-start');
+    jest.mocked(readProcessScope).mockResolvedValue(undefined);
+    logger.warn.mockClear();
+    resetGitProcessGateForTests();
+    configureGitProcessGate({ logger: logger as never });
+  });
+
+  afterEach(async () => {
+    resetGitProcessGateForTests();
+    for (const name of await fs.readdir(queue)) await fs.unlink(join(queue, name));
+    await fs.rmdir(queue);
+    await fs.rmdir(root);
+  });
+
+  async function expectBlocked(ticket: string): Promise<void> {
+    const controller = new AbortController();
+    const enter = jest.fn();
+    const timeout = setTimeout(() => controller.abort(), 175);
+    try {
+      await expect(withWorktreeMutationLease(root, enter, run, controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(enter).not.toHaveBeenCalled();
+      await expect(fs.stat(ticket)).resolves.toBeDefined();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  it('keeps a young lease whose host cannot be identified', async () => {
+    const ticket = join(queue, '1-4242-000123-aaaa');
+    await fs.writeFile(ticket, '');
+    await expectBlocked(ticket);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('clears an old lease whose host cannot be identified and warns', async () => {
+    const ticket = join(queue, '1-4242-000123-aaaa');
+    await fs.writeFile(ticket, '');
+    await fs.utimes(ticket, thirtyOneMinutesAgo(), thirtyOneMinutesAgo());
+    await expect(withWorktreeMutationLease(root, async () => 'acquired', run))
+      .resolves.toBe('acquired');
+    await expect(fs.stat(ticket)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('1-4242-000123-aaaa'));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('age 31 min'));
+  });
+
+  it('keeps an old lease from a known foreign host', async () => {
+    jest.mocked(readProcessScope).mockResolvedValue('local-scope');
+    const foreign = createHash('sha256').update('foreign-scope').digest('hex');
+    const ticket = join(queue, `1-4242-000123-${foreign}-aaaa`);
+    await fs.writeFile(ticket, '');
+    await fs.utimes(ticket, thirtyOneMinutesAgo(), thirtyOneMinutesAgo());
+    await expectBlocked(ticket);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

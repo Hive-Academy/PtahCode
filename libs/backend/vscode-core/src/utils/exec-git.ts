@@ -303,6 +303,11 @@ export class GitProcessGate {
     return MIN_GIT_MAX_CONCURRENT;
   }
 
+  /** A git-related notice from outside the gate; held until a logger exists. */
+  warnHost(message: string): void {
+    this.notify(message);
+  }
+
   private notify(message: string): void {
     if (this.warn) this.warn(message);
     else this.heldNotices.push(message);
@@ -462,6 +467,11 @@ function gitProcessGate(): GitProcessGate {
  */
 export function configureGitProcessGate(config: GitProcessGateConfig): void {
   gitProcessGate().configure(config);
+}
+
+/** Warn through the host logger wired by {@link configureGitProcessGate}. */
+export function warnThroughGitProcessGate(message: string): void {
+  gitProcessGate().warnHost(message);
 }
 
 /**
