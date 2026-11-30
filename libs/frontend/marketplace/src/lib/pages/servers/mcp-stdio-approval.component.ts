@@ -2,9 +2,11 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core';
+import { WorkspaceScopeService } from '@ptah-extension/core';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import type { InstalledServerGroup } from '@ptah-extension/chat-ui';
 import { mcpStdioApprovalFingerprint } from '@ptah-extension/shared';
@@ -387,6 +389,7 @@ export function stdioApprovalPrompts(
 })
 export class McpStdioApprovalComponent {
   private readonly inventory = inject(MarketplaceInventoryStore);
+  private readonly scope = inject(WorkspaceScopeService);
 
   protected readonly scopeLabel = STDIO_APPROVAL_SCOPE_LABELS;
 
@@ -403,6 +406,23 @@ export class McpStdioApprovalComponent {
    */
   protected readonly errors = signal<ReadonlyMap<string, string>>(new Map());
 
+  /** The workspace the messages in {@link errors} were produced for. */
+  private seenWorkspaceGeneration = this.scope.generation();
+
+  /**
+   * Drop the messages of the previous workspace when the active one changes.
+   *
+   * A record key and a scope repeat across workspaces, so a message left from
+   * workspace A would appear under a waiting row of workspace B. The store
+   * re-reads the installed slice on the same switch, so the rows are B's.
+   */
+  private readonly workspaceEffect = effect(() => {
+    const generation = this.scope.generation();
+    if (generation === this.seenWorkspaceGeneration) return;
+    this.seenWorkspaceGeneration = generation;
+    this.errors.set(new Map());
+  });
+
   /**
    * The waiting and blocked commands of the installed slice. Empty until the
    * slice is `ready`, so a failed read shows no prompt rather than a guess.
@@ -418,12 +438,17 @@ export class McpStdioApprovalComponent {
    * run the agent rewrote in between is refused, not approved. A refusal stays
    * with the RECORD as fixed copy, so the row of the new revision shows it
    * after the store re-reads the list. There is no silent retry.
+   *
+   * An answer that arrives after the user changed the workspace reports
+   * nothing: the key and the scope of the message repeat across workspaces,
+   * and the rows on screen are no longer the ones this decision addressed.
    */
   protected async decide(
     prompt: StdioApprovalPrompt,
     decision: StdioApprovalDecision,
   ): Promise<void> {
     if (this.busy().has(prompt.id)) return;
+    const workspace = this.scope.generation();
     this.setError(prompt.targetId, null);
     this.setBusy(prompt.id, decision);
     try {
@@ -436,7 +461,10 @@ export class McpStdioApprovalComponent {
         },
         decision,
       );
-      if (outcome.status === 'failed') {
+      if (
+        outcome.status === 'failed' &&
+        this.scope.generation() === workspace
+      ) {
         this.setError(prompt.targetId, outcome.message);
       }
     } finally {

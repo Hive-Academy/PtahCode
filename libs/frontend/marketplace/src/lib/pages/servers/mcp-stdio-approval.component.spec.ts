@@ -15,6 +15,7 @@ import {
   ClaudeRpcService,
   CommandDiscoveryFacade,
   PluginCatalogService,
+  WorkspaceScopeService,
 } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { mcpStdioApprovalFingerprint } from '@ptah-extension/shared';
@@ -364,6 +365,41 @@ describe('McpStdioApprovalComponent', () => {
     ]);
     expect(root().textContent ?? '').not.toContain('socket closed');
     expect(rows()).toHaveLength(1);
+  });
+
+  /**
+   * A message is keyed by the record key and the scope, and both repeat across
+   * workspaces. A refusal of the workspace the user left must not appear under
+   * the waiting row of the workspace now open.
+   */
+  it('reports nothing when the refusal arrives after a workspace switch', async () => {
+    responders['mcpDirectory:setStdioApproval'] = () => {
+      TestBed.inject(WorkspaceScopeService).switchTo('D:\\other-workspace');
+      return ok({ success: false, error: COMMAND_CHANGED_COPY });
+    };
+    await mount([intentRow({ approval: PENDING })]);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+
+    expect(approvalCalls()).toHaveLength(1);
+    expect(textsOf('stdio-approval-error')).toEqual([]);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('drops a message of the workspace the user left', async () => {
+    responders['mcpDirectory:setStdioApproval'] = () =>
+      ok({ success: false, error: COMMAND_CHANGED_COPY });
+    await mount([intentRow({ approval: PENDING })]);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+    expect(textsOf('stdio-approval-error')).toEqual([COMMAND_CHANGED_COPY]);
+
+    TestBed.inject(WorkspaceScopeService).switchTo('D:\\other-workspace');
+    await settle();
+
+    expect(textsOf('stdio-approval-error')).toEqual([]);
   });
 
   // ── Rows that ask nothing ──────────────────────────────────────────────────
