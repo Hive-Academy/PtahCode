@@ -159,20 +159,24 @@ export type InventoryConversionOutcome =
     };
 
 /**
- * Which recorded stdio command a decision covers (#1506). The same server key
- * can hold a global and a workspace record with different commands, so the
- * scope is part of the address, and the fingerprint is the one the prompt
- * showed.
+ * Which recorded command or request a decision covers (#1506, #1569). The same
+ * server key can hold a global and a workspace record with different configs,
+ * so the scope is part of the address, and the fingerprint is the one the
+ * prompt showed.
  */
 export interface McpStdioApprovalTarget {
   readonly serverKey: string;
   readonly scope: CapabilityScope;
-  /** {@link mcpStdioApprovalFingerprint} of the command the user saw. */
+  /**
+   * {@link InstalledMcpServer.approvalFingerprint} of the row the user saw, as
+   * the host computed it.
+   */
   readonly fingerprint: string;
   /**
    * {@link McpStdioApproval.requestedAt} of the record the user saw. The
-   * fingerprint carries no environment VALUE, so this is what lets the host
-   * refuse a decision for a run that changed after the prompt was drawn.
+   * fingerprint carries no environment value and no header value, so this is
+   * what lets the host refuse a decision for a run that changed after the
+   * prompt was drawn.
    */
   readonly requestedAt?: string;
 }

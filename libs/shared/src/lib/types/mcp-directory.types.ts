@@ -102,26 +102,36 @@ export type McpServerConfig = McpStdioConfig | McpHttpConfig | McpSseConfig;
 export type McpInstallProvenance = 'user' | 'agent';
 
 /**
- * Where an agent-recorded stdio intent stands with the user (#1506).
+ * Where an agent-recorded intent stands with the user (#1506, #1569).
  *
- * `pending` — recorded, never spawned. `approved` — served like any other
- * intent. `denied` — never spawned, and shown as blocked in the Installed tab.
+ * `pending` — recorded, never run and never expanded. `approved` — served like
+ * any other intent. `denied` — never served, and shown as blocked in the
+ * Installed tab.
  */
 export type McpStdioApprovalState = 'pending' | 'approved' | 'denied';
 
 /**
- * The user's decision about one agent-recorded stdio command.
+ * The user's decision about one agent-recorded intent.
  *
- * Only an stdio intent recorded by an agent carries one. A user install, and
- * every intent recorded before #1506, carries none, and "no record" means
- * served — so the change adds no prompt for a server that already works.
+ * Two kinds of intent carry one, and both ask Ptah to act with the host's own
+ * material:
+ *
+ * - an stdio command an agent recorded (#1506), which Ptah would spawn;
+ * - a remote (`http`/`sse`) intent an agent recorded whose URL or header
+ *   values reference a host variable (#1569), which Ptah would expand from
+ *   `process.env` and send to the address the agent chose.
+ *
+ * A user install, a remote intent that references no variable, and every
+ * intent recorded before #1506 carry none, and "no record" means served — so
+ * the change adds no prompt for a server that already works.
  */
 export interface McpStdioApproval {
   state: McpStdioApprovalState;
   /**
-   * {@link mcpStdioApprovalFingerprint} of the command the decision covers.
-   * A recorded command, argument list or environment KEY set that no longer
-   * matches resets the intent to `pending`.
+   * {@link mcpApprovalFingerprint} of the intent the decision covers. A
+   * recorded command, argument list or environment KEY set, or a recorded URL,
+   * header NAME set or referenced variable set, that no longer matches resets
+   * the intent to `pending`.
    */
   fingerprint: string;
   /**
@@ -129,7 +139,8 @@ export interface McpStdioApproval {
    * record covers. Every rewrite of the run gets a later value, and an
    * unchanged run keeps its own, so a decision that names it can only apply to
    * the run the prompt showed. This is what catches a changed environment
-   * VALUE, which {@link McpStdioApproval.fingerprint} does not describe.
+   * VALUE or header VALUE, which {@link McpStdioApproval.fingerprint} does not
+   * describe.
    */
   requestedAt: string;
   /** ISO timestamp of the user's decision. Absent while `pending`. */
@@ -137,19 +148,89 @@ export interface McpStdioApproval {
 }
 
 /**
- * What a user approval of an stdio command binds to: the command, the
- * arguments and the environment variable NAMES, in a stable order.
- *
- * Environment VALUES are left out on purpose. The user approves a process, not
- * a credential, and a rotated token must not throw the server back to pending.
- * A non-stdio config has nothing to spawn and yields an empty fingerprint.
+ * `${VAR}` and `${VAR:-default}`: the one form the MCP gateway expands from
+ * the host environment. Kept beside the approval helpers so the gate, the
+ * prompt and the gateway read the same grammar.
  */
-export function mcpStdioApprovalFingerprint(config: McpServerConfig): string {
-  if (config.type !== 'stdio') return '';
+const MCP_ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g;
+
+/**
+ * The host variables a REMOTE intent's URL and header values reference, sorted
+ * and deduplicated (#1569). Empty for an stdio config, whose command,
+ * arguments and environment names the prompt already shows one by one.
+ *
+ * The gateway expands these names out of its own `process.env` and sends the
+ * values to the recorded URL, so they are what the user decides about. Only
+ * the NAMES are returned; no value is read here.
+ */
+export function mcpApprovalVariables(
+  config: McpServerConfig,
+): readonly string[] {
+  if (config.type === 'stdio') return [];
+  const names = new Set<string>();
+  for (const text of [config.url, ...Object.values(config.headers ?? {})]) {
+    for (const match of text.matchAll(MCP_ENV_REFERENCE)) {
+      names.add(match[1]);
+    }
+  }
+  return [...names].sort();
+}
+
+/**
+ * Whether an agent-recorded intent of this shape has to be approved before the
+ * gateway may serve it (#1506, #1569).
+ *
+ * An stdio config always does: Ptah spawns it. A remote config does only when
+ * it references a host variable, because serving it then takes a value out of
+ * the Ptah process and sends it to an address the agent chose. A remote config
+ * with no reference carries nothing of the host and is served as before.
+ */
+export function mcpApprovalNeeded(config: McpServerConfig): boolean {
+  return config.type === 'stdio' || mcpApprovalVariables(config).length > 0;
+}
+
+/**
+ * What a user approval binds to, in a stable order:
+ *
+ * - stdio: the command, the arguments and the environment variable NAMES;
+ * - remote: the transport, the URL as recorded, the header NAMES and the
+ *   referenced host variable NAMES.
+ *
+ * No stdio fingerprint can equal a remote one, because the stdio array holds
+ * three elements and the remote array holds four. No `http` fingerprint can
+ * equal an `sse` one, because the remote array names its transport.
+ *
+ * COMPATIBILITY: the stdio array must keep exactly these three elements, in
+ * this order. `isMcpIntentServable` compares a STORED fingerprint with a
+ * freshly computed one and migrates nothing, so a changed stdio shape would
+ * stop serving every stdio command the user has already approved (#1506) and
+ * ask again. That is why the transport is not prepended here.
+ *
+ * Environment VALUES and header VALUES are left out on purpose. The user
+ * approves a process or a recipient, not a credential, and a rotated token
+ * must not throw the server back to pending. A value change is caught by
+ * {@link McpStdioApproval.requestedAt} on the write path instead, and no value
+ * reaches the renderer in a fingerprint.
+ *
+ * Never empty, for every transport. A row that carries a record always has a
+ * fingerprint to echo back with its decision, including a remote row that
+ * references no variable and holds nothing but the user's earlier block.
+ * Whether a config needs a decision at all is {@link mcpApprovalNeeded}, not
+ * this.
+ */
+export function mcpApprovalFingerprint(config: McpServerConfig): string {
+  if (config.type === 'stdio') {
+    return JSON.stringify([
+      config.command,
+      config.args ?? [],
+      Object.keys(config.env ?? {}).sort(),
+    ]);
+  }
   return JSON.stringify([
-    config.command,
-    config.args ?? [],
-    Object.keys(config.env ?? {}).sort(),
+    config.type,
+    config.url,
+    Object.keys(config.headers ?? {}).sort(),
+    mcpApprovalVariables(config),
   ]);
 }
 
@@ -401,15 +482,17 @@ export interface McpInstallResult {
    */
   deferred?: boolean;
   /**
-   * The intent was saved, but the stdio command waits for the user's approval
-   * before Ptah runs it (#1506). `success` stays `true` — the record is
+   * The intent was saved, but it waits for the user's approval before Ptah
+   * runs the command (#1506) or expands its host variables (#1569).
+   * `success` stays `true` — the record is
    * exactly as asked — and the caller tells the user where to allow it:
    * {@link MCP_STDIO_APPROVAL_PENDING_COPY}.
    */
   awaitingApproval?: boolean;
   /**
-   * The intent was saved, and the user has BLOCKED this exact command (#1506).
-   * `success` stays `true` — the record is as asked — but Ptah runs nothing
+   * The intent was saved, and the user has BLOCKED this exact command (#1506)
+   * or this exact remote request (#1569).
+   * `success` stays `true` — the record is as asked — but Ptah serves nothing
    * and the caller must not ask the user to allow it again:
    * {@link MCP_STDIO_APPROVAL_DENIED_COPY}. Never set together with
    * {@link McpInstallResult.awaitingApproval}.
@@ -418,23 +501,37 @@ export interface McpInstallResult {
 }
 
 /**
- * What an agent, and the harness apply report, tell the user about an stdio
- * intent that is recorded but not yet allowed (#1506).
+ * What an agent, and the harness apply report, tell the user about an intent
+ * that is recorded but not yet allowed (#1506, #1569).
  */
 export const MCP_STDIO_APPROVAL_PENDING_COPY =
-  'Ptah will not run this command until you allow it. Open Marketplace > ' +
+  'Ptah will not use this server until you allow it. Open Marketplace > ' +
   'Installed and choose Allow for this server.';
 
 /**
- * What an agent is told about an stdio intent whose command the user BLOCKED
- * (#1506).
+ * What an agent is told about an intent the user BLOCKED (#1506, #1569).
  *
  * It states the decision and offers no next step: repeating "choose Allow"
  * after a refusal nags the user to reverse a security decision they just made.
  */
 export const MCP_STDIO_APPROVAL_DENIED_COPY =
-  'You blocked this command earlier, so Ptah does not run it. The record is ' +
-  'saved; change the decision in Marketplace > Installed if you want it to run.';
+  'You blocked this server earlier, so Ptah does not use it. The record is ' +
+  'saved; change the decision in Marketplace > Installed if you want it.';
+
+/**
+ * Why this config needs the user's approval, as one clause for the lead of
+ * {@link MCP_STDIO_APPROVAL_PENDING_COPY} or
+ * {@link MCP_STDIO_APPROVAL_DENIED_COPY} (#1506, #1569).
+ *
+ * One place, so every surface that reports a gated install names the same
+ * reason. Call it only for a config that needs approval
+ * ({@link mcpApprovalNeeded}).
+ */
+export function mcpApprovalKindCopy(config: McpServerConfig): string {
+  return config.type === 'stdio'
+    ? 'runs a local command'
+    : 'sends values of this computer to its address';
+}
 
 /** Fixed reasons a per-target MCP install, uninstall or make-global result carries. */
 export type McpInstallResultCode =
@@ -556,18 +653,38 @@ export interface InstalledMcpServer {
    */
   scope?: CapabilityScope;
   /**
-   * The user's decision about an agent-recorded stdio command (#1506).
+   * The user's decision about an agent-recorded intent (#1506, #1569).
    *
-   * Present only on a `ptah-intent` row whose stdio command an agent recorded
-   * and the user has not implicitly approved: the Installed tab shows the
-   * "Allow this command to run?" prompt for `pending` and a blocked state for
-   * `denied`. Absent on every other row, which is served as before.
+   * Present only on a `ptah-intent` row that an agent recorded and the user
+   * has not implicitly approved: an stdio command, or a remote intent whose
+   * URL or headers reference a host variable. The Installed tab prompts for
+   * `pending` and shows a blocked state for `denied`. Absent on every other
+   * row, which is served as before.
    *
-   * SECURITY: the `config.env` of a row that carries this record holds its
-   * KEYS with empty values. The prompt needs the names only, and an
-   * environment value decides what runs, so no value crosses to the renderer.
+   * SECURITY: the `config.env` and the `config.headers` of a row that carries
+   * this record hold their KEYS with empty values. The prompt needs the names
+   * only, and such a value decides what runs or what is sent, so no value
+   * crosses to the renderer.
    */
   approval?: McpStdioApproval;
+  /**
+   * {@link mcpApprovalFingerprint} of the config beside
+   * {@link InstalledMcpServer.approval}, computed by the host. Present exactly
+   * when that record is.
+   *
+   * The renderer cannot compute it: the row carries no environment value and
+   * no header value, and the remote fingerprint reads the referenced variable
+   * names out of those values. The prompt echoes this string back with the
+   * decision, and the host checks it against the stored record again, so a
+   * renderer that sends a wrong one is refused rather than trusted.
+   */
+  approvalFingerprint?: string;
+  /**
+   * The host variables the recorded URL and headers of a remote row reference
+   * ({@link mcpApprovalVariables}), for the prompt to name (#1569). Present
+   * only on a remote row that carries a record. NAMES only, never a value.
+   */
+  approvalVariables?: readonly string[];
   /**
    * Why this workspace cannot decide the {@link InstalledMcpServer.approval}
    * of this row, when it cannot. Present for a linked worktree's row that
@@ -1104,24 +1221,26 @@ export interface McpDirectoryListInstalledResult {
 }
 
 /**
- * Params for `mcpDirectory:setStdioApproval` (#1506): the user's one-time
- * decision about an agent-recorded stdio command.
+ * Params for `mcpDirectory:setStdioApproval` (#1506, #1569): the user's
+ * one-time decision about an agent-recorded intent — an stdio command, or a
+ * remote intent that references host variables.
  */
 export interface McpDirectorySetStdioApprovalParams {
   serverKey: string;
-  /** Which record was decided; the same key can hold two commands. */
+  /** Which record was decided; the same key can hold two configs. */
   scope: CapabilityScope;
   decision: Exclude<McpStdioApprovalState, 'pending'>;
   /**
    * {@link McpStdioApproval.fingerprint} as shown in the prompt. Required, so
-   * a command that changed in the meantime is refused, not approved blind.
+   * an intent that changed in the meantime is refused, not approved blind.
    */
   fingerprint: string;
   /**
    * {@link McpStdioApproval.requestedAt} of the record the prompt showed. The
-   * fingerprint cannot see an environment VALUE, so this timestamp is what
-   * proves the decision covers the stored run. Send it for every record; it is
-   * optional only for blocking a command that carries no record.
+   * fingerprint cannot see an environment VALUE or a header VALUE, so this
+   * timestamp is what proves the decision covers the stored revision. Send it
+   * for every record; it is optional only for blocking a command that carries
+   * no record.
    */
   requestedAt?: string;
 }

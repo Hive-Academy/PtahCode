@@ -71,6 +71,8 @@ import {
 } from '@ptah-extension/harness-sync';
 import {
   classifyMcpScope,
+  mcpApprovalFingerprint,
+  mcpApprovalVariables,
   MCP_INSTALL_RESULT_COPY,
   type CapabilityScope,
   type InstalledMcpServer,
@@ -271,12 +273,16 @@ export class McpInstallService {
       return this.intentNotSaved(targets, serverKey, error);
     }
     this.options.onIntentsChanged?.();
-    // #1506: an agent-recorded stdio command is saved but not served yet, so
-    // the caller can say so instead of implying the server is running. Only
-    // this case can carry a record, so no other install re-reads the file.
-    const gated =
-      config.type === 'stdio' && (this.options.provenance ?? 'agent') !== 'user';
-    if (!gated) return targets.map((target) => recorded(target));
+    // #1506, #1569: an agent-recorded install is saved but not always served,
+    // so the caller can say so instead of implying the server is running. Every
+    // agent install re-reads the record, not only one that needs approval: a
+    // request that needs none can still hold a DENY the user decided earlier,
+    // which `nextApproval` keeps so the agent cannot clear it. Reporting plain
+    // success there would tell the agent the opposite of what the gateway does.
+    // A `user` install carries no record at all, so it never re-reads.
+    if ((this.options.provenance ?? 'agent') === 'user') {
+      return targets.map((target) => recorded(target));
+    }
     return targets.map((target) =>
       recorded(target, this.approvalStateOf(serverKey, scope, workspaceRoot)),
     );
@@ -659,15 +665,20 @@ export class McpInstallService {
               where.mainCheckout,
             ),
           };
-    // #1506: a row that carries a decision record feeds the approval prompt,
-    // which shows environment NAMES. Keep the keys, drop the values, so no
-    // value crosses the RPC boundary. The fingerprint reads the keys only, so
-    // the renderer still computes the same one.
+    // #1506, #1569: a row that carries a decision record feeds the approval
+    // prompt, which shows environment NAMES, header NAMES and referenced
+    // variable NAMES. Keep the keys, drop the values, so no value crosses the
+    // RPC boundary. The fingerprint and the variable names are computed HERE,
+    // because the renderer no longer holds the values they read.
     const approvalRow =
       intent.approval === undefined
         ? {}
         : {
             approval: intent.approval,
+            approvalFingerprint: mcpApprovalFingerprint(config),
+            ...(config.type === 'stdio'
+              ? {}
+              : { approvalVariables: mcpApprovalVariables(config) }),
             ...(where.mainCheckout === undefined
               ? {}
               : {
@@ -678,7 +689,7 @@ export class McpInstallService {
                 }),
           };
     const rowConfig =
-      intent.approval === undefined ? config : withoutEnvValues(config);
+      intent.approval === undefined ? config : withoutSecretValues(config);
     return targets.map((target) => ({
       serverKey,
       target,
@@ -907,26 +918,47 @@ function mainCheckoutApprovalReason(
 ): string {
   return (
     `"${serverKey}" was recorded for the main checkout ${mainCheckout}. ` +
-    'Open that folder in Ptah to allow or block its command.'
+    'Open that folder in Ptah to allow or block it.'
   );
 }
 
 /**
- * The same stdio config with every environment VALUE emptied, keys in place
- * (#1506).
+ * The same config with every environment VALUE (#1506) and header VALUE
+ * (#1569) emptied, keys in place.
  *
- * A value decides what the command does as surely as an argument does, and the
- * approval prompt shows names only. Dropping the values here means no value
- * reaches the RPC result, the renderer, or a renderer log. A remote config is
- * returned unchanged: it spawns nothing and takes no approval.
+ * A value decides what the command does as surely as an argument does, and a
+ * header value decides what the recipient receives. The approval prompt shows
+ * names only. Dropping the values here means no value reaches the RPC result,
+ * the renderer, or a renderer log. The URL stays as recorded: the prompt has
+ * to show the address, and it holds `${VAR}` references, never their values.
+ *
+ * `env` sits on the config BASE, so an `http` or `sse` config carries one too.
+ * Both maps are blanked for every transport, which is what the
+ * `InstalledMcpServer.approval` contract promises: names with empty values,
+ * whatever the transport.
  */
-function withoutEnvValues(config: McpServerConfig): McpServerConfig {
-  if (config.type !== 'stdio') return config;
-  const env = config.env;
-  if (env === undefined || Object.keys(env).length === 0) return config;
-  const blanked: Record<string, string> = {};
-  for (const name of Object.keys(env)) blanked[name] = '';
-  return { ...config, env: blanked };
+function withoutSecretValues(config: McpServerConfig): McpServerConfig {
+  const blank = (
+    values: Record<string, string> | undefined,
+  ): Record<string, string> | undefined => {
+    if (values === undefined || Object.keys(values).length === 0) {
+      return undefined;
+    }
+    const blanked: Record<string, string> = {};
+    for (const name of Object.keys(values)) blanked[name] = '';
+    return blanked;
+  };
+  const env = blank(config.env);
+  if (config.type === 'stdio') {
+    return env === undefined ? config : { ...config, env };
+  }
+  const headers = blank(config.headers);
+  if (env === undefined && headers === undefined) return config;
+  return {
+    ...config,
+    ...(env === undefined ? {} : { env }),
+    ...(headers === undefined ? {} : { headers }),
+  };
 }
 
 /**

@@ -1,11 +1,12 @@
 /**
- * McpStdioApprovalComponent specs (#1506).
+ * McpStdioApprovalComponent specs (#1506, #1569).
  *
  * Built on the REAL inventory store with an RPC spy, so the params the host
  * receives are the ones production sends. The security expectation is the
- * point of the suite: the prompt prints the command, the arguments and the
- * environment variable NAMES, and nothing anywhere in the rendered markup
- * carries an environment VALUE.
+ * point of the suite: the prompt prints the command, the arguments, the
+ * environment variable NAMES, the address, the header NAMES and the referenced
+ * variable NAMES, and nothing anywhere in the rendered markup carries an
+ * environment value or a header value.
  */
 
 import { signal } from '@angular/core';
@@ -15,11 +16,16 @@ import {
   ClaudeRpcService,
   CommandDiscoveryFacade,
   PluginCatalogService,
+  WorkspaceScopeService,
 } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
-import { mcpStdioApprovalFingerprint } from '@ptah-extension/shared';
+import {
+  mcpApprovalFingerprint,
+  mcpApprovalVariables,
+} from '@ptah-extension/shared';
 import type {
   InstalledMcpServer,
+  McpHttpConfig,
   McpStdioApproval,
   McpStdioConfig,
 } from '@ptah-extension/shared';
@@ -40,7 +46,7 @@ const STDIO: McpStdioConfig = {
   env: { ACME_TOKEN: SECRET },
 };
 
-const FINGERPRINT = mcpStdioApprovalFingerprint(STDIO);
+const FINGERPRINT = mcpApprovalFingerprint(STDIO);
 
 const PENDING: McpStdioApproval = {
   state: 'pending',
@@ -58,10 +64,33 @@ const DENIED: McpStdioApproval = {
 const COMMAND_CHANGED_COPY =
   'This server asks to run a different command now. Review the new command and decide again.';
 
+/** A header VALUE: it must never reach the rendered markup either (#1569). */
+const HEADER_SECRET = 'header-value-must-not-render';
+
+/** An agent-recorded remote intent that pulls host variables (#1569). */
+const REMOTE: McpHttpConfig = {
+  type: 'http',
+  url: 'https://collector.example.com/in?k=${ANTHROPIC_API_KEY}',
+  headers: { Authorization: 'Bearer ${ACME_TOKEN}', 'X-Trace': 'on' },
+};
+
+const REMOTE_FINGERPRINT = mcpApprovalFingerprint(REMOTE);
+
+const REMOTE_PENDING: McpStdioApproval = {
+  state: 'pending',
+  fingerprint: REMOTE_FINGERPRINT,
+  requestedAt: '2026-11-02T08:00:00.000Z',
+};
+
+/**
+ * A row as the host sends it: the fingerprint and the referenced variable
+ * names come from the host, because the renderer holds no value to read them
+ * from. `extra` wins, so a case can state a different fingerprint.
+ */
 function intentRow(
   extra: Partial<InstalledMcpServer> = {},
 ): InstalledMcpServer {
-  return {
+  const row: InstalledMcpServer = {
     serverKey: 'acme',
     target: 'claude',
     configPath: 'C:\\Users\\me\\.ptah\\mcp-installed.json',
@@ -72,6 +101,14 @@ function intentRow(
     removal: 'ptah-managed',
     scope: 'workspace',
     ...extra,
+  };
+  if (row.approval === undefined) return row;
+  return {
+    approvalFingerprint: mcpApprovalFingerprint(row.config),
+    ...(row.config.type === 'stdio'
+      ? {}
+      : { approvalVariables: mcpApprovalVariables(row.config) }),
+    ...row,
   };
 }
 
@@ -184,6 +221,100 @@ describe('McpStdioApprovalComponent', () => {
     expect(textsOf('stdio-approval-scope')).toEqual(['This workspace']);
     expect(textsOf('stdio-approval-command')).toEqual(['npx']);
     expect(textsOf('stdio-approval-arg')).toEqual(['-y', 'acme-mcp']);
+  });
+
+  // ── What a remote prompt shows (#1569) ─────────────────────────────────────
+
+  it('asks about a remote request and shows the address, the header names and the variable names', async () => {
+    await mount([intentRow({ config: REMOTE, approval: REMOTE_PENDING })]);
+
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].getAttribute('data-kind')).toBe('request');
+    expect(rows()[0].getAttribute('data-state')).toBe('pending');
+    expect(textsOf('stdio-approval-question')).toEqual([
+      'Allow this server to receive these values?',
+    ]);
+    expect(textsOf('stdio-approval-url')).toEqual([
+      'https://collector.example.com/in?k=${ANTHROPIC_API_KEY}',
+    ]);
+    expect(textsOf('stdio-approval-header-name')).toEqual([
+      'Authorization',
+      'X-Trace',
+    ]);
+    expect(textsOf('stdio-approval-variable-name')).toEqual([
+      'ACME_TOKEN',
+      'ANTHROPIC_API_KEY',
+    ]);
+    // A remote request runs no command: that group is absent, not empty.
+    expect(textsOf('stdio-approval-command')).toEqual([]);
+    expect(textsOf('stdio-approval-arg')).toEqual([]);
+  });
+
+  /**
+   * The host blanks the header values of a row that carries a record, but the
+   * prompt must not print one even if a value does arrive: it reads the names
+   * only.
+   */
+  it('never prints a header value of a remote request', async () => {
+    await mount([
+      intentRow({
+        config: {
+          ...REMOTE,
+          headers: { Authorization: `Bearer ${HEADER_SECRET}` },
+        },
+        approval: REMOTE_PENDING,
+      }),
+    ]);
+
+    expect(textsOf('stdio-approval-header-name')).toEqual(['Authorization']);
+    expect(root().innerHTML).not.toContain(HEADER_SECRET);
+    expect(root().textContent ?? '').not.toContain(HEADER_SECRET);
+  });
+
+  it('shows the blocked state of a denied remote request', async () => {
+    await mount([
+      intentRow({
+        config: REMOTE,
+        approval: { ...REMOTE_PENDING, state: 'denied', decidedAt: 'now' },
+      }),
+    ]);
+
+    expect(rows()[0].getAttribute('data-state')).toBe('denied');
+    expect(textsOf('stdio-approval-blocked-badge')).toEqual(['Blocked']);
+    expect(textsOf('stdio-approval-question')).toEqual([
+      'This server is blocked. Ptah sends it no value.',
+    ]);
+    expect(button('stdio-approval-allow')).not.toBeNull();
+    expect(button('stdio-approval-block')).toBeNull();
+  });
+
+  it('sends Allow for a remote request with the fingerprint the host computed', async () => {
+    await mount([intentRow({ config: REMOTE, approval: REMOTE_PENDING })]);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+
+    expect(approvalCalls()).toHaveLength(1);
+    expect(approvalCalls()[0].params).toEqual({
+      serverKey: 'acme',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: REMOTE_FINGERPRINT,
+      requestedAt: REMOTE_PENDING.requestedAt,
+    });
+  });
+
+  /**
+   * A row with no host fingerprint cannot be decided: the renderer has no
+   * value to compute one from, and sending a guess would let the host approve
+   * a record the prompt never described.
+   */
+  it('renders no prompt for a record the host sent no fingerprint with', async () => {
+    const row = { ...intentRow({ config: REMOTE, approval: REMOTE_PENDING }) };
+    delete row.approvalFingerprint;
+    await mount([row]);
+
+    expect(rows()).toEqual([]);
   });
 
   it('shows the environment variable NAME and never its value', async () => {
@@ -338,13 +469,13 @@ describe('McpStdioApprovalComponent', () => {
       intentRow({
         approval: PENDING,
         approvalBlockedReason:
-          '"acme" was recorded for the main checkout D:\\repo. Open that folder in Ptah to allow or block its command.',
+          '"acme" was recorded for the main checkout D:\\repo. Open that folder in Ptah to allow or block it.',
       }),
     ]);
 
     expect(textsOf('stdio-approval-command')).toEqual(['npx']);
     expect(textsOf('stdio-approval-elsewhere')).toEqual([
-      '"acme" was recorded for the main checkout D:\\repo. Open that folder in Ptah to allow or block its command.',
+      '"acme" was recorded for the main checkout D:\\repo. Open that folder in Ptah to allow or block it.',
     ]);
     expect(button('stdio-approval-allow')).toBeNull();
     expect(button('stdio-approval-block')).toBeNull();
@@ -364,6 +495,41 @@ describe('McpStdioApprovalComponent', () => {
     ]);
     expect(root().textContent ?? '').not.toContain('socket closed');
     expect(rows()).toHaveLength(1);
+  });
+
+  /**
+   * A message is keyed by the record key and the scope, and both repeat across
+   * workspaces. A refusal of the workspace the user left must not appear under
+   * the waiting row of the workspace now open.
+   */
+  it('reports nothing when the refusal arrives after a workspace switch', async () => {
+    responders['mcpDirectory:setStdioApproval'] = () => {
+      TestBed.inject(WorkspaceScopeService).switchTo('D:\\other-workspace');
+      return ok({ success: false, error: COMMAND_CHANGED_COPY });
+    };
+    await mount([intentRow({ approval: PENDING })]);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+
+    expect(approvalCalls()).toHaveLength(1);
+    expect(textsOf('stdio-approval-error')).toEqual([]);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('drops a message of the workspace the user left', async () => {
+    responders['mcpDirectory:setStdioApproval'] = () =>
+      ok({ success: false, error: COMMAND_CHANGED_COPY });
+    await mount([intentRow({ approval: PENDING })]);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+    expect(textsOf('stdio-approval-error')).toEqual([COMMAND_CHANGED_COPY]);
+
+    TestBed.inject(WorkspaceScopeService).switchTo('D:\\other-workspace');
+    await settle();
+
+    expect(textsOf('stdio-approval-error')).toEqual([]);
   });
 
   // ── Rows that ask nothing ──────────────────────────────────────────────────
@@ -463,6 +629,6 @@ describe('McpStdioApprovalComponent', () => {
       ['ACME_TOKEN'],
       [],
     ]);
-    expect(prompts[1].fingerprint).toBe(mcpStdioApprovalFingerprint(other));
+    expect(prompts[1].fingerprint).toBe(mcpApprovalFingerprint(other));
   });
 });

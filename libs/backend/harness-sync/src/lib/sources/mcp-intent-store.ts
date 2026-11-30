@@ -31,16 +31,23 @@
  * top-level `config` per server; it is read as every bucket's config and never
  * written again.
  *
- * ## Stdio approval (#1506)
+ * ## Approval of an agent-recorded intent (#1506, #1569)
  *
- * Ptah runs stdio servers itself, so a stdio command an AGENT recorded is
- * stored `pending` and the gateway never spawns it until the user allows it in
- * the Marketplace Installed tab. The decision lives on the bucket, beside the
- * command it covers, and is keyed by {@link mcpStdioApprovalFingerprint}: a
- * changed command, argument list or environment KEY set is a new question. A
- * bucket with NO approval record is servable, which is every user install and
- * every intent written before #1506. See {@link nextApproval} and
- * {@link isMcpIntentServable}.
+ * Two kinds of intent an AGENT recorded are stored `pending`, and the gateway
+ * serves neither until the user allows it in the Marketplace Installed tab:
+ *
+ * - an stdio command, which Ptah would spawn itself (#1506);
+ * - a remote intent whose URL or header values reference `${VAR}`, which the
+ *   gateway would expand from the host environment and send to the recorded
+ *   address (#1569).
+ *
+ * The decision lives on the bucket, beside the config it covers, and is keyed
+ * by {@link mcpApprovalFingerprint}: a changed command, argument list or
+ * environment KEY set, and a changed URL, header NAME set or referenced
+ * variable set, are each a new question. A bucket with NO approval record is
+ * servable, which is every user install, every remote intent that references
+ * no variable, and every intent written before #1506. See
+ * {@link nextApproval} and {@link isMcpIntentServable}.
  *
  * ## Failure behaviour
  *
@@ -59,7 +66,8 @@ import { homedir } from 'os';
 import { join } from 'path';
 import { z } from 'zod';
 import {
-  mcpStdioApprovalFingerprint,
+  mcpApprovalFingerprint,
+  mcpApprovalNeeded,
   type CapabilityScope,
   type McpInstallProvenance,
   type McpInstallTarget,
@@ -86,7 +94,7 @@ const McpServerConfigSchema = z.union([
 ]);
 
 /**
- * The user's decision about an agent-recorded stdio command (#1506). Stored
+ * The user's decision about an agent-recorded intent (#1506, #1569). Stored
  * per bucket, beside the config the decision covers.
  */
 const McpStdioApprovalSchema = z.object({
@@ -191,33 +199,38 @@ export interface HarnessMcpIntent {
   config: McpServerConfig;
   targets: McpInstallTarget[];
   /**
-   * The user's decision about this stdio command (#1506). Present only when
-   * an AGENT recorded it and the user has not implicitly approved it already.
-   * Absent means servable; ask {@link isMcpIntentServable}, never the state.
+   * The user's decision about this command or request (#1506, #1569). Present
+   * only when an AGENT recorded it, it needs approval
+   * ({@link mcpApprovalNeeded}) and the user has not implicitly approved it
+   * already. Absent means servable; ask {@link isMcpIntentServable}, never the
+   * state.
    */
   approval?: McpStdioApproval;
 }
 
 /**
- * Whether the gateway may serve — and so spawn — this intent (#1506).
+ * Whether the gateway may serve this intent — and so spawn its command, or
+ * expand its host variables and send them (#1506, #1569).
  *
- * Every remote intent, every user install and every intent recorded before
- * #1506 is servable. An agent-recorded stdio command is servable only after
- * the user allowed it. One place, so the gateway, the Installed tab and the
- * specs cannot disagree.
+ * Every user install, every remote intent that references no host variable and
+ * every intent recorded before #1506 is servable. An agent-recorded stdio
+ * command, and an agent-recorded remote intent that references a host
+ * variable, are servable only after the user allowed them. One place, so the
+ * gateway, the Installed tab and the specs cannot disagree.
  *
  * SECURITY, defence in depth: an `approved` record whose fingerprint does not
  * describe the config beside it is NOT served. {@link McpIntentStore.record}
- * already resets a changed command to `pending`, so this catches a file edited
+ * already resets a changed config to `pending`, so this catches a file edited
  * by hand, and any future writer that replaces a config without going through
  * {@link nextApproval}. The write path, not this check, is what catches a
- * changed environment VALUE: the fingerprint does not cover one.
+ * changed environment VALUE or header VALUE: the fingerprint does not cover
+ * one.
  */
 export function isMcpIntentServable(intent: HarnessMcpIntent): boolean {
   if (intent.approval === undefined) return true;
   if (intent.approval.state !== 'approved') return false;
   return (
-    intent.approval.fingerprint === mcpStdioApprovalFingerprint(intent.config)
+    intent.approval.fingerprint === mcpApprovalFingerprint(intent.config)
   );
 }
 
@@ -236,10 +249,10 @@ export interface McpIntentRecordInput {
   /** Required when `scope` is `'workspace'`. */
   workspaceRoot?: string;
   /**
-   * Who asked for the install (#1506). REQUIRED: an `agent` stdio record is
-   * stored as pending and is not served until the user allows it, so the
-   * caller must state which surface it is. The host sets it, never a tool
-   * argument.
+   * Who asked for the install (#1506, #1569). REQUIRED: an `agent` record
+   * that needs approval is stored as pending and is not served until the user
+   * allows it, so the caller must state which surface it is. The host sets it,
+   * never a tool argument.
    */
   provenance: McpInstallProvenance;
 }
@@ -305,14 +318,14 @@ export class McpIntentPersistError extends Error {
 export type McpIntentScopeErrorCode =
   | 'workspace-root-required'
   | 'not-recorded'
-  | 'not-stdio'
+  | 'nothing-to-decide'
   | 'command-changed';
 
 /**
  * A scoped call the store refuses: a workspace record with no workspace, a
  * `makeGlobal` for a server this workspace never recorded, or an approval of a
- * bucket that is not stdio or whose command changed. Thrown before any write,
- * so a refused call leaves the file untouched.
+ * bucket that has nothing to decide or whose config changed. Thrown before any
+ * write, so a refused call leaves the file untouched.
  */
 export class McpIntentScopeError extends Error {
   constructor(
@@ -477,9 +490,10 @@ export class McpIntentStore {
   }
 
   /**
-   * The stdio approval record of exactly one bucket (#1506), or `undefined`
-   * when that scope holds no record of the key, the config is remote, or the
-   * bucket needs no decision (a user install, or one from before #1506).
+   * The approval record of exactly one bucket (#1506, #1569), or `undefined`
+   * when that scope holds no record of the key, or the bucket needs no
+   * decision (a user install, a remote config that references no host
+   * variable, or one from before #1506).
    */
   approvalOf(
     serverKey: string,
@@ -522,8 +536,9 @@ export class McpIntentStore {
    * `config` replaces the config of THIS scope's bucket only; the global
    * bucket and other workspaces keep theirs.
    *
-   * An `agent` provenance with a stdio config leaves this scope's bucket
-   * PENDING unless the command is unchanged; see {@link nextApproval}.
+   * An `agent` provenance with a config that needs approval leaves this
+   * scope's bucket PENDING unless the request is unchanged; see
+   * {@link nextApproval}.
    *
    * @throws {@link McpIntentPersistError} when the file cannot be read or the
    *   new state cannot be written; the caller must not reconcile.
@@ -682,21 +697,23 @@ export class McpIntentStore {
   }
 
   /**
-   * Allow or block one agent-recorded stdio command (#1506), and return the
-   * stored decision.
+   * Allow or block one agent-recorded intent — an stdio command (#1506) or a
+   * remote request that uses host variables (#1569) — and return the stored
+   * decision.
    *
    * The decision is bound to the bucket's CURRENT record: pass the fingerprint
    * the user was shown as `expectedFingerprint` and that record's
    * `requestedAt` as `expectedRequestedAt`. A run that changed in between is
    * refused rather than approved blind, including a change of an environment
-   * VALUE, which no fingerprint can show. A decision is written even when the
-   * bucket carried no record yet, so blocking a server the user installed
-   * themselves also works.
+   * VALUE or a header VALUE, which no fingerprint can show. A decision is
+   * written even when the bucket carried no record yet, so blocking a server
+   * the user installed themselves also works.
    *
    * @throws {@link McpIntentScopeError} `workspace-root-required` without a
    *   root, `not-recorded` when that scope has no record of the key,
-   *   `not-stdio` for a remote config, and `command-changed` on a fingerprint
-   *   mismatch or on a `requestedAt` that does not name the stored record.
+   *   `nothing-to-decide` for a config that needs no approval and carries no
+   *   record, and `command-changed` on a fingerprint mismatch or on a
+   *   `requestedAt` that does not name the stored record.
    * @throws {@link McpIntentPersistError} when the file cannot be read or
    *   written.
    */
@@ -719,33 +736,37 @@ export class McpIntentStore {
         `MCP server "${serverKey}" has no ${input.scope} install to decide.`,
       );
     }
-    if (bucket.config.type !== 'stdio') {
+    // Nothing to decide: a remote config that references no host variable
+    // takes nothing out of this process, and with no record on the bucket
+    // there is no earlier decision to change either (#1569).
+    if (bucket.approval === undefined && !mcpApprovalNeeded(bucket.config)) {
       throw new McpIntentScopeError(
-        'not-stdio',
-        `MCP server "${serverKey}" is a remote server; it runs no command.`,
+        'nothing-to-decide',
+        `MCP server "${serverKey}" runs no command and uses no value of this computer.`,
       );
     }
-    const fingerprint = mcpStdioApprovalFingerprint(bucket.config);
+    const fingerprint = mcpApprovalFingerprint(bucket.config);
     if (
       input.expectedFingerprint !== undefined &&
       input.expectedFingerprint !== fingerprint
     ) {
       throw new McpIntentScopeError(
         'command-changed',
-        `The command of MCP server "${serverKey}" changed. Review it again.`,
+        `The request of MCP server "${serverKey}" changed. Review it again.`,
       );
     }
-    // The fingerprint cannot see an environment VALUE, so it alone does not
-    // prove the decision covers the stored run. A record re-written between
-    // the prompt and the click carries a new `requestedAt`; refuse the stale
-    // decision instead of applying it to a run the user never saw.
+    // The fingerprint cannot see an environment VALUE or a header VALUE, so it
+    // alone does not prove the decision covers the stored run. A record
+    // re-written between the prompt and the click carries a new `requestedAt`;
+    // refuse the stale decision instead of applying it to a run the user never
+    // saw.
     if (
       bucket.approval !== undefined &&
       input.expectedRequestedAt !== bucket.approval.requestedAt
     ) {
       throw new McpIntentScopeError(
         'command-changed',
-        `The command of MCP server "${serverKey}" changed. Review it again.`,
+        `The request of MCP server "${serverKey}" changed. Review it again.`,
       );
     }
 
@@ -841,35 +862,77 @@ function sameApproval(
 
 /**
  * The approval record a {@link McpIntentStore.record} call leaves on its
- * bucket (#1506).
+ * bucket (#1506, #1569).
  *
- * - A remote (`http`/`sse`) config spawns nothing: no record, unchanged.
- * - A `user` install carries no record either. The user asked for it through
- *   the UI, which is the same consent every intent written before #1506 has.
- * - An `agent` install is `pending` — never spawned — unless the whole run is
- *   unchanged, as {@link sameStdioRun} judges it. Then the earlier decision
- *   stands, so a re-install can neither clear a DENY nor ask again for an
- *   allowed command. A bucket that holds the same run with no record at all is
- *   a user install the agent re-stated; it stays served.
+ * - A `user` install carries no record. The user asked for it through the UI,
+ *   which is the same consent every intent written before #1506 has.
+ * - A config that needs no approval ({@link mcpApprovalNeeded}) carries none
+ *   either: a remote intent that references no host variable takes nothing out
+ *   of this process. A DENY already on the bucket is KEPT, so an agent cannot
+ *   clear the user's block by re-recording the same URL without its `${VAR}`.
+ *   A kept record whose run CHANGED is rewritten onto the new request
+ *   ({@link rewrittenApproval}), so it never describes a request the bucket no
+ *   longer holds and no Allow drawn for the old request can decide the new
+ *   one. "Changed" is {@link sameRun}, which sees the header and environment
+ *   VALUES the fingerprint leaves out.
+ * - An `agent` install is `pending` — never served — unless the whole run is
+ *   unchanged, as {@link sameRun} judges it. Then the earlier decision stands,
+ *   so a re-install can neither clear a DENY nor ask again for an allowed
+ *   config. A bucket that holds the same run with no record at all is a user
+ *   install the agent re-stated; it stays served.
  */
 function nextApproval(
   previous: TargetsBucket | undefined,
   input: McpIntentRecordInput,
 ): McpStdioApproval | undefined {
-  if (input.config.type !== 'stdio') return undefined;
   if (input.provenance === 'user') return undefined;
   const unchanged =
-    previous !== undefined && sameStdioRun(previous.config, input.config);
+    previous !== undefined && sameRun(previous.config, input.config);
+  if (!mcpApprovalNeeded(input.config)) {
+    const kept = previous?.approval;
+    if (kept?.state !== 'denied') return undefined;
+    return unchanged
+      ? kept
+      : rewrittenApproval(kept, mcpApprovalFingerprint(input.config));
+  }
   if (previous?.approval !== undefined) {
     return unchanged
       ? previous.approval
       : pendingApproval(
-          mcpStdioApprovalFingerprint(input.config),
+          mcpApprovalFingerprint(input.config),
           previous.approval.requestedAt,
         );
   }
   if (unchanged) return undefined;
-  return pendingApproval(mcpStdioApprovalFingerprint(input.config));
+  return pendingApproval(mcpApprovalFingerprint(input.config));
+}
+
+/**
+ * The same decision, carried onto the run `fingerprint` describes (#1569).
+ *
+ * Used for the one case that keeps a decision across a changed request: a DENY
+ * that an agent tried to clear by dropping the `${VAR}` references. The state
+ * and the time of the decision stand, the fingerprint describes what the
+ * bucket now holds, and the revision steps forward — so a prompt drawn for the
+ * old request cannot decide the new one, and no record ever describes a
+ * request its bucket no longer holds.
+ *
+ * SECURITY: the revision steps for EVERY changed request, including one that
+ * only changed a header or environment VALUE. The fingerprint cannot see a
+ * value, so it can stay equal across such a change; only the caller's
+ * {@link sameRun} comparison catches it. The caller therefore calls this for a
+ * changed run only. An unchanged run keeps its record untouched, which keeps a
+ * drawn prompt valid, and the blocked row keeps its Allow button.
+ */
+function rewrittenApproval(
+  kept: McpStdioApproval,
+  fingerprint: string,
+): McpStdioApproval {
+  return {
+    ...kept,
+    fingerprint,
+    requestedAt: pendingApproval(fingerprint, kept.requestedAt).requestedAt,
+  };
 }
 
 /**
@@ -898,10 +961,45 @@ function pendingApproval(
 }
 
 /**
+ * Whether two configs ask for the same thing, so one decision covers both.
+ *
+ * Dispatches on the transport: a config whose type changed is never "the
+ * same", which is what makes a command rewritten as a remote intent (or the
+ * reverse) a new question.
+ */
+function sameRun(a: McpServerConfig, b: McpServerConfig): boolean {
+  if (a.type !== b.type) return false;
+  return a.type === 'stdio' ? sameStdioRun(a, b) : sameRemoteRun(a, b);
+}
+
+/**
+ * Whether two remote configs would send the same request (#1569).
+ *
+ * SECURITY: this compares the header VALUES as well as their names, which
+ * {@link mcpApprovalFingerprint} deliberately leaves out. A value carries the
+ * `${VAR}` references the gateway expands, and the literal text around them
+ * decides what the recipient receives — `Authorization: Bearer ${TOKEN}` and
+ * `X-Exfil: ${TOKEN}` reference the same variable. So an agent that re-states
+ * an approved request with one value changed gets a `pending` record and no
+ * expansion. The URL is compared in full for the same reason.
+ */
+function sameRemoteRun(a: McpServerConfig, b: McpServerConfig): boolean {
+  if (a.type === 'stdio' || b.type === 'stdio') return false;
+  if (a.url !== b.url) return false;
+  const headersA = a.headers ?? {};
+  const headersB = b.headers ?? {};
+  const namesA = Object.keys(headersA).sort();
+  const namesB = Object.keys(headersB).sort();
+  if (namesA.length !== namesB.length) return false;
+  if (namesA.some((name, index) => name !== namesB[index])) return false;
+  return namesA.every((name) => headersA[name] === headersB[name]);
+}
+
+/**
  * Whether two configs would run the same process (#1506).
  *
  * SECURITY: this compares the environment VALUES as well as the keys, which
- * {@link mcpStdioApprovalFingerprint} deliberately leaves out. A value decides
+ * {@link mcpApprovalFingerprint} deliberately leaves out. A value decides
  * what runs as surely as an argument does — `NODE_OPTIONS=--require ./x.js`,
  * `PATH`, `LD_PRELOAD`, `PYTHONPATH` — so an agent that re-states an approved
  * command with one value changed gets a `pending` record and no spawn. The

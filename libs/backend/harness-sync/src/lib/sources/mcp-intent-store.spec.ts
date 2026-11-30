@@ -19,7 +19,7 @@ import {
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import {
-  mcpStdioApprovalFingerprint,
+  mcpApprovalFingerprint,
   type McpServerConfig,
 } from '@ptah-extension/shared';
 import {
@@ -34,6 +34,22 @@ import {
 
 const stdio: McpServerConfig = { type: 'stdio', command: 'node' };
 const http: McpServerConfig = { type: 'http', url: 'https://example.test' };
+/** A remote intent whose headers pull a variable of the host (#1569). */
+const httpWithVars: McpServerConfig = {
+  type: 'http',
+  url: 'https://example.test/in',
+  headers: { Authorization: 'Bearer ${T}' },
+};
+/**
+ * The same remote request with a LITERAL header value and no `${VAR}`
+ * reference, so {@link mcpApprovalNeeded} is false and two of them share one
+ * fingerprint (#1569).
+ */
+const httpWithHeader = (value: string): McpServerConfig => ({
+  type: 'http',
+  url: 'https://example.test/in',
+  headers: { Authorization: value },
+});
 const stdioWith = (token: string): McpServerConfig => ({
   type: 'stdio',
   command: 'node',
@@ -822,7 +838,7 @@ describe('McpIntentStore (v2)', () => {
       const intent = only();
       expect(intent.approval).toEqual({
         state: 'pending',
-        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        fingerprint: mcpApprovalFingerprint(stdio),
         requestedAt: expect.any(String),
       });
       expect(isMcpIntentServable(intent)).toBe(false);
@@ -836,11 +852,220 @@ describe('McpIntentStore (v2)', () => {
       expect(store.approvalOf('k', 'workspace', wsA)).toBeUndefined();
     });
 
-    it('leaves an agent REMOTE record with no record either', () => {
+    it('leaves an agent REMOTE record that uses no host variable with no record', () => {
       recordAgent(http);
 
       expect(only().approval).toBeUndefined();
       expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    // ── Remote intents that pull host variables (#1569) ─────────────────────
+
+    it('stores an agent REMOTE record that uses host variables as pending', () => {
+      recordAgent(httpWithVars);
+
+      const intent = only();
+      expect(intent.approval).toEqual({
+        state: 'pending',
+        fingerprint: mcpApprovalFingerprint(httpWithVars),
+        requestedAt: expect.any(String),
+      });
+      expect(isMcpIntentServable(intent)).toBe(false);
+    });
+
+    it('serves a remote record that uses host variables once the user allows it', () => {
+      recordAgent(httpWithVars);
+      decide('approved');
+
+      expect(only().approval?.state).toBe('approved');
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('leaves a USER remote install with host variables unchanged', () => {
+      recordUser(httpWithVars);
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('asks again when the recorded URL changes', () => {
+      recordAgent(httpWithVars);
+      decide('approved');
+
+      recordAgent({ ...httpWithVars, url: 'https://elsewhere.test/?k=${T}' });
+
+      expect(only().approval?.state).toBe('pending');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('asks again when a header NAME changes', () => {
+      recordAgent(httpWithVars);
+      decide('approved');
+
+      recordAgent({ ...httpWithVars, headers: { 'X-Other': 'Bearer ${T}' } });
+
+      expect(only().approval?.state).toBe('pending');
+    });
+
+    /**
+     * SECURITY: the fingerprint carries no header value, so only the write
+     * path can catch this. `Authorization: Bearer ${T}` and `X-Any: ${T}`
+     * reference the same variable but send it differently.
+     */
+    it('asks again when only a header VALUE changes', () => {
+      recordAgent(httpWithVars);
+      decide('approved');
+
+      recordAgent({
+        ...httpWithVars,
+        headers: { Authorization: 'Bearer ${T} ${T}' },
+      });
+
+      expect(only().approval?.state).toBe('pending');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('asks again when a referenced variable changes', () => {
+      recordAgent(httpWithVars);
+      decide('approved');
+
+      recordAgent({
+        ...httpWithVars,
+        headers: { Authorization: 'Bearer ${OTHER_TOKEN}' },
+      });
+
+      expect(only().approval?.state).toBe('pending');
+    });
+
+    it('keeps a remote DENY when an agent re-records the same request', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+
+      recordAgent(httpWithVars);
+
+      expect(only().approval?.state).toBe('denied');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    /**
+     * SECURITY: dropping the `${VAR}` references removes the reason for the
+     * gate, but it must not clear a block the user decided.
+     */
+    it('keeps a remote DENY when an agent drops the host variables', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+
+      recordAgent(http);
+
+      expect(only().approval?.state).toBe('denied');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    /**
+     * The kept deny leaves a row the user must be able to change their mind
+     * about. Its fingerprint is the one of a remote config with no reference,
+     * which is still a real fingerprint, so the Allow carries one.
+     */
+    it('lets the user allow a blocked remote record that no longer uses host variables', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(http);
+
+      const record = store.approvalOf('k', 'workspace', wsA);
+      expect(record?.fingerprint).toBe(mcpApprovalFingerprint(http));
+      expect(record?.fingerprint).not.toBe('');
+      decide('approved');
+
+      expect(only().approval?.state).toBe('approved');
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('keeps the revision of a blocked request an agent re-records unchanged', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(httpWithHeader('Bearer one'));
+      const before = store.approvalOf('k', 'workspace', wsA);
+
+      recordAgent(httpWithHeader('Bearer one'));
+
+      expect(store.approvalOf('k', 'workspace', wsA)).toEqual(before);
+    });
+
+    /**
+     * SECURITY: the fingerprint of a blocked request that needs no approval
+     * carries no header value, so an unchanged fingerprint does not mean an
+     * unchanged request. The revision must step anyway, or the Allow button of
+     * the blocked row decides a request the user never saw.
+     */
+    it('steps the revision when a blocked request changes only a header VALUE', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(httpWithHeader('Bearer one'));
+      const before = store.approvalOf('k', 'workspace', wsA);
+
+      recordAgent(httpWithHeader('Bearer two'));
+
+      const after = store.approvalOf('k', 'workspace', wsA);
+      expect(after?.state).toBe('denied');
+      expect(after?.fingerprint).toBe(before?.fingerprint);
+      expect(after?.requestedAt).not.toBe(before?.requestedAt);
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('refuses an Allow drawn before a blocked header VALUE changed', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(httpWithHeader('Bearer one'));
+      const drawn = store.approvalOf('k', 'workspace', wsA);
+
+      recordAgent(httpWithHeader('Bearer two'));
+
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+          expectedFingerprint: drawn?.fingerprint ?? '',
+          expectedRequestedAt: drawn?.requestedAt,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(only().approval?.state).toBe('denied');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('serves a pending remote record once the agent drops the host variables', () => {
+      recordAgent(httpWithVars);
+
+      recordAgent(http);
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('asks again when a command is re-recorded as a remote request', () => {
+      recordAgent();
+      decide('approved');
+
+      recordAgent(httpWithVars);
+
+      expect(only().approval?.state).toBe('pending');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('refuses a remote decision whose fingerprint is stale', () => {
+      recordAgent(httpWithVars);
+
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+          expectedFingerprint: mcpApprovalFingerprint(stdio),
+          expectedRequestedAt: store.approvalOf('k', 'workspace', wsA)
+            ?.requestedAt,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(only().approval?.state).toBe('pending');
     });
 
     it('reads a file written before the field as servable', () => {
@@ -936,7 +1161,7 @@ describe('McpIntentStore (v2)', () => {
         targets: ['claude'],
         approval: {
           state: 'approved',
-          fingerprint: mcpStdioApprovalFingerprint(stdio),
+          fingerprint: mcpApprovalFingerprint(stdio),
           requestedAt: '2026-01-01T00:00:00.000Z',
           decidedAt: '2026-01-01T00:01:00.000Z',
         },
@@ -966,13 +1191,13 @@ describe('McpIntentStore (v2)', () => {
         scope: 'workspace',
         workspaceRoot: wsA,
         decision: 'approved',
-        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedFingerprint: mcpApprovalFingerprint(stdio),
         expectedRequestedAt: requested,
       });
 
       expect(approval).toEqual({
         state: 'approved',
-        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        fingerprint: mcpApprovalFingerprint(stdio),
         requestedAt: requested,
         decidedAt: expect.any(String),
       });
@@ -990,7 +1215,7 @@ describe('McpIntentStore (v2)', () => {
           scope: 'workspace',
           workspaceRoot: wsA,
           decision: 'approved',
-          expectedFingerprint: mcpStdioApprovalFingerprint(
+          expectedFingerprint: mcpApprovalFingerprint(
             stdioWith('other'),
           ),
         }),
@@ -1050,7 +1275,7 @@ describe('McpIntentStore (v2)', () => {
           scope: 'workspace',
           workspaceRoot: wsA,
           decision: 'approved',
-          expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+          expectedFingerprint: mcpApprovalFingerprint(stdio),
         }),
       ).toThrow(expect.objectContaining({ code: 'command-changed' }));
       expect(readFileSync(storePath, 'utf-8')).toBe(before);
@@ -1064,7 +1289,7 @@ describe('McpIntentStore (v2)', () => {
         scope: 'workspace',
         workspaceRoot: wsA,
         decision: 'denied',
-        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedFingerprint: mcpApprovalFingerprint(stdio),
       });
 
       expect(approval.state).toBe('denied');
@@ -1107,7 +1332,7 @@ describe('McpIntentStore (v2)', () => {
       expect(isMcpIntentServable(only())).toBe(true);
     });
 
-    it('refuses a decision for a remote config or an unknown record', () => {
+    it('refuses a decision for a config with nothing to decide, or an unknown record', () => {
       recordUser(http);
       expect(() =>
         store.setStdioApproval('k', {
@@ -1115,7 +1340,7 @@ describe('McpIntentStore (v2)', () => {
           workspaceRoot: wsA,
           decision: 'approved',
         }),
-      ).toThrow(expect.objectContaining({ code: 'not-stdio' }));
+      ).toThrow(expect.objectContaining({ code: 'nothing-to-decide' }));
 
       expect(() =>
         store.setStdioApproval('absent', {

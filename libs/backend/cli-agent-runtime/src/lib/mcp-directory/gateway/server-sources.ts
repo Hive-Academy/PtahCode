@@ -44,12 +44,15 @@
  * authenticated entry wins (a connector, or an entry with an `Authorization`
  * header), then source order.
  *
- * ## Stdio approval (#1506)
+ * ## Intent approval (#1506, #1569)
  *
- * An install intent whose stdio command an AGENT recorded is served only after
- * the user allowed it (`isMcpIntentServable`). A pending or denied intent
- * contributes no endpoint, so `stdio-server-host.ts` never gets a spec to
- * spawn. HTTP and SSE intents are unaffected.
+ * An install intent an AGENT recorded is served only after the user allowed it
+ * (`isMcpIntentServable`), when it is an stdio command (#1506) or a remote
+ * intent whose URL or headers reference `${VAR}` (#1569). A pending or denied
+ * intent contributes no endpoint, so `stdio-server-host.ts` never gets a spec
+ * to spawn AND {@link GatewayServerSources.configCandidate} never expands its
+ * variables: the gate is above the expansion, not beside it. An HTTP or SSE
+ * intent that references no variable is unaffected.
  *
  * ## Project approval
  *
@@ -371,9 +374,10 @@ export class GatewayServerSources {
       return [];
     }
     return list.flatMap((intent) => {
-      // #1506: an agent-recorded stdio command is served only after the user
-      // allowed it in the Installed tab. No endpoint, no spawn: this is the
-      // one place intents become stdio endpoints.
+      // #1506, #1569: an agent-recorded stdio command, and an agent-recorded
+      // remote intent that references a host variable, are served only after
+      // the user allowed them in the Installed tab. No endpoint, no spawn and
+      // no expansion: this is the one place intents become endpoints.
       if (!isMcpIntentServable(intent)) {
         this.skipped(
           intent.serverKey,
