@@ -190,13 +190,21 @@ export function mcpApprovalNeeded(config: McpServerConfig): boolean {
 }
 
 /**
- * What a user approval binds to, in a stable order. The transport comes first,
- * so no stdio fingerprint can equal a remote one and no `http` fingerprint can
- * equal an `sse` one:
+ * What a user approval binds to, in a stable order:
  *
  * - stdio: the command, the arguments and the environment variable NAMES;
- * - remote: the URL as recorded, the header NAMES and the referenced host
- *   variable NAMES.
+ * - remote: the transport, the URL as recorded, the header NAMES and the
+ *   referenced host variable NAMES.
+ *
+ * No stdio fingerprint can equal a remote one, because the stdio array holds
+ * three elements and the remote array holds four. No `http` fingerprint can
+ * equal an `sse` one, because the remote array names its transport.
+ *
+ * COMPATIBILITY: the stdio array must keep exactly these three elements, in
+ * this order. `isMcpIntentServable` compares a STORED fingerprint with a
+ * freshly computed one and migrates nothing, so a changed stdio shape would
+ * stop serving every stdio command the user has already approved (#1506) and
+ * ask again. That is why the transport is not prepended here.
  *
  * Environment VALUES and header VALUES are left out on purpose. The user
  * approves a process or a recipient, not a credential, and a rotated token
@@ -213,7 +221,6 @@ export function mcpApprovalNeeded(config: McpServerConfig): boolean {
 export function mcpApprovalFingerprint(config: McpServerConfig): string {
   if (config.type === 'stdio') {
     return JSON.stringify([
-      config.type,
       config.command,
       config.args ?? [],
       Object.keys(config.env ?? {}).sort(),

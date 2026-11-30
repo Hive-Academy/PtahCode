@@ -127,6 +127,25 @@ describe('mcpApprovalFingerprint', () => {
     expect(mcpApprovalFingerprint(stdio)).not.toBe(asHttp);
   });
 
+  /**
+   * COMPATIBILITY: `isMcpIntentServable` compares a STORED fingerprint with a
+   * freshly computed one and migrates nothing. A changed stdio shape would
+   * stop serving every command the user has already approved and ask again,
+   * so the three elements are pinned here by value (#1506). The transport is
+   * deliberately absent; the remote array carries one and is longer, which is
+   * what keeps the two kinds apart.
+   */
+  it('keeps the stored stdio shape: command, args and environment NAMES', () => {
+    expect(
+      mcpApprovalFingerprint({
+        type: 'stdio',
+        command: 'node',
+        args: ['server.js'],
+        env: { TOKEN: 'secret', ALPHA: 'x' },
+      }),
+    ).toBe(JSON.stringify(['node', ['server.js'], ['ALPHA', 'TOKEN']]));
+  });
+
   it('ignores an environment value and a header value', () => {
     expect(mcpApprovalFingerprint({ ...stdio, env: { TOKEN: 'other' } })).toBe(
       mcpApprovalFingerprint(stdio),

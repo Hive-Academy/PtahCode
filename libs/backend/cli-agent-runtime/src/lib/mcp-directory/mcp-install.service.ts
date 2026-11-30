@@ -72,7 +72,6 @@ import {
 import {
   classifyMcpScope,
   mcpApprovalFingerprint,
-  mcpApprovalNeeded,
   mcpApprovalVariables,
   MCP_INSTALL_RESULT_COPY,
   type CapabilityScope,
@@ -274,14 +273,16 @@ export class McpInstallService {
       return this.intentNotSaved(targets, serverKey, error);
     }
     this.options.onIntentsChanged?.();
-    // #1506, #1569: an agent-recorded command, and an agent-recorded remote
-    // request that uses host variables, are saved but not served yet, so the
-    // caller can say so instead of implying the server is running. Only these
-    // cases can carry a record, so no other install re-reads the file.
-    const gated =
-      mcpApprovalNeeded(config) &&
-      (this.options.provenance ?? 'agent') !== 'user';
-    if (!gated) return targets.map((target) => recorded(target));
+    // #1506, #1569: an agent-recorded install is saved but not always served,
+    // so the caller can say so instead of implying the server is running. Every
+    // agent install re-reads the record, not only one that needs approval: a
+    // request that needs none can still hold a DENY the user decided earlier,
+    // which `nextApproval` keeps so the agent cannot clear it. Reporting plain
+    // success there would tell the agent the opposite of what the gateway does.
+    // A `user` install carries no record at all, so it never re-reads.
+    if ((this.options.provenance ?? 'agent') === 'user') {
+      return targets.map((target) => recorded(target));
+    }
     return targets.map((target) =>
       recorded(target, this.approvalStateOf(serverKey, scope, workspaceRoot)),
     );
@@ -922,14 +923,19 @@ function mainCheckoutApprovalReason(
 }
 
 /**
- * The same config with every environment VALUE (stdio, #1506) or header VALUE
- * (remote, #1569) emptied, keys in place.
+ * The same config with every environment VALUE (#1506) and header VALUE
+ * (#1569) emptied, keys in place.
  *
  * A value decides what the command does as surely as an argument does, and a
  * header value decides what the recipient receives. The approval prompt shows
  * names only. Dropping the values here means no value reaches the RPC result,
  * the renderer, or a renderer log. The URL stays as recorded: the prompt has
  * to show the address, and it holds `${VAR}` references, never their values.
+ *
+ * `env` sits on the config BASE, so an `http` or `sse` config carries one too.
+ * Both maps are blanked for every transport, which is what the
+ * `InstalledMcpServer.approval` contract promises: names with empty values,
+ * whatever the transport.
  */
 function withoutSecretValues(config: McpServerConfig): McpServerConfig {
   const blank = (
@@ -942,12 +948,17 @@ function withoutSecretValues(config: McpServerConfig): McpServerConfig {
     for (const name of Object.keys(values)) blanked[name] = '';
     return blanked;
   };
+  const env = blank(config.env);
   if (config.type === 'stdio') {
-    const env = blank(config.env);
     return env === undefined ? config : { ...config, env };
   }
   const headers = blank(config.headers);
-  return headers === undefined ? config : { ...config, headers };
+  if (env === undefined && headers === undefined) return config;
+  return {
+    ...config,
+    ...(env === undefined ? {} : { env }),
+    ...(headers === undefined ? {} : { headers }),
+  };
 }
 
 /**

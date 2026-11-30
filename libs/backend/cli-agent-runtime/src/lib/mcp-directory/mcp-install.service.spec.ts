@@ -838,6 +838,55 @@ describe('McpInstallService', () => {
       expect(intents.listFor(tmp)[0]?.config).toEqual(remote);
     });
 
+    /**
+     * SECURITY (#1569): `env` sits on the config BASE, so a remote config
+     * carries one too. The row must blank BOTH maps, whatever the transport,
+     * or an environment value crosses the RPC boundary on a remote row.
+     */
+    it('empties the environment values of a remote row as well', async () => {
+      const withEnv = { ...remote, env: { PRIVATE_KEY: 'secret-env-value' } };
+      await agent().install('r/k', 'k', withEnv, ['claude'], tmp);
+
+      const rows = await service().listInstalled(tmp);
+      const row = rows.find(
+        (candidate) =>
+          candidate.serverKey === 'k' && candidate.origin === 'ptah-intent',
+      );
+      expect(row?.config).toEqual({
+        ...withEnv,
+        headers: { Authorization: '' },
+        env: { PRIVATE_KEY: '' },
+      });
+      expect(JSON.stringify(rows)).not.toContain('secret-env-value');
+      // The stored intent keeps the values: the gateway needs them to send.
+      expect(intents.listFor(tmp)[0]?.config).toEqual(withEnv);
+    });
+
+    /**
+     * A kept DENY outlives the reason for the gate. The install result has to
+     * say so: the gateway refuses the server, so plain success would tell the
+     * agent the opposite of what happens (#1569).
+     */
+    it('reports a kept deny on a re-install that needs no approval', async () => {
+      const svc = agent();
+      await svc.install('r/k', 'k', remote, ['claude'], tmp);
+      svc.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: tmp,
+        decision: 'denied',
+        expectedFingerprint: mcpApprovalFingerprint(remote),
+        expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
+          ?.requestedAt,
+      });
+      const plain = { type: 'http' as const, url: remote.url.split('?')[0] };
+
+      const results = await svc.install('r/k', 'k', plain, ['claude'], tmp);
+
+      expect(results[0].approvalBlocked).toBe(true);
+      expect(results[0].awaitingApproval).toBeUndefined();
+      expect(intents.approvalOf('k', 'workspace', tmp)?.state).toBe('denied');
+    });
+
     it('sends the host fingerprint on an stdio row too, and no variable list', async () => {
       await agent().install('r/k', 'k', stdio, ['claude'], tmp);
 
