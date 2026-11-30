@@ -91,12 +91,16 @@ import {
   MCP_OAUTH_LOOPBACK_PORT,
   McpInstallService,
 } from '@ptah-extension/cli-agent-runtime';
-import { McpIntentStore } from '@ptah-extension/harness-sync';
+import {
+  McpIntentStore,
+  isMcpIntentServable,
+} from '@ptah-extension/harness-sync';
 import { PluginLoaderService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
   MCP_DIRECTORY_CALL_FAILURE_COPY,
   MCP_INSTALL_RESULT_COPY,
   MCP_REGISTRY_ERROR_MESSAGES,
+  mcpStdioApprovalFingerprint,
   type ICapabilityResolver,
   type McpInstallResult,
 } from '@ptah-extension/shared';
@@ -1910,5 +1914,197 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
     expect(res.success).toBe(false);
     expect(res.errorCode).toBe('INVALID_PARAMS');
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `mcpDirectory:setStdioApproval` (#1506). The handler's own installs are
+ * `provenance: 'user'`, so a pending bucket is written through the store, the
+ * way an agent install leaves it.
+ */
+describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
+  const stdio = { type: 'stdio' as const, command: 'node', args: ['s.js'] };
+  const created: string[] = [];
+  const intentPath = path.join(os.homedir(), '.ptah', 'mcp-installed.json');
+  let rpc: MockRpcHandler;
+
+  const workspace = (): string => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-approval-ws-'));
+    created.push(base);
+    const root = path.join(base, 'a');
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(root, '.ptah'), { recursive: true });
+    return root;
+  };
+
+  const buildFor = (root: string | undefined): void => {
+    rpc = createMockRpcHandler();
+    new McpDirectoryRpcHandlers(
+      createMockLogger() as unknown as Logger,
+      rpc as never,
+      createMockWorkspaceProvider({
+        folders: root === undefined ? [] : [root],
+      }),
+      createMockSentryService() as unknown as SentryService,
+      createMockAuthSecretsService(),
+      createMockUserInteraction(),
+      createMockHttpServerProvider(),
+      makeContainerStub(),
+    ).register();
+  };
+
+  const call = (method: string, params: unknown) =>
+    rpc.handleMessage({ method, params, correlationId: 'c1' } as never);
+
+  const store = (): McpIntentStore => new McpIntentStore(intentPath);
+
+  const recordByAgent = (root: string, config = stdio): void => {
+    store().record({
+      provenance: 'agent',
+      serverKey: 'alpha',
+      registryName: 'io.example/alpha',
+      config,
+      targets: ['claude'],
+      scope: 'workspace',
+      workspaceRoot: root,
+    });
+  };
+
+  beforeEach(() => {
+    fs.rmSync(intentPath, { force: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(intentPath, { force: true });
+    for (const dir of created.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('declares the method in the METHODS tuple', () => {
+    expect(McpDirectoryRpcHandlers.METHODS).toContain(
+      'mcpDirectory:setStdioApproval',
+    );
+  });
+
+  it('stores an Allow and makes the intent servable', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpStdioApprovalFingerprint(stdio),
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: true,
+      approval: {
+        state: 'approved',
+        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        requestedAt: expect.any(String),
+        decidedAt: expect.any(String),
+      },
+    });
+    expect(
+      store()
+        .listFor(root)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(true);
+  });
+
+  it('stores a Block, and the intent stays unservable', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'denied',
+    });
+
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'denied',
+    );
+    expect(
+      store()
+        .listFor(root)
+        .some((intent) => isMcpIntentServable(intent)),
+    ).toBe(false);
+  });
+
+  it('refuses a stale fingerprint with fixed copy and leaves the state pending', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: 'what-the-user-saw',
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error:
+        'This server asks to run a different command now. Review the new command and decide again.',
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  it('returns fixed copy for a server this workspace never recorded', async () => {
+    const root = workspace();
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'absent',
+      scope: 'workspace',
+      decision: 'approved',
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      error: 'Could not save your decision for absent. Nothing was changed.',
+    });
+  });
+
+  it('refuses a malformed request and a workspace decision with no folder open', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const invalid = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'maybe',
+    });
+    expect(invalid.success).toBe(false);
+    expect(invalid.errorCode).toBe('INVALID_PARAMS');
+    expect(invalid.error).toBe(
+      'This approval request is not valid. Nothing was changed.',
+    );
+
+    buildFor(undefined);
+    const noFolder = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+    });
+    expect(noFolder.success).toBe(false);
+    expect(noFolder.errorCode).toBe('WORKSPACE_NOT_OPEN');
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
   });
 });

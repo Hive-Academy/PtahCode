@@ -205,6 +205,7 @@ export class McpDirectoryRpcHandlers {
     'mcpDirectory:install',
     'mcpDirectory:uninstall',
     'mcpDirectory:listInstalled',
+    'mcpDirectory:setStdioApproval',
     'mcpDirectory:makeGlobal',
     'mcpDirectory:getPopular',
     'mcpDirectory:setSmitheryApiKey',

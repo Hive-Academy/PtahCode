@@ -63,8 +63,14 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DependencyContainer } from 'tsyringe';
 import { McpInstallService } from '@ptah-extension/cli-agent-runtime';
-import { McpIntentStore } from '@ptah-extension/harness-sync';
-import type { McpServerEntry } from '@ptah-extension/shared';
+import {
+  McpIntentStore,
+  isMcpIntentServable,
+} from '@ptah-extension/harness-sync';
+import {
+  MCP_STDIO_APPROVAL_PENDING_COPY,
+  type McpServerEntry,
+} from '@ptah-extension/shared';
 import { HarnessMcpInstallService } from './harness-mcp-install.service';
 
 const intentPath = path.join(os.homedir(), '.ptah', 'mcp-installed.json');
@@ -132,8 +138,21 @@ describe('HarnessMcpInstallService — workspace intent (D-4)', () => {
     const outcome = await makeService().installServers([entry()], a);
 
     // The outcome names the recorded server, never a config path, and no
-    // config file appears in the workspace.
-    expect(outcome).toEqual({ recordedServers: ['alpha'], warnings: [] });
+    // config file appears in the workspace. A harness carries the servers an
+    // AGENT chose, so the stdio command waits for the user (#1506) and the
+    // outcome says where to allow it.
+    expect(outcome).toEqual({
+      recordedServers: ['alpha'],
+      warnings: [
+        `MCP server "alpha" runs a local command. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+      ],
+    });
+    expect(store().approvalOf('alpha', 'workspace', a)?.state).toBe('pending');
+    expect(
+      store()
+        .listFor(a)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(false);
     expect(fs.existsSync(path.join(a, '.mcp.json'))).toBe(false);
     expect(fs.existsSync(path.join(a, '.vscode', 'mcp.json'))).toBe(false);
 
@@ -145,6 +164,22 @@ describe('HarnessMcpInstallService — workspace intent (D-4)', () => {
     expect(store().scopeOf('alpha', b)).toBeUndefined();
     expect(store().listFor(b)).toEqual([]);
     expect(store().targetsIn('alpha', 'global')).toEqual([]);
+  });
+
+  it('serves a remote harness server at once, with no approval warning', async () => {
+    const { a } = workspaces();
+
+    const outcome = await makeService().installServers(
+      [
+        entry({
+          config: { type: 'http', url: 'https://example.invalid/mcp' },
+        }),
+      ],
+      a,
+    );
+
+    expect(outcome).toEqual({ recordedServers: ['alpha'], warnings: [] });
+    expect(store().approvalOf('alpha', 'workspace', a)).toBeUndefined();
   });
 
   it('passes workspace scope explicitly to the installer', async () => {
