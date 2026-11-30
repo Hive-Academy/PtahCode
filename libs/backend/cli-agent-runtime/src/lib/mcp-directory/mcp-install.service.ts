@@ -34,6 +34,15 @@
  *   edit. Uninstalling it reports that, and the Installed tab gives the
  *   removal instruction instead of a delete button (decision D2).
  *
+ * ## Stdio approval (#1506)
+ *
+ * Ptah runs stdio servers itself, so an stdio command recorded by an AGENT is
+ * saved as PENDING and the gateway does not spawn it. Each instance declares
+ * who it installs for through `options.provenance`, which the host sets and no
+ * install argument can reach; the default is `agent`. A pending or denied
+ * intent still shows on the Installed tab, carrying its `approval`, and
+ * {@link McpInstallService.setStdioApproval} records the user's decision.
+ *
  * ## `listInstalled` reads FIVE sources, not one
  *
  * The intent store (servers installed through Ptah, which no file carries
@@ -54,8 +63,10 @@ import {
   createAllMcpFacets,
   McpIntentPersistError,
   McpIntentStore,
+  type HarnessMcpIntent,
   type HarnessReconcilerService,
   type IHarnessMcpFacet,
+  type McpIntentApprovalInput,
   type McpSourceStatus,
 } from '@ptah-extension/harness-sync';
 import {
@@ -63,12 +74,14 @@ import {
   MCP_INSTALL_RESULT_COPY,
   type CapabilityScope,
   type InstalledMcpServer,
+  type McpInstallProvenance,
   type McpInstallResult,
   type McpInstallResultCode,
   type McpInstallTarget,
   type McpOAuthConnectedRecord,
   type McpServerConfig,
   type McpServerOrigin,
+  type McpStdioApproval,
   type SmitheryInstalledRecord,
 } from '@ptah-extension/shared';
 import { worktreeMainRoot } from '../cli-agents/git-main-checkout-root';
@@ -146,6 +159,16 @@ export interface McpInstallServiceOptions {
    * workspace intents the gateway serves. Overridable for specs.
    */
   mainCheckoutRoot?: (root: string) => string | null;
+  /**
+   * Which surface this instance installs for (#1506). The HOST sets it when it
+   * builds the service — the marketplace RPC and the plugin installer pass
+   * `user`, the `ptah_harness_install_mcp_server` tool and `harness:apply`
+   * pass `agent` — so no install argument can change it.
+   *
+   * DEFAULT `agent`: a stdio command then waits for the user instead of being
+   * spawned, which is the safe answer for a surface that did not say.
+   */
+  provenance?: McpInstallProvenance;
 }
 
 /** The detail logged for a caught cause: never sent to the UI. */
@@ -239,13 +262,37 @@ export class McpInstallService {
         targets,
         scope,
         workspaceRoot,
+        // Never from an argument: the host's own declaration (#1506).
+        provenance: this.options.provenance ?? 'agent',
       });
     } catch (error: unknown) {
       if (!(error instanceof McpIntentPersistError)) throw error;
       return this.intentNotSaved(targets, serverKey, error);
     }
     this.options.onIntentsChanged?.();
-    return targets.map((target) => recorded(target));
+    // #1506: an agent-recorded stdio command is saved but not served yet, so
+    // the caller can say so instead of implying the server is running.
+    const approval = this.intents.approvalOf(serverKey, scope, workspaceRoot);
+    const awaiting = approval !== undefined && approval.state !== 'approved';
+    return targets.map((target) => recorded(target, awaiting));
+  }
+
+  /**
+   * Allow or block one agent-recorded stdio command (#1506) and return the
+   * stored decision. A running session hears it at once, so an approved
+   * server is served without a restart and a denied one stops being served.
+   *
+   * Throws `McpIntentScopeError` for an unknown record, a remote config or a
+   * command that changed since the user saw it, and `McpIntentPersistError`
+   * when the decision could not be saved.
+   */
+  setStdioApproval(
+    serverKey: string,
+    input: McpIntentApprovalInput,
+  ): McpStdioApproval {
+    const approval = this.intents.setStdioApproval(serverKey, input);
+    this.options.onIntentsChanged?.();
+    return approval;
   }
 
   /**
@@ -521,9 +568,7 @@ export class McpInstallService {
     const rows = this.intents
       .listFor('')
       .flatMap((intent) =>
-        this.intentRowsFor(intent.serverKey, intent.config, intent.targets, {
-          scope: 'global',
-        }),
+        this.intentRowsFor(intent, intent.targets, { scope: 'global' }),
       );
     if (root.trim() === '') return rows;
     rows.push(...this.workspaceIntentRows(root));
@@ -558,7 +603,7 @@ export class McpInstallService {
       );
       if (intent === undefined) continue;
       rows.push(
-        ...this.intentRowsFor(serverKey, intent.config, local, {
+        ...this.intentRowsFor(intent, local, {
           scope: 'workspace',
           ...(recordRoot === root ? {} : { mainCheckout: recordRoot }),
         }),
@@ -568,11 +613,11 @@ export class McpInstallService {
   }
 
   private intentRowsFor(
-    serverKey: string,
-    config: McpServerConfig,
+    intent: HarnessMcpIntent,
     targets: readonly McpInstallTarget[],
     where: { scope: CapabilityScope; mainCheckout?: string },
   ): InstalledMcpServer[] {
+    const { serverKey, config } = intent;
     const removal =
       where.mainCheckout === undefined
         ? { removal: 'ptah-managed' as const }
@@ -593,6 +638,9 @@ export class McpInstallService {
       originLabel: ORIGIN_LABELS['ptah-intent'],
       ...removal,
       scope: where.scope,
+      // #1506: present only while the stdio command waits for the user or is
+      // blocked, so the Installed tab can prompt for it.
+      ...(intent.approval === undefined ? {} : { approval: intent.approval }),
     }));
   }
 
@@ -708,10 +756,19 @@ export class McpInstallService {
 
 /**
  * A target whose intent change was saved. `configPath` is empty: no config
- * file was written, the gateway serves the intent.
+ * file was written, the gateway serves the intent — unless the stdio command
+ * still waits for the user (#1506), which `awaitingApproval` reports.
  */
-function recorded(target: McpInstallTarget): McpInstallResult {
-  return { target, configPath: '', success: true };
+function recorded(
+  target: McpInstallTarget,
+  awaitingApproval = false,
+): McpInstallResult {
+  return {
+    target,
+    configPath: '',
+    success: true,
+    ...(awaitingApproval ? { awaitingApproval: true } : {}),
+  };
 }
 
 /** A failed target with the fixed copy for `code`. */

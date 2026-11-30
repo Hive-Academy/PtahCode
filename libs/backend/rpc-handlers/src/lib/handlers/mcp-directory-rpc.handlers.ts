@@ -110,6 +110,8 @@ import type {
   McpDirectoryUninstallResult,
   McpDirectoryListInstalledParams,
   McpDirectoryListInstalledResult,
+  McpDirectorySetStdioApprovalParams,
+  McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
   McpDirectorySetSmitheryApiKeyParams,
@@ -163,6 +165,10 @@ import {
   UninstallMcpSchema,
   InstallMcpSchema,
   MakeMcpGlobalSchema,
+  SetMcpStdioApprovalSchema,
+  MCP_APPROVAL_COMMAND_CHANGED_ERROR,
+  MCP_APPROVAL_INVALID_ERROR,
+  mcpApprovalFailureCopy,
   MCP_INSTALL_INVALID_ERROR,
   MCP_NO_WORKSPACE_ERROR,
   MCP_HOME_TARGET_NEEDS_GLOBAL_ERROR,
@@ -308,6 +314,10 @@ export class McpDirectoryRpcHandlers {
       {
         smithery: this.smitheryManifest,
         oauth: this.oauthManifest,
+        // Every install through this handler comes from the marketplace UI,
+        // which only the user can drive, so its stdio commands need no
+        // second approval (#1506).
+        provenance: 'user',
         // Results carry fixed copy only; the raw cause lands here.
         warn: (message, detail) => this.logger.warn(message, detail),
         // A running session hears an install or uninstall at once.
@@ -364,6 +374,7 @@ export class McpDirectoryRpcHandlers {
     this.registerInstall();
     this.registerUninstall();
     this.registerListInstalled();
+    this.registerSetStdioApproval();
     this.registerMakeGlobal();
     this.registerGetPopular();
     this.registerSetSmitheryApiKey();
@@ -390,6 +401,7 @@ export class McpDirectoryRpcHandlers {
         'mcpDirectory:install',
         'mcpDirectory:uninstall',
         'mcpDirectory:listInstalled',
+        'mcpDirectory:setStdioApproval',
         'mcpDirectory:makeGlobal',
         'mcpDirectory:getPopular',
         'mcpDirectory:setSmitheryApiKey',
@@ -683,6 +695,73 @@ export class McpDirectoryRpcHandlers {
           results: [],
           error: mcpMakeGlobalFailureCopy(input.serverKey),
         };
+      }
+    });
+  }
+
+  /**
+   * `mcpDirectory:setStdioApproval` (#1506): record the user's Allow or Block
+   * for one agent-recorded stdio command.
+   *
+   * The renderer sends the fingerprint its prompt showed, so a command that
+   * the agent changed in between is refused instead of approved. A refusal
+   * carries fixed copy; the cause stays in the log.
+   */
+  private registerSetStdioApproval(): void {
+    this.rpcHandler.registerMethod<
+      McpDirectorySetStdioApprovalParams,
+      McpDirectorySetStdioApprovalResult
+    >('mcpDirectory:setStdioApproval', async (params) => {
+      const parsed = SetMcpStdioApprovalSchema.safeParse(params);
+      if (!parsed.success) {
+        throw new RpcUserError(MCP_APPROVAL_INVALID_ERROR, 'INVALID_PARAMS');
+      }
+      const input = parsed.data;
+      const workspaceRoot = this.getWorkspaceRoot();
+      if (input.scope === 'workspace' && workspaceRoot === undefined) {
+        throw new RpcUserError(MCP_NO_WORKSPACE_ERROR, 'WORKSPACE_NOT_OPEN');
+      }
+
+      this.logger.info('RPC: mcpDirectory:setStdioApproval', {
+        serverKey: input.serverKey,
+        scope: input.scope,
+        decision: input.decision,
+      });
+      try {
+        const approval = this.installService.setStdioApproval(input.serverKey, {
+          scope: input.scope === 'workspace' ? 'workspace' : 'global',
+          ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          decision: input.decision,
+          ...(input.fingerprint === undefined
+            ? {}
+            : { expectedFingerprint: input.fingerprint }),
+        });
+        return { success: true, approval };
+      } catch (error: unknown) {
+        // degradation-audit: reported - the cause is logged (and sent to
+        // Sentry unless it is the store's expected refusal); the user gets
+        // fixed copy and the decision is NOT recorded.
+        const err = error instanceof Error ? error : new Error(String(error));
+        const scopeError =
+          err.name === 'McpIntentScopeError'
+            ? (err as { code?: string }).code
+            : undefined;
+        if (scopeError === undefined) {
+          this.sentryService.captureException(err, {
+            errorSource: 'McpDirectoryRpcHandlers.registerSetStdioApproval',
+          });
+        }
+        this.logger.error('RPC: mcpDirectory:setStdioApproval failed', err);
+        return scopeError === 'command-changed'
+          ? {
+              success: false,
+              commandChanged: true,
+              error: MCP_APPROVAL_COMMAND_CHANGED_ERROR,
+            }
+          : {
+              success: false,
+              error: mcpApprovalFailureCopy(input.serverKey),
+            };
       }
     });
   }

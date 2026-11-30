@@ -151,6 +151,38 @@ export const UninstallMcpSchema = z.object({
 
 export type UninstallMcpInput = z.infer<typeof UninstallMcpSchema>;
 
+/**
+ * Validated shape for the `mcpDirectory:setStdioApproval` RPC method (#1506).
+ *
+ * `scope` says WHICH record the user decided, because the same key can be
+ * installed globally and in this workspace with different commands.
+ * `fingerprint` is what the prompt showed; the store refuses the decision when
+ * the recorded command has changed since.
+ */
+export const SetMcpStdioApprovalSchema = z.object({
+  serverKey: z.string().min(1),
+  scope: z.enum(['workspace', 'global']),
+  decision: z.enum(['approved', 'denied']),
+  fingerprint: z.string().min(1).optional(),
+});
+
+export type SetMcpStdioApprovalInput = z.infer<
+  typeof SetMcpStdioApprovalSchema
+>;
+
+/** Fixed refusal for an approval request whose fields do not validate. */
+export const MCP_APPROVAL_INVALID_ERROR =
+  'This approval request is not valid. Nothing was changed.';
+
+/** Fixed copy for every `mcpDirectory:setStdioApproval` failure. */
+export function mcpApprovalFailureCopy(serverKey: string): string {
+  return `Could not save your decision for ${serverKey}. Nothing was changed.`;
+}
+
+/** Fixed copy when the recorded command changed before the user decided. */
+export const MCP_APPROVAL_COMMAND_CHANGED_ERROR =
+  'This server asks to run a different command now. Review the new command and decide again.';
+
 /** Validated shape for the `mcpDirectory:uninstallSmithery` RPC method. */
 export const UninstallSmitherySchema = z.object({
   serverKey: z.string().min(1),

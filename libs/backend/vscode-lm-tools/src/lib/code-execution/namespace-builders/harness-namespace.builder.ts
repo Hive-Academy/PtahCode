@@ -22,6 +22,7 @@ import {
 import {
   HARNESS_DEFAULT_MCP_TARGETS,
   HARNESS_PLUGIN_ID_PREFIX,
+  MCP_STDIO_APPROVAL_PENDING_COPY,
   MESSAGE_TYPES,
   buildSkillDescriptorId,
   classifyMcpScope,
@@ -224,6 +225,12 @@ export interface HarnessMcpInstallOutcome {
   recordedTargets: McpInstallTarget[];
   results: McpInstallResult[];
   warnings: string[];
+  /**
+   * The stdio command is recorded but waits for the user's one-time approval
+   * (#1506), so Ptah has started no process and the server is not callable
+   * yet. Absent for a remote server and for an already-approved command.
+   */
+  awaitingApproval?: boolean;
 }
 
 /** Environment / header maps carried on an MCP transport config. */
@@ -1079,9 +1086,11 @@ export function buildHarnessNamespace(
       const recordedTargets: McpInstallTarget[] = [];
       const warnings: string[] = [];
       let deferred = false;
+      let awaitingApproval = false;
       for (const result of results) {
         if (result.success) {
           recordedTargets.push(result.target);
+          if (result.awaitingApproval === true) awaitingApproval = true;
         } else if (result.deferred === true) {
           deferred = true;
         } else {
@@ -1102,6 +1111,14 @@ export function buildHarnessNamespace(
           `"${trimmedName}" was saved for all workspaces. Ptah serves it in every workspace you open.`,
         );
       }
+      // #1506: the intent is saved, but Ptah starts no process yet. Say so,
+      // so the agent reports the one-time approval instead of reporting a
+      // server that is ready to call.
+      if (awaitingApproval) {
+        warnings.push(
+          `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+        );
+      }
 
       return {
         serverName: trimmedName,
@@ -1111,6 +1128,7 @@ export function buildHarnessNamespace(
         recordedTargets: Array.from(new Set(recordedTargets)),
         results,
         warnings,
+        ...(awaitingApproval ? { awaitingApproval: true } : {}),
       };
     },
 

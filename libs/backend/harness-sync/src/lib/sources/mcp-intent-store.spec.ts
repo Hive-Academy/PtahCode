@@ -18,13 +18,18 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import type { McpServerConfig } from '@ptah-extension/shared';
+import {
+  mcpStdioApprovalFingerprint,
+  type McpServerConfig,
+} from '@ptah-extension/shared';
 import {
   MCP_INTENT_VERSION,
   McpIntentPersistError,
   McpIntentScopeError,
   McpIntentStore,
+  isMcpIntentServable,
   mcpIntentWorkspaceKey,
+  type HarnessMcpIntent,
 } from './mcp-intent-store';
 
 const stdio: McpServerConfig = { type: 'stdio', command: 'node' };
@@ -72,6 +77,7 @@ describe('McpIntentStore (v2)', () => {
   describe('round trip', () => {
     it('persists the exact v2 shape for a workspace record', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'github',
         registryName: 'io.github/github',
         config: stdio,
@@ -111,6 +117,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('persists a global record under `global`', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'fetch',
         registryName: 'r/fetch',
         config: http,
@@ -128,6 +135,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('writes atomically, leaving no temp file behind', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -143,6 +151,7 @@ describe('McpIntentStore (v2)', () => {
       const nested = join(wsA, 'packages', 'app');
       mkdirSync(nested, { recursive: true });
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -166,6 +175,7 @@ describe('McpIntentStore (v2)', () => {
   describe('workspace isolation', () => {
     it('keeps an install in A out of B', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'only-a',
         registryName: 'r',
         config: stdio,
@@ -182,6 +192,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('gives a global install to every workspace', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'everywhere',
         registryName: 'r',
         config: stdio,
@@ -203,6 +214,7 @@ describe('McpIntentStore (v2)', () => {
     it('merges targets within one scope instead of replacing them', () => {
       for (const target of ['claude', 'cursor', 'claude'] as const) {
         store.record({
+          provenance: 'user',
           serverKey: 'k',
           registryName: 'r',
           config: stdio,
@@ -219,6 +231,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('lists global ∪ this workspace, keeping scopes separate on disk', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -226,6 +239,7 @@ describe('McpIntentStore (v2)', () => {
         scope: 'global',
       });
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -247,6 +261,7 @@ describe('McpIntentStore (v2)', () => {
       (workspaceRoot) => {
         expect(() =>
           store.record({
+            provenance: 'user',
             serverKey: 'k',
             registryName: 'r',
             config: stdio,
@@ -276,6 +291,7 @@ describe('McpIntentStore (v2)', () => {
     beforeEach(() => {
       for (const root of [wsA, wsB]) {
         store.record({
+          provenance: 'user',
           serverKey: 'k',
           registryName: 'r',
           config: stdio,
@@ -316,6 +332,7 @@ describe('McpIntentStore (v2)', () => {
   describe('makeGlobal', () => {
     it('folds the workspace record into global with the opt-in home targets', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -335,6 +352,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('adds no home target unless asked', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -347,6 +365,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('refuses a server this workspace never recorded, writing nothing', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdio,
@@ -402,6 +421,7 @@ describe('McpIntentStore (v2)', () => {
     it('persists v2 with the retired entries on the first write', () => {
       writeRaw(JSON.stringify(v1));
       store.record({
+        provenance: 'user',
         serverKey: 'new',
         registryName: 'r',
         config: http,
@@ -473,6 +493,7 @@ describe('McpIntentStore (v2)', () => {
 
       expect(() =>
         store.record({
+          provenance: 'user',
           serverKey: 'new',
           registryName: 'r',
           config: stdio,
@@ -492,6 +513,7 @@ describe('McpIntentStore (v2)', () => {
   describe('config per scope bucket', () => {
     it('keeps each workspace its own config for the same key', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'github',
         registryName: 'io.github/github',
         config: stdioWith('token-a'),
@@ -500,6 +522,7 @@ describe('McpIntentStore (v2)', () => {
         workspaceRoot: wsA,
       });
       store.record({
+        provenance: 'user',
         serverKey: 'github',
         registryName: 'io.github/github',
         config: stdioWith('token-b'),
@@ -525,6 +548,7 @@ describe('McpIntentStore (v2)', () => {
 
     it('gives the global config to global-only targets and the local one to local targets', () => {
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdioWith('global'),
@@ -532,6 +556,7 @@ describe('McpIntentStore (v2)', () => {
         scope: 'global',
       });
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: stdioWith('local'),
@@ -564,6 +589,7 @@ describe('McpIntentStore (v2)', () => {
         [wsB, 'token-b'],
       ] as const) {
         store.record({
+          provenance: 'user',
           serverKey: 'k',
           registryName: 'r',
           config: stdioWith(token),
@@ -622,6 +648,7 @@ describe('McpIntentStore (v2)', () => {
         }),
       ]);
       store.record({
+        provenance: 'user',
         serverKey: 'k',
         registryName: 'r',
         config: http,
@@ -649,6 +676,7 @@ describe('McpIntentStore (v2)', () => {
       let thrown: unknown;
       try {
         store.record({
+          provenance: 'user',
           serverKey: 'k',
           registryName: 'r',
           config: stdio,
@@ -667,6 +695,7 @@ describe('McpIntentStore (v2)', () => {
       'throws write-failed from record and makeGlobal when the atomic write fails',
       () => {
         store.record({
+          provenance: 'user',
           serverKey: 'k',
           registryName: 'r',
           config: stdio,
@@ -681,6 +710,7 @@ describe('McpIntentStore (v2)', () => {
         try {
           expect(() =>
             store.record({
+              provenance: 'user',
               serverKey: 'k2',
               registryName: 'r',
               config: stdio,
@@ -702,6 +732,7 @@ describe('McpIntentStore (v2)', () => {
       'throws read-failed for an unreadable (EACCES) file instead of reading it as empty',
       () => {
         store.record({
+          provenance: 'user',
           serverKey: 'k',
           registryName: 'r',
           config: stdio,
@@ -716,6 +747,7 @@ describe('McpIntentStore (v2)', () => {
           );
           expect(() =>
             store.record({
+              provenance: 'user',
               serverKey: 'other',
               registryName: 'r',
               config: stdio,
@@ -729,5 +761,261 @@ describe('McpIntentStore (v2)', () => {
         expect(readFileSync(storePath, 'utf-8')).toBe(before);
       },
     );
+  });
+
+  /**
+   * #1506. Ptah runs stdio servers itself, so a command an AGENT recorded
+   * waits for the user. "No approval record" is the servable state, which is
+   * what a user install and every pre-#1506 file carry.
+   */
+  describe('stdio approval', () => {
+    const recordAgent = (
+      config: McpServerConfig = stdio,
+      scope: 'workspace' | 'global' = 'workspace',
+    ): void =>
+      store.record({
+        provenance: 'agent',
+        serverKey: 'k',
+        registryName: 'r/k',
+        config,
+        targets: ['claude'],
+        scope,
+        ...(scope === 'workspace' ? { workspaceRoot: wsA } : {}),
+      });
+
+    const recordUser = (config: McpServerConfig = stdio): void =>
+      store.record({
+        provenance: 'user',
+        serverKey: 'k',
+        registryName: 'r/k',
+        config,
+        targets: ['claude'],
+        scope: 'workspace',
+        workspaceRoot: wsA,
+      });
+
+    const only = (): HarnessMcpIntent => {
+      const intents = store.listFor(wsA);
+      expect(intents).toHaveLength(1);
+      return intents[0];
+    };
+
+    it('stores an agent stdio record as pending and refuses to serve it', () => {
+      recordAgent();
+
+      const intent = only();
+      expect(intent.approval).toEqual({
+        state: 'pending',
+        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        requestedAt: expect.any(String),
+      });
+      expect(isMcpIntentServable(intent)).toBe(false);
+    });
+
+    it('leaves a user install with no record, so it is served', () => {
+      recordUser();
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+      expect(store.approvalOf('k', 'workspace', wsA)).toBeUndefined();
+    });
+
+    it('leaves an agent REMOTE record with no record either', () => {
+      recordAgent(http);
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('reads a file written before the field as servable', () => {
+      writeRaw(
+        JSON.stringify({
+          version: 2,
+          servers: {
+            k: {
+              registryName: 'r/k',
+              installedAt: '2026-01-01T00:00:00.000Z',
+              workspaces: {
+                [mcpIntentWorkspaceKey(wsA)]: {
+                  root: wsA,
+                  targets: ['claude'],
+                  config: stdio,
+                },
+              },
+            },
+          },
+          retired: {},
+        }),
+      );
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('keeps serving a command the user already installed when an agent re-states it', () => {
+      recordUser(stdioWith('t1'));
+      recordAgent(stdioWith('t1'));
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('resets to pending when the agent changes the command', () => {
+      recordAgent();
+      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
+      expect(isMcpIntentServable(only())).toBe(true);
+
+      recordAgent({ type: 'stdio', command: 'node', args: ['other.js'] });
+
+      expect(only().approval?.state).toBe('pending');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('resets to pending when only an env KEY changes, not its value', () => {
+      recordAgent(stdioWith('token-1'));
+      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
+
+      // A rotated credential is the same command.
+      recordAgent(stdioWith('token-2'));
+      expect(only().approval?.state).toBe('approved');
+
+      recordAgent({
+        type: 'stdio',
+        command: 'node',
+        args: ['server.js'],
+        env: { OTHER: 'token-2' },
+      });
+      expect(only().approval?.state).toBe('pending');
+    });
+
+    it('keeps a deny across a re-install of the same command', () => {
+      recordAgent();
+      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'denied' });
+
+      recordAgent();
+
+      expect(only().approval?.state).toBe('denied');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('records the decision with a timestamp and keeps the request time', () => {
+      recordAgent();
+      const requested = store.approvalOf('k', 'workspace', wsA)?.requestedAt;
+
+      const approval = store.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: wsA,
+        decision: 'approved',
+        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+      });
+
+      expect(approval).toEqual({
+        state: 'approved',
+        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        requestedAt: requested,
+        decidedAt: expect.any(String),
+      });
+      expect(new McpIntentStore(storePath).approvalOf('k', 'workspace', wsA)).toEqual(
+        approval,
+      );
+    });
+
+    it('refuses a decision whose fingerprint is stale, and writes nothing', () => {
+      recordAgent();
+      const before = readFileSync(storePath, 'utf-8');
+
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+          expectedFingerprint: mcpStdioApprovalFingerprint(
+            stdioWith('other'),
+          ),
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(readFileSync(storePath, 'utf-8')).toBe(before);
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('refuses a decision for a remote config or an unknown record', () => {
+      recordUser(http);
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'not-stdio' }));
+
+      expect(() =>
+        store.setStdioApproval('absent', {
+          scope: 'global',
+          decision: 'approved',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'not-recorded' }));
+      // Another workspace's record is not this one's.
+      recordAgent();
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsB,
+          decision: 'approved',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'not-recorded' }));
+    });
+
+    it('refuses a workspace decision with no workspace root', () => {
+      recordAgent();
+      expect(() =>
+        store.setStdioApproval('k', { scope: 'workspace', decision: 'approved' }),
+      ).toThrow(
+        expect.objectContaining({ code: 'workspace-root-required' }),
+      );
+    });
+
+    it('carries the pending state into the global record on makeGlobal', () => {
+      recordAgent();
+
+      store.makeGlobal('k', wsA, ['codex']);
+
+      expect(store.approvalOf('k', 'global')?.state).toBe('pending');
+      expect(store.listFor(wsB).map(isMcpIntentServable)).toEqual([false]);
+    });
+
+    it('keeps the two scopes apart when only one is allowed', () => {
+      // The same command in both scopes, with disjoint targets so each
+      // record yields its own intent.
+      store.record({
+        provenance: 'agent',
+        serverKey: 'k',
+        registryName: 'r/k',
+        config: stdio,
+        targets: ['vscode'],
+        scope: 'global',
+      });
+      store.record({
+        provenance: 'agent',
+        serverKey: 'k',
+        registryName: 'r/k',
+        config: stdio,
+        targets: ['claude'],
+        scope: 'workspace',
+        workspaceRoot: wsA,
+      });
+      store.setStdioApproval('k', {
+        scope: 'workspace',
+        workspaceRoot: wsA,
+        decision: 'approved',
+      });
+
+      // Same command, different decisions: two intents, not one merged row.
+      const intents = store.listFor(wsA);
+      expect(intents.map((intent) => intent.approval?.state)).toEqual([
+        'approved',
+        'pending',
+      ]);
+      expect(intents.map(isMcpIntentServable)).toEqual([true, false]);
+    });
   });
 });

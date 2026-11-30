@@ -1068,6 +1068,12 @@ export class PtahAPIBuilder {
             this.harnessReconciler ?? null,
             undefined,
             {
+              // #1506: every install on this instance comes from an agent
+              // tool call, so a stdio command is recorded as pending and the
+              // gateway does not spawn it before the user allows it. Set
+              // here, where the host builds the namespace: the agent passes
+              // tool arguments only and cannot reach this value.
+              provenance: 'agent',
               onIntentsChanged: () => {
                 if (this.container) refreshBoundMcpGateway(this.container);
               },

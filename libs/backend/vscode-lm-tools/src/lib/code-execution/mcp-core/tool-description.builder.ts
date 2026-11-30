@@ -1966,8 +1966,11 @@ export function buildHarnessInstallMcpTool(): MCPToolDefinition {
       'scope:"user" installs for every workspace. ' +
       'Find a server with ptah_harness_search_mcp_registry and check ' +
       'ptah_harness_list_installed_mcp first. Supply the transport config yourself; the registry ' +
-      'entry gives the package/URL. Returns the server key, the recorded targets and ' +
-      'per-target warnings.',
+      'entry gives the package/URL. A stdio server runs a command on the user\'s machine, so ' +
+      'it is recorded and then WAITS: the user allows it once in Marketplace > Installed, ' +
+      'and Ptah starts no process before that. Tell the user when a result says so. ' +
+      'Remote (http/sse) servers are served at once. Returns the server key, the recorded ' +
+      'targets and per-target warnings.',
     inputSchema: {
       type: 'object',
       properties: {
