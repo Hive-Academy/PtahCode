@@ -870,9 +870,11 @@ function sameApproval(
  *   either: a remote intent that references no host variable takes nothing out
  *   of this process. A DENY already on the bucket is KEPT, so an agent cannot
  *   clear the user's block by re-recording the same URL without its `${VAR}`.
- *   The kept record is rewritten onto the new request
- *   ({@link rewrittenApproval}) so it never describes a request the bucket no
- *   longer holds.
+ *   A kept record whose run CHANGED is rewritten onto the new request
+ *   ({@link rewrittenApproval}), so it never describes a request the bucket no
+ *   longer holds and no Allow drawn for the old request can decide the new
+ *   one. "Changed" is {@link sameRun}, which sees the header and environment
+ *   VALUES the fingerprint leaves out.
  * - An `agent` install is `pending` — never served — unless the whole run is
  *   unchanged, as {@link sameRun} judges it. Then the earlier decision stands,
  *   so a re-install can neither clear a DENY nor ask again for an allowed
@@ -884,13 +886,15 @@ function nextApproval(
   input: McpIntentRecordInput,
 ): McpStdioApproval | undefined {
   if (input.provenance === 'user') return undefined;
+  const unchanged =
+    previous !== undefined && sameRun(previous.config, input.config);
   if (!mcpApprovalNeeded(input.config)) {
     const kept = previous?.approval;
     if (kept?.state !== 'denied') return undefined;
-    return rewrittenApproval(kept, mcpApprovalFingerprint(input.config));
+    return unchanged
+      ? kept
+      : rewrittenApproval(kept, mcpApprovalFingerprint(input.config));
   }
-  const unchanged =
-    previous !== undefined && sameRun(previous.config, input.config);
   if (previous?.approval !== undefined) {
     return unchanged
       ? previous.approval
@@ -911,14 +915,19 @@ function nextApproval(
  * and the time of the decision stand, the fingerprint describes what the
  * bucket now holds, and the revision steps forward — so a prompt drawn for the
  * old request cannot decide the new one, and no record ever describes a
- * request its bucket no longer holds. An unchanged request keeps its record
- * untouched, which keeps a drawn prompt valid.
+ * request its bucket no longer holds.
+ *
+ * SECURITY: the revision steps for EVERY changed request, including one that
+ * only changed a header or environment VALUE. The fingerprint cannot see a
+ * value, so it can stay equal across such a change; only the caller's
+ * {@link sameRun} comparison catches it. The caller therefore calls this for a
+ * changed run only. An unchanged run keeps its record untouched, which keeps a
+ * drawn prompt valid, and the blocked row keeps its Allow button.
  */
 function rewrittenApproval(
   kept: McpStdioApproval,
   fingerprint: string,
 ): McpStdioApproval {
-  if (kept.fingerprint === fingerprint) return kept;
   return {
     ...kept,
     fingerprint,

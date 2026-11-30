@@ -40,6 +40,16 @@ const httpWithVars: McpServerConfig = {
   url: 'https://example.test/in',
   headers: { Authorization: 'Bearer ${T}' },
 };
+/**
+ * The same remote request with a LITERAL header value and no `${VAR}`
+ * reference, so {@link mcpApprovalNeeded} is false and two of them share one
+ * fingerprint (#1569).
+ */
+const httpWithHeader = (value: string): McpServerConfig => ({
+  type: 'http',
+  url: 'https://example.test/in',
+  headers: { Authorization: value },
+});
 const stdioWith = (token: string): McpServerConfig => ({
   type: 'stdio',
   command: 'node',
@@ -968,6 +978,59 @@ describe('McpIntentStore (v2)', () => {
 
       expect(only().approval?.state).toBe('approved');
       expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('keeps the revision of a blocked request an agent re-records unchanged', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(httpWithHeader('Bearer one'));
+      const before = store.approvalOf('k', 'workspace', wsA);
+
+      recordAgent(httpWithHeader('Bearer one'));
+
+      expect(store.approvalOf('k', 'workspace', wsA)).toEqual(before);
+    });
+
+    /**
+     * SECURITY: the fingerprint of a blocked request that needs no approval
+     * carries no header value, so an unchanged fingerprint does not mean an
+     * unchanged request. The revision must step anyway, or the Allow button of
+     * the blocked row decides a request the user never saw.
+     */
+    it('steps the revision when a blocked request changes only a header VALUE', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(httpWithHeader('Bearer one'));
+      const before = store.approvalOf('k', 'workspace', wsA);
+
+      recordAgent(httpWithHeader('Bearer two'));
+
+      const after = store.approvalOf('k', 'workspace', wsA);
+      expect(after?.state).toBe('denied');
+      expect(after?.fingerprint).toBe(before?.fingerprint);
+      expect(after?.requestedAt).not.toBe(before?.requestedAt);
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('refuses an Allow drawn before a blocked header VALUE changed', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(httpWithHeader('Bearer one'));
+      const drawn = store.approvalOf('k', 'workspace', wsA);
+
+      recordAgent(httpWithHeader('Bearer two'));
+
+      expect(() =>
+        store.setStdioApproval('k', {
+          scope: 'workspace',
+          workspaceRoot: wsA,
+          decision: 'approved',
+          expectedFingerprint: drawn?.fingerprint ?? '',
+          expectedRequestedAt: drawn?.requestedAt,
+        }),
+      ).toThrow(expect.objectContaining({ code: 'command-changed' }));
+      expect(only().approval?.state).toBe('denied');
+      expect(isMcpIntentServable(only())).toBe(false);
     });
 
     it('serves a pending remote record once the agent drops the host variables', () => {
