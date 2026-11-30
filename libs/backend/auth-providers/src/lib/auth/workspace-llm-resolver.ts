@@ -194,12 +194,18 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     if (!trimmedRequested) {
       modelForProfile = savedModel;
     } else {
-      const accepted = this.acceptRequestedModel(
-        trimmedRequested,
-        true,
-        catalog,
-        providerId,
-      );
+      // A pinned tier alias is honored for any provider: every
+      // `buildProfile*` path resolves it against that provider's own tier
+      // mapping. Kept local to job pins so `resolveForPath` callers keep
+      // their existing soft-preference behavior.
+      const accepted = TIER_ALIASES.has(trimmedRequested.toLowerCase())
+        ? trimmedRequested
+        : this.acceptRequestedModel(
+            trimmedRequested,
+            true,
+            catalog,
+            providerId,
+          );
       if (!accepted) {
         // Unlike `resolveForPath`'s `requestedModel` (a soft preference),
         // `requestedModel` here is the job's own pinned model: silently
@@ -671,12 +677,10 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
 
   /**
    * A caller-supplied model is kept only when the snapshot's provider offers
-   * it: a tier alias (`default`/`opus`/`sonnet`/`haiku`), which every
-   * `buildProfile*` path resolves against that provider's own tier mapping
-   * regardless of `thirdParty`; a Claude id for direct Anthropic; or, for a
-   * third-party provider, a concrete id in its cached catalogue. Anything
-   * else (typically a model the frontend still holds for the previous
-   * provider) is ignored.
+   * it: in its cached catalogue for a third-party provider, or a Claude id
+   * for direct Anthropic. Anything else (typically a model the frontend
+   * still holds for the previous provider) is ignored. Job pins accept tier
+   * aliases before calling this (see `resolveForProvider`).
    */
   private acceptRequestedModel(
     requested: string | undefined,
@@ -686,10 +690,9 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   ): string | undefined {
     const model = requested?.trim();
     if (!model) return undefined;
-    if (TIER_ALIASES.has(model.toLowerCase())) return model;
     const accepted = thirdParty
       ? catalog !== null && catalog.includes(model)
-      : model.startsWith('claude-');
+      : model.startsWith('claude-') || TIER_ALIASES.has(model.toLowerCase());
     if (!accepted) {
       this.logger.warn(
         '[WorkspaceLlmResolver] Ignoring a requested model the workspace provider does not offer',
