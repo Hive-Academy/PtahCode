@@ -38,6 +38,8 @@ import {
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   HARNESS_DEFAULT_MCP_TARGETS,
+  MCP_STDIO_APPROVAL_DENIED_COPY,
+  MCP_STDIO_APPROVAL_PENDING_COPY,
   classifyMcpScope,
   type McpInstallTarget,
   type McpServerConfig,
@@ -71,7 +73,14 @@ export class HarnessMcpInstallService {
           )
         : null,
       undefined,
-      { onIntentsChanged: () => refreshBoundMcpGateway(container) },
+      {
+        // #1506: a harness records the MCP servers the DESIGNING AGENT chose,
+        // and applying it does not show the user each command, so an stdio
+        // server is recorded as pending and waits for an explicit Allow in
+        // the Marketplace Installed tab.
+        provenance: 'agent',
+        onIntentsChanged: () => refreshBoundMcpGateway(container),
+      },
     );
   }
 
@@ -131,9 +140,13 @@ export class HarnessMcpInstallService {
           'workspace',
         );
         let recorded = false;
+        let awaitingApproval = false;
+        let approvalBlocked = false;
         for (const result of results) {
           if (result.success) {
             recorded = true;
+            if (result.awaitingApproval === true) awaitingApproval = true;
+            if (result.approvalBlocked === true) approvalBlocked = true;
           } else {
             outcome.warnings.push(
               `Failed to install MCP server "${entry.name}" to ${result.target}: ${
@@ -143,6 +156,15 @@ export class HarnessMcpInstallService {
           }
         }
         if (recorded) outcome.recordedServers.push(serverKey);
+        if (awaitingApproval) {
+          outcome.warnings.push(
+            `MCP server "${entry.name}" runs a local command. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+          );
+        } else if (approvalBlocked) {
+          outcome.warnings.push(
+            `MCP server "${entry.name}" runs a local command. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
+          );
+        }
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
         outcome.warnings.push(

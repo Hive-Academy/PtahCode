@@ -35,6 +35,7 @@ import type {
   LibraryPassStatus,
   McpHomeInstallTarget,
   McpInstallTarget,
+  McpStdioApprovalState,
   PluginInfo,
 } from '@ptah-extension/shared';
 import { toConnectorRows } from '../mcp-connector-rows';
@@ -157,9 +158,45 @@ export type InventoryConversionOutcome =
       readonly message: string;
     };
 
+/**
+ * Which recorded stdio command a decision covers (#1506). The same server key
+ * can hold a global and a workspace record with different commands, so the
+ * scope is part of the address, and the fingerprint is the one the prompt
+ * showed.
+ */
+export interface McpStdioApprovalTarget {
+  readonly serverKey: string;
+  readonly scope: CapabilityScope;
+  /** {@link mcpStdioApprovalFingerprint} of the command the user saw. */
+  readonly fingerprint: string;
+  /**
+   * {@link McpStdioApproval.requestedAt} of the record the user saw. The
+   * fingerprint carries no environment VALUE, so this is what lets the host
+   * refuse a decision for a run that changed after the prompt was drawn.
+   */
+  readonly requestedAt?: string;
+}
+
+/**
+ * What happened to one Allow or Block. `commandChanged` says the recorded
+ * command no longer matches the prompt: the decision was not recorded and the
+ * list has been re-read, so the caller shows the message and never retries.
+ */
+export type InventoryApprovalOutcome =
+  | { readonly status: 'saved' }
+  | {
+      readonly status: 'failed';
+      readonly message: string;
+      readonly commandChanged: boolean;
+    };
+
 // ── Pure helpers ──────────────────────────────────────────────────────────────
 
 const BLOCKED_FALLBACK_REASON = 'Ptah cannot remove this server from here.';
+
+/** What a failed Allow or Block reads as when the host sent no copy. */
+const APPROVAL_FAILURE_COPY =
+  'Could not save your decision. Nothing was changed.';
 
 /**
  * The lock of a blocked row, or `null` for every row that CAN be removed.
@@ -865,6 +902,67 @@ export class MarketplaceInventoryStore {
       else next.delete(id);
       return next;
     });
+  }
+
+  // ── Stdio approval (#1506) ────────────────────────────────────────────────
+
+  /**
+   * Record the user's Allow or Block for one agent-recorded stdio command
+   * (`mcpDirectory:setStdioApproval`).
+   *
+   * `row.fingerprint` is the fingerprint of the command the prompt SHOWED, so
+   * the host refuses a decision whose command changed in the meantime. Both a
+   * saved decision and a `commandChanged` refusal re-read the installed slice:
+   * a saved decision drops the prompt, and a refusal replaces it with the new
+   * command. Every message is fixed copy, never a caught exception's text.
+   */
+  public async setServerStdioApproval(
+    row: McpStdioApprovalTarget,
+    decision: Exclude<McpStdioApprovalState, 'pending'>,
+  ): Promise<InventoryApprovalOutcome> {
+    try {
+      const result = await this.rpc.call('mcpDirectory:setStdioApproval', {
+        serverKey: row.serverKey,
+        scope: row.scope,
+        decision,
+        fingerprint: row.fingerprint,
+        ...(row.requestedAt === undefined
+          ? {}
+          : { requestedAt: row.requestedAt }),
+      });
+      if (!result.isSuccess()) {
+        return this.approvalFailed(APPROVAL_FAILURE_COPY, false);
+      }
+      if (!result.data.success) {
+        const changed = result.data.commandChanged === true;
+        if (changed) await this.reloadInstalledSlice();
+        return this.approvalFailed(
+          result.data.error ?? APPROVAL_FAILURE_COPY,
+          changed,
+        );
+      }
+      await this.reloadInstalledSlice();
+      return { status: 'saved' };
+    } catch {
+      // degradation-audit: reported — returned as a `failed` outcome with
+      // fixed copy, which the prompt shows as its `role=alert` error. The
+      // decision was NOT recorded, so the prompt stays.
+      return this.approvalFailed(APPROVAL_FAILURE_COPY, false);
+    }
+  }
+
+  private approvalFailed(
+    message: string,
+    commandChanged: boolean,
+  ): InventoryApprovalOutcome {
+    return { status: 'failed', message, commandChanged };
+  }
+
+  /** Re-read the installed rows, unless no page has asked for them yet. */
+  private async reloadInstalledSlice(): Promise<void> {
+    if (this.destroyed) return;
+    if (this.cells.installed.status().state === 'idle') return;
+    await this.reload('installed');
   }
 
   // ── Removal ────────────────────────────────────────────────────────────────

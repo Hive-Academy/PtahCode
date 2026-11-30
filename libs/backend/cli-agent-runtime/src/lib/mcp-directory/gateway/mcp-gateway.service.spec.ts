@@ -1081,6 +1081,31 @@ describe('McpGateway', () => {
       ]);
     });
 
+    /**
+     * A root has no view until its FIRST read writes one, so a refresh that
+     * iterated the known roots alone would start no newer read for it. The
+     * in-flight read would then write the set it resolved BEFORE the user's
+     * decision — a denied stdio command (#1506) would serve and spawn until
+     * the next read of that root.
+     */
+    it('a refresh during a root FIRST read discards that read', async () => {
+      const h = harness([endpoint('zernio'), endpoint('blocked')]);
+      const releaseFirst = heldList(h);
+      const firstList = h.gateway.listTools(SESSION);
+      await settle();
+
+      // The user blocks "blocked": the sources stop serving it and the host
+      // calls refresh() while the first read is still in flight.
+      h.setEndpoints([endpoint('zernio')]);
+      await h.gateway.refresh();
+      releaseFirst({ endpoints: [endpoint('zernio'), endpoint('blocked')] });
+
+      expect((await firstList).map((t) => t.name)).toEqual(['zernio__search']);
+      expect(h.gateway.status(SESSION).map((s) => s.key)).toEqual(['zernio']);
+      // Never upserted, so nothing could start it.
+      expect(h.clients.has('blocked')).toBe(false);
+    });
+
     it('an overtaken read answers with the newer view', async () => {
       const h = harness([endpoint('zernio')]);
       await h.gateway.listTools(SESSION);

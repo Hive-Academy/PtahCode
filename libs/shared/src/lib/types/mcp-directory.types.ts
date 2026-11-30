@@ -88,6 +88,71 @@ export interface McpSseConfig extends McpServerConfigBase {
 /** Discriminated union of all MCP server transport configs */
 export type McpServerConfig = McpStdioConfig | McpHttpConfig | McpSseConfig;
 
+/**
+ * Who asked Ptah to record an MCP install intent (#1506).
+ *
+ * SECURITY: the HOST decides this, never the caller's arguments. Each
+ * `McpInstallService` instance carries the provenance of the surface that
+ * built it: the marketplace RPC and the plugin installer are `user`, the
+ * `ptah_harness_install_mcp_server` tool and `harness:apply` are `agent`. An
+ * agent supplies tool arguments only, so it cannot present itself as the user.
+ * The default is `agent`, so a new surface that forgets to declare itself gets
+ * the gated path instead of the trusted one.
+ */
+export type McpInstallProvenance = 'user' | 'agent';
+
+/**
+ * Where an agent-recorded stdio intent stands with the user (#1506).
+ *
+ * `pending` — recorded, never spawned. `approved` — served like any other
+ * intent. `denied` — never spawned, and shown as blocked in the Installed tab.
+ */
+export type McpStdioApprovalState = 'pending' | 'approved' | 'denied';
+
+/**
+ * The user's decision about one agent-recorded stdio command.
+ *
+ * Only an stdio intent recorded by an agent carries one. A user install, and
+ * every intent recorded before #1506, carries none, and "no record" means
+ * served — so the change adds no prompt for a server that already works.
+ */
+export interface McpStdioApproval {
+  state: McpStdioApprovalState;
+  /**
+   * {@link mcpStdioApprovalFingerprint} of the command the decision covers.
+   * A recorded command, argument list or environment KEY set that no longer
+   * matches resets the intent to `pending`.
+   */
+  fingerprint: string;
+  /**
+   * ISO timestamp of the agent's request, and the REVISION of the run this
+   * record covers. Every rewrite of the run gets a later value, and an
+   * unchanged run keeps its own, so a decision that names it can only apply to
+   * the run the prompt showed. This is what catches a changed environment
+   * VALUE, which {@link McpStdioApproval.fingerprint} does not describe.
+   */
+  requestedAt: string;
+  /** ISO timestamp of the user's decision. Absent while `pending`. */
+  decidedAt?: string;
+}
+
+/**
+ * What a user approval of an stdio command binds to: the command, the
+ * arguments and the environment variable NAMES, in a stable order.
+ *
+ * Environment VALUES are left out on purpose. The user approves a process, not
+ * a credential, and a rotated token must not throw the server back to pending.
+ * A non-stdio config has nothing to spawn and yields an empty fingerprint.
+ */
+export function mcpStdioApprovalFingerprint(config: McpServerConfig): string {
+  if (config.type !== 'stdio') return '';
+  return JSON.stringify([
+    config.command,
+    config.args ?? [],
+    Object.keys(config.env ?? {}).sort(),
+  ]);
+}
+
 /** A value accepted by a registry package argument, environment variable, or header. */
 export interface McpRegistryInput {
   /** Human-readable description of the input. */
@@ -335,7 +400,41 @@ export interface McpInstallResult {
    * `success` stays `false` (no file was written), but this is not a failure.
    */
   deferred?: boolean;
+  /**
+   * The intent was saved, but the stdio command waits for the user's approval
+   * before Ptah runs it (#1506). `success` stays `true` — the record is
+   * exactly as asked — and the caller tells the user where to allow it:
+   * {@link MCP_STDIO_APPROVAL_PENDING_COPY}.
+   */
+  awaitingApproval?: boolean;
+  /**
+   * The intent was saved, and the user has BLOCKED this exact command (#1506).
+   * `success` stays `true` — the record is as asked — but Ptah runs nothing
+   * and the caller must not ask the user to allow it again:
+   * {@link MCP_STDIO_APPROVAL_DENIED_COPY}. Never set together with
+   * {@link McpInstallResult.awaitingApproval}.
+   */
+  approvalBlocked?: boolean;
 }
+
+/**
+ * What an agent, and the harness apply report, tell the user about an stdio
+ * intent that is recorded but not yet allowed (#1506).
+ */
+export const MCP_STDIO_APPROVAL_PENDING_COPY =
+  'Ptah will not run this command until you allow it. Open Marketplace > ' +
+  'Installed and choose Allow for this server.';
+
+/**
+ * What an agent is told about an stdio intent whose command the user BLOCKED
+ * (#1506).
+ *
+ * It states the decision and offers no next step: repeating "choose Allow"
+ * after a refusal nags the user to reverse a security decision they just made.
+ */
+export const MCP_STDIO_APPROVAL_DENIED_COPY =
+  'You blocked this command earlier, so Ptah does not run it. The record is ' +
+  'saved; change the decision in Marketplace > Installed if you want it to run.';
 
 /** Fixed reasons a per-target MCP install, uninstall or make-global result carries. */
 export type McpInstallResultCode =
@@ -456,6 +555,27 @@ export interface InstalledMcpServer {
    * none, and the UI shows no scope label for them.
    */
   scope?: CapabilityScope;
+  /**
+   * The user's decision about an agent-recorded stdio command (#1506).
+   *
+   * Present only on a `ptah-intent` row whose stdio command an agent recorded
+   * and the user has not implicitly approved: the Installed tab shows the
+   * "Allow this command to run?" prompt for `pending` and a blocked state for
+   * `denied`. Absent on every other row, which is served as before.
+   *
+   * SECURITY: the `config.env` of a row that carries this record holds its
+   * KEYS with empty values. The prompt needs the names only, and an
+   * environment value decides what runs, so no value crosses to the renderer.
+   */
+  approval?: McpStdioApproval;
+  /**
+   * Why this workspace cannot decide the {@link InstalledMcpServer.approval}
+   * of this row, when it cannot. Present for a linked worktree's row that
+   * belongs to its main checkout: the decision writes to that checkout's
+   * record, so the prompt states where to go instead of offering a button
+   * that always fails.
+   */
+  approvalBlockedReason?: string;
 }
 
 /** Tracks which MCP servers Ptah has installed (persisted to ~/.ptah/mcp-installed.json) */
@@ -981,6 +1101,40 @@ export interface McpDirectoryListInstalledResult {
   code?: McpDirectoryCallFailureCode;
   /** Fixed copy for `code`; never a caught exception's text. */
   error?: string;
+}
+
+/**
+ * Params for `mcpDirectory:setStdioApproval` (#1506): the user's one-time
+ * decision about an agent-recorded stdio command.
+ */
+export interface McpDirectorySetStdioApprovalParams {
+  serverKey: string;
+  /** Which record was decided; the same key can hold two commands. */
+  scope: CapabilityScope;
+  decision: Exclude<McpStdioApprovalState, 'pending'>;
+  /**
+   * {@link McpStdioApproval.fingerprint} as shown in the prompt. Required, so
+   * a command that changed in the meantime is refused, not approved blind.
+   */
+  fingerprint: string;
+  /**
+   * {@link McpStdioApproval.requestedAt} of the record the prompt showed. The
+   * fingerprint cannot see an environment VALUE, so this timestamp is what
+   * proves the decision covers the stored run. Send it for every record; it is
+   * optional only for blocking a command that carries no record.
+   */
+  requestedAt?: string;
+}
+
+/** Result for `mcpDirectory:setStdioApproval`. */
+export interface McpDirectorySetStdioApprovalResult {
+  success: boolean;
+  /** The stored decision, present on success. */
+  approval?: McpStdioApproval;
+  /** Fixed copy for a refusal; never a caught exception's text. */
+  error?: string;
+  /** Set when the recorded command no longer matches the prompt. */
+  commandChanged?: boolean;
 }
 
 /** Params for mcpDirectory:getPopular */

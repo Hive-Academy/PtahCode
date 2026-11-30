@@ -163,6 +163,10 @@ function resolveExternalPluginMcpService(
   return new ExternalPluginMcpService(
     logger,
     new McpInstallService(reconciler, undefined, {
+      // The external plugin install is the user's consented UI call
+      // (`registerInstallExternal`), so its stdio servers are user-installed
+      // for #1506. A registry import gets its own approval in #1503.
+      provenance: 'user',
       onIntentsChanged: () => refreshBoundMcpGateway(container),
     }),
     detector,

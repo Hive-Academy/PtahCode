@@ -889,9 +889,21 @@ export class McpGateway implements IMcpGateway {
    * and start loading the servers that are not serving. Connected lists
    * refresh on the next `tools/list`. A stdio server is loaded only while its
    * root is in use (S2).
+   *
+   * A root with a read STILL IN FLIGHT is re-read as well, even when it has no
+   * view yet. Its first read resolved the sources before this refresh and is
+   * about to write that older set; starting a newer read makes `overtaken`
+   * discard it (S5). Without this, a `refresh()` during a root's first read
+   * would let a decision the user has just made — a denied stdio command
+   * (#1506), or any uninstall — be missed, and the stale set would serve and
+   * spawn until the next read of that root.
    */
   private async rereadKnownRoots(): Promise<void> {
-    for (const root of [...this.roots.keys()]) {
+    const pending = [...this.roots.keys()];
+    for (const root of this.rootReads.keys()) {
+      if (!this.roots.has(root)) pending.push(root);
+    }
+    for (const root of pending) {
       const view = await this.refreshRoot(root);
       if (view === null || this.disposed) continue;
       const rootInUse = this.rootInUse(root);

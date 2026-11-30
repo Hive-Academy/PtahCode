@@ -1852,6 +1852,120 @@ describe('MarketplaceInventoryStore', () => {
     });
   });
 
+  describe('stdio approval (#1506)', () => {
+    const target = {
+      serverKey: 'acme',
+      scope: 'workspace' as const,
+      fingerprint: '["npx",["-y","acme"],["API_KEY"]]',
+      requestedAt: '2026-11-01T08:00:00.000Z',
+    };
+
+    const loadIntent = async (): Promise<void> => {
+      responders.set('mcpDirectory:listInstalled', () =>
+        ok({
+          servers: [
+            {
+              ...diskServer('acme'),
+              origin: 'ptah-intent',
+              originLabel: 'Ptah',
+              scope: 'workspace',
+              approval: {
+                state: 'pending',
+                fingerprint: target.fingerprint,
+                requestedAt: '2026-11-01T08:00:00.000Z',
+              },
+            } satisfies InstalledMcpServer,
+          ],
+        }),
+      );
+      await store.ensure('installed');
+      await settle();
+    };
+
+    const listCalls = (): number =>
+      calls.filter((c) => c.method === 'mcpDirectory:listInstalled').length;
+
+    it('sends the address and the shown fingerprint, then re-reads the list', async () => {
+      await loadIntent();
+      responders.set('mcpDirectory:setStdioApproval', () =>
+        ok({ success: true }),
+      );
+      const listsBefore = listCalls();
+
+      const outcome = await store.setServerStdioApproval(target, 'approved');
+      await settle();
+
+      expect(paramsOf('mcpDirectory:setStdioApproval')).toEqual({
+        serverKey: 'acme',
+        scope: 'workspace',
+        decision: 'approved',
+        fingerprint: target.fingerprint,
+        requestedAt: target.requestedAt,
+      });
+      expect(outcome).toEqual({ status: 'saved' });
+      expect(listCalls()).toBe(listsBefore + 1);
+    });
+
+    it('reports a changed command with the host copy and re-reads the list', async () => {
+      await loadIntent();
+      responders.set('mcpDirectory:setStdioApproval', () =>
+        ok({
+          success: false,
+          commandChanged: true,
+          error: 'This server asks to run a different command now.',
+        }),
+      );
+      const listsBefore = listCalls();
+
+      const outcome = await store.setServerStdioApproval(target, 'approved');
+      await settle();
+
+      expect(outcome).toEqual({
+        status: 'failed',
+        message: 'This server asks to run a different command now.',
+        commandChanged: true,
+      });
+      expect(listCalls()).toBe(listsBefore + 1);
+    });
+
+    it('answers a thrown or failed call with fixed copy and no re-read', async () => {
+      await loadIntent();
+      const listsBefore = listCalls();
+
+      responders.set('mcpDirectory:setStdioApproval', () =>
+        fail('raw C:\\Users\\me detail'),
+      );
+      const failed = await store.setServerStdioApproval(target, 'denied');
+
+      responders.set('mcpDirectory:setStdioApproval', () => {
+        throw new Error('socket closed C:\\Users\\me');
+      });
+      const thrown = await store.setServerStdioApproval(target, 'denied');
+      await settle();
+
+      for (const outcome of [failed, thrown]) {
+        expect(outcome).toEqual({
+          status: 'failed',
+          message: 'Could not save your decision. Nothing was changed.',
+          commandChanged: false,
+        });
+      }
+      expect(listCalls()).toBe(listsBefore);
+    });
+
+    it('records a decision without loading a slice no page asked for', async () => {
+      responders.set('mcpDirectory:setStdioApproval', () =>
+        ok({ success: true }),
+      );
+
+      const outcome = await store.setServerStdioApproval(target, 'denied');
+      await settle();
+
+      expect(outcome).toEqual({ status: 'saved' });
+      expect(listCalls()).toBe(0);
+    });
+  });
+
   describe('destroy', () => {
     it('publishes nothing that lands after the shell is gone', async () => {
       const injector = createEnvironmentInjector(

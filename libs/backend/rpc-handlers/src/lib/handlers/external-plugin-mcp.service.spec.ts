@@ -738,7 +738,13 @@ describe('ExternalPluginMcpService scope (real intent store)', () => {
     store = new McpIntentStore(path.join(home, '.ptah', 'mcp-installed.json'));
     service = new ExternalPluginMcpService(
       createMockLogger() as unknown as Logger,
-      new McpInstallService(null, store, { homeDir: home }),
+      // The production wiring (`plugin-rpc.handlers.ts`) installs for the
+      // user's consented plugin call, so its stdio servers need no second
+      // approval (#1506).
+      new McpInstallService(null, store, {
+        homeDir: home,
+        provenance: 'user',
+      }),
       detectorFor(['codex', 'cursor']),
     );
   });

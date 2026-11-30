@@ -553,6 +553,8 @@ import type {
   McpDirectoryUninstallResult,
   McpDirectoryListInstalledParams,
   McpDirectoryListInstalledResult,
+  McpDirectorySetStdioApprovalParams,
+  McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
   McpDirectorySetSmitheryApiKeyParams,
@@ -2177,6 +2179,10 @@ export interface RpcMethodRegistry
   'mcpDirectory:listInstalled': {
     params: McpDirectoryListInstalledParams;
     result: McpDirectoryListInstalledResult;
+  };
+  'mcpDirectory:setStdioApproval': {
+    params: McpDirectorySetStdioApprovalParams;
+    result: McpDirectorySetStdioApprovalResult;
   };
   'mcpDirectory:getPopular': {
     params: McpDirectoryGetPopularParams;
@@ -4027,6 +4033,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'mcpDirectory:install': true,
   'mcpDirectory:uninstall': true,
   'mcpDirectory:listInstalled': true,
+  'mcpDirectory:setStdioApproval': true,
   'mcpDirectory:makeGlobal': true,
   'mcpDirectory:getPopular': true,
   'mcpDirectory:setSmitheryApiKey': true,

@@ -22,6 +22,8 @@ import {
 import {
   HARNESS_DEFAULT_MCP_TARGETS,
   HARNESS_PLUGIN_ID_PREFIX,
+  MCP_STDIO_APPROVAL_DENIED_COPY,
+  MCP_STDIO_APPROVAL_PENDING_COPY,
   MESSAGE_TYPES,
   buildSkillDescriptorId,
   classifyMcpScope,
@@ -224,6 +226,18 @@ export interface HarnessMcpInstallOutcome {
   recordedTargets: McpInstallTarget[];
   results: McpInstallResult[];
   warnings: string[];
+  /**
+   * The stdio command is recorded but waits for the user's one-time approval
+   * (#1506), so Ptah has started no process and the server is not callable
+   * yet. Absent for a remote server and for an already-approved command.
+   */
+  awaitingApproval?: boolean;
+  /**
+   * The user BLOCKED this stdio command earlier (#1506), so Ptah runs nothing
+   * and the decision stands. Never set together with
+   * {@link awaitingApproval}.
+   */
+  approvalBlocked?: boolean;
 }
 
 /** Environment / header maps carried on an MCP transport config. */
@@ -1079,9 +1093,13 @@ export function buildHarnessNamespace(
       const recordedTargets: McpInstallTarget[] = [];
       const warnings: string[] = [];
       let deferred = false;
+      let awaitingApproval = false;
+      let approvalBlocked = false;
       for (const result of results) {
         if (result.success) {
           recordedTargets.push(result.target);
+          if (result.awaitingApproval === true) awaitingApproval = true;
+          if (result.approvalBlocked === true) approvalBlocked = true;
         } else if (result.deferred === true) {
           deferred = true;
         } else {
@@ -1102,6 +1120,20 @@ export function buildHarnessNamespace(
           `"${trimmedName}" was saved for all workspaces. Ptah serves it in every workspace you open.`,
         );
       }
+      // #1506: the intent is saved, but Ptah starts no process yet. Say so,
+      // so the agent reports the one-time approval instead of reporting a
+      // server that is ready to call.
+      if (awaitingApproval) {
+        warnings.push(
+          `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+        );
+      } else if (approvalBlocked) {
+        // The user already refused this exact command. Report the decision and
+        // do not point at the Allow button again.
+        warnings.push(
+          `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
+        );
+      }
 
       return {
         serverName: trimmedName,
@@ -1111,6 +1143,8 @@ export function buildHarnessNamespace(
         recordedTargets: Array.from(new Set(recordedTargets)),
         results,
         warnings,
+        ...(awaitingApproval ? { awaitingApproval: true } : {}),
+        ...(approvalBlocked ? { approvalBlocked: true } : {}),
       };
     },
 
