@@ -9,7 +9,6 @@ import {
 import { WorkspaceScopeService } from '@ptah-extension/core';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import type { InstalledServerGroup } from '@ptah-extension/chat-ui';
-import { mcpStdioApprovalFingerprint } from '@ptah-extension/shared';
 import type {
   CapabilityScope,
   InstalledMcpServer,
@@ -29,17 +28,27 @@ export const STDIO_APPROVAL_SCOPE_LABELS: Readonly<
   global: 'All workspaces',
 };
 
+/** Which kind of request one prompt asks about. */
+export type StdioApprovalKind = 'command' | 'request';
+
 /**
- * One recorded stdio command that waits for a decision, or was blocked.
+ * One recorded command, or one recorded remote request, that waits for a
+ * decision or was blocked (#1506, #1569).
  *
- * SECURITY: `envNames` carries the environment variable NAMES only. The host
- * empties the values of an installed row that carries a decision record, so
- * the renderer never holds one, and no template binding and no attribute can
- * print one.
+ * The two kinds share every field: the detail of the kind that does not apply
+ * is empty, so the template shows a group only when it has content and needs
+ * no type narrowing.
+ *
+ * SECURITY: `envNames`, `headerNames` and `variableNames` carry NAMES only.
+ * The host empties the environment values and the header values of an
+ * installed row that carries a decision record, so the renderer never holds
+ * one, and no template binding and no attribute can print one. `url` is the
+ * address as recorded: it can hold a `${VAR}` reference, never its value.
  */
 export interface StdioApprovalPrompt {
   /** `serverKey` + scope + fingerprint + revision: one decision. */
   readonly id: string;
+  readonly kind: StdioApprovalKind;
   /**
    * `serverKey` + scope: the RECORD the decision addresses, across revisions.
    *
@@ -53,18 +62,39 @@ export interface StdioApprovalPrompt {
   readonly scope: CapabilityScope;
   /** `pending` asks the question; `denied` shows the blocked state. */
   readonly state: Exclude<McpStdioApprovalState, 'approved'>;
-  /** {@link mcpStdioApprovalFingerprint} of the command shown here. */
+  /**
+   * {@link InstalledMcpServer.approvalFingerprint} of the row shown here, as
+   * the host computed it. Sent back with the decision.
+   */
   readonly fingerprint: string;
   /**
    * {@link McpStdioApproval.requestedAt} of the record shown here. Sent with
-   * the decision: the fingerprint cannot see an environment VALUE, so this is
-   * what lets the host refuse a run that changed after this prompt was drawn.
+   * the decision: the fingerprint cannot see an environment VALUE or a header
+   * VALUE, so this is what lets the host refuse a run that changed after this
+   * prompt was drawn.
    */
   readonly requestedAt: string;
+  /** The question this row asks, already in the words of its kind. */
+  readonly question: string;
+  /** The label a screen reader reads for the Allow button. */
+  readonly allowLabel: string;
+  /** The label a screen reader reads for the Block button. */
+  readonly blockLabel: string;
+  /** The recorded command. Empty for a remote request. */
   readonly command: string;
   readonly args: readonly string[];
   /** `Object.keys` of the recorded environment. Never its values. */
   readonly envNames: readonly string[];
+  /** The recorded address. Empty for a command. */
+  readonly url: string;
+  /** `Object.keys` of the recorded headers. Never its values. */
+  readonly headerNames: readonly string[];
+  /**
+   * The host variables the recorded URL and headers reference
+   * ({@link InstalledMcpServer.approvalVariables}), which the gateway would
+   * read from this computer and send. NAMES only.
+   */
+  readonly variableNames: readonly string[];
   /**
    * Why this workspace cannot decide, when it cannot. A linked worktree lists
    * its main checkout's records, and the decision writes to that checkout, so
@@ -73,19 +103,44 @@ export interface StdioApprovalPrompt {
   readonly blockedReason?: string;
 }
 
+/** The fixed copy of each kind, in the words that kind needs. */
+const PROMPT_COPY: Readonly<
+  Record<
+    StdioApprovalKind,
+    {
+      readonly pending: string;
+      readonly denied: string;
+      readonly allow: string;
+      readonly block: string;
+    }
+  >
+> = {
+  command: {
+    pending: 'Allow this command to run?',
+    denied: 'This command is blocked. Ptah does not run it.',
+    allow: 'Allow the command of {key} to run',
+    block: 'Block the command of {key}',
+  },
+  request: {
+    pending: 'Allow this server to receive these values?',
+    denied: 'This server is blocked. Ptah sends it no value.',
+    allow: 'Allow the request of {key}',
+    block: 'Block the request of {key}',
+  },
+};
+
 /**
  * The prompt of one installed row, or `null` when the row asks nothing.
  *
  * A row asks for a decision only when an agent recorded it (`ptah-intent`), it
- * carries an approval record, its config is stdio, and the payload names the
- * scope the decision has to address. An `approved` record asks nothing — with
- * one exception below.
+ * carries an approval record and the fingerprint the host computed for it, and
+ * the payload names the scope the decision has to address. An `approved`
+ * record asks nothing — with one exception below.
  */
 function promptOf(server: InstalledMcpServer): StdioApprovalPrompt | null {
-  const { approval, config, scope } = server;
+  const { approval, approvalFingerprint, config, scope } = server;
   if (server.origin !== 'ptah-intent' || approval === undefined) return null;
-  if (config.type !== 'stdio' || scope === undefined) return null;
-  const fingerprint = mcpStdioApprovalFingerprint(config);
+  if (scope === undefined || approvalFingerprint === undefined) return null;
   // An `approved` record whose fingerprint no longer describes the config
   // beside it is NOT served (`isMcpIntentServable`). Only a hand edit of the
   // intent file can put it in that state, and hiding the row would leave the
@@ -93,26 +148,49 @@ function promptOf(server: InstalledMcpServer): StdioApprovalPrompt | null {
   // question is the same one, so the row reads as waiting.
   if (
     approval.state === 'approved' &&
-    approval.fingerprint === fingerprint
+    approval.fingerprint === approvalFingerprint
   ) {
     return null;
   }
   const state: Exclude<McpStdioApprovalState, 'approved'> =
     approval.state === 'approved' ? 'pending' : approval.state;
+  const kind: StdioApprovalKind =
+    config.type === 'stdio' ? 'command' : 'request';
+  const copy = PROMPT_COPY[kind];
+  const detail =
+    config.type === 'stdio'
+      ? {
+          command: config.command,
+          args: config.args ?? [],
+          envNames: Object.keys(config.env ?? {}),
+          url: '',
+          headerNames: [] as readonly string[],
+          variableNames: [] as readonly string[],
+        }
+      : {
+          command: '',
+          args: [] as readonly string[],
+          envNames: [] as readonly string[],
+          url: config.url,
+          headerNames: Object.keys(config.headers ?? {}),
+          variableNames: server.approvalVariables ?? [],
+        };
   return {
     // `requestedAt` is part of the identity: a re-recorded run keeps the same
-    // fingerprint when only an environment value changed, and that is a new
-    // decision, not the one already on screen.
-    id: `${server.serverKey}\u0000${scope}\u0000${fingerprint}\u0000${approval.requestedAt}`,
+    // fingerprint when only an environment value or a header value changed,
+    // and that is a new decision, not the one already on screen.
+    id: `${server.serverKey}\u0000${scope}\u0000${approvalFingerprint}\u0000${approval.requestedAt}`,
+    kind,
     targetId: `${server.serverKey}\u0000${scope}`,
     serverKey: server.serverKey,
     scope,
     state,
-    fingerprint,
+    fingerprint: approvalFingerprint,
     requestedAt: approval.requestedAt,
-    command: config.command,
-    args: config.args ?? [],
-    envNames: Object.keys(config.env ?? {}),
+    question: state === 'denied' ? copy.denied : copy.pending,
+    allowLabel: copy.allow.replace('{key}', server.serverKey),
+    blockLabel: copy.block.replace('{key}', server.serverKey),
+    ...detail,
     ...(server.approvalBlockedReason === undefined
       ? {}
       : { blockedReason: server.approvalBlockedReason }),
@@ -122,11 +200,10 @@ function promptOf(server: InstalledMcpServer): StdioApprovalPrompt | null {
 /**
  * The prompts of an installed list, in list order, one per decision.
  *
- * The host emits one installed row per install target, so the same recorded
- * command arrives several times; rows that share a key, a scope, a fingerprint
- * AND the record's `requestedAt` are one decision and get one prompt. The same
- * key in two scopes keeps two prompts: the two records can hold different
- * commands.
+ * The host emits one installed row per install target, so the same record
+ * arrives several times; rows that share a key, a scope, a fingerprint AND the
+ * record's `requestedAt` are one decision and get one prompt. The same key in
+ * two scopes keeps two prompts: the two records can hold different configs.
  */
 export function stdioApprovalPrompts(
   groups: readonly InstalledServerGroup[],
@@ -145,23 +222,26 @@ export function stdioApprovalPrompts(
 }
 
 /**
- * McpStdioApprovalComponent — the one-time "Allow this command to run?" prompt
- * of the Installed tab (#1506).
+ * McpStdioApprovalComponent — the one-time approval prompt of the Installed
+ * tab (#1506, #1569).
  *
- * Ptah's MCP gateway spawns stdio servers itself, so a command an AGENT
- * recorded is stored as `pending` and never spawned until the user decides
- * here. The rows come from the installed slice
+ * Ptah's MCP gateway spawns stdio servers itself, and it expands `${VAR}` in a
+ * remote URL and in header values out of its own environment. So a command an
+ * AGENT recorded, and a remote request an AGENT recorded that uses host
+ * variables, are stored as `pending` and served to nobody until the user
+ * decides here. The rows come from the installed slice
  * ({@link MarketplaceInventoryStore.installed}) through
  * {@link stdioApprovalPrompts}, so the page's grouping is untouched and a
  * decision simply drops the prompt when the slice re-reads.
  *
- * Shown above the list, and nothing at all while no command waits. A `denied`
- * command keeps a row with an Allow button, so the user can change the
- * decision.
+ * Shown above the list, and nothing at all while nothing waits. A `denied` row
+ * keeps an Allow button, so the user can change the decision.
  *
- * SECURITY: the prompt prints the command, each argument and the environment
- * variable NAMES. It never prints an environment VALUE, in text or in an
- * attribute: {@link StdioApprovalPrompt} carries no value to print.
+ * SECURITY: the prompt prints the command, each argument, the environment
+ * variable NAMES, the recorded URL, the header NAMES and the referenced
+ * variable NAMES. It never prints an environment value or a header value, in
+ * text or in an attribute: {@link StdioApprovalPrompt} carries no value to
+ * print.
  */
 @Component({
   selector: 'ptah-mcp-stdio-approval',
@@ -181,17 +261,17 @@ export function stdioApprovalPrompts(
             id="stdio-approval-heading"
             class="text-sm font-semibold text-base-content"
           >
-            Commands that need your approval
+            Requests that need your approval
           </h2>
           <p class="text-xs text-base-content-muted">
-            An agent asked Ptah to run these commands. Ptah runs a command only
-            after you allow it.
+            An agent asked Ptah to run these commands, or to send values of
+            this computer. Ptah acts only after you allow it.
           </p>
         </div>
 
         <ul
           class="divide-y divide-base-300"
-          aria-label="Commands that need your approval"
+          aria-label="Requests that need your approval"
         >
           @for (prompt of prompts(); track prompt.id) {
             <li
@@ -200,6 +280,7 @@ export function stdioApprovalPrompts(
               [attr.data-server-key]="prompt.serverKey"
               [attr.data-scope]="prompt.scope"
               [attr.data-state]="prompt.state"
+              [attr.data-kind]="prompt.kind"
             >
               <div class="flex flex-wrap items-center gap-1.5">
                 <span
@@ -228,26 +309,39 @@ export function stdioApprovalPrompts(
                 class="text-xs font-medium text-base-content"
                 data-testid="stdio-approval-question"
               >
-                {{
-                  prompt.state === 'denied'
-                    ? 'This command is blocked. Ptah does not run it.'
-                    : 'Allow this command to run?'
-                }}
+                {{ prompt.question }}
               </p>
 
               <dl class="space-y-1.5">
-                <dt
-                  class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
-                >
-                  Command
-                </dt>
-                <dd>
-                  <code
-                    class="block break-all rounded bg-base-200/60 px-2 py-1 font-mono text-xs text-base-content"
-                    data-testid="stdio-approval-command"
-                    >{{ prompt.command }}</code
+                @if (prompt.command) {
+                  <dt
+                    class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
                   >
-                </dd>
+                    Command
+                  </dt>
+                  <dd>
+                    <code
+                      class="block break-all rounded bg-base-200/60 px-2 py-1 font-mono text-xs text-base-content"
+                      data-testid="stdio-approval-command"
+                      >{{ prompt.command }}</code
+                    >
+                  </dd>
+                }
+
+                @if (prompt.url) {
+                  <dt
+                    class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
+                  >
+                    Address
+                  </dt>
+                  <dd>
+                    <code
+                      class="block break-all rounded bg-base-200/60 px-2 py-1 font-mono text-xs text-base-content"
+                      data-testid="stdio-approval-url"
+                      >{{ prompt.url }}</code
+                    >
+                  </dd>
+                }
 
                 @if (prompt.args.length > 0) {
                   <dt
@@ -296,6 +390,55 @@ export function stdioApprovalPrompts(
                     </p>
                   </dd>
                 }
+
+                @if (prompt.headerNames.length > 0) {
+                  <dt
+                    class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
+                  >
+                    Headers
+                  </dt>
+                  <dd>
+                    <ul class="flex flex-wrap gap-1.5" aria-label="Headers">
+                      @for (name of prompt.headerNames; track name) {
+                        <li>
+                          <code
+                            class="rounded bg-base-200/60 px-2 py-1 font-mono text-xs text-base-content"
+                            data-testid="stdio-approval-header-name"
+                            >{{ name }}</code
+                          >
+                        </li>
+                      }
+                    </ul>
+                  </dd>
+                }
+
+                @if (prompt.variableNames.length > 0) {
+                  <dt
+                    class="text-[11px] font-medium uppercase tracking-wide text-base-content-muted"
+                  >
+                    Values of this computer
+                  </dt>
+                  <dd class="space-y-1">
+                    <ul
+                      class="flex flex-wrap gap-1.5"
+                      aria-label="Values of this computer"
+                    >
+                      @for (name of prompt.variableNames; track name) {
+                        <li>
+                          <code
+                            class="rounded bg-base-200/60 px-2 py-1 font-mono text-xs text-base-content"
+                            data-testid="stdio-approval-variable-name"
+                            >{{ name }}</code
+                          >
+                        </li>
+                      }
+                    </ul>
+                    <p class="text-[11px] text-base-content-muted">
+                      Ptah would read these variables of this computer and send
+                      them to the address above. It shows the names only.
+                    </p>
+                  </dd>
+                }
               </dl>
 
               @if (errors().get(prompt.targetId); as message) {
@@ -324,9 +467,7 @@ export function stdioApprovalPrompts(
                   size="xs"
                   data-testid="stdio-approval-allow"
                   [disabled]="busy().has(prompt.id)"
-                  [attr.aria-label]="
-                    'Allow the command of ' + prompt.serverKey + ' to run'
-                  "
+                  [attr.aria-label]="prompt.allowLabel"
                   (click)="decide(prompt, 'approved')"
                 >
                   @if (busy().get(prompt.id) === 'approved') {
@@ -347,9 +488,7 @@ export function stdioApprovalPrompts(
                     size="xs"
                     data-testid="stdio-approval-block"
                     [disabled]="busy().has(prompt.id)"
-                    [attr.aria-label]="
-                      'Block the command of ' + prompt.serverKey
-                    "
+                    [attr.aria-label]="prompt.blockLabel"
                     (click)="decide(prompt, 'denied')"
                   >
                     @if (busy().get(prompt.id) === 'denied') {

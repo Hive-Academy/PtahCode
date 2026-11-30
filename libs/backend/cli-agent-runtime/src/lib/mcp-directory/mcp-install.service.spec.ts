@@ -9,7 +9,7 @@ import {
 } from '@ptah-extension/harness-sync';
 import {
   MCP_INSTALL_RESULT_COPY,
-  mcpStdioApprovalFingerprint,
+  mcpApprovalFingerprint,
   type McpInstallProvenance,
   type McpOAuthConnectedRecord,
   type SmitheryInstalledRecord,
@@ -724,7 +724,7 @@ describe('McpInstallService', () => {
       );
       expect(row?.approval).toEqual({
         state: 'pending',
-        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        fingerprint: mcpApprovalFingerprint(stdio),
         requestedAt: expect.any(String),
       });
     });
@@ -755,7 +755,7 @@ describe('McpInstallService', () => {
       // The keys stay, so the prompt lists the names and the fingerprint of
       // the row still matches the stored record.
       expect(row?.approval?.fingerprint).toBe(
-        mcpStdioApprovalFingerprint(row?.config ?? withEnv),
+        mcpApprovalFingerprint(row?.config ?? withEnv),
       );
       // The stored intent keeps the values: the gateway needs them to spawn.
       expect(intents.listFor(tmp)[0]?.config).toEqual(withEnv);
@@ -782,7 +782,7 @@ describe('McpInstallService', () => {
         scope: 'workspace',
         workspaceRoot: tmp,
         decision: 'denied',
-        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedFingerprint: mcpApprovalFingerprint(stdio),
         expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
           ?.requestedAt,
       });
@@ -811,7 +811,7 @@ describe('McpInstallService', () => {
         scope: 'workspace',
         workspaceRoot: tmp,
         decision: 'approved',
-        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedFingerprint: mcpApprovalFingerprint(stdio),
         expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
           ?.requestedAt,
       });
@@ -844,7 +844,7 @@ describe('McpInstallService', () => {
         scope: 'workspace',
         workspaceRoot: tmp,
         decision: 'denied',
-        expectedFingerprint: mcpStdioApprovalFingerprint(stdio),
+        expectedFingerprint: mcpApprovalFingerprint(stdio),
         expectedRequestedAt: intents.approvalOf('k', 'workspace', tmp)
           ?.requestedAt,
       });

@@ -100,7 +100,7 @@ import {
   MCP_DIRECTORY_CALL_FAILURE_COPY,
   MCP_INSTALL_RESULT_COPY,
   MCP_REGISTRY_ERROR_MESSAGES,
-  mcpStdioApprovalFingerprint,
+  mcpApprovalFingerprint,
   type ICapabilityResolver,
   type McpInstallResult,
   type McpServerConfig,
@@ -2005,7 +2005,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'approved',
-      fingerprint: mcpStdioApprovalFingerprint(stdio),
+      fingerprint: mcpApprovalFingerprint(stdio),
       requestedAt: revisionOf(root),
     });
 
@@ -2014,7 +2014,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       success: true,
       approval: {
         state: 'approved',
-        fingerprint: mcpStdioApprovalFingerprint(stdio),
+        fingerprint: mcpApprovalFingerprint(stdio),
         requestedAt: expect.any(String),
         decidedAt: expect.any(String),
       },
@@ -2035,7 +2035,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'denied',
-      fingerprint: mcpStdioApprovalFingerprint(stdio),
+      fingerprint: mcpApprovalFingerprint(stdio),
       requestedAt: revisionOf(root),
     });
 
@@ -2091,7 +2091,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'approved',
-      fingerprint: mcpStdioApprovalFingerprint({
+      fingerprint: mcpApprovalFingerprint({
         ...stdio,
         env: { TOKEN: 'a' },
       }),
@@ -2118,7 +2118,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'approved',
-      fingerprint: mcpStdioApprovalFingerprint(stdio),
+      fingerprint: mcpApprovalFingerprint(stdio),
     });
 
     expect((res.data as { commandChanged?: boolean }).commandChanged).toBe(
@@ -2137,7 +2137,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'absent',
       scope: 'workspace',
       decision: 'approved',
-      fingerprint: mcpStdioApprovalFingerprint(stdio),
+      fingerprint: mcpApprovalFingerprint(stdio),
       requestedAt: revisionOf(root),
     });
 
@@ -2156,7 +2156,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'maybe',
-      fingerprint: mcpStdioApprovalFingerprint(stdio),
+      fingerprint: mcpApprovalFingerprint(stdio),
     });
     expect(invalid.success).toBe(false);
     expect(invalid.errorCode).toBe('INVALID_PARAMS');
@@ -2182,7 +2182,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'approved',
-      fingerprint: mcpStdioApprovalFingerprint(stdio),
+      fingerprint: mcpApprovalFingerprint(stdio),
       requestedAt: revisionOf(root),
     });
     expect(noFolder.success).toBe(false);

@@ -28,6 +28,7 @@ import {
   buildSkillDescriptorId,
   classifyMcpScope,
   isCapabilityPolicyUnknownError,
+  mcpApprovalKindCopy,
   workspacePluginsDir,
   type CapabilityScope,
   type HarnessConfig,
@@ -1120,18 +1121,19 @@ export function buildHarnessNamespace(
           `"${trimmedName}" was saved for all workspaces. Ptah serves it in every workspace you open.`,
         );
       }
-      // #1506: the intent is saved, but Ptah starts no process yet. Say so,
-      // so the agent reports the one-time approval instead of reporting a
-      // server that is ready to call.
+      // #1506, #1569: the intent is saved, but Ptah serves it to nobody yet.
+      // Say so, so the agent reports the one-time approval instead of
+      // reporting a server that is ready to call.
+      const kind = mcpApprovalKindCopy(parsedConfig.data);
       if (awaitingApproval) {
         warnings.push(
-          `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+          `"${trimmedName}" is saved but not in use: it ${kind}. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
         );
       } else if (approvalBlocked) {
-        // The user already refused this exact command. Report the decision and
+        // The user already refused this exact request. Report the decision and
         // do not point at the Allow button again.
         warnings.push(
-          `"${trimmedName}" is saved but not running. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
+          `"${trimmedName}" is saved but not in use: it ${kind}. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
         );
       }
 

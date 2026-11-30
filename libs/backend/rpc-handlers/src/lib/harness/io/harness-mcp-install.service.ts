@@ -41,6 +41,7 @@ import {
   MCP_STDIO_APPROVAL_DENIED_COPY,
   MCP_STDIO_APPROVAL_PENDING_COPY,
   classifyMcpScope,
+  mcpApprovalKindCopy,
   type McpInstallTarget,
   type McpServerConfig,
   type McpServerEntry,
@@ -158,11 +159,11 @@ export class HarnessMcpInstallService {
         if (recorded) outcome.recordedServers.push(serverKey);
         if (awaitingApproval) {
           outcome.warnings.push(
-            `MCP server "${entry.name}" runs a local command. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
+            `MCP server "${entry.name}" ${mcpApprovalKindCopy(entry.config)}. ${MCP_STDIO_APPROVAL_PENDING_COPY}`,
           );
         } else if (approvalBlocked) {
           outcome.warnings.push(
-            `MCP server "${entry.name}" runs a local command. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
+            `MCP server "${entry.name}" ${mcpApprovalKindCopy(entry.config)}. ${MCP_STDIO_APPROVAL_DENIED_COPY}`,
           );
         }
       } catch (error: unknown) {

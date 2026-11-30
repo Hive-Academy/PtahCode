@@ -1960,18 +1960,18 @@ export function buildHarnessInstallMcpTool(): MCPToolDefinition {
     name: 'ptah_harness_install_mcp_server',
     description:
       // Kept under the per-tool budget the mcp-contract sweep enforces (780
-      // chars); #1506 added the approval sentences, so the rest is terse.
+      // chars); #1506 and #1569 added the approval sentences, so the rest is
+      // terse.
       'Harness-builder tool: install an MCP server for the target CLIs. Ptah records it ' +
       'and serves it through its own ptah MCP server; no config file is written. ' +
       'Default targets ["claude","vscode"]. scope:"workspace" (the DEFAULT) needs an ' +
       'open folder, refuses home-folder targets (codex, copilot, antigravity); ' +
       'scope:"user" installs for every workspace. Search with ' +
       'ptah_harness_search_mcp_registry; check ptah_harness_list_installed_mcp first. ' +
-      'Supply the transport config; the registry gives the package/URL. A stdio server ' +
-      'runs a local command, so it is recorded and then WAITS: the user allows it once ' +
-      'in Marketplace > Installed, and Ptah runs nothing before that. Report it to the ' +
-      'user. Remote (http/sse) servers start at once. Returns the key, targets and ' +
-      'warnings.',
+      'Supply the transport config; the registry gives the package/URL. A stdio server, ' +
+      'and a remote server whose url or headers use ${VAR}, is recorded and then WAITS: ' +
+      'the user allows it once in Marketplace > Installed. Report that. Any other remote ' +
+      'server starts at once. Returns the key, targets and warnings.',
     inputSchema: {
       type: 'object',
       properties: {
