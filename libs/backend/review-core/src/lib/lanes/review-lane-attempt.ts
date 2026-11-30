@@ -84,7 +84,10 @@ export class ReviewLaneAttempt {
   recordLaneStop(laneId: string, reason: string): void {
     const now = this.deps.clock.now();
     const resetAt = reviewLaneStopResetAt(reason, now);
-    if (resetAt !== undefined && resetAt > now) this.observedStops.set(laneId, resetAt);
+    if (resetAt === undefined || resetAt <= now) return;
+    // A shorter default must not cut an earlier, longer usage-limit expiry.
+    const existing = this.observedStops.get(laneId);
+    this.observedStops.set(laneId, existing !== undefined && existing > resetAt ? existing : resetAt);
   }
 
   /**
