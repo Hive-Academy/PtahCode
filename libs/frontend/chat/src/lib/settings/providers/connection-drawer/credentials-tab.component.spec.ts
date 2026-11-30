@@ -400,13 +400,13 @@ describe('CredentialsTabComponent', () => {
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
     render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
-    expect(query('credentials-codex-copy')?.textContent).toContain('~/.codex/auth.json has expired');
+    expect(query('credentials-codex-copy')?.textContent).toContain('Codex CLI sign-in has expired');
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
     query('credentials-open-login')?.click();
     expect(action).toHaveBeenCalledWith('sign-in');
     render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: false }) });
-    expect(query('credentials-codex-copy')?.textContent).toContain('uses the Codex login');
+    expect(query('credentials-codex-copy')?.textContent).toContain('reads the Codex CLI sign-in');
   });
 
   it('offers deferred Agent behavior after sign-in even while Codex is signed out', async () => {

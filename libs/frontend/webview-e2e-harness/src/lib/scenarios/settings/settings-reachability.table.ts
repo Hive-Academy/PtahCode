@@ -447,7 +447,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
         async (panel) => {
           await expect(
             panel.locator('[data-testid="credentials-codex-copy"]'),
-          ).toContainText('~/.codex/auth.json');
+          ).toContainText('Codex CLI sign-in');
           await visibleEnabled(
             panel.locator('[data-testid="credentials-open-login"]'),
           );
@@ -1548,7 +1548,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
         const codex = await credentialsOf(page, 'OpenAI Codex');
         await expect(
           codex.locator('[data-testid="credentials-codex-copy"]'),
-        ).toContainText('~/.codex/auth.json');
+        ).toContainText('Codex CLI sign-in');
         await visibleEnabled(
           codex.locator('[data-testid="credentials-open-login"]'),
         );
