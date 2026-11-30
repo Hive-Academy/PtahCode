@@ -494,12 +494,13 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       expect.arrayContaining(['claude-3-5-sonnet', 'claude-3-5-haiku']),
     );
 
-    // A model picked under the inherited provider saves against that provider.
+    // A model picked under "Active provider (default)" follows the active provider instead of
+    // pinning the one it currently resolves to, so a later provider change is still followed (#1559).
     await choose(modelSelect('setup'), 'claude-3-5-haiku');
     expect(button(fixture, 'setup-save')?.disabled).toBe(false);
     button(fixture, 'setup-save')?.click();
     await flushSave();
-    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'anthropic', model: 'claude-3-5-haiku' });
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: '', model: 'claude-3-5-haiku' });
   });
 
   it("does not inherit or save a workspace provider Setup cannot run, and offers a supported one instead (#1544)", async () => {

@@ -174,8 +174,8 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
             </p>
             <p class="text-xs text-base-content-muted" data-testid="credentials-codex-copy">
               {{ connection().tokenStale
-                ? 'The token in ~/.codex/auth.json has expired. Open login to sign in again.'
-                : 'Ptah uses the Codex login stored in ~/.codex/auth.json. Open login to switch or refresh the account.' }}
+                ? 'The Codex CLI sign-in has expired. Open login to sign in again.'
+                : 'Ptah reads the Codex CLI sign-in through the Codex App Server. Open login to switch or refresh the account.' }}
             </p>
             <ptah-codex-sign-in-block layout="compact" connectionRole="chosen" />
             @if (codexRunning()) {

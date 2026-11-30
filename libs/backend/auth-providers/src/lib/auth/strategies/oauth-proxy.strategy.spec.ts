@@ -28,9 +28,8 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
     getTokenStatus: jest
       .fn<Promise<{ authenticated: boolean; stale: boolean }>, []>()
       .mockResolvedValue({ authenticated: false, stale: false }),
+    getBillingMode: jest.fn().mockResolvedValue(undefined),
     getSignInOutcome: jest.fn().mockResolvedValue('signed-out'),
-    startWatchingAuthFile: jest.fn<void, []>(),
-    stopWatchingAuthFile: jest.fn<void, []>(),
   };
 }
 
@@ -98,8 +97,6 @@ describe('OAuthProxyStrategy', () => {
         expect(authEnv).toEqual(authBefore);
         expect(process.env).toEqual(envBefore);
         expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
-        expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
-        expect(harness.codexAuth.stopWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.clearCache).not.toHaveBeenCalled();
       },
     );
@@ -131,7 +128,6 @@ describe('OAuthProxyStrategy', () => {
       expect(context.authEnv).toEqual(authBefore);
       expect(process.env).toEqual(envBefore);
       expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
-      expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
     });
 
     it('rejects Codex with no operation context', async () => {
@@ -159,10 +155,5 @@ describe('OAuthProxyStrategy', () => {
       expect(harness.codexAuth.clearCache).toHaveBeenCalledTimes(1);
     });
 
-    it('stops the Codex auth watcher during teardown', async () => {
-      const harness = makeStrategy();
-      await harness.strategy.teardown();
-      expect(harness.codexAuth.stopWatchingAuthFile).toHaveBeenCalledTimes(1);
-    });
   });
 });

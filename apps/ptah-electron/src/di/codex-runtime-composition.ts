@@ -24,6 +24,7 @@ import {
   CodexAccountUsageService,
   type PlanLimitLedgerService,
   type CodexHomeResolver,
+  type CodexHomeAuthService,
 } from '@ptah-extension/auth-providers';
 import {
   CHAT_TOKENS,
@@ -825,9 +826,15 @@ function createElectronCodexAdapterPorts(
   const { container, input, logger, metadataStore, store, lookup } = context;
   const { tabId, preparedTabs } = context.state;
   const { deps, broadcaster } = host;
-  const { createScope, verifyBinary } = scope;
+  const { createScope } = scope;
   const ports = createCodexChatHostPorts({
     ...deps,
+    billingAuth: {
+      forHome: (home) =>
+        container
+          .resolve<CodexHomeAuthService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH)
+          .forHome(home),
+    },
     readSavedPermissionLevel: (workspacePath) =>
       resolveSavedCodexPermissionLevel(
         (name) => input.scopeResolver.readForPath(name, workspacePath, true),

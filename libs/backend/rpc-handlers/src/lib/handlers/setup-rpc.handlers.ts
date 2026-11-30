@@ -228,7 +228,13 @@ function requireSetup(resolution: SetupResolution) {
 
 function setupPairState(resolution: SetupResolution): SetupPairState {
   if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
-    return resolution;
+    // Drop `storedPair` (#1559) rather than returning `resolution` as-is: it
+    // belongs in the RPC result's top-level `committed`, not duplicated
+    // inside `state`. A rest-spread (not manual field-by-field destructuring)
+    // keeps the 'invalid' / 'unavailable' members correlated with their own
+    // `cause` union, instead of widening into an invalid `SetupPairState`.
+    const { storedPair, ...rest } = resolution;
+    return rest;
   }
   const pair = {
     provider: resolution.snapshot.providerId,
@@ -440,7 +446,11 @@ export class SetupRpcHandlers {
         this.workspaceProvider.getWorkspaceRoot(),
       );
       const state = setupPairState(resolution);
-      return resolution.kind === 'set'
+      // `storedPair` is optional on every `SetupResolution` member (#1559),
+      // including a failure whose own `provider`/`model` describe the active
+      // provider the attempt ran against, not the stored pair — so this is
+      // not gated on `resolution.kind`.
+      return resolution.storedPair
         ? { state, committed: resolution.storedPair }
         : { state };
     });

@@ -680,8 +680,8 @@ describe('AuthRpcHandlers', () => {
         codexTokenStale: boolean;
       }>(h, 'auth:getAuthStatus');
 
-      expect(result.codexAuthenticated).toBe(false);
-      expect(result.codexTokenStale).toBe(false);
+      expect(result.codexAuthenticated).toBeUndefined();
+      expect(result.codexTokenStale).toBeUndefined();
     });
 
     it('tolerates Claude CLI detection failure without failing the whole response', async () => {
@@ -1136,7 +1136,7 @@ describe('AuthRpcHandlers', () => {
         jest.advanceTimersByTime(5_001);
         const result = await pending;
 
-        expect(result.codexAuthenticated).toBe(false);
+        expect(result.codexAuthenticated).toBeUndefined();
         // The point of the timeout: every other field is still the real answer.
         expect(result.claudeCliInstalled).toBe(true);
       } finally {

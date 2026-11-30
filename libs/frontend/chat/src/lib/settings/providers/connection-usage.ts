@@ -43,7 +43,7 @@ export interface ConnectionUsageSources {
   } | null;
 }
 
-/** The OpenAI Codex connection: the sign-in the Codex CLI shares (`~/.codex/auth.json`). */
+/** The OpenAI Codex connection: the Codex CLI sign-in, read through the Codex App Server. */
 const CODEX_PROVIDER_ID = 'openai-codex';
 
 /** The Codex CLI is installed and not switched off. */

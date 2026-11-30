@@ -35,17 +35,15 @@ import type {
   CodexAccountUsageResult,
   ICodexAccountUsageService,
 } from '../../providers/codex/codex-provider.types';
-import { CodexHomeResolver } from '../../providers/codex/codex-home-resolver';
 import type {
   PlanUsageReader,
   PlanUsageReading,
   UsageSource,
 } from './plan-usage-reader.types';
 import { readUsageSourceChain } from './usage-source-chain';
-import { createCodexRolloutUsageSource, type CodexRolloutFileSystem } from './codex-rollout-usage.reader';
 
-/** App Server can initialize and make account, limits, and usage requests (10 s each); leave 10 s for local rollout. */
-const CODEX_USAGE_CHAIN_DEADLINE_MS = 50_000;
+/** App Server can initialize and make account, limits, and usage requests (10 s each). */
+const CODEX_USAGE_CHAIN_DEADLINE_MS = 40_000;
 
 type CodexQuotaWindow = NonNullable<
   NonNullable<CodexAccountUsageResult['quota']>['primary']
@@ -62,11 +60,8 @@ export function createCodexPlanUsageReader(
   usage: CodexPlanUsageSource,
   now: () => number = Date.now,
   homeSource?: () => string | undefined,
-  rolloutFs?: CodexRolloutFileSystem,
   logger?: Pick<Logger, 'debug'>,
 ): PlanUsageReader {
-  const home = homeSource ?? (() => new CodexHomeResolver().path);
-  const rollout = createCodexRolloutUsageSource(home, now, rolloutFs);
   return async (request) => {
     let lastResult: CodexAccountUsageResult | undefined;
     let lastError: unknown;
@@ -77,7 +72,7 @@ export function createCodexPlanUsageReader(
         const result = await usage.getAccountUsage({
           refresh,
           ...(signal && { signal }),
-          ...(homeSource && { home: home() }),
+          ...(homeSource && { home: homeSource() }),
         });
         lastResult = result;
         const readAt = result.fetchedAt ?? now();
@@ -92,22 +87,13 @@ export function createCodexPlanUsageReader(
           ? { ok: false, source: 'provider-api', reason: 'no-usage-windows' }
           : { ok: true, source: 'provider-api', readAt, reading };
       } catch (error: unknown) {
-        // degradation-audit: optional-capability - local rollout may still answer after App Server fails.
+        // degradation-audit: reported - the original App Server failure is rethrown after the bounded read.
         lastError = error;
         return { ok: false, source: 'provider-api', reason: 'source-not-applicable' };
       }
     },
     };
-    const guardedRollout: UsageSource = {
-      ...rollout,
-      read: (sourceRequest) => lastResult?.status === 'available' ||
-        lastResult?.status === 'unsupported-auth' ||
-        lastResult?.status === 'unsupported-config' ||
-        lastResult?.status === 'cli-version-unsupported'
-        ? Promise.resolve({ ok: false, source: 'local-state', reason: 'source-not-applicable' })
-        : rollout.read(sourceRequest),
-    };
-    const reading = await readUsageSourceChain([appServer, guardedRollout], request, now, CODEX_USAGE_CHAIN_DEADLINE_MS);
+    const reading = await readUsageSourceChain([appServer], request, now, CODEX_USAGE_CHAIN_DEADLINE_MS);
     if (reading.status === 'available') return reading;
     if (lastError) throw lastError;
     const mapped = lastResult && mapCodexAccountUsage(lastResult, now());

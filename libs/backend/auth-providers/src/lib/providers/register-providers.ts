@@ -21,8 +21,15 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { OpenCodeProviderId } from '@ptah-extension/shared';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import type { CodexAccountUsageClient } from '@ptah-extension/codex-runtime';
+import { resolveCodexNativeBinaryPath, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  buildCodexAccountProbeProfile,
+  CodexAccountProbe,
+  CodexSelectionSnapshot,
+  createNodeCodexExecutableProbes,
+  type CodexAccountUsageClient,
+  type CodexRuntimeRegistrationPorts,
+} from '@ptah-extension/codex-runtime';
 import { CodexHomeAuthService } from './codex/codex-home-auth.service';
 import type { ApiKeyProxyBinding } from '../auth/auth-strategy.types';
 import {
@@ -58,12 +65,23 @@ import {
  * previously occupied.
  */
 export function registerProviders(container: DependencyContainer): void {
+  if (!container.isRegistered(CodexAccountProbe)) {
+    container.register(CodexAccountProbe, {
+      useFactory: instanceCachingFactory((c) => {
+        const selection = new CodexSelectionSnapshot(
+          createNodeCodexExecutableProbes(async () => resolveCodexNativeBinaryPath()),
+        );
+        return CodexAccountProbe.forHost({
+          spawner: c.resolve<CodexRuntimeRegistrationPorts['spawner']>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+          executable: async () => (await selection.selectForOpen()).selected,
+          profileForHome: buildCodexAccountProbeProfile,
+        });
+      }),
+    });
+  }
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
     useFactory: instanceCachingFactory((c) =>
-      CodexHomeAuthService.forHost(
-        c.resolve(TOKENS.LOGGER),
-        c.resolve(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
-      ),
+      new CodexHomeAuthService(() => c.resolve(CodexAccountProbe)),
     ),
   });
   if (
