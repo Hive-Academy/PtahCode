@@ -1,13 +1,13 @@
 import { execFile } from 'node:child_process';
 import { realpath, lstat } from 'node:fs/promises';
 import * as path from 'node:path';
-import type { Logger } from '@ptah-extension/vscode-core';
 import {
   inspectWorktreeNodeModules,
   unlinkWorktreeNodeModules,
   withWorktreeMutationLease,
   type ExecGitResult,
-} from '@ptah-extension/vscode-core/worktree';
+  type Logger,
+} from '@ptah-extension/vscode-core';
 
 export interface GitResult { readonly stdout: string; readonly exitCode: number }
 export type GitRunner = (args: readonly string[], cwd: string) => Promise<GitResult>;

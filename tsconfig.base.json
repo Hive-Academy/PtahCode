@@ -284,9 +284,6 @@
       "@ptah-extension/vscode-core/testing": [
         "./libs/backend/vscode-core/src/testing/index.ts"
       ],
-      "@ptah-extension/vscode-core/worktree": [
-        "./libs/backend/vscode-core/src/worktree.ts"
-      ],
       "@ptah-extension/vscode-lm-tools": [
         "./libs/backend/vscode-lm-tools/src/index.ts"
       ],
