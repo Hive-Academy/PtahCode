@@ -85,7 +85,7 @@ const STAGE_LIMIT = 16;
           <h3 class="font-semibold">Findings</h3>
             @if (findingsState() === 'loading') { <p class="mt-1 text-sm text-base-content-muted" role="status">Loading findings…</p> }
             @else if (findingsState() === 'error') { <p class="mt-1 text-sm text-base-content-muted" role="alert">Findings are unavailable. <button type="button" ptahButton variant="ghost" (click)="retryFindings.emit()">Retry</button></p> }
-            @else { <ptah-review-findings-panel [findings]="findings()" /> }
+            @else { <ptah-review-findings-panel [findings]="findings()" [partialCoverage]="partialCoverage()" /> }
           </section>
           <section class="mt-6"><h3 class="font-semibold">Walkthrough preview</h3><p class="text-sm text-base-content-muted">Walkthrough preview unavailable.</p></section>
           <section class="mt-6"><h3 class="font-semibold">Artifacts</h3><p class="text-sm text-base-content-muted">Artifact list unavailable.</p></section>
@@ -131,6 +131,15 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
     const lenses = this.lensStages();
     if (lenses.length === 0 || this.run().stages.length >= STAGE_LIMIT) return null;
     return { completed: lenses.filter(lens => lens.status === 'succeeded').length, total: lenses.length };
+  }
+  /**
+   * Lens coverage for the findings total of a partial run, so "0 findings" is not read as clean.
+   * No lens stage at all means nothing was reviewed; a capped stage list leaves the count unknown.
+   */
+  partialCoverage(): { completed: number; total: number } | null {
+    if (this.run().status !== 'partial') return null;
+    if (this.lensStages().length === 0 && this.run().stages.length < STAGE_LIMIT) return { completed: 0, total: 0 };
+    return this.lensCount();
   }
   /** Weaker evidence only when the verifier marked a loaded finding so (decisions.md D14), not from the stage families. */
   sameFamilyVerification(): boolean { return this.findings().some(finding => finding.verification === 'same-family-weaker'); }

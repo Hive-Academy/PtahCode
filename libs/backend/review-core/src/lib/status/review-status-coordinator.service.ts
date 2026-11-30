@@ -6,7 +6,7 @@ import { REVIEW_CORE_TOKENS } from '../../di/tokens';
 import type { IReviewRepository, ReviewStatusSyncRecord } from '../persistence/review-repository.interface';
 import type { ReviewQueueAttempt } from '../review-queue.service';
 import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
-import { reviewStatusConclusion, type ReviewOutcome, type ReviewSeverity } from './review-status-conclusion';
+import { reviewStatusConclusion, type ReviewOutcome, type ReviewSeverity, type ReviewStatusCoverage } from './review-status-conclusion';
 
 const RETRY_MS = 60_000;
 /** A token that lacks permission stays that way until the operator changes it, so retry rarely. */
@@ -53,9 +53,10 @@ export class ReviewStatusCoordinatorService {
     await this.update(attempt, 'pending', `Reviewing… ${completed}/${total} lenses`);
   }
 
-  async finished(attempt: ReviewQueueAttempt, outcome: ReviewOutcome, severities: readonly ReviewSeverity[]): Promise<void> {
+  async finished(attempt: ReviewQueueAttempt, outcome: ReviewOutcome, severities: readonly ReviewSeverity[],
+    coverage?: ReviewStatusCoverage): Promise<void> {
     if (attempt.dryRun) return;
-    const conclusion = reviewStatusConclusion(outcome, severities);
+    const conclusion = reviewStatusConclusion(outcome, severities, coverage);
     await this.update(attempt, conclusion.state, conclusion.description);
   }
 
