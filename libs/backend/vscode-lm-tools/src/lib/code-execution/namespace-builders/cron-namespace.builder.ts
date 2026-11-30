@@ -19,7 +19,7 @@ import {
   type CronJobCreator,
   type CronJobService,
 } from '@ptah-extension/cron-scheduler';
-import type { JobRunDto, ScheduledJobDto } from '@ptah-extension/shared';
+import type { JobRunDto, RequiredOutput, ScheduledJobDto } from '@ptah-extension/shared';
 
 /** Prompt preview length in a list row. `get` returns the full prompt. */
 const LIST_PROMPT_PREVIEW_MAX = 200;
@@ -68,6 +68,7 @@ export interface CronCreateArgs {
   prompt: string;
   workspaceRoot?: string;
   timezone?: string;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
 }
 
@@ -79,6 +80,7 @@ export interface CronUpdateArgs {
   /** `null` removes the workspace from the job. */
   workspaceRoot?: string | null;
   timezone?: string;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
 }
 
@@ -314,6 +316,7 @@ export function buildCronNamespace(
             // unless the caller names another one.
             workspaceRoot:
               args.workspaceRoot ?? deps.getWorkspaceRoot() ?? null,
+            requiredOutputs: args.requiredOutputs,
             enabled: args.enabled,
           },
           creator,
@@ -345,6 +348,7 @@ export function buildCronNamespace(
           cronExpr: args.cronExpression,
           prompt: args.prompt,
           timezone: args.timezone,
+          requiredOutputs: args.requiredOutputs,
           enabled: args.enabled,
           // Absent = unchanged; only pass the key when the caller sent it.
           ...(args.workspaceRoot !== undefined

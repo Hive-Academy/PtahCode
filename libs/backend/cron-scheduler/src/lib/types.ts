@@ -17,7 +17,8 @@
  * policy needs durability later, add a forward-only migration — never edit
  * 0004_cron.sql in place.
  */
-import type { JobId, RunId } from '@ptah-extension/shared';
+import type { JobId, RequiredOutput, RunId } from '@ptah-extension/shared';
+export type { RequiredOutput } from '@ptah-extension/shared';
 
 /** Job run status. Mirrors the SQL CHECK constraint exactly. */
 export type JobRunStatus =
@@ -42,6 +43,8 @@ export type CronJobCreator =
 
 /** Persisted scheduled job row (returned by {@link IJobStore}). */
 export interface ScheduledJob {
+  requiredOutputs?: RequiredOutput[] | null;
+  requiredOutputsInvalid?: boolean;
   id: JobId;
   name: string;
   /** Croner-compatible expression (5- or 6-field). */
@@ -62,6 +65,11 @@ export interface ScheduledJob {
 
 /** Persisted job-run row (returned by {@link IRunStore}). */
 export interface JobRun {
+  terminalSubtype?: string | null;
+  numTurns?: number | null;
+  stopReason?: string | null;
+  cancelSource?: 'caller-signal' | 'runner-abort' | null;
+  missingOutputs?: string[] | null;
   id: RunId;
   jobId: JobId;
   /** The slot this run claims (epoch ms). UNIQUE(job_id, scheduled_for). */
@@ -83,6 +91,7 @@ export interface CreateJobInput {
   timezone?: string;
   prompt: string;
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
   /** Pre-computed by the scheduler before insert. */
   nextRunAt: number | null;
@@ -103,6 +112,7 @@ export interface UpsertJobInput {
   timezone?: string;
   prompt: string;
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
   /** Pre-computed next run at, or null to leave unset. */
   nextRunAt?: number | null;
@@ -115,6 +125,7 @@ export interface UpdateJobPatch {
   timezone?: string;
   prompt?: string;
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
   nextRunAt?: number | null;
   lastRunAt?: number | null;

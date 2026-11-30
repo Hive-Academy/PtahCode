@@ -10,6 +10,8 @@
  * verify the upsert idempotency contract without needing a real SQLite file.
  */
 import 'reflect-metadata';
+import { DatabaseSync } from 'node:sqlite';
+import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
 import * as path from 'node:path';
 import { JobStore } from './job.store';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -711,4 +713,46 @@ describe('JobStore creator and last run status (0076)', () => {
     expect(sql).toMatch(/FROM job_runs r\s+WHERE r\.job_id = j\.id/);
     expect(sql).toMatch(/ORDER BY r\.scheduled_for DESC\s+LIMIT 1/);
   });
+});
+
+it('round trips output metadata and warns on corrupt JSON', () => {
+  const db = new DatabaseSync(':memory:');
+  const logger = { debug: jest.fn(), warn: jest.fn() };
+  const connection = { db } as unknown as SqliteConnectionService;
+  try {
+    for (const migration of MIGRATIONS.filter((m) =>
+      [4, 76, 81].includes(m.version),
+    )) {
+      if (migration.sql) db.exec(migration.sql);
+    }
+    const store = new JobStore(connection, logger as unknown as Logger);
+    const job = store.create({
+      name: 'x',
+      prompt: 'p',
+      cronExpr: '* * * * *',
+      nextRunAt: null,
+      requiredOutputs: [{ kind: 'file', path: 'report' }],
+    });
+    expect(store.get(job.id)?.requiredOutputs).toEqual(job.requiredOutputs);
+    store.update(job.id, {
+      requiredOutputs: [{ kind: 'verdict', marker: 'OK' }],
+    });
+    expect(store.list()[0].requiredOutputs).toEqual([
+      { kind: 'verdict', marker: 'OK' },
+    ]);
+    db.exec("UPDATE scheduled_jobs SET required_outputs = 'invalid'");
+    expect(store.get(job.id)).toMatchObject({
+      requiredOutputs: null,
+      requiredOutputsInvalid: true,
+    });
+    store.update(job.id, { lastRunAt: 10 });
+    expect(store.list()[0].requiredOutputsInvalid).toBe(true);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(
+      store.update(job.id, { requiredOutputs: [] }).requiredOutputsInvalid,
+    ).toBeUndefined();
+    expect(store.get(job.id)?.requiredOutputs).toEqual([]);
+  } finally {
+    db.close();
+  }
 });

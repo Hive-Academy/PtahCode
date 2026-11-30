@@ -12,6 +12,7 @@
  * compares the two lists.
  */
 import { z } from 'zod';
+import { requiredOutputsSchema } from '@ptah-extension/cron-scheduler';
 import type { MCPToolDefinition, PtahAPI } from '../types';
 import type { LifecycleTool } from './lifecycle-tools';
 
@@ -96,6 +97,7 @@ export const CronCreateArgsSchema = z
       )
       .optional(),
     timezone: timezone.optional(),
+    requiredOutputs: requiredOutputsSchema.optional(),
     enabled: z.boolean().describe('Default: true.').optional(),
   })
   .strict();
@@ -111,6 +113,7 @@ export const CronUpdateArgsSchema = z
       .describe('Absolute path, or null to remove the workspace.')
       .optional(),
     timezone: timezone.optional(),
+    requiredOutputs: requiredOutputsSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .strict();

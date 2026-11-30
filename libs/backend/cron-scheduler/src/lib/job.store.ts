@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { JobId } from '@ptah-extension/shared';
+import { readOutputJson, requiredOutputsSchema } from './output-schema';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import type {
   CreateJobInput,
@@ -33,6 +34,7 @@ interface ScheduledJobRow {
   cron_expr: string;
   timezone: string;
   prompt: string;
+  required_outputs: string | null;
   workspace_root: string | null;
   enabled: number;
   created_at: number;
@@ -80,6 +82,8 @@ export interface IJobStore {
 
 @injectable()
 export class JobStore implements IJobStore {
+  private readonly warnedInvalidOutputs = new Set<string>();
+
   constructor(
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly sqlite: SqliteConnectionService,
@@ -98,8 +102,8 @@ export class JobStore implements IJobStore {
         `INSERT INTO scheduled_jobs
          (id, name, cron_expr, timezone, prompt, workspace_root, enabled,
           created_at, updated_at, last_run_at, next_run_at,
-          created_by_kind, created_by_session_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+          created_by_kind, created_by_session_id, required_outputs)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -114,6 +118,7 @@ export class JobStore implements IJobStore {
         input.nextRunAt,
         createdBy.kind,
         createdBy.kind === 'session' ? createdBy.sessionId : null,
+        input.requiredOutputs ? JSON.stringify(input.requiredOutputs) : null,
       );
     this.logger.debug('[cron-scheduler] job created', { id, name: input.name });
     return {
@@ -123,6 +128,7 @@ export class JobStore implements IJobStore {
       timezone: tz,
       prompt: input.prompt,
       workspaceRoot,
+      requiredOutputs: input.requiredOutputs ?? null,
       enabled: enabled === 1,
       createdAt: now,
       updatedAt: now,
@@ -137,7 +143,7 @@ export class JobStore implements IJobStore {
     const row = this.sqlite.db
       .prepare(`${SELECT_JOBS} WHERE j.id = ?`)
       .get(id) as ScheduledJobRow | undefined;
-    return row ? mapRow(row) : null;
+    return row ? mapRow(row, this.logger, this.warnedInvalidOutputs) : null;
   }
 
   list(filter?: {
@@ -155,7 +161,9 @@ export class JobStore implements IJobStore {
     const where = filter?.enabledOnly ? ' WHERE j.enabled = 1' : '';
     const sql = `${SELECT_JOBS}${where} ORDER BY j.created_at ASC`;
     const rows = this.sqlite.db.prepare(sql).all() as ScheduledJobRow[];
-    const jobs = rows.map(mapRow);
+    const jobs = rows.map((row) =>
+      mapRow(row, this.logger, this.warnedInvalidOutputs),
+    );
     if (filter?.workspaceRoot === undefined) return jobs;
     const wanted = normalizeWorkspaceRoot(filter.workspaceRoot);
     return jobs.filter(
@@ -181,6 +189,7 @@ export class JobStore implements IJobStore {
           patch.workspaceRoot === undefined
             ? existing.workspaceRoot
             : patch.workspaceRoot,
+        requiredOutputs: patch.requiredOutputs ?? existing.requiredOutputs,
         enabled: patch.enabled === undefined ? existing.enabled : patch.enabled,
         nextRunAt:
           patch.nextRunAt === undefined ? existing.nextRunAt : patch.nextRunAt,
@@ -194,7 +203,7 @@ export class JobStore implements IJobStore {
         `UPDATE scheduled_jobs SET
            name = ?, cron_expr = ?, timezone = ?, prompt = ?,
            workspace_root = ?, enabled = ?, updated_at = ?,
-           last_run_at = ?, next_run_at = ?
+           last_run_at = ?, next_run_at = ?, required_outputs = COALESCE(?, required_outputs)
          WHERE id = ?`,
       )
       .run(
@@ -207,8 +216,11 @@ export class JobStore implements IJobStore {
         merged.updatedAt,
         merged.lastRunAt,
         merged.nextRunAt,
+        merged.requiredOutputs ? JSON.stringify(merged.requiredOutputs) : null,
         id,
       );
+    if (patch.requiredOutputs !== undefined)
+      delete merged.requiredOutputsInvalid;
     return merged;
   }
 
@@ -236,8 +248,8 @@ export class JobStore implements IJobStore {
       .prepare(
         `INSERT INTO scheduled_jobs
          (id, name, cron_expr, timezone, prompt, workspace_root, enabled,
-          created_at, updated_at, last_run_at, next_run_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+          created_at, updated_at, last_run_at, next_run_at, required_outputs)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name          = excluded.name,
            cron_expr     = excluded.cron_expr,
@@ -246,6 +258,7 @@ export class JobStore implements IJobStore {
            workspace_root = excluded.workspace_root,
            enabled       = excluded.enabled,
            updated_at    = excluded.updated_at,
+           required_outputs = excluded.required_outputs,
            next_run_at   = excluded.next_run_at`,
       )
       .run(
@@ -259,6 +272,7 @@ export class JobStore implements IJobStore {
         now,
         now,
         nextRunAt,
+        input.requiredOutputs ? JSON.stringify(input.requiredOutputs) : null,
       );
     this.logger.debug('[cron-scheduler] job upserted', {
       id: input.id,
@@ -275,6 +289,7 @@ export class JobStore implements IJobStore {
       timezone: tz,
       prompt: input.prompt,
       workspaceRoot,
+      requiredOutputs: input.requiredOutputs ?? null,
       enabled: enabled === 1,
       createdAt: now,
       updatedAt: now,
@@ -286,13 +301,34 @@ export class JobStore implements IJobStore {
   }
 }
 
-function mapRow(row: ScheduledJobRow): ScheduledJob {
+function mapRow(
+  row: ScheduledJobRow,
+  logger: Logger,
+  warnedInvalidOutputs: Set<string>,
+): ScheduledJob {
+  const requiredOutputs = readOutputJson(
+    row.required_outputs,
+    requiredOutputsSchema,
+    () => {
+      if (!warnedInvalidOutputs.has(row.id)) {
+        warnedInvalidOutputs.add(row.id);
+        logger.warn('[cron-scheduler] invalid stored output JSON', {
+          column: 'required_outputs',
+          jobId: row.id,
+        });
+      }
+    },
+  );
   return {
     id: row.id as unknown as JobId,
     name: row.name,
     cronExpr: row.cron_expr,
     timezone: row.timezone,
     prompt: row.prompt,
+    requiredOutputs,
+    ...(row.required_outputs != null && requiredOutputs === null
+      ? { requiredOutputsInvalid: true }
+      : {}),
     workspaceRoot: row.workspace_root,
     enabled: row.enabled === 1,
     createdAt: row.created_at,

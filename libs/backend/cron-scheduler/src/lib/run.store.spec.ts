@@ -16,6 +16,8 @@
  * same reason `job.store.spec.ts` fakes it.
  */
 import 'reflect-metadata';
+import { DatabaseSync } from 'node:sqlite';
+import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { JobId } from '@ptah-extension/shared';
@@ -296,4 +298,39 @@ describe('RunStore reads runs of system jobs', () => {
       '@ptah/skills-drain-frequent',
     );
   });
+});
+
+it('round trips output metadata and warns on corrupt JSON', () => {
+  const db = new DatabaseSync(':memory:');
+  const logger = { debug: jest.fn(), warn: jest.fn() };
+  const connection = { db } as unknown as SqliteConnectionService;
+  try {
+    for (const migration of MIGRATIONS.filter((m) =>
+      [4, 76, 81].includes(m.version),
+    )) {
+      if (migration.sql) db.exec(migration.sql);
+    }
+    db.prepare(
+      `INSERT INTO scheduled_jobs (id,name,cron_expr,prompt,created_at,updated_at)
+      VALUES (?,'n','* * * * *','p',0,0)`,
+    ).run(JOB_ID);
+    const store = new RunStore(connection, logger as unknown as Logger);
+    const run = store.tryClaim(JOB_ID, 0);
+    store.setTerminalFacts(run.id, 'success', 2, 'end_turn');
+    store.markFailed(run.id, 'missing', 1, ['report']);
+    expect(store.get(run.id)).toMatchObject({
+      terminalSubtype: 'success',
+      numTurns: 2,
+      stopReason: 'end_turn',
+      missingOutputs: ['report'],
+    });
+    db.exec("UPDATE job_runs SET missing_outputs = 'invalid'");
+    expect(store.latestForJob(JOB_ID)?.missingOutputs).toBeNull();
+    const aborted = store.tryClaim(JOB_ID, 2);
+    store.markSkipped(aborted.id, 'aborted', 3, 'runner-abort');
+    expect(store.get(aborted.id)?.cancelSource).toBe('runner-abort');
+    expect(logger.warn).toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
 });

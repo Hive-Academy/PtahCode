@@ -30,7 +30,13 @@ export class CronConfigError extends CronSchedulerError {
 
 /** Input field a {@link CronJobValidationError} refers to. */
 export type CronJobValidationField =
-  'name' | 'prompt' | 'workspaceRoot' | 'cronExpr' | 'timezone' | 'id';
+  | 'name'
+  | 'prompt'
+  | 'workspaceRoot'
+  | 'cronExpr'
+  | 'timezone'
+  | 'id'
+  | 'requiredOutputs';
 
 /**
  * Thrown by `CronJobService` when caller input is rejected before it reaches

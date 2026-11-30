@@ -4,6 +4,10 @@
  * Anything not re-exported here is internal to the library and may change
  * without notice.
  */
+export {
+  requiredOutputsSchema,
+  parseRequiredOutputs,
+} from './lib/output-schema';
 export { CronScheduler } from './lib/cron-scheduler';
 export {
   CronJobService,
@@ -44,6 +48,7 @@ export { registerCronSchedulerServices } from './lib/di/register';
 
 export type {
   ScheduledJob,
+  RequiredOutput,
   JobRun,
   JobRunStatus,
   CreateJobInput,

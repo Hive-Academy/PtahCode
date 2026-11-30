@@ -3540,7 +3540,13 @@ export interface VoiceTestConnectionParams {
 export type VoiceTestConnectionResult =
   { ok: true } | { ok: false; error: string; category?: string };
 
+/** A verdict marker must equal a whole trimmed line of the terminal result. */
+export type RequiredOutput =
+  | { kind: 'file'; path: string }
+  | { kind: 'verdict'; marker: string };
+
 export interface ScheduledJobDto {
+  requiredOutputs?: RequiredOutput[] | null;
   id: string;
   name: string;
   cronExpr: string;
@@ -3566,6 +3572,11 @@ export type JobRunStatusDto =
   'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
 export interface JobRunDto {
+  terminalSubtype?: string | null;
+  numTurns?: number | null;
+  stopReason?: string | null;
+  cancelSource?: 'caller-signal' | 'runner-abort' | null;
+  missingOutputs?: string[] | null;
   id: string;
   jobId: string;
   scheduledFor: number;
@@ -3601,6 +3612,7 @@ export interface CronGetResult {
 }
 
 export interface CronCreateParams {
+  requiredOutputs?: RequiredOutput[];
   name: string;
   cronExpr: string;
   timezone?: string;
@@ -3615,6 +3627,7 @@ export interface CronCreateResult {
 export interface CronUpdateParams {
   id: string;
   patch: {
+    requiredOutputs?: RequiredOutput[];
     name?: string;
     cronExpr?: string;
     timezone?: string;
