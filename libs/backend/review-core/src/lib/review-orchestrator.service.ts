@@ -294,7 +294,8 @@ export class ReviewOrchestratorService {
           typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'completed',
           completedTriageFamily(triage)), signal);
       if (!publication) status = 'partial';
-      else coverage = { ...coverage, published: true };
+      // A policy-blocked publication returns without posting anything.
+      else coverage = { ...coverage, published: !publicationBlocked };
     } catch (error: unknown) {
       if (signal?.aborted) {
         status = 'partial';

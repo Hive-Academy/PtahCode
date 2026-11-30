@@ -11,7 +11,7 @@ import { filterAndSortFindings, openTriage, summarizeFindings, toFindingViews, t
   template: `
     <section aria-label="Findings" class="space-y-6">
       <div ptahSurface padding="sm" class="text-sm">
-        <p class="font-medium">{{ summary().total }} findings</p>
+        <p class="font-medium" data-testid="review-findings-total">{{ totalLabel() }}</p>
         <p>Critical {{ summary().severity.Critical }} · Major {{ summary().severity.Major }} · Minor {{ summary().severity.Minor }} · Nitpick {{ summary().severity.Nitpick }}</p>
         <p>Open {{ summary().states.open }} · Accepted {{ summary().states.accepted }} · Dismissed {{ summary().states.dismissed }}</p>
         <p class="mt-1 text-xs text-base-content-muted">Accepted and dismissed marks are kept for this session only. The reply on GitHub is permanent.</p>
@@ -40,6 +40,8 @@ import { filterAndSortFindings, openTriage, summarizeFindings, toFindingViews, t
 })
 export class ReviewFindingsPanelComponent {
   readonly findings = input.required<readonly ReviewFinding[]>();
+  /** Set only for a partial run: how many lenses ran, so "0 findings" is not read as a clean review. */
+  readonly partialCoverage = input<{ readonly completed: number; readonly total: number } | null>(null);
   readonly store = inject(ReviewFindingsStore);
   readonly openTriage = openTriage;
   readonly severities: readonly Severity[] = ['Critical', 'Major', 'Minor', 'Nitpick'];
@@ -51,6 +53,14 @@ export class ReviewFindingsPanelComponent {
   readonly sortField = signal<SortField>('severity');
   readonly ascending = signal(true);
   readonly summary = computed(() => summarizeFindings(this.views(), this.store.triage()));
+  readonly totalLabel = computed(() => {
+    const total = `${this.summary().total} findings`;
+    const coverage = this.partialCoverage();
+    if (coverage === null) return total;
+    if (coverage.completed === 0 && this.summary().total === 0) return 'Not reviewed: no lens ran';
+    if (coverage.completed === 0) return `${total} (partial review)`;
+    return `${total} from ${coverage.completed} of ${coverage.total} lenses (partial review)`;
+  });
   readonly visible = computed(() => filterAndSortFindings(this.views(), { severity: this.severity(), lens: this.lens(), triage: this.triageState(), sortField: this.sortField(), ascending: this.ascending() }, this.store.triage()));
   clearFilters(): void { this.severity.set('all'); this.lens.set('all'); this.triageState.set('all'); }
   setSeverity(event: Event): void { const value = this.value(event); if (value === 'all' || this.severities.some(item => item === value)) this.severity.set(value as Severity | 'all'); }
