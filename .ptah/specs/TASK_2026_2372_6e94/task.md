@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2372_6e94
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Deliver lane completions to an idle parent whose stream ended
 depends_on: []
