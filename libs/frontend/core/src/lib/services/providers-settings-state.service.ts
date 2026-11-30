@@ -129,6 +129,16 @@ function setupModelData(
   if (state.kind === 'set') {
     committed = state.pair;
     fallbackBaseline = state.pair;
+  } else if (storedPair) {
+    // #1559: "Active provider (default)" plus a stored model preference —
+    // the provider stays blank (follow the active provider), only the
+    // model is a user choice to redisplay when reopening the editor. Also
+    // reached on a failed resolution (`invalid`/`unavailable`): its own
+    // `provider`/`model` describe the active provider the attempt ran
+    // against, not the stored blank provider, so `storedPair` (when
+    // present) always wins over reconstructing from those fields below.
+    committed = storedPair;
+    fallbackBaseline = storedPair;
   } else if (
     (state.kind === 'invalid' || state.kind === 'unavailable') &&
     state.source === 'setup'
