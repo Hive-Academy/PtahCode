@@ -190,7 +190,9 @@ export function mcpApprovalNeeded(config: McpServerConfig): boolean {
 }
 
 /**
- * What a user approval binds to, in a stable order:
+ * What a user approval binds to, in a stable order. The transport comes first,
+ * so no stdio fingerprint can equal a remote one and no `http` fingerprint can
+ * equal an `sse` one:
  *
  * - stdio: the command, the arguments and the environment variable NAMES;
  * - remote: the URL as recorded, the header NAMES and the referenced host
@@ -202,23 +204,26 @@ export function mcpApprovalNeeded(config: McpServerConfig): boolean {
  * {@link McpStdioApproval.requestedAt} on the write path instead, and no value
  * reaches the renderer in a fingerprint.
  *
- * A config that needs no approval ({@link mcpApprovalNeeded}) yields an empty
- * fingerprint.
+ * Never empty, for every transport. A row that carries a record always has a
+ * fingerprint to echo back with its decision, including a remote row that
+ * references no variable and holds nothing but the user's earlier block.
+ * Whether a config needs a decision at all is {@link mcpApprovalNeeded}, not
+ * this.
  */
 export function mcpApprovalFingerprint(config: McpServerConfig): string {
   if (config.type === 'stdio') {
     return JSON.stringify([
+      config.type,
       config.command,
       config.args ?? [],
       Object.keys(config.env ?? {}).sort(),
     ]);
   }
-  const variables = mcpApprovalVariables(config);
-  if (variables.length === 0) return '';
   return JSON.stringify([
+    config.type,
     config.url,
     Object.keys(config.headers ?? {}).sort(),
-    variables,
+    mcpApprovalVariables(config),
   ]);
 }
 

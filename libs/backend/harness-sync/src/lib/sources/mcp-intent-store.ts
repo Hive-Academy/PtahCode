@@ -870,6 +870,9 @@ function sameApproval(
  *   either: a remote intent that references no host variable takes nothing out
  *   of this process. A DENY already on the bucket is KEPT, so an agent cannot
  *   clear the user's block by re-recording the same URL without its `${VAR}`.
+ *   The kept record is rewritten onto the new request
+ *   ({@link rewrittenApproval}) so it never describes a request the bucket no
+ *   longer holds.
  * - An `agent` install is `pending` — never served — unless the whole run is
  *   unchanged, as {@link sameRun} judges it. Then the earlier decision stands,
  *   so a re-install can neither clear a DENY nor ask again for an allowed
@@ -882,9 +885,9 @@ function nextApproval(
 ): McpStdioApproval | undefined {
   if (input.provenance === 'user') return undefined;
   if (!mcpApprovalNeeded(input.config)) {
-    return previous?.approval?.state === 'denied'
-      ? previous.approval
-      : undefined;
+    const kept = previous?.approval;
+    if (kept?.state !== 'denied') return undefined;
+    return rewrittenApproval(kept, mcpApprovalFingerprint(input.config));
   }
   const unchanged =
     previous !== undefined && sameRun(previous.config, input.config);
@@ -898,6 +901,29 @@ function nextApproval(
   }
   if (unchanged) return undefined;
   return pendingApproval(mcpApprovalFingerprint(input.config));
+}
+
+/**
+ * The same decision, carried onto the run `fingerprint` describes (#1569).
+ *
+ * Used for the one case that keeps a decision across a changed request: a DENY
+ * that an agent tried to clear by dropping the `${VAR}` references. The state
+ * and the time of the decision stand, the fingerprint describes what the
+ * bucket now holds, and the revision steps forward — so a prompt drawn for the
+ * old request cannot decide the new one, and no record ever describes a
+ * request its bucket no longer holds. An unchanged request keeps its record
+ * untouched, which keeps a drawn prompt valid.
+ */
+function rewrittenApproval(
+  kept: McpStdioApproval,
+  fingerprint: string,
+): McpStdioApproval {
+  if (kept.fingerprint === fingerprint) return kept;
+  return {
+    ...kept,
+    fingerprint,
+    requestedAt: pendingApproval(fingerprint, kept.requestedAt).requestedAt,
+  };
 }
 
 /**

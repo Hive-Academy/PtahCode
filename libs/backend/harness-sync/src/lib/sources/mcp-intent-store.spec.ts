@@ -951,6 +951,25 @@ describe('McpIntentStore (v2)', () => {
       expect(isMcpIntentServable(only())).toBe(false);
     });
 
+    /**
+     * The kept deny leaves a row the user must be able to change their mind
+     * about. Its fingerprint is the one of a remote config with no reference,
+     * which is still a real fingerprint, so the Allow carries one.
+     */
+    it('lets the user allow a blocked remote record that no longer uses host variables', () => {
+      recordAgent(httpWithVars);
+      decide('denied');
+      recordAgent(http);
+
+      const record = store.approvalOf('k', 'workspace', wsA);
+      expect(record?.fingerprint).toBe(mcpApprovalFingerprint(http));
+      expect(record?.fingerprint).not.toBe('');
+      decide('approved');
+
+      expect(only().approval?.state).toBe('approved');
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
     it('serves a pending remote record once the agent drops the host variables', () => {
       recordAgent(httpWithVars);
 
