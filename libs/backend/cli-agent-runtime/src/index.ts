@@ -132,6 +132,11 @@ export {
   type AgentMessageAckResult,
 } from './lib/cli-agents/messaging/agent-message-ack.service';
 export { ParentDeliveryDrainerService } from './lib/cli-agents/parent-delivery/parent-delivery-drainer.service';
+export type {
+  IParentActivationHost,
+  ParentActivationDeclineReason,
+  ParentActivationResult,
+} from './lib/cli-agents/parent-delivery/parent-activation-host.port';
 export {
   AgentMessageEnvelopeStore,
   AgentMessageStorageError,

@@ -1,3 +1,4 @@
+import { container } from 'tsyringe';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IAgentAdapter, ParentDeliveryView } from '@ptah-extension/shared';
 import { SdkError, SessionActivityRegistry } from '@ptah-extension/agent-sdk';
@@ -10,6 +11,8 @@ import { ParentDeliveryDrainerService, type ParentDeliveryEvent } from './parent
 import { PARENT_ENVELOPE_INDEX_KEY } from './parent-envelope.schema';
 import { SessionChildRegistry } from '../../session-children/session-child.registry';
 import type { SessionHandoffAckStore } from '../../session-children/session-handoff-ack.store';
+import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
+import type { IParentActivationHost } from './parent-activation-host.port';
 
 const parent = '11111111-2222-4333-8444-555555555555';
 const other = '99999999-2222-4333-8444-555555555555';
@@ -41,6 +44,7 @@ const drainers: ParentDeliveryDrainerService[] = [];
 async function harness(
   storage = new FakeStateStorage(),
   activity: SessionActivityRegistry | null = null,
+  owningContainer: ReturnType<typeof container.createChildContainer> | null = null,
 ): Promise<Harness> {
   const log = logger();
   const store = new ParentEnvelopeStoreService(log, storage);
@@ -54,7 +58,7 @@ async function harness(
     sendMessageToSession: send,
   };
   const drainer = new ParentDeliveryDrainerService(log, store, adapter as IAgentAdapter, activity,
-    { emit: (event) => events.push(event) });
+    { emit: (event) => events.push(event) }, null, null, owningContainer);
   drainers.push(drainer);
   return { storage, store, send, events, log, state, drainer };
 }
@@ -159,6 +163,182 @@ describe('ParentDeliveryDrainerService', () => {
     await jest.advanceTimersByTimeAsync(30_000);
     expect(h.store.find('write-failed')?.state).toBe('delivered');
     expect(h.send).toHaveBeenCalledTimes(1);
+  });
+
+  describe('offline completion activation', () => {
+    const token = CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST;
+    const completion = { ...report('completion'), kind: 'completion' } as const;
+    const activate = jest.fn<
+      ReturnType<IParentActivationHost['activateParentForDelivery']>,
+      Parameters<IParentActivationHost['activateParentForDelivery']>
+    >();
+    let child: ReturnType<typeof container.createChildContainer>;
+
+    beforeEach(() => {
+      activate.mockReset();
+      child = container.createChildContainer();
+      child.registerInstance<IParentActivationHost>(token, { activateParentForDelivery: activate });
+    });
+
+    const withHost = (activity: SessionActivityRegistry | null = null) =>
+      harness(new FakeStateStorage(), activity, child);
+
+    async function enqueueOffline(h: Harness): Promise<void> {
+      h.state.active = false;
+      await h.drainer.enqueue(completion);
+      await h.drainer.drain(parent);
+    }
+
+    it('resolves a child-only host and sends the completion with its original id', async () => {
+      const h = await withHost();
+      expect(container.isRegistered(token)).toBe(false);
+      activate.mockImplementation(async () => {
+        h.state.active = true;
+        return { activated: true };
+      });
+      await enqueueOffline(h);
+      expect(activate).toHaveBeenCalledTimes(1);
+      expect(activate).toHaveBeenCalledWith({ parentSessionId: parent, deliveryId: completion.id });
+      expect(h.send).toHaveBeenCalledTimes(1);
+      expect(h.send).toHaveBeenCalledWith(parent, completion.body,
+        expect.objectContaining({ clientMessageId: completion.id }));
+      expect(h.store.find(completion.dedupeKey)?.state).toBe('delivered');
+    });
+
+    it('logs a stopped completion once and skips activation on the offline poll', async () => {
+      jest.useFakeTimers();
+      const h = await withHost();
+      activate.mockResolvedValue({ activated: false, reason: 'stopped' });
+      await enqueueOffline(h);
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(activate).toHaveBeenCalledTimes(1);
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.store.find(completion.dedupeKey)).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+      expect(h.log.info).toHaveBeenCalledTimes(1);
+      expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
+        { parentSessionId: parent, deliveryIds: [completion.id], reason: 'stopped', detail: undefined });
+    });
+
+    it('retries a failed resume only after the backoff', async () => {
+      jest.useFakeTimers();
+      const h = await withHost();
+      activate.mockResolvedValue({ activated: false, reason: 'resume-failed' });
+      await enqueueOffline(h);
+      expect(h.store.find(completion.dedupeKey)).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+      await jest.advanceTimersByTimeAsync(4_999);
+      await h.drainer.drain(parent);
+      expect(activate).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(h.log.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers after the user intent ends with the parent still offline', async () => {
+      jest.useFakeTimers();
+      const h = await withHost();
+      activate.mockResolvedValueOnce({ activated: false, reason: 'user-active' });
+      await enqueueOffline(h);
+      activate.mockImplementation(async () => {
+        h.state.active = true;
+        return { activated: true };
+      });
+      await jest.advanceTimersByTimeAsync(4_999);
+      expect(activate).toHaveBeenCalledTimes(1);
+      expect(h.state.active).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(h.store.find(completion.dedupeKey)?.state).toBe('delivered');
+    });
+
+    it('rechecks activation after a live drain clears a stale deferral', async () => {
+      jest.useFakeTimers();
+      const h = await withHost();
+      activate.mockResolvedValueOnce({ activated: false, reason: 'stopped' });
+      await enqueueOffline(h);
+      activate.mockImplementation(async () => {
+        h.state.active = true;
+        return { activated: true };
+      });
+      h.state.active = true;
+      h.send.mockRejectedValueOnce(new SdkError(`Session not found: ${parent}`));
+      await h.drainer.drain(parent);
+      expect(h.store.find(completion.dedupeKey)?.state).toBe('blocked-retryable');
+      h.state.active = false;
+      await jest.advanceTimersByTimeAsync(5_000);
+      await h.drainer.drain(parent);
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(h.store.find(completion.dedupeKey)?.state).toBe('delivered');
+    });
+
+    it('retries a stopped parent on activity and when a new completion arrives', async () => {
+      const activity = new SessionActivityRegistry(logger());
+      const h = await withHost(activity);
+      activate.mockResolvedValue({ activated: false, reason: 'stopped' });
+      await enqueueOffline(h);
+      activity.notifyAll({ sessionId: parent, workspaceRoot: '/ws', role: 'user', timestamp: Date.now() });
+      await h.drainer.drain(parent);
+      expect(activate).toHaveBeenCalledTimes(2);
+      expect(h.log.info).toHaveBeenCalledTimes(1);
+      await h.drainer.enqueue({ ...report('next-completion'), kind: 'completion' });
+      await h.drainer.drain(parent);
+      expect(activate).toHaveBeenCalledTimes(3);
+      expect(h.log.info).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['activation-threw', async () => { throw new Error('activation failed'); }],
+      ['inactive-after-activation', async () => ({ activated: true } as const)],
+    ] as const)('defers a completion with reason %s', async (reason, activateParent) => {
+      const h = await withHost();
+      activate.mockImplementation(activateParent);
+      await enqueueOffline(h);
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.store.find(completion.dedupeKey)).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+      expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
+        expect.objectContaining({ reason }));
+    });
+
+    it('shares activation and sending between concurrent drains', async () => {
+      const h = await withHost();
+      h.state.active = false;
+      let finishActivation: () => void = () => undefined;
+      const activationGate = new Promise<void>((resolve) => { finishActivation = resolve; });
+      let startActivation: () => void = () => undefined;
+      const started = new Promise<void>((resolve) => { startActivation = resolve; });
+      activate.mockImplementation(async () => {
+        startActivation();
+        await activationGate;
+        h.state.active = true;
+        return { activated: true };
+      });
+      await h.drainer.enqueue(completion);
+      await started;
+      const drains = [h.drainer.drain(parent), h.drainer.drain(parent)];
+      finishActivation();
+      await Promise.all(drains);
+      expect(activate).toHaveBeenCalledTimes(1);
+      expect(h.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not activate the parent for reports alone', async () => {
+      const h = await withHost();
+      h.state.active = false;
+      await h.drainer.enqueue(report('only-report'));
+      await h.drainer.drain(parent);
+      expect(activate).not.toHaveBeenCalled();
+      expect(h.store.find('only-report')?.waitingReason).toBe('parent-offline');
+    });
+  });
+
+  it('keeps an offline completion pending when no activation host is registered', async () => {
+    const h = await harness();
+    h.state.active = false;
+    await h.drainer.enqueue({ ...report('no-host'), kind: 'completion' });
+    await h.drainer.drain(parent);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.store.find('no-host')).toMatchObject({ state: 'pending', waitingReason: 'parent-offline' });
+    expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
+      expect.objectContaining({ reason: 'no-activation-host' }));
   });
 
   it('does not let the offline poll alone keep the process alive', async () => {

@@ -309,6 +309,10 @@ export class ChatFollowUpQueueService {
     }
   }
 
+  isTabBoundToSession(sessionId: string, tabId: string): boolean {
+    return this.tabSessions.get(tabId) === sessionId;
+  }
+
   /** Capture the actual registration object so replacement under the same id is visible. */
   liveIdentity(sessionId: string): object | undefined {
     const record = this.registrations?.find(sessionId);

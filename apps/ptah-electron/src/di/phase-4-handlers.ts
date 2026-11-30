@@ -73,6 +73,7 @@ import {
   GitWatchRpcHandlers,
   registerHarnessServices,
   registerChatServices,
+  ParentActivationHostAdapter,
   registerHostRouting,
   registerSharedRpcHandlers,
 } from '@ptah-extension/rpc-handlers';
@@ -110,6 +111,7 @@ export function registerPhase4Handlers(
   });
   registerHarnessServices(container);
   registerChatServices(container);
+  container.registerSingleton(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, ParentActivationHostAdapter);
   registerHostRouting(container);
   container.registerSingleton(SessionHandoffCloser);
   container.register(CLI_AGENT_RUNTIME_TOKENS.HANDOFF_PREDECESSOR_CLOSER, { useToken: SessionHandoffCloser });

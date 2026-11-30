@@ -1177,6 +1177,17 @@ describe('Electron DI — chat follow-up queue (TASK_2026_884)', () => {
   });
 });
 
+describe('Electron DI — offline parent delivery activation', () => {
+  it('registers the activation host in phase 4', () => {
+    const { c, logger } = buildPhase4Container();
+    c.register(TOKENS.LOGGER, { useValue: logger });
+    registerPhase4Handlers(c, logger);
+    const entry = EXPECTED_RESOLVABLE_TOKENS.find(([name]) => name === 'PARENT_ACTIVATION_HOST');
+    expect(entry?.[1]).toBe(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST);
+    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST)).toBe(true);
+  });
+});
+
 /**
  * `PLATFORM_TOKENS.GIT_ROOT_WATCH_REGISTRY` (TASK_2026_855 D20) is bound by the
  * REAL `registerPhase4Handlers` to one `GitRootWatcherPool`, and
