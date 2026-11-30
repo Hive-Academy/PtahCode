@@ -89,7 +89,8 @@ function laneRunOf(outcome: { ok: true; value: unknown } | { ok: false; error: u
 
 @injectable()
 export class ReviewLaneRunner {
-  private readonly parser = new ReviewOutputParser();
+  private readonly parser = new ReviewOutputParser((count) =>
+    this.logger.warn(`Review lane coverage normalized: ${count} empty or overlong entries`));
   /** Attempts whose unreadable lane settings were already logged; weak, so ended attempts are released. */
   private readonly settingsFailureLogged = new WeakSet<ReviewLaneAttempt>();
 
@@ -98,7 +99,7 @@ export class ReviewLaneRunner {
     @inject(REVIEW_LANE_TOKENS.FILES) private readonly files: IReviewLaneFiles,
     @inject(REVIEW_LANE_TOKENS.CLOCK) private readonly clock: IReviewLaneClock,
     @inject(REVIEW_LANE_TOKENS.ADMISSION) private readonly admission: ReviewLaneAdmissionService,
-    @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'error'>,
+    @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'error' | 'warn'>,
     @inject(REVIEW_CORE_TOKENS.ENVIRONMENT) private readonly environment: ReviewStageEnvironment,
   ) {}
 
@@ -172,7 +173,7 @@ export class ReviewLaneRunner {
     const onAbort = (): void => controller.abort();
     request.signal?.addEventListener('abort', onAbort, { once: true });
     if (request.signal?.aborted) controller.abort();
-    const timer = this.clock.setTimeout(() => controller.abort(), Math.max(0, deadline - this.clock.now()));
+    const timer = this.clock.setTimeout(() => controller.abort('deadline'), Math.max(0, deadline - this.clock.now()));
     let completed = false;
     // Set right after the spawn call, so every later return, including a failure, carries it.
     let run: ReviewLaneRunUsage | undefined;

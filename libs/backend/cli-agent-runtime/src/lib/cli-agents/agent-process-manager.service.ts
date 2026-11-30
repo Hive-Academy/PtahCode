@@ -3456,9 +3456,10 @@ export class AgentProcessManager {
           `resume_session_id: ${tracked.info.cliSessionId ?? '<unknown>'}.`,
       );
     }
-    // `stop()` stamps `stopped` before it awaits the kill and sets
-    // `subprocessReleased` only after it: the handle is going away.
-    if (tracked.info.status === 'stopped')
+    // `stop()` stamps `stopped` (or `timeout` for a deadline stop) before it
+    // awaits the kill and sets `subprocessReleased` only after it: the handle
+    // is going away, so a turn must not set the record back to `running`.
+    if (tracked.info.status === 'stopped' || tracked.stopInProgress)
       throw new AgentContinueError('released', `Agent ${agentId} was stopped.`);
 
     const currentPause = currentLaneNotice(tracked);
@@ -3701,7 +3702,7 @@ export class AgentProcessManager {
    * `stopped` would relabel a successful task as a cancelled one. Only the
    * process goes (TASK_2026_323 B11).
    */
-  async stop(agentId: string): Promise<AgentProcessInfo> {
+  async stop(agentId: string, reason?: 'deadline'): Promise<AgentProcessInfo> {
     const tracked = this.agents.get(agentId);
     if (!tracked) {
       throw new Error(`Agent not found: ${agentId}`);
@@ -3717,12 +3718,13 @@ export class AgentProcessManager {
       );
     }
 
+    const status = reason === 'deadline' ? 'timeout' : 'stopped';
     if (tracked.info.status === 'starting') {
       clearTimeout(tracked.admissionTimer);
       this.mcpCredentials?.revokeSubject(agentId);
       this.outputBuffer.discard(agentId);
       const completedAt = new Date().toISOString();
-      tracked.info = { ...tracked.info, status: 'stopped', completedAt, lastActivityAt: completedAt };
+      tracked.info = { ...tracked.info, status, completedAt, lastActivityAt: completedAt };
       this.memoryGate.wake();
       tracked.hasExited = true;
       if (tracked.spawnReplied) {
@@ -3752,10 +3754,12 @@ export class AgentProcessManager {
     const stoppedAt = new Date().toISOString();
     tracked.info = {
       ...tracked.info,
-      status: 'stopped',
+      status,
       completedAt: stoppedAt,
       lastActivityAt: stoppedAt,
     };
+    // Refuse continuations until the kill releases the subprocess.
+    tracked.stopInProgress = true;
     this.clearInactivityTimers(tracked);
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
     this.messageRouter.discardPending(agentId, tracked);

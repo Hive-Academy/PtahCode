@@ -77,7 +77,7 @@ function harness(options: HarnessOptions = {}) {
   const files: IReviewLaneFiles = { prepare: async () => 'same', sourceChecksum: async () => 'same', clearOutput: async () => undefined,
     readOutput: async () => JSON.stringify({ schemaVersion: 1, headSha: sha, findings: [], coverage: [] }) };
   const clock: IReviewLaneClock = { now: () => 0, setTimeout, clearTimeout };
-  const logger = { error: jest.fn() };
+  const logger = { error: jest.fn(), warn: jest.fn() };
   const runner = new ReviewLaneRunner(gateway, files, clock, new ReviewLaneAdmissionService(clock), logger,
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => operatorSettings, baseConfig: async () => null });
   const settings = options.settings ?? { pool: [], pins: {} };

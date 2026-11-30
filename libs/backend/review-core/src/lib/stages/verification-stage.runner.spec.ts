@@ -176,7 +176,7 @@ async function verifyWith(options: { lanes: ReviewLaneCandidate[]; authors: stri
   const lenses = authoredBy(options.authors);
   const files: IReviewLaneFiles = { prepare: async () => 'same', sourceChecksum: async () => 'same', clearOutput: async () => undefined,
     readOutput: async () => JSON.stringify(lenses.map(({ lens }) => ({ ...acceptedVerdict(`${lens}-0`), verifierFamily: spawned[0]?.laneId ?? 'none' }))) };
-  const runner = new ReviewLaneRunner(gateway, files, clock, new ReviewLaneAdmissionService(clock), { error: jest.fn() },
+  const runner = new ReviewLaneRunner(gateway, files, clock, new ReviewLaneAdmissionService(clock), { error: jest.fn(), warn: jest.fn() },
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => operatorSettings, baseConfig: async () => null });
   const attempt = new ReviewLaneAttempt({ source: gateway, clock, logger: { warn: jest.fn() },
     settings: { get: async () => options.settings ?? { pool: [], pins: {} } } });

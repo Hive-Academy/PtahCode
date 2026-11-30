@@ -12,10 +12,24 @@ const uncertainIdentity: VerifierIdentityRelation = { relation: 'uncertain', pri
   reason: 'Verifier identity relation missing or invalid' };
 
 export class ReviewOutputParser {
+  constructor(private readonly warnCoverage?: (count: number) => void) {}
+
   parseLens(raw: string, expectedSha: string, expectedLens?: LensOutput['findings'][number]['lens']): LensOutput {
-    const output = this.parse(raw, LensOutputSchema);
+    let repairedEntries = 0;
+    const output = this.parse(raw, { parse(value: unknown) {
+      if (typeof value !== 'object' || value === null || !('coverage' in value) ||
+          !Array.isArray(value.coverage) || value.coverage.length > 100) return LensOutputSchema.parse(value);
+      const coverage = value.coverage.flatMap((entry: unknown) => {
+        if (typeof entry !== 'string') return [entry];
+        const trimmed = entry.trim();
+        if (trimmed.length === 0 || trimmed.length > 256) repairedEntries++;
+        return trimmed.length === 0 ? [] : [trimmed.slice(0, 256)];
+      });
+      return LensOutputSchema.parse({ ...value, coverage });
+    } });
     if (output.headSha !== ShaSchema.parse(expectedSha)) throw new Error('Lane output head mismatch');
     if (expectedLens && output.findings.some((finding) => finding.lens !== expectedLens)) throw new Error('Lane output lens mismatch');
+    if (repairedEntries > 0) this.warnCoverage?.(repairedEntries);
     return output;
   }
 

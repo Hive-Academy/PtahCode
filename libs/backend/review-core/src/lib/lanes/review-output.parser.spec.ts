@@ -1,8 +1,33 @@
 import { ReviewOutputParser } from './review-output.parser';
+import { OUTPUT_RULES } from './prompts/prompt-fence';
 
 const sha = 'a'.repeat(40);
 describe('ReviewOutputParser', () => {
   const parser = new ReviewOutputParser();
+  const finding = {
+    schemaVersion: 1, lens: 'correctness-lifecycle', title: 'Finding', failureMode: 'Fails',
+    affectedBehavior: 'Review result', scenario: 'A lane reports coverage', path: 'src/file.ts', line: 1,
+    evidence: [{ path: 'src/file.ts', line: 1, excerpt: 'example' }], affectedCaller: null,
+    severity: 'Major', category: 'functional', confidence: 0.9, suggestedDiff: null, fixPrompt: 'Fix the defect',
+  };
+
+  it('keeps findings and warns when repairing coverage strings', () => {
+    const warn = jest.fn();
+    const tolerantParser = new ReviewOutputParser(warn);
+    const payload = { schemaVersion: 1, headSha: sha, findings: [finding], coverage: [' ', 'x'.repeat(300), 'src/file.ts'] };
+    expect(tolerantParser.parseLens(JSON.stringify(payload), sha)).toMatchObject({
+      findings: [finding], coverage: ['x'.repeat(256), 'src/file.ts'],
+    });
+    expect(warn).toHaveBeenCalledWith(2);
+    expect(() => tolerantParser.parseLens(JSON.stringify({
+      ...payload, findings: [{ ...finding, title: 'x'.repeat(300) }],
+    }), sha)).toThrow();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes the per-entry coverage rules in the lane prompt', () => {
+    expect(OUTPUT_RULES).toContain('each entry at most 256 characters, non-empty');
+  });
   it('rejects malformed and extra-key output', () => {
     expect(() => parser.parseLens('{', sha)).toThrow('Malformed lane JSON');
     expect(() => parser.parseLens(JSON.stringify({ schemaVersion: 1, headSha: sha, findings: [], coverage: [], extra: true }), sha)).toThrow();

@@ -408,6 +408,15 @@ describe('LaneCompletionNotifier.signal', () => {
       }),
     );
   });
+  it('records a review deadline stop as a timeout in lane outcomes', async () => {
+    const h = createHarness();
+    await h.notifier.signal(createInfo({ status: 'timeout', taskKind: 'review', deliverables: ['out/lane-output.json'] }));
+    expect(h.recordLaneCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({ taskKind: 'review', status: 'timeout', verdict: 'failed', failureClass: 'timeout' }),
+      expect.any(Object),
+    );
+  });
+
   it('writes provider usage to the lane outcome without estimating cost', async () => {
     const h = createHarness();
     await h.notifier.signal(createInfo(), {
