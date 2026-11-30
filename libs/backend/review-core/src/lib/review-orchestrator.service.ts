@@ -19,7 +19,7 @@ import type { ReviewLaneSelectionService } from './lanes/review-lane-selection.s
 import { LANE_SETTINGS_UNAVAILABLE } from './lanes/review-lane-attempt';
 import { classifyReviewFailure, sanitizeReviewFailureMessage, type ReviewFailureStage } from './review-failure';
 import { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
-import type { ReviewSeverity } from './status/review-status-conclusion';
+import type { ReviewSeverity, ReviewStatusCoverage } from './status/review-status-conclusion';
 
 const ContextSchema = z.object({ attemptRoot: z.string().min(1), baseSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
   incrementalScope: z.object({ headSha: z.string(), previousReviewedHeadSha: z.string().nullable(), changedPaths: z.array(z.string()),
@@ -232,6 +232,8 @@ export class ReviewOrchestratorService {
     let status: 'succeeded' | 'partial' | 'failed' | 'superseded' = 'succeeded';
     let acceptedSeverities: ReviewSeverity[] = [];
     let publicationBlocked = false;
+    // What a partial status can claim: zero until the lens stage reports.
+    let coverage: ReviewStatusCoverage = { completedLenses: 0, totalLenses: 0, published: false };
     let failureStage: ReviewFailureStage = 'discovery';
     let attemptDeadline = Date.now() + REVIEW_ATTEMPT_WINDOW_MS;
     const pendingHeartbeats = new Set<Promise<void>>();
@@ -268,6 +270,8 @@ export class ReviewOrchestratorService {
       if (!await this.guard(claim, signal)) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       const lensResults = await this.lenses.run(claim, context, attemptDeadline, lanes, signal,
         (completed, total) => this.statuses?.lensCompleted(claim, completed, total) ?? Promise.resolve());
+      coverage = { completedLenses: lensResults.filter((entry) => entry.result.status === 'completed').length,
+        totalLenses: lensResults.length, published: false };
       if (context.coverage.some((entry) => entry === 'diff-truncated' || entry.startsWith('prompt:truncated:'))) status = 'partial';
       if (lensResults.some((entry) => entry.result.status === 'partial')) status = 'partial';
       if (lensResults.length > 0 && lensResults.every((entry) => entry.result.status === 'partial' && entry.result.reason === 'deadline')) return;
@@ -290,6 +294,7 @@ export class ReviewOrchestratorService {
           typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'completed',
           completedTriageFamily(triage)), signal);
       if (!publication) status = 'partial';
+      else coverage = { ...coverage, published: true };
     } catch (error: unknown) {
       if (signal?.aborted) {
         status = 'partial';
@@ -310,7 +315,8 @@ export class ReviewOrchestratorService {
       if (!signal?.aborted && await this.queue.release(claim.attemptId, claim.lease.owner, status)) {
         try {
           await this.statuses?.finished(claim, status === 'failed' ? 'failed' : status === 'partial' ? 'partial' :
-            status === 'superseded' ? 'cancelled' : publicationBlocked ? 'publication-blocked' : 'complete', acceptedSeverities);
+            status === 'superseded' ? 'cancelled' : publicationBlocked ? 'publication-blocked' : 'complete', acceptedSeverities,
+            coverage);
         } finally { await this.releaseAttemptSource(claim); }
       }
     }
