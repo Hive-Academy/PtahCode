@@ -75,16 +75,28 @@ export interface StdioApprovalPrompt {
  * The prompt of one installed row, or `null` when the row asks nothing.
  *
  * A row asks for a decision only when an agent recorded it (`ptah-intent`), it
- * carries an approval record, that record is not `approved`, its config is
- * stdio, and the payload names the scope the decision has to address.
+ * carries an approval record, its config is stdio, and the payload names the
+ * scope the decision has to address. An `approved` record asks nothing — with
+ * one exception below.
  */
 function promptOf(server: InstalledMcpServer): StdioApprovalPrompt | null {
   const { approval, config, scope } = server;
   if (server.origin !== 'ptah-intent' || approval === undefined) return null;
-  const state = approval.state;
-  if (state === 'approved') return null;
   if (config.type !== 'stdio' || scope === undefined) return null;
   const fingerprint = mcpStdioApprovalFingerprint(config);
+  // An `approved` record whose fingerprint no longer describes the config
+  // beside it is NOT served (`isMcpIntentServable`). Only a hand edit of the
+  // intent file can put it in that state, and hiding the row would leave the
+  // server quietly dead with no control to revive it. So ask again. The
+  // question is the same one, so the row reads as waiting.
+  if (
+    approval.state === 'approved' &&
+    approval.fingerprint === fingerprint
+  ) {
+    return null;
+  }
+  const state: Exclude<McpStdioApprovalState, 'approved'> =
+    approval.state === 'approved' ? 'pending' : approval.state;
   return {
     // `requestedAt` is part of the identity: a re-recorded run keeps the same
     // fingerprint when only an environment value changed, and that is a new

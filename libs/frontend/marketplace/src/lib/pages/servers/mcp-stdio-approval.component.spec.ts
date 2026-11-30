@@ -368,6 +368,37 @@ describe('McpStdioApprovalComponent', () => {
 
   // ── Rows that ask nothing ──────────────────────────────────────────────────
 
+  /**
+   * The gateway serves no `approved` record whose fingerprint does not
+   * describe the config beside it, which only a hand edit of the intent file
+   * can cause. Hiding the row would leave the server dead with no control.
+   */
+  it('asks again for an approved record whose fingerprint lost its command', async () => {
+    await mount([
+      intentRow({
+        approval: {
+          ...PENDING,
+          state: 'approved',
+          fingerprint: '["npx",["an-older-command"],[]]',
+          decidedAt: '2026-11-01T08:01:00.000Z',
+        },
+      }),
+    ]);
+
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].getAttribute('data-state')).toBe('pending');
+    expect(textsOf('stdio-approval-command')).toEqual(['npx']);
+
+    button('stdio-approval-allow')?.click();
+    await settle();
+
+    // The decision names the CURRENT command, so the store heals the record.
+    expect(approvalCalls()[0].params).toMatchObject({
+      fingerprint: FINGERPRINT,
+      requestedAt: PENDING.requestedAt,
+    });
+  });
+
   it('renders no panel for a row with no approval record', async () => {
     await mount([
       intentRow(),
