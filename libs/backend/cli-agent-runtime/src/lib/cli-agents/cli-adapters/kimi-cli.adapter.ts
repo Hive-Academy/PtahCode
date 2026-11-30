@@ -6,10 +6,7 @@
  * through the provider-session lane handle (`createProviderSessionLaneHandle`).
  * Everything Kimi-specific lives in `kimiAcpProfile`.
  *
- * Credentials are Kimi's own (`kimi login`, run by the user in a terminal);
- * this adapter never reads `~/.kimi-code/credentials` — unlike `GrokCliAdapter.ensureTokensFresh`, which reads `~/.grok/auth.json`
- * for a presence check, this adapter has no `ensureTokensFresh` at all, so a
- * missing or expired login surfaces only through the ACP session's own
+ * The user signs in with `kimi login`. A missing or expired login surfaces only through the ACP session's own
  * auth-required error, never through a Ptah-side credential-file read.
  */
 import { homedir } from 'node:os';

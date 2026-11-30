@@ -18,11 +18,10 @@ import { CliWorkspaceProvider } from '@ptah-extension/platform-cli';
 
 import {
   ISOLATED_FILE_SETTINGS_FILE,
-  ISOLATED_PRODUCT_CONFIG_FILE,
   RECORDING_EXPIRY_SLACK_MS,
   RecordingBootstrapError,
   bootstrapIsolatedCodexAuth,
-  seedRecordModeOAuthEndpoint,
+  seedRecordModeAuthSettings,
 } from './recording-bootstrap';
 
 function jwt(expSeconds: number): string {
@@ -151,7 +150,7 @@ describe('bootstrapIsolatedCodexAuth', () => {
   });
 });
 
-describe('seedRecordModeOAuthEndpoint', () => {
+describe('seedRecordModeAuthSettings', () => {
   let root: string;
   let userDataPath: string;
 
@@ -165,7 +164,7 @@ describe('seedRecordModeOAuthEndpoint', () => {
   });
 
   it('writes active auth where the real CLI workspace provider reads file-routed settings', () => {
-    seedRecordModeOAuthEndpoint(userDataPath);
+    seedRecordModeAuthSettings(userDataPath);
 
     const provider = new CliWorkspaceProvider(userDataPath, root);
     expect(provider.getConfiguration('ptah', 'authMethod')).toBe('thirdParty');
@@ -173,11 +172,6 @@ describe('seedRecordModeOAuthEndpoint', () => {
       'openai-codex',
     );
 
-    const config = JSON.parse(
-      readFileSync(join(userDataPath, ISOLATED_PRODUCT_CONFIG_FILE), 'utf8'),
-    ) as { ptah: Record<string, unknown> };
-    expect(config.ptah['authMethod']).toBeUndefined();
-    expect(config.ptah['anthropicProviderId']).toBeUndefined();
     expect(existsSync(join(userDataPath, ISOLATED_FILE_SETTINGS_FILE))).toBe(
       true,
     );

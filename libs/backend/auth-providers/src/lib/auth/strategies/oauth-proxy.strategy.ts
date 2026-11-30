@@ -41,7 +41,6 @@ export class OAuthProxyStrategy implements IAuthStrategy {
     if (providerId === 'openai-codex') {
       return this.configureCodexOAuth(context);
     }
-    this.codexAuth.stopWatchingAuthFile();
     return {
       configured: false,
       details: [],
@@ -50,7 +49,6 @@ export class OAuthProxyStrategy implements IAuthStrategy {
   }
 
   async teardown(): Promise<void> {
-    this.codexAuth.stopWatchingAuthFile();
     this.codexAuth.clearCache();
   }
 

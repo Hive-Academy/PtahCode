@@ -251,7 +251,7 @@ export class PlanUsageService {
         }
         return reading.sourceInvalid || target.claudeUsageDir ? reading : live;
       },
-      'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, undefined, logger),
+      'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
       antigravity: createAntigravityCliUsageReader(logger, now),
       opencode: createOpenCodeLocalUsageReader(logger, now),

@@ -326,9 +326,10 @@ export class ProviderRpcHandlers {
           }`,
         );
       }
-      const signedIn = await this.readSignIn('Codex', () =>
-        this.codexAuthService.isAuthenticated(),
-      );
+      const signedIn = await this.readSignIn('Codex', async () => {
+        const status = await this.codexAuthService.getSignInOutcome();
+        return status === 'unreadable' ? undefined : status === 'signed-in';
+      });
       if (signedIn === false) {
         this.logger.info(
           '[ProviderRpc] Codex is not signed in; no live model list',
@@ -414,7 +415,7 @@ export class ProviderRpcHandlers {
    */
   private async readSignIn(
     label: string,
-    check: () => Promise<boolean>,
+    check: () => Promise<boolean | undefined>,
   ): Promise<boolean | undefined> {
     try {
       return await check();

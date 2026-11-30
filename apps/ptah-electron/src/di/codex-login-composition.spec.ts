@@ -3,13 +3,15 @@ import { container } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
+  registerAuthProvidersServices,
   type ICodexLoginService,
   type ICodexReadinessReader,
 } from '@ptah-extension/auth-providers';
-import { CODEX_RUNTIME_TOKENS, type CodexSelection, type CodexSelectionSnapshotPort } from '@ptah-extension/codex-runtime';
+import { CODEX_RUNTIME_TOKENS, CodexAccountProbe, type CodexSelection, type CodexSelectionSnapshotPort } from '@ptah-extension/codex-runtime';
 import { PLATFORM_TOKENS, type IProcessSpawner, type IUserInteraction } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { sanitizeScenario } from '../replay/scenario-sanitizer';
+import { electronCodexAccountProbe } from './codex-account-probe-composition';
 import { CODEX_SIGN_IN_QUIT_HANDLE, type CodexSignInQuitHandle, registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 
 describe('Electron Codex sign-in composition', () => {
@@ -50,6 +52,29 @@ describe('Electron Codex sign-in composition', () => {
     resolveSelection({ selected: { path: '/synthetic/codex', version: '0.165.0', source: 'installed', reason: 'test' } });
     await started;
   });
+
+  it.each([true, false])(
+    'shares the first resolved probe with auth providers registered first: %s',
+    (authFirst) => {
+      const scope = container.createChildContainer();
+      scope.register(SDK_TOKENS.SDK_PROCESS_SPAWNER, {
+        useValue: { spawnProcess: jest.fn() },
+      });
+      const registerAuth = () => registerAuthProvidersServices(scope, logger);
+      const registerElectron = () =>
+        registerElectronCodexReadinessAndLogin(scope, logger);
+      const [first, second] = authFirst
+        ? [registerAuth, registerElectron]
+        : [registerElectron, registerAuth];
+
+      first();
+      const probe = scope.resolve(CodexAccountProbe);
+      second();
+
+      expect(scope.resolveAll(CodexAccountProbe)).toEqual([probe]);
+      expect(electronCodexAccountProbe(scope, logger)).toBe(probe);
+    },
+  );
 
   it('keeps quit state inside each container', async () => {
     const first = container.createChildContainer();

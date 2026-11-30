@@ -16,8 +16,8 @@ import { withProbeTimeout } from './probe-timeout';
 
 /** Codex half of the status payload. */
 export interface CodexProbeResult {
-  codexAuthenticated: boolean;
-  codexTokenStale: boolean;
+  codexAuthenticated?: boolean;
+  codexTokenStale?: boolean;
 }
 
 /** Secret-store half of the status payload. */
@@ -92,34 +92,33 @@ export class AuthStatusProbes {
     }
   }
 
-  /** Codex probe. Non-fatal: a failure yields "not authenticated, not stale". */
+  /** Codex probe. Failed reads leave sign-in status unknown. */
   async probeCodex(): Promise<CodexProbeResult> {
     return withProbeTimeout(
       this.deps.logger,
       'Codex',
       this.runCodexProbe(),
-      () => ({
-        codexAuthenticated: false,
-        codexTokenStale: false,
-      }),
+      () => ({}),
     );
   }
 
   private async runCodexProbe(): Promise<CodexProbeResult> {
     try {
       const codexStatus = await this.deps.codexAuth.getTokenStatus();
+      if (codexStatus.unavailable) return {};
       return {
         codexAuthenticated: codexStatus.authenticated,
         codexTokenStale: codexStatus.stale,
       };
     } catch (codexError: unknown) {
+      // degradation-audit: reported - the failure is logged and sign-in status is left unknown.
       this.deps.logger.warn(
         'Codex auth status check failed (non-fatal)',
         codexError instanceof Error
           ? codexError
           : new Error(String(codexError)),
       );
-      return { codexAuthenticated: false, codexTokenStale: false };
+      return {};
     }
   }
 

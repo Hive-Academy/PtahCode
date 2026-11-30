@@ -278,12 +278,12 @@ function createMockOllamaDiscovery(): MockOllamaDiscovery {
 }
 
 type MockCodexAuthService = jest.Mocked<
-  Pick<CodexAuthService, 'isAuthenticated'>
+  Pick<CodexAuthService, 'getSignInOutcome'>
 >;
 
 function createMockCodexAuthService(): MockCodexAuthService {
   return {
-    isAuthenticated: jest.fn().mockResolvedValue(true),
+    getSignInOutcome: jest.fn().mockResolvedValue('signed-in'),
   };
 }
 
@@ -1297,7 +1297,7 @@ describe('ProviderRpcHandlers', () => {
       h.cliDetection.getAdapter.mockReturnValue(
         codexCatalogAdapter(jest.fn().mockResolvedValue([])),
       );
-      h.codexAuthService.isAuthenticated.mockResolvedValue(false);
+      h.codexAuthService.getSignInOutcome.mockResolvedValue('signed-out');
       h.handlers.register();
       const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
         ([id]) => id === 'openai-codex',

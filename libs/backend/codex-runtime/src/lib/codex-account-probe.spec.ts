@@ -22,7 +22,7 @@ interface FakeOptions {
   hangStart?: boolean;
 }
 
-function fakeProcess(options: FakeOptions = {}) {
+function fakeProcess(options: FakeOptions = {}, onAccountRead?: () => void) {
   const requests: string[] = [];
   let started = false;
   const close = jest.fn<Promise<void>, []>(async () => undefined);
@@ -42,6 +42,7 @@ function fakeProcess(options: FakeOptions = {}) {
     request: jest.fn(async (method: string) => {
       requests.push(method);
       if (method === 'account/read') {
+        onAccountRead?.();
         if (options.accountError) throw new Error('rejected');
         return (
           options.account ?? {
@@ -56,24 +57,39 @@ function fakeProcess(options: FakeOptions = {}) {
   return { process, requests, close };
 }
 
-function harness(options: FakeOptions = {}, timeoutMs = 1_000) {
+function harness(
+  options: FakeOptions = {},
+  timeoutMs = 1_000,
+  notifyOnRead = false,
+) {
   let now = 1_000;
   const created: ReturnType<typeof fakeProcess>[] = [];
   const handlers: CodexAppServerHandlers[] = [];
+  const logger = { warn: jest.fn() };
   const probe = new CodexAccountProbe(
     (_home, h) => {
       handlers.push(h);
-      const fake = fakeProcess(options);
+      const fake = fakeProcess(options, () => {
+        if (notifyOnRead) {
+          h.onNotification({
+            method: 'account/updated',
+            params: { authMode: null, planType: null },
+          });
+        }
+      });
       created.push(fake);
       return fake.process;
     },
     () => now,
     timeoutMs,
+    undefined,
+    logger,
   );
   return {
     probe,
     created,
     handlers,
+    logger,
     advance: (ms: number) => {
       now += ms;
     },
@@ -96,17 +112,69 @@ describe('CodexAccountProbe', () => {
     expect(h.created[0].close).toHaveBeenCalledTimes(1);
   });
 
-  it('treats requiresOpenaiAuth false as signed in without an account', async () => {
+  it('invalidates only the notified home on account/updated', async () => {
+    const h = harness();
+    const listener = jest.fn();
+    const otherListener = jest.fn();
+    const subscription = h.probe.watch(home, listener);
+    h.probe.watch(resolve('other-home'), otherListener);
+    await h.probe.probe(home);
+    h.probe.accountUpdated(home);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(otherListener).not.toHaveBeenCalled();
+    await h.probe.probe(home);
+    expect(h.created).toHaveLength(2);
+    subscription.dispose();
+    h.probe.accountUpdated(home);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps notifying watchers after a listener throws', () => {
+    const h = harness();
+    const listener = jest.fn();
+    h.probe.watch(home, () => {
+      throw new Error('private listener data');
+    });
+    h.probe.watch(home, listener);
+
+    h.probe.accountUpdated(home);
+
+    expect(h.logger.warn.mock.calls).toEqual([
+      ['Codex account update listener failed'],
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores account updates from its own child and caches the read', async () => {
+    const h = harness({}, 1_000, true);
+    const refresh = jest.fn().mockImplementationOnce(() =>
+      h.probe.probe(home, { refresh: true }),
+    );
+    h.probe.watch(home, refresh);
+
+    const result = await h.probe.probe(home);
+
+    expect(refresh).not.toHaveBeenCalled();
+    await expect(h.probe.probe(home)).resolves.toBe(result);
+    expect(h.created).toHaveLength(1);
+  });
+
+  it('reports a null account as usable without OpenAI authentication', async () => {
     const h = harness({
       account: { account: null, requiresOpenaiAuth: false },
     });
-    await expect(h.probe.probe(home)).resolves.toMatchObject({
+    await expect(h.probe.probe(home, { includeQuota: true })).resolves.toEqual({
+      source: 'provider-cli',
+      checkedAt: 1_000,
       status: 'signed-in',
     });
+    expect(h.created[0].requests).toEqual(['account/read']);
+    await h.probe.probe(home, { includeQuota: true });
+    expect(h.created).toHaveLength(1);
   });
 
-  it('reports a signed-out home and never reads quota for it', async () => {
-    const h = harness({ account: { account: null, requiresOpenaiAuth: true } });
+  it.each([true, undefined])('reports a null account as signed-out when requiresOpenaiAuth is %s', async (requiresOpenaiAuth) => {
+    const h = harness({ account: { account: null, requiresOpenaiAuth } });
     await expect(
       h.probe.probe(home, { includeQuota: true }),
     ).resolves.toMatchObject({ status: 'signed-out' });

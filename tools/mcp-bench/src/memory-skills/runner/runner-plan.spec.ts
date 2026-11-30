@@ -93,14 +93,12 @@ describe('parseRunnerPlan settings', () => {
     });
   }
 
-  it('accepts ptah-relative settings, including the oauth endpoint key', () => {
+  it('accepts ptah-relative settings', () => {
     const plan = parseRunnerPlan(
       text({
         'memory.curatorProvider': 'openai-codex',
         'memory.curatorModel': 'gpt-5.6-terra',
         'skillSynthesis.judge.replay': false,
-        'provider.openai-codex.oauthTokenEndpoint':
-          'http://127.0.0.1:9/oauth/token',
       }),
       'plan.json',
     );
@@ -108,8 +106,6 @@ describe('parseRunnerPlan settings', () => {
       'memory.curatorProvider': 'openai-codex',
       'memory.curatorModel': 'gpt-5.6-terra',
       'skillSynthesis.judge.replay': false,
-      'provider.openai-codex.oauthTokenEndpoint':
-        'http://127.0.0.1:9/oauth/token',
     });
   });
 

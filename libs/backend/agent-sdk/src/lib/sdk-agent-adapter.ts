@@ -158,10 +158,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * `initialized` is a LATCH, not a flight marker: it is only assigned after
    * `configureAuthentication` and `findExecutable()` have both returned, so
    * the whole expensive window used to be re-entrant. Four call sites can
-   * re-enter it — the config-change and auth-file watchers, `reset()`, and
-   * host activation — and the boot OAuth token refresh writes `~/.codex/auth.json`
-   * while the first pass is still running, so the adapter raced itself on
-   * every cold start with an expired token.
+   * re-enter it: the config-change and auth-file watchers, `reset()`, and
+   * host activation.
    *
    * Same shape as `AuthManager.configureAuthentication`: hold the promise,
    * hand it to the second caller, clear it in a `finally` so a FAILED init

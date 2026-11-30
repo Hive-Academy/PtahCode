@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   buildCodexExecutionProfile,
   CodexPreTurnConfigRejectedError,
@@ -199,10 +201,58 @@ type EventPart = CodexRuntimeEvent extends infer Event
     : never
   : never;
 
+describe('default Codex lane account probe', () => {
+  it.each([' custom-codex-home ', undefined])(
+    'resolves the default account home with CODEX_HOME set to %s',
+    async (configuredHome) => {
+      const previous = process.env['CODEX_HOME'];
+      if (configuredHome === undefined) delete process.env['CODEX_HOME'];
+      else process.env['CODEX_HOME'] = configuredHome;
+      try {
+        const h = harness(undefined, undefined, undefined, true);
+        h.runtime.probeAccount = jest.fn(async (): Promise<CodexAccountProbeResult> => ({
+          source: 'provider-cli',
+          checkedAt: 1,
+          status: 'signed-in',
+        }));
+        await expect(h.adapter.ensureTokensFresh()).resolves.toBe(true);
+        expect(h.runtime.probeAccount).toHaveBeenCalledWith(
+          '/bin/codex',
+          configuredHome ? resolve(configuredHome.trim()) : join(homedir(), '.codex'),
+          undefined,
+        );
+      } finally {
+        if (previous === undefined) delete process.env['CODEX_HOME'];
+        else process.env['CODEX_HOME'] = previous;
+      }
+    },
+  );
+
+  it.each([
+    ['signed-in', true],
+    ['signed-out', false],
+    ['unavailable', false],
+  ] as const)('handles %s without opening a lane', async (status, expected) => {
+    const h = harness(undefined, '/account-home', undefined, true);
+    h.runtime.probeAccount = jest.fn(async (): Promise<CodexAccountProbeResult> => {
+      const metadata = { source: 'provider-cli', checkedAt: 1 } as const;
+      return status === 'unavailable'
+        ? { ...metadata, status, stage: 'request' }
+        : { ...metadata, status };
+    });
+    await expect(h.adapter.ensureTokensFresh()).resolves.toBe(expected);
+    expect(h.runtime.probeAccount).toHaveBeenCalledWith(
+      '/bin/codex', '/account-home', undefined,
+    );
+    expect(h.runtime.open).not.toHaveBeenCalled();
+  });
+});
+
 function harness(
   configure?: (context: FakeContext, attempt: number) => void,
   home?: string,
   homeResolver: () => Promise<string | undefined> = async () => home,
+  useDefaultProbe = false,
 ) {
   let context: FakeContext | undefined;
   const contexts: FakeContext[] = [];
@@ -272,7 +322,7 @@ function harness(
       identities,
       logger,
       binary,
-      credentials,
+      useDefaultProbe ? undefined : credentials,
       homeResolver,
       writers,
       preflight,
@@ -393,10 +443,13 @@ describe('CodexAppServerLaneAdapter', () => {
       expect(h.runtime.open).not.toHaveBeenCalled();
     });
 
-    it('opens the lane for a signed-in account with usage left', async () => {
+    it.each([
+      ['with usage left', { quota: { ordinaryUsageAllowed: true } }],
+      ['without OpenAI authentication', {}],
+    ])('opens the lane for a usable provider %s', async (_label, details) => {
       const h = harness();
       h.runtime.probeAccount = jest.fn(async () =>
-        probed({ status: 'signed-in', quota: { ordinaryUsageAllowed: true } }),
+        probed({ status: 'signed-in', ...details }),
       );
 
       const handle = await h.adapter.runSdk(options());

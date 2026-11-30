@@ -69,7 +69,7 @@ function draftResult(
 function makeChecker(
   overrides: {
     verify?: jest.Mock;
-    codex?: { authenticated: boolean; stale: boolean };
+    codex?: { authenticated: boolean; stale: boolean; unavailable?: true };
     claudeStatus?: ProviderAmbientClaudeStatus;
     providerSessionAuth?: { probe: jest.Mock };
   } = {},
@@ -459,7 +459,17 @@ describe('ConnectionChecker — sign-in and CLI connections (no request, latency
     expect(verify).not.toHaveBeenCalled();
   });
 
-  it('Codex: re-reads the token file; a stale token is signed-out', async () => {
+  it('Codex: reports App Server failure as unclassified', async () => {
+    const { checker } = makeChecker({
+      codex: { authenticated: false, stale: false, unavailable: true },
+    });
+    await expect(checker.check('openai-codex', 'codex')).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'unclassified',
+    });
+  });
+
+  it('Codex: refreshes the account snapshot for an explicit check', async () => {
     const ok = makeChecker();
     expect(await ok.checker.check('openai-codex', 'codex')).toMatchObject({
       status: 'verified',

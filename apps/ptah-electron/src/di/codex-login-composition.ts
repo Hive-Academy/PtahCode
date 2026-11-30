@@ -21,6 +21,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import {
   electronCodexAccountHome,
   electronCodexAccountProbe,
+  registerElectronCodexAccountProbe,
 } from './codex-account-probe-composition';
 
 export const CODEX_SIGN_IN_QUIT_HANDLE = Symbol.for('CodexSignInQuitHandle');
@@ -34,6 +35,7 @@ export function registerElectronCodexReadinessAndLogin(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  registerElectronCodexAccountProbe(container, logger);
   let created: CodexLoginService | undefined;
   container.register<CodexSignInQuitHandle>(CODEX_SIGN_IN_QUIT_HANDLE, {
     useValue: {
@@ -60,7 +62,7 @@ export function registerElectronCodexReadinessAndLogin(
           AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,
         ),
         onSignedIn: (codexHome) =>
-          electronCodexAccountProbe(container, logger).clearCache(
+          electronCodexAccountProbe(container, logger).accountUpdated(
             electronCodexAccountHome({ CODEX_HOME: codexHome }),
           ),
         spawner: c.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER),

@@ -206,8 +206,6 @@ export type PlanLimitUnavailableReason = 'no-open-session';
 /**
  * Precise cause behind a status, including partial readings with usable data.
  *
- * - `no-oauth` / `no-local-server` — Antigravity OAuth token / local language
- *   server was not usable (reported only when the CLI fallback did not run).
  * - `cli-unavailable` — the `agy` binary is missing, failed, timed out or the
  *   user is not signed in.
  * - `cli-parse-failed` — `agy -p /usage` answered with unrecognised output.
@@ -215,8 +213,6 @@ export type PlanLimitUnavailableReason = 'no-open-session';
  *   quota; any local usage on the snapshot is the only figure available.
  */
 export type PlanLimitStatusReason =
-  | 'no-oauth'
-  | 'no-local-server'
   | 'cli-unavailable'
   | 'cli-not-found'
   | 'cli-timeout'

@@ -185,14 +185,12 @@ export class CodexReadinessReader implements ICodexReadinessReader {
           if (!expired)
             signIn =
               typeof outcome === 'string'
-                ? outcome === 'unreadable'
-                  ? { outcome, unreadable: 'auth-file' }
-                  : { outcome }
+                ? { outcome }
                 : outcome;
         },
         () => {
           if (!expired)
-            signIn = { outcome: 'unreadable', unreadable: 'auth-file' };
+            signIn = { outcome: 'unreadable' };
         },
       );
 
@@ -219,7 +217,7 @@ export class CodexReadinessReader implements ICodexReadinessReader {
       case 'unavailable':
         if (result.stage === 'home')
           return { outcome: 'unreadable', unreadable: 'home' };
-        return { outcome: 'unreadable', unreadable: 'auth-file' };
+        return { outcome: 'unreadable' };
     }
   }
 

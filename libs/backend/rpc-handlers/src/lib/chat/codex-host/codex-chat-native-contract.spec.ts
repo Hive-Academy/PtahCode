@@ -15,10 +15,9 @@
  * ids or timestamps.
  */
 import 'reflect-metadata';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { resolve } from 'node:path';
 import { container } from 'tsyringe';
+import { CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import { Logger } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
@@ -39,6 +38,7 @@ import {
   CODEX_RUNTIME_TOKENS,
   type ApprovalSink,
   type CodexClock,
+  type CodexAccountProbeResult,
   type CodexContext,
   type CodexExecutionProfile,
   type CodexRuntimeEvent,
@@ -84,41 +84,49 @@ const { SessionApprovalRouter } = jest.requireActual<
   typeof import('../../../../../agent-sdk/src/lib/codex-app-server/session-approval-router')
 >('../../../../../agent-sdk/src/lib/codex-app-server/session-approval-router');
 
-it('resolves billing mode separately for two CODEX_HOME directories', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'ptah-codex-billing-'));
-  const keyHome = join(root, 'key');
-  const planHome = join(root, 'plan');
-  try {
-    await Promise.all([mkdir(keyHome), mkdir(planHome)]);
-    await Promise.all([
-      writeFile(
-        join(keyHome, 'auth.json'),
-        JSON.stringify({
-          auth_mode: 'ApiKey',
-          OPENAI_API_KEY: 'test-key',
-        }),
-      ),
-      writeFile(
-        join(planHome, 'auth.json'),
-        JSON.stringify({
-          auth_mode: 'Chatgpt',
-          OPENAI_API_KEY: 'stale-key',
-          tokens: { access_token: 'test-token' },
-        }),
-      ),
-    ]);
-    const logger = Object.assign(
-      Object.create(Logger.prototype),
-      createMockLogger(),
-    );
-    expect(await resolveBillingMode(keyHome, logger)).toBe('api-key');
-    expect(await resolveBillingMode(planHome, logger)).toBe('subscription');
-    expect(await resolveBillingMode(join(root, 'missing'), logger)).toBe(
-      'unknown',
-    );
-  } finally {
-    await rm(root, { recursive: true, force: true });
+it('resolves billing mode from the App Server account for the requested home', async () => {
+  const apiKeyHome = resolve('synthetic-key-home');
+  const chatgptHome = resolve('synthetic-plan-home');
+  const signedOutHome = resolve('synthetic-signed-out-home');
+  const unavailableHome = resolve('synthetic-unavailable-home');
+  const metadata = { source: 'provider-cli', checkedAt: 1 } as const;
+  const accounts = new Map<string, CodexAccountProbeResult>([
+    [apiKeyHome, { ...metadata, status: 'signed-in', account: { type: 'apiKey' } }],
+    [chatgptHome, { ...metadata, status: 'signed-in', account: { type: 'chatgpt', planType: 'plus' } }],
+    [signedOutHome, { ...metadata, status: 'signed-out' }],
+    [unavailableHome, { ...metadata, status: 'unavailable', stage: 'request' }],
+  ]);
+  const accountProbe = {
+    probe: jest.fn(async (home: string): Promise<CodexAccountProbeResult> => {
+      const account = accounts.get(home);
+      if (!account) throw new Error('Unexpected account home');
+      return account;
+    }),
+    clearCache: jest.fn(),
+    watch: jest.fn(),
+  };
+  const auth = new CodexHomeAuthService(() => accountProbe);
+  const logger = createMockLogger();
+
+  await expect(resolveBillingMode(apiKeyHome, auth, logger)).resolves.toBe('api-key');
+  await expect(resolveBillingMode(chatgptHome, auth, logger)).resolves.toBe('subscription');
+  await expect(resolveBillingMode(signedOutHome, auth, logger)).resolves.toBe('unknown');
+  await expect(resolveBillingMode(unavailableHome, auth, logger)).resolves.toBe('unknown');
+  for (const home of accounts.keys()) {
+    expect(accountProbe.probe).toHaveBeenCalledWith(home, { refresh: false });
   }
+  expect(accountProbe.probe).toHaveBeenCalledTimes(accounts.size);
+});
+
+it('keeps billing unknown when the account reader rejects', async () => {
+  const auth = new CodexHomeAuthService(() => ({
+    probe: jest.fn().mockRejectedValue(new Error('Account probe failed')),
+    clearCache: jest.fn(),
+    watch: jest.fn(),
+  }));
+  const logger = createMockLogger();
+  await expect(resolveBillingMode(resolve('synthetic-home'), auth, logger)).resolves.toBe('unknown');
+  expect(logger.error).toHaveBeenCalledTimes(1);
 });
 
 const THREAD = SessionId.from('11111111-1111-4111-8111-111111111111');

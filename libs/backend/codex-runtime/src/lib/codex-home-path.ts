@@ -1,4 +1,15 @@
-import { posix, win32 } from 'node:path';
+import { homedir } from 'node:os';
+import { join, posix, resolve, win32 } from 'node:path';
+
+/** Resolve the configured Codex home or the OS profile's default. */
+export function resolveCodexHome(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+  homeDirectory: () => string = homedir,
+): string {
+  return resolve(
+    environment['CODEX_HOME']?.trim() || join(homeDirectory(), '.codex'),
+  );
+}
 
 /** Lexical identity only; composition resolves filesystem aliases before this boundary. */
 export function normalizeCodexHomeKey(home: string, platform: string): string {

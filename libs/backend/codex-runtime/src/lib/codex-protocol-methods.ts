@@ -415,6 +415,10 @@ const notificationRateLimits = rateLimits.strip().extend({
 
 export const codexNotificationSchemas = {
   initialized: empty.optional(),
+  'account/updated': z.object({
+    authMode: string.nullable(),
+    planType: string.nullable(),
+  }),
   'account/rateLimits/updated': z.object({
     rateLimits: notificationRateLimits,
   }),

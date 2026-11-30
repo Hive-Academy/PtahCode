@@ -142,9 +142,7 @@ export class AuthRpcHandlers {
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly webviewManager?: WebviewManager,
     /**
-     * Optional: absent in unit harnesses. Used only to learn that
-     * `~/.codex/auth.json` changed under us (an external `codex login`) so the
-     * status cache can be dropped immediately instead of waiting out its TTL.
+     * Optional auth invalidation events let the status cache refresh before its TTL.
      */
     @inject(SDK_TOKENS.SDK_ADAPTER_EVENTS, { isOptional: true })
     private readonly adapterEvents?: SdkAdapterEvents,

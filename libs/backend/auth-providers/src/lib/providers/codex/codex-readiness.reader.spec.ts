@@ -85,10 +85,9 @@ describe('CodexReadinessReader', () => {
       outcome: 'unreadable',
       unreadable: 'home',
     });
-    const unreadableFile = setup({ signIn: async () => 'unreadable' });
-    expect((await unreadableFile.reader.read()).signIn).toEqual({
+    const unreadable = setup({ signIn: async () => 'unreadable' });
+    expect((await unreadable.reader.read()).signIn).toEqual({
       outcome: 'unreadable',
-      unreadable: 'auth-file',
     });
   });
 
@@ -222,7 +221,7 @@ describe('CodexReadinessReader', () => {
       [
         'request failure',
         probed({ status: 'unavailable', stage: 'request' }),
-        { outcome: 'unreadable', unreadable: 'auth-file' },
+        { outcome: 'unreadable' },
       ],
     ])(
       'maps a %s answer without reading auth.json',
@@ -240,8 +239,7 @@ describe('CodexReadinessReader', () => {
       );
       expect((await reader.read()).signIn).toEqual({
         outcome: 'unreadable',
-        unreadable: 'auth-file',
-      });
+        });
       expect(signIn).not.toHaveBeenCalled();
     });
 

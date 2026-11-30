@@ -1133,7 +1133,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
         { readPlanUsage: jest.fn() } as never,
         { getUsage: jest.fn(), currentOwnerKey: jest.fn() } as never,
         Date.now,
-        async () => ({ status: 'no-usage-source', statusReason: 'no-oauth', windowSetEstablished: false, windows: [] }),
+        async () => ({ status: 'no-usage-source', statusReason: 'cli-not-signed-in', windowSetEstablished: false, windows: [] }),
       );
       return { service, credentials, usageLedger };
     }

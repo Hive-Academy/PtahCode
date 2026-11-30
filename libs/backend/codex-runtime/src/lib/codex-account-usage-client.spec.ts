@@ -769,6 +769,21 @@ describe('CodexAccountUsageClient', () => {
     },
   );
 
+  it('drops an in-flight usage snapshot after account/updated', async () => {
+    configure = (child) => {
+      child.hold = true;
+    };
+    const first = client.read(homeA);
+    await flush();
+    children[0].send({ method: 'account/updated', params: { authMode: null, planType: null } });
+    await expect(first).resolves.toMatchObject({ status: 'service-unavailable' });
+    expect(client.currentAccountDigest(homeA)).toBeNull();
+
+    configure = () => undefined;
+    await client.read(homeA);
+    expect(children).toHaveLength(2);
+  });
+
   it('handles the observed rate-limit notification without inventing response fields', async () => {
     configure = (child) => {
       child.notification = true;
