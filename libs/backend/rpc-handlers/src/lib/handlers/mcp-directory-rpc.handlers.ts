@@ -733,9 +733,7 @@ export class McpDirectoryRpcHandlers {
           scope: input.scope === 'workspace' ? 'workspace' : 'global',
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
           decision: input.decision,
-          ...(input.fingerprint === undefined
-            ? {}
-            : { expectedFingerprint: input.fingerprint }),
+          expectedFingerprint: input.fingerprint,
         });
         return { success: true, approval };
       } catch (error: unknown) {
@@ -748,7 +746,7 @@ export class McpDirectoryRpcHandlers {
             ? (err as { code?: string }).code
             : undefined;
         if (scopeError === undefined) {
-          this.sentryService.captureException(err, {
+          this.sentryService.captureException(withoutStoreCause(err), {
             errorSource: 'McpDirectoryRpcHandlers.registerSetStdioApproval',
           });
         }
@@ -1723,4 +1721,20 @@ function callFailureCode(
   return error instanceof McpIntentPersistError
     ? 'intent-unreadable'
     : fallback;
+}
+
+/**
+ * The same failure with no `cause`, for an external error report (#1506).
+ *
+ * SECURITY: an {@link McpIntentPersistError} carries the filesystem or
+ * `JSON.parse` failure as its `cause`, and a parse failure quotes a snippet of
+ * the intent file. That snippet can hold an MCP server's environment VALUE, so
+ * Sentry gets the coded failure alone, with no path and no cause. The local log
+ * still gets the whole error, cause included.
+ */
+function withoutStoreCause(error: Error): Error {
+  if (!(error instanceof McpIntentPersistError)) return error;
+  const safe = new Error(`${error.message} (${error.code})`);
+  safe.name = error.name;
+  return safe;
 }

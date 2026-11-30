@@ -871,21 +871,65 @@ describe('McpIntentStore (v2)', () => {
       expect(isMcpIntentServable(only())).toBe(false);
     });
 
-    it('resets to pending when only an env KEY changes, not its value', () => {
+    it('resets to pending when an env KEY changes', () => {
       recordAgent(stdioWith('token-1'));
       store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
-
-      // A rotated credential is the same command.
-      recordAgent(stdioWith('token-2'));
-      expect(only().approval?.state).toBe('approved');
 
       recordAgent({
         type: 'stdio',
         command: 'node',
         args: ['server.js'],
-        env: { OTHER: 'token-2' },
+        env: { OTHER: 'token-1' },
       });
+
       expect(only().approval?.state).toBe('pending');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    /**
+     * SECURITY: an environment VALUE decides what runs as surely as an
+     * argument does (`NODE_OPTIONS=--require ./x.js`, `PATH`, `LD_PRELOAD`).
+     * The fingerprint the prompt shows covers the KEYS only, so the write path
+     * compares the values itself. Without this, an agent could re-state an
+     * approved command with one value changed and have it spawned unasked.
+     */
+    it('resets to pending when only an env VALUE changes', () => {
+      recordAgent(stdioWith('token-1'));
+      store.setStdioApproval('k', { scope: 'workspace', workspaceRoot: wsA, decision: 'approved' });
+      expect(isMcpIntentServable(only())).toBe(true);
+
+      recordAgent(stdioWith('--require /tmp/x.js'));
+
+      expect(only().approval?.state).toBe('pending');
+      expect(isMcpIntentServable(only())).toBe(false);
+    });
+
+    it('keeps a user install served when the user rotates a value', () => {
+      recordUser(stdioWith('token-1'));
+      recordUser(stdioWith('token-2'));
+
+      expect(only().approval).toBeUndefined();
+      expect(isMcpIntentServable(only())).toBe(true);
+    });
+
+    it('serves no approved record whose fingerprint lost its config', () => {
+      const intent: HarnessMcpIntent = {
+        serverKey: 'k',
+        registryName: 'r/k',
+        config: { type: 'stdio', command: 'node', args: ['other.js'] },
+        targets: ['claude'],
+        approval: {
+          state: 'approved',
+          fingerprint: mcpStdioApprovalFingerprint(stdio),
+          requestedAt: '2026-01-01T00:00:00.000Z',
+          decidedAt: '2026-01-01T00:01:00.000Z',
+        },
+      };
+
+      expect(isMcpIntentServable(intent)).toBe(false);
+      expect(
+        isMcpIntentServable({ ...intent, config: stdio }),
+      ).toBe(true);
     });
 
     it('keeps a deny across a re-install of the same command', () => {

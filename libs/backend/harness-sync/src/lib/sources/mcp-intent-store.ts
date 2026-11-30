@@ -205,9 +205,20 @@ export interface HarnessMcpIntent {
  * #1506 is servable. An agent-recorded stdio command is servable only after
  * the user allowed it. One place, so the gateway, the Installed tab and the
  * specs cannot disagree.
+ *
+ * SECURITY, defence in depth: an `approved` record whose fingerprint does not
+ * describe the config beside it is NOT served. {@link McpIntentStore.record}
+ * already resets a changed command to `pending`, so this catches a file edited
+ * by hand, and any future writer that replaces a config without going through
+ * {@link nextApproval}. The write path, not this check, is what catches a
+ * changed environment VALUE: the fingerprint does not cover one.
  */
 export function isMcpIntentServable(intent: HarnessMcpIntent): boolean {
-  return intent.approval === undefined || intent.approval.state === 'approved';
+  if (intent.approval === undefined) return true;
+  if (intent.approval.state !== 'approved') return false;
+  return (
+    intent.approval.fingerprint === mcpStdioApprovalFingerprint(intent.config)
+  );
 }
 
 /** A server carried over from a v1 file. Never desired; see the file header. */
@@ -809,11 +820,11 @@ function sameApproval(
  * - A remote (`http`/`sse`) config spawns nothing: no record, unchanged.
  * - A `user` install carries no record either. The user asked for it through
  *   the UI, which is the same consent every intent written before #1506 has.
- * - An `agent` install is `pending` — never spawned — unless the command,
- *   arguments and environment keys are unchanged. Then the earlier decision
+ * - An `agent` install is `pending` — never spawned — unless the whole run is
+ *   unchanged, as {@link sameStdioRun} judges it. Then the earlier decision
  *   stands, so a re-install can neither clear a DENY nor ask again for an
- *   allowed command. A bucket that holds the same command with no record at
- *   all is a user install the agent re-stated; it stays served.
+ *   allowed command. A bucket that holds the same run with no record at all is
+ *   a user install the agent re-stated; it stays served.
  */
 function nextApproval(
   previous: TargetsBucket | undefined,
@@ -821,19 +832,54 @@ function nextApproval(
 ): McpStdioApproval | undefined {
   if (input.config.type !== 'stdio') return undefined;
   if (input.provenance === 'user') return undefined;
-  const fingerprint = mcpStdioApprovalFingerprint(input.config);
+  const unchanged =
+    previous !== undefined && sameStdioRun(previous.config, input.config);
   if (previous?.approval !== undefined) {
-    return previous.approval.fingerprint === fingerprint
+    return unchanged
       ? previous.approval
-      : { state: 'pending', fingerprint, requestedAt: new Date().toISOString() };
+      : pendingApproval(mcpStdioApprovalFingerprint(input.config));
   }
-  if (
-    previous !== undefined &&
-    mcpStdioApprovalFingerprint(previous.config) === fingerprint
-  ) {
-    return undefined;
-  }
-  return { state: 'pending', fingerprint, requestedAt: new Date().toISOString() };
+  if (unchanged) return undefined;
+  return pendingApproval(mcpStdioApprovalFingerprint(input.config));
+}
+
+/** A fresh `pending` record for the run `fingerprint` describes. */
+function pendingApproval(fingerprint: string): McpStdioApproval {
+  return {
+    state: 'pending',
+    fingerprint,
+    requestedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Whether two configs would run the same process (#1506).
+ *
+ * SECURITY: this compares the environment VALUES as well as the keys, which
+ * {@link mcpStdioApprovalFingerprint} deliberately leaves out. A value decides
+ * what runs as surely as an argument does — `NODE_OPTIONS=--require ./x.js`,
+ * `PATH`, `LD_PRELOAD`, `PYTHONPATH` — so an agent that re-states an approved
+ * command with one value changed gets a `pending` record and no spawn. The
+ * fingerprint stays the identity of what the PROMPT shows, and never carries a
+ * value to the renderer or into the stored record.
+ *
+ * The user's own surfaces are unaffected: a `user` install carries no record at
+ * all, so a token the user rotates in the Marketplace asks nothing.
+ */
+function sameStdioRun(a: McpServerConfig, b: McpServerConfig): boolean {
+  if (a.type !== 'stdio' || b.type !== 'stdio') return false;
+  if (a.command !== b.command) return false;
+  const argsA = a.args ?? [];
+  const argsB = b.args ?? [];
+  if (argsA.length !== argsB.length) return false;
+  if (argsA.some((arg, index) => arg !== argsB[index])) return false;
+  const envA = a.env ?? {};
+  const envB = b.env ?? {};
+  const namesA = Object.keys(envA).sort();
+  const namesB = Object.keys(envB).sort();
+  if (namesA.length !== namesB.length) return false;
+  if (namesA.some((name, index) => name !== namesB[index])) return false;
+  return namesA.every((name) => envA[name] === envB[name]);
 }
 
 /**

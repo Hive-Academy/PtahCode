@@ -1076,10 +1076,10 @@ export interface McpDirectorySetStdioApprovalParams {
   scope: CapabilityScope;
   decision: Exclude<McpStdioApprovalState, 'pending'>;
   /**
-   * {@link McpStdioApproval.fingerprint} as shown in the prompt. Sent so a
-   * command that changed in the meantime is refused, not approved blind.
+   * {@link McpStdioApproval.fingerprint} as shown in the prompt. Required, so
+   * a command that changed in the meantime is refused, not approved blind.
    */
-  fingerprint?: string;
+  fingerprint: string;
 }
 
 /** Result for `mcpDirectory:setStdioApproval`. */

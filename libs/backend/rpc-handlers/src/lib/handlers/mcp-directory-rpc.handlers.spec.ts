@@ -2026,6 +2026,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'denied',
+      fingerprint: mcpStdioApprovalFingerprint(stdio),
     });
 
     expect((res.data as { success: boolean }).success).toBe(true);
@@ -2071,6 +2072,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'absent',
       scope: 'workspace',
       decision: 'approved',
+      fingerprint: mcpStdioApprovalFingerprint(stdio),
     });
 
     expect(res.data).toEqual({
@@ -2088,6 +2090,7 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'maybe',
+      fingerprint: mcpStdioApprovalFingerprint(stdio),
     });
     expect(invalid.success).toBe(false);
     expect(invalid.errorCode).toBe('INVALID_PARAMS');
@@ -2095,11 +2098,25 @@ describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
       'This approval request is not valid. Nothing was changed.',
     );
 
+    // SECURITY: the fingerprint is REQUIRED. A request without one would
+    // otherwise allow whatever command is stored at that moment.
+    const noFingerprint = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+    });
+    expect(noFingerprint.success).toBe(false);
+    expect(noFingerprint.errorCode).toBe('INVALID_PARAMS');
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+
     buildFor(undefined);
     const noFolder = await call('mcpDirectory:setStdioApproval', {
       serverKey: 'alpha',
       scope: 'workspace',
       decision: 'approved',
+      fingerprint: mcpStdioApprovalFingerprint(stdio),
     });
     expect(noFolder.success).toBe(false);
     expect(noFolder.errorCode).toBe('WORKSPACE_NOT_OPEN');

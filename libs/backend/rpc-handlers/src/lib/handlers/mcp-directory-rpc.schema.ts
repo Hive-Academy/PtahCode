@@ -163,7 +163,13 @@ export const SetMcpStdioApprovalSchema = z.object({
   serverKey: z.string().min(1),
   scope: z.enum(['workspace', 'global']),
   decision: z.enum(['approved', 'denied']),
-  fingerprint: z.string().min(1).optional(),
+  /**
+   * SECURITY (#1506): REQUIRED. The caller states which command it is
+   * deciding, so the store refuses a decision whose command changed after the
+   * prompt was drawn. An optional field would let a request with no
+   * fingerprint approve whatever is stored at that moment.
+   */
+  fingerprint: z.string().min(1),
 });
 
 export type SetMcpStdioApprovalInput = z.infer<
