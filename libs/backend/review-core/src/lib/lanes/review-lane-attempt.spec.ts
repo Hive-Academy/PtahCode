@@ -213,4 +213,16 @@ describe('ReviewLaneAttempt', () => {
       pins: { verifier: { lane: 'c', model: 'm' }, triage: { lane: 'd', model: null } },
     })).toEqual(['a', 'c']);
   });
+it('keeps the later lane stop expiry when a shorter default arrives (#1519)', () => {
+    const { source, store, clock, logger } = setup();
+    const observedStops = new Map<string, number>();
+    const attempt = new ReviewLaneAttempt({ source, settings: store, clock, logger, observedStops });
+    const fiveHours = 5 * 60 * 60_000;
+    attempt.recordLaneStop('a', 'status-failed: usage-limit (resets at ' + new Date(fiveHours).toISOString() + ')');
+    attempt.recordLaneStop('a', 'status-failed: auth');
+    expect(observedStops.get('a')).toBe(fiveHours);
+    attempt.recordLaneStop('b', 'status-failed: auth');
+    expect(observedStops.get('b')).toBe(60 * 60_000);
+  });
 });
+

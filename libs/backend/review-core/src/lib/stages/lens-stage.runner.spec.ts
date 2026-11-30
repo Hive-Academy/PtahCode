@@ -1,11 +1,11 @@
 import 'reflect-metadata';
 import { MIGRATIONS, SqliteConnectionService, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { Logger } from '@ptah-extension/vscode-core';
-import type { ReviewLaneCatalog, ReviewLaneSettings } from '@ptah-extension/review-contracts';
+import type { CandidateFinding, ReviewLaneCatalog, ReviewLaneSettings } from '@ptah-extension/review-contracts';
 import type { IReviewRepository, ReviewStageRecord } from '../persistence/review-repository.interface';
 import { ReviewLaneRunner, type IReviewLaneFiles, type IReviewLaneGateway, type ReviewLaneUse } from '../lanes/review-lane.runner';
 import { ReviewLaneAdmissionService, type IReviewLaneClock } from '../lanes/review-lane-admission.service';
-import { ReviewLaneAttempt } from '../lanes/review-lane-attempt';
+import { ReviewLaneSelectionService } from '../lanes/review-lane-selection.service';
 import { ReviewLaneSpawnError, UNKNOWN_LANE_RUN_USAGE, type ReviewLaneRunUsage } from '../lanes/review-lane-usage';
 import { ReviewQueryRepository } from '../persistence/review-query.repository';
 import { SqliteReviewRepository } from '../persistence/sqlite-review.repository';
@@ -56,6 +56,8 @@ interface HarnessOptions {
   settings?: ReviewLaneSettings;
   listModels?: IReviewLaneGateway['listModels'];
   spawn?: IReviewLaneGateway['spawn'];
+  findings?: () => CandidateFinding[];
+  now?: () => number;
   /** Replaces the in-memory fake, e.g. with a real SQLite repository. */
   repository?: IReviewRepository;
 }
@@ -75,17 +77,18 @@ function harness(options: HarnessOptions = {}) {
     },
   };
   const files: IReviewLaneFiles = { prepare: async () => 'same', sourceChecksum: async () => 'same', clearOutput: async () => undefined,
-    readOutput: async () => JSON.stringify({ schemaVersion: 1, headSha: sha, findings: [], coverage: [] }) };
-  const clock: IReviewLaneClock = { now: () => 0, setTimeout, clearTimeout };
+    readOutput: async () => JSON.stringify({ schemaVersion: 1, headSha: sha, findings: options.findings?.() ?? [], coverage: [] }) };
+  const clock: IReviewLaneClock = { now: options.now ?? (() => 0), setTimeout, clearTimeout };
   const logger = { error: jest.fn(), warn: jest.fn() };
   const runner = new ReviewLaneRunner(gateway, files, clock, new ReviewLaneAdmissionService(clock), logger,
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => operatorSettings, baseConfig: async () => null });
   const settings = options.settings ?? { pool: [], pins: {} };
   const store = { get: jest.fn(async () => settings), update: jest.fn() };
-  const attempt = new ReviewLaneAttempt({ source: gateway, settings: store, clock, logger: { warn: jest.fn() } });
+  const selection = new ReviewLaneSelectionService(gateway, store, clock, logger);
+  const attempt = selection.beginAttempt();
   const memory = memoryRepository();
   const lenses = new LensStageRunner(runner, options.repository ?? memory.repository);
-  return { ...memory, gateway, spawned, attempt, store, logger,
+  return { ...memory, gateway, spawned, attempt, selection, store, logger,
     run: (target: ReviewQueueClaim = claim, signal?: AbortSignal, deadline = 10_000_000) =>
       lenses.run(target, context, deadline, attempt, signal) };
 }
@@ -211,17 +214,76 @@ describe('LensStageRunner lane diversity through the real lane runner (#1481)', 
       fallback: [{ source: 'pool', lane: 'missing', model: null, reason: 'lane-not-listed' }] });
   });
 
-  it('does not retry a started lane that fails (Req 4.6)', async () => {
-    let calls = 0;
-    const h = harness({ spawn: async () => {
-      if (++calls === 1) throw new Error('status-failed: quota');
-      return { usage: UNKNOWN_LANE_RUN_USAGE(false) };
-    } });
-    const results = await h.run();
-    expect(results[0].result).toMatchObject({ status: 'partial', reason: 'status-failed: quota', lane: { lane: 'codex' } });
+  it('ends the lens with the second failure and never tries a third lane', async () => {
+    const h = harness({ spawn: jest.fn()
+      .mockRejectedValueOnce(new Error('status-failed: no-deliverable'))
+      .mockRejectedValueOnce(new Error('output-missing')) });
+    expect((await h.run())[0].result).toMatchObject({
+      status: 'partial', reason: 'output-missing', lane: { lane: 'claude' },
+    });
+    expect(h.spawned.slice(0, 2).map(({ laneId }) => laneId)).toEqual(['codex', 'claude']);
+    expect(h.spawned).toHaveLength(5);
+  });
+
+  it('keeps a valid empty review and does not fail over', async () => {
+    const h = harness();
+    expect((await h.run())[0].result).toMatchObject({ status: 'completed', output: { findings: [] } });
     expect(h.spawned).toHaveLength(4);
-    // The failed lane's family still counts as used, so the next lens moves on.
-    expect(h.spawned[1].laneId).toBe('claude');
+  });
+
+  it('does not start failover when the attempt window is exhausted', async () => {
+    let now = 0;
+    const deadline = 480_000;
+    const h = harness({ now: () => now, spawn: async () => {
+      now = deadline;
+      throw new Error('timeout');
+    } });
+    expect((await h.run(claim, undefined, deadline))[0].result).toMatchObject({ status: 'partial', reason: 'deadline' });
+    expect(h.spawned).toHaveLength(1);
+    expect(h.repository.beginStageLaneRun).not.toHaveBeenCalledWith(claim.attemptId, 'lens:correctness-lifecycle', 1);
+  });
+
+  it('can fail over to a different lane in the same family', async () => {
+    const h = harness({ lists: [[lane('codex'), lane('codex-other', 'codex')]],
+      spawn: jest.fn().mockRejectedValueOnce(new Error('spawn failed')) });
+    expect((await h.run())[0].result).toMatchObject({ status: 'completed', lane: { lane: 'codex-other' } });
+  });
+
+  it('refreshes the lane list after finding no confirmed room', async () => {
+    const h = harness({ lists: [[], THREE] });
+    expect((await h.run())[0].result).toMatchObject({ status: 'completed', lane: { lane: 'codex' } });
+    expect(h.repository.beginStageLaneRun).toHaveBeenCalledWith(claim.attemptId, 'lens:correctness-lifecycle', 1);
+  });
+});
+
+describe('observed lane cooldown across review attempts', () => {
+  it.each([
+    ['usage-limit with a reset', 'usage-limit (resets at 2026-12-01T02:00:00.000Z)', 120],
+    ['usage-limit without a reset', 'usage-limit', 60],
+    ['auth without a reset', 'auth', 60],
+    ['a garbled reset', 'usage-limit (resets at tomorrow)', 60],
+    ['a nonfinite reset', 'usage-limit (resets at NaN)', 60],
+    ['a garbled but parseable future date', 'usage-limit (resets at 2027)', 60],
+    ['a past reset', 'usage-limit (resets at 2026-11-30T23:00:00.000Z)', 60],
+    ['a far-future reset', 'usage-limit (resets at 2026-12-10T00:00:00.000Z)', 24 * 60],
+  ])('skips %s until the cooldown expires', async (_label, stop, minutes) => {
+    const startedAt = Date.parse('2026-12-01T00:00:00.000Z');
+    let now = startedAt;
+    const h = harness({ now: () => now, lists: [[lane('codex', 'codex', 'unknown'), lane('claude')]],
+      settings: { pins: { 'correctness-lifecycle': { lane: 'codex', model: null } }, pool: [] },
+      spawn: jest.fn().mockRejectedValueOnce(new Error(`status-failed: ${stop}`)) });
+    await h.run(claim, undefined, now + 10_000_000);
+
+    now = startedAt + minutes * 60_000 - 1;
+    const input = { kind: 'correctness-lifecycle' } as const;
+    expect(await h.selection.beginAttempt().choose(input)).toMatchObject({
+      choice: { lane: { id: 'claude' } },
+      fallback: [{ source: 'pin', lane: 'codex', reason: 'at-limit' }],
+    });
+    now++;
+    expect(await h.selection.beginAttempt().choose(input)).toMatchObject({
+      choice: { lane: { id: 'codex', limitState: 'unknown' } }, fallback: [],
+    });
   });
 });
 
@@ -251,11 +313,52 @@ describe('LensStageRunner lane usage and abort (M6) on in-memory SQLite', () => 
     const row = (stage: string) => db.prepare(`SELECT state, outcome, family, error_summary AS errorSummary, ended_at AS endedAt
       FROM review_stages WHERE attempt_id = ? AND stage = ? AND ordinal = 0`).get(target.attemptId, stage) as
       { state: string; outcome: string | null; family: string | null; errorSummary: string | null; endedAt: number | null } | undefined;
-    const lensStage = async (scope: string) => (await new ReviewQueryRepository(connection).getRun(target.attemptId))
+    const review = () => new ReviewQueryRepository(connection).getRun(target.attemptId);
+    const lensStage = async (scope: string) => (await review())
       ?.stages.find((stage) => stage.name === 'lenses' && stage.scope === scope);
     const running = () => db.prepare(`SELECT COUNT(*) AS n FROM review_stages WHERE state = 'running'`).get();
-    return { db, repository, target, row, lensStage, running };
+    return { db, repository, target, row, review, lensStage, running };
   }
+
+  it('keeps the original failure when failover finds no second lane, including on resume', async () => {
+    const store = await sqlite();
+    try {
+      const reason = 'status-failed: usage-limit';
+      const h = harness({ repository: store.repository, lists: [[lane('codex')]],
+        spawn: jest.fn().mockRejectedValueOnce(new Error(reason)) });
+      expect((await h.run(store.target))[0].result).toMatchObject({ status: 'partial', reason });
+      expect(await store.lensStage('correctness-lifecycle')).toMatchObject({ status: 'partial', lane: null, error: reason });
+      expect((await h.run(store.target))[0].result).toMatchObject({ status: 'partial', reason });
+      expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['codex']);
+    } finally { store.db.close(); }
+  });
+
+  it('records both tries and completes with the failover lane findings', async () => {
+    const store = await sqlite();
+    try {
+      const finding: CandidateFinding = {
+        schemaVersion: 1, lens: 'correctness-lifecycle', title: 'Missing handler', failureMode: 'A call fails',
+        affectedBehavior: 'Saving fails', scenario: 'A caller saves', path: 'src/file.ts', line: 1,
+        evidence: [{ path: 'src/file.ts', line: 1, excerpt: 'save()' }], affectedCaller: null,
+        severity: 'Major', category: 'functional', confidence: 0.9, suggestedDiff: null, fixPrompt: 'Register the handler',
+      };
+      let calls = 0;
+      const h = harness({ repository: store.repository, spawn: async () => {
+        if (++calls === 1) throw new ReviewLaneSpawnError(new Error('status-failed: usage-limit'), true, usage(2, true));
+        return { usage: usage(5) };
+      }, findings: () => calls === 2 ? [finding] : [] });
+      const results = await h.run(store.target);
+      expect(results[0].result).toMatchObject({ status: 'completed', lane: { lane: 'claude' }, output: { findings: [finding] } });
+      const review = await store.review();
+      expect(review?.stages.filter(({ scope }) => scope === 'correctness-lifecycle')).toEqual([
+        expect.objectContaining({ name: 'lens-attempt', lane: 'codex', status: 'partial', error: 'status-failed: usage-limit',
+          usage: expect.objectContaining({ inputTokens: 2 }) }),
+        expect.objectContaining({ name: 'lenses', lane: 'claude', status: 'succeeded', usage: expect.objectContaining({ inputTokens: 5 }) }),
+      ]);
+      expect((await h.run(store.target))[0].result).toMatchObject({ status: 'completed', output: { findings: [finding] } });
+      expect(h.spawned).toHaveLength(5);
+    } finally { store.db.close(); }
+  });
 
   /** A gateway spawn that aborts the caller mid-lane and still reports the usage read so far. */
   const abortingSpawn = (controller: AbortController, inputTokens: number): IReviewLaneGateway['spawn'] =>
@@ -285,7 +388,7 @@ describe('LensStageRunner lane usage and abort (M6) on in-memory SQLite', () => 
         if (++calls === 1) throw new ReviewLaneSpawnError(new Error('status-failed: quota'), true, usage(10, true));
         return { usage: usage(1) };
       } });
-      const results = await h.run(store.target);
+      const results = await h.run(store.target, undefined, 60_000);
       expect(results[0].result).toMatchObject({ status: 'partial', reason: 'status-failed: quota', lane: { lane: 'codex' } });
       expect(store.row(FIRST)).toMatchObject({ state: 'interrupted', outcome: 'partial', errorSummary: 'status-failed: quota' });
       expect(store.row('lens:contracts-callers')).toMatchObject({ state: 'completed', outcome: 'completed' });
@@ -391,7 +494,8 @@ describe('LensStageRunner lane usage and abort (M6) on in-memory SQLite', () => 
       const controller = new AbortController();
       await harness({ repository: store.repository, spawn: abortingSpawn(controller, 7) }).run(store.target, controller.signal);
       expect(store.row(FIRST)?.family).toBe('codex');
-      await harness({ repository: store.repository, settings: { pins: {}, pool: [{ lane: 'missing', model: null }] } }).run(store.target);
+      await harness({ repository: store.repository, settings: { pins: {}, pool: [{ lane: 'missing', model: null }] } })
+        .run(store.target, undefined, 60_000);
       expect(store.row(FIRST)).toMatchObject({ state: 'interrupted', outcome: 'partial', family: null, errorSummary: 'no-confirmed-room' });
       expect(await store.lensStage('correctness-lifecycle')).toMatchObject({ lane: null, family: null,
         usage: { inputTokens: 7, runs: 1 } });

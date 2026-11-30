@@ -6,9 +6,11 @@ import type { ReviewLaneSource } from './review-lane-selection';
 import { REVIEW_CORE_TOKENS } from '../../di/tokens';
 import type { IReviewLaneSettingsStore } from '../persistence/review-lane-settings.store';
 
-/** Singleton that hands each review attempt its own lane-choice state. Holds no per-attempt state. */
+/** Shares observed lane cooldowns across attempts while keeping settings and catalogs attempt-local. */
 @injectable()
 export class ReviewLaneSelectionService {
+  private readonly observedStops = new Map<string, number>();
+
   constructor(
     @inject(REVIEW_LANE_TOKENS.GATEWAY) private readonly source: ReviewLaneSource,
     @inject(REVIEW_CORE_TOKENS.LANE_SETTINGS_STORE) private readonly settings: Pick<IReviewLaneSettingsStore, 'get'>,
@@ -23,6 +25,7 @@ export class ReviewLaneSelectionService {
       settings: this.settings,
       clock: this.clock,
       logger: this.logger,
+      observedStops: this.observedStops,
       ...(signal ? { signal } : {}),
     });
   }
