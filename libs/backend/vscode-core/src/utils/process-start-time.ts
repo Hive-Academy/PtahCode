@@ -3,8 +3,22 @@ import { readFile, readlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { promisify } from 'node:util';
 
-/** Identity of the host and PID namespace used for local process probes. */
-export async function readProcessScope(): Promise<string | undefined> {
+let knownProcessScope: Promise<string | undefined> | undefined;
+
+/**
+ * Identity of the host and PID namespace used for local process probes.
+ * It cannot change during the process lifetime, so an established scope is
+ * kept and the probe process runs once. An unknown scope is probed again.
+ */
+export function readProcessScope(): Promise<string | undefined> {
+  knownProcessScope ??= probeProcessScope().then((scope) => {
+    if (scope === undefined) knownProcessScope = undefined;
+    return scope;
+  });
+  return knownProcessScope;
+}
+
+async function probeProcessScope(): Promise<string | undefined> {
   try {
     if (process.platform === 'linux') {
       const [boot, namespace, procPid] = await Promise.all([
