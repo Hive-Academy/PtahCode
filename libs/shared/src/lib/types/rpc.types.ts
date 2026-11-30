@@ -3568,6 +3568,13 @@ export interface ScheduledJobDto {
   createdBy: CronJobCreatorDto;
   /** Status of the most recent run, or null when the job never ran. */
   lastRunStatus: JobRunStatusDto | null;
+  /** Turn budget for a prompt run. `null` keeps the runner's own default. */
+  maxTurns: number | null;
+  /** Provider id this job pins, or `null` to follow the workspace's active
+   * provider. */
+  providerId: string | null;
+  /** Model id/tier this job pins, or `null` for the resolved default. */
+  model: string | null;
 }
 
 /** Origin of a scheduled job (issue #1400). */
@@ -3625,6 +3632,9 @@ export interface CronCreateParams {
   prompt: string;
   workspaceRoot?: string | null;
   enabled?: boolean;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 export interface CronCreateResult {
   job: ScheduledJobDto;
@@ -3640,6 +3650,9 @@ export interface CronUpdateParams {
     prompt?: string;
     workspaceRoot?: string | null;
     enabled?: boolean;
+    maxTurns?: number | null;
+    providerId?: string | null;
+    model?: string | null;
   };
 }
 export interface CronUpdateResult {

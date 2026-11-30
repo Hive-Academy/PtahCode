@@ -4,8 +4,8 @@ exports[`effective tool list characterization cron write tools (issue #1400) lis
 [
   "ptah_cron_list ab8ef76521510485",
   "ptah_cron_get 9f4e5b05d7e49dad",
-  "ptah_cron_create 67b96d61174ad363",
-  "ptah_cron_update d69fb006c37d13f8",
+  "ptah_cron_create f72491389e7faf65",
+  "ptah_cron_update c360a024efa7691a",
   "ptah_cron_toggle d19d91caa3cba726",
   "ptah_cron_delete 9f4e5b05d7e49dad",
   "ptah_cron_run_now 9f4e5b05d7e49dad",
