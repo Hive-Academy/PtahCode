@@ -903,6 +903,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       ['claudeCli', 'SONNET', 'sonnet'],
       ['apiKey', 'sonnet', 'sonnet'],
       ['anthropic', 'opus', 'opus'],
+      ['claude-cli', 'opus', 'opus'],
     ])(
       'accepts Set direct-Anthropic (%s) alias %s, sent to the CLI as %s (#1546)',
       async (provider, alias, model) => {
@@ -919,6 +920,27 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         });
       },
     );
+
+    it("accepts Set direct-Anthropic ('claude-cli') with a concrete model validated against its own catalogue (#1546)", async () => {
+      const h = await setupHarness({
+        global: {
+          'setup.provider': 'claude-cli',
+          'setup.model': 'claude-sonnet-4-5-20250929',
+        },
+        ambientState: 'connected',
+        configValues: {
+          'provider.claude-cli.modelCatalog': catalog([
+            'claude-sonnet-4-5-20250929',
+          ]),
+        },
+      });
+      const res = await h.resolver.resolveSetup(WS_A);
+      expect(res).toMatchObject({
+        kind: 'set',
+        storedPair: { provider: 'claude-cli', model: 'claude-sonnet-4-5-20250929' },
+        snapshot: { providerId: 'anthropic', model: 'claude-sonnet-4-5-20250929' },
+      });
+    });
 
     it('validateSetupPair accepts an explicit claudeCli sonnet pair (#1546)', async () => {
       const h = await setupHarness({ ambientState: 'connected' });

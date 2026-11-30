@@ -1115,15 +1115,17 @@ export class SetupRpcHandlers {
           'SKILLS_RECOMMEND_FAILED',
         );
       }
-      // A review whose judge only failed is not cached, so a revisit judges
-      // again instead of replaying the failure.
+      // A review whose judge only failed is retried on the next read, so
+      // persist it anyway: get-skill-review's own judgeOnlyFailed check
+      // (below) then treats it as a cache miss. Skipping the write here
+      // would leave an earlier successful review from a prior run of the
+      // same analysis in place, served as current and never retried.
       if (judgeOnlyFailed(review.judge)) {
-        this.logger.warn('Skill review not stored: every judge stage failed.', {
+        this.logger.warn('Skill review not cached: every judge stage failed.', {
           runId,
         });
-      } else {
-        await this.persistSkillReview(workspaceRoot, runId, review);
       }
+      await this.persistSkillReview(workspaceRoot, runId, review);
       return review;
     });
   }
@@ -1186,7 +1188,17 @@ export class SetupRpcHandlers {
       const stored = await storage.readSkillReview(workspaceRoot, runId);
       // A review saved before the judge retry fix, or one that never got a
       // working judge, must be judged again rather than replayed forever.
-      if (!stored || judgeOnlyFailed(stored.review.judge)) return none;
+      // The record is read back loosely typed, so a malformed one without a
+      // review or judge is a cache miss too, not a throw.
+      const storedJudge: unknown = stored?.review?.judge;
+      if (
+        !stored ||
+        !storedJudge ||
+        typeof storedJudge !== 'object' ||
+        judgeOnlyFailed(stored.review.judge)
+      ) {
+        return none;
+      }
       return { review: stored.review, reviewedAt: stored.reviewedAt };
     });
   }
@@ -2065,9 +2077,17 @@ export class SetupRpcHandlers {
 function judgeOnlyFailed(
   judge: WizardRecommendAnalysisSkillsResult['judge'],
 ): boolean {
+  // `stages` comes back loosely typed from disk (version 1 schema), so a
+  // malformed persisted entry can be null; treat that as not-failed rather
+  // than throw.
   return (
     judge.method === 'none' &&
-    (judge.stages ?? []).some(({ status }) => status === 'failed')
+    (judge.stages ?? []).some(
+      (stage: unknown) =>
+        !!stage &&
+        typeof stage === 'object' &&
+        (stage as { status?: unknown }).status === 'failed',
+    )
   );
 }
 
