@@ -377,7 +377,7 @@ describe('FileViewRpcHandlers — file:viewBinary image ceiling', () => {
     jest.clearAllMocks();
   });
 
-  it('asks the policy for the 100 MiB video ceiling, the largest of the four', async () => {
+  it('asks the policy for the 50 MiB video ceiling, the largest of the four', async () => {
     resolveForView.mockResolvedValue({ kind: 'rejected', reason: 'not-found' });
     await viewBinary()({ path: 'small.png', workspaceRoot: workspace });
     expect(resolveForView).toHaveBeenCalledWith(

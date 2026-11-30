@@ -1,6 +1,5 @@
-import { Injectable, Injector, inject } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import {
-  ElectronLayoutService,
   VSCodeService,
   rpcCall,
   type FileLinkOpenRequest,
@@ -14,12 +13,22 @@ import type {
 import type { FileOpenResult } from '@ptah-extension/shared';
 import { DisplayDockRegistry, type DisplayFileKind } from './display-dock/display-dock.state';
 
-export function displayKindForPath(path: string): DisplayFileKind | null {
+/**
+ * The display kind for `path`'s extension. Never `null`: an extension this
+ * function does not recognize still gets a kind, `'unsupported-file'`, so
+ * {@link FileLinkRouterService.open} always has something to hand the
+ * display dock and never needs a different, Git-panel surface to fall back
+ * to (issue #1524).
+ */
+export function displayKindForPath(path: string): DisplayFileKind {
   const extension = /\.([^.\\/]+)$/.exec(path.split(/[?#]/, 1)[0])?.[1]?.toLowerCase();
   if (extension === 'md' || extension === 'markdown') return 'markdown-file';
   if (extension === 'pdf') return 'pdf-file';
   if (extension && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(extension)) return 'image-file';
-  return null;
+  if (extension === 'html' || extension === 'htm') return 'html-file';
+  if (extension && ['mp4', 'webm'].includes(extension)) return 'video-file';
+  if (extension && ['mp3', 'wav', 'ogg'].includes(extension)) return 'audio-file';
+  return 'unsupported-file';
 }
 
 const LOG_PREFIX = '[FileLinkRouter]';
@@ -40,6 +49,13 @@ interface LinkContext {
   readonly documentPath?: string;
   /** The workspace the path should resolve against, if one is known. */
   readonly workspaceRoot?: string;
+  /**
+   * The legitimate tab marker, if any — found the same "outside markdown"
+   * way as the rest of this context, so a forged `data-ptah-tab-id` an agent
+   * authored inside its own output can never pick which tab's display dock
+   * a link opens into, any more than it can pick a wrong-root read.
+   */
+  readonly tabId?: string;
 }
 
 /**
@@ -63,21 +79,20 @@ interface LinkContext {
  * the agent authored inside its own output is never the match. The backend
  * re-authorizes every path regardless — this only stops a wrong-root read.
  *
- * ## Why git-ui is imported dynamically
+ * ## Why this never reaches git-ui
  *
- * `@ptah-extension/git-ui` carries the whole dock (review canvas, Pierre diff renderer). A static import
- * here would pull it into the eager chat chunk, and chat loads on every host
- * including VS Code, where the dock does not exist. Same pattern as
- * `WorkspaceCoordinatorService.resolveGitServices`.
+ * The Git panel's spot editor is for reviewing and editing known file
+ * CHANGES; it is not a general-purpose file preview. A chat or tool-call
+ * link is never a change, so it is always routed to the display dock, never
+ * to git-ui (issue #1524) — {@link displayKindForPath} always returns a
+ * kind, so there is no "no kind matched" case left to fall back from.
  */
 @Injectable({ providedIn: 'root' })
 export class FileLinkRouterService
   implements IFileLinkOpener, MarkdownFileLinkHandler
 {
   private readonly vscode = inject(VSCodeService);
-  private readonly layout = inject(ElectronLayoutService);
   private readonly tabManager = inject(TabManagerService);
-  private readonly injector = inject(Injector);
   private readonly displayDocks = inject(DisplayDockRegistry);
 
   /**
@@ -97,70 +112,31 @@ export class FileLinkRouterService
    * that shows an error (the tasks board) shows it only on a real failure.
    *
    * A backend refusal is NOT a rejection on Electron: the dock renders a
-   * blocked tab with the reason. On VS Code the host shows a native warning.
+   * blocked file with the reason, through the same error flow as any other
+   * display-dock read failure. On VS Code the host shows a native warning.
    * A user who CANCELS the host's confirmation is not a failure either — that
    * outcome resolves (L-6).
    */
   async open(request: FileLinkOpenRequest): Promise<void> {
     const context = this.resolveContext(request.origin ?? null);
     if (this.vscode.isElectron) {
-      const kind = displayKindForPath(request.path);
-      const tabId = request.origin?.closest('[data-ptah-tab-id]')?.getAttribute(TAB_ID_ATTR)
-        ?? this.tabManager.activeTabId();
+      const tabId = context.tabId ?? this.tabManager.activeTabId();
       const displayDock = tabId ? this.displayDocks.get(tabId) : undefined;
-      const hasBase = Boolean(context.workspaceRoot || context.documentPath);
-      const absolutePath = /^(?:[A-Za-z]:[\\/]|\/)/.test(request.path);
-      if (kind && displayDock && tabId && (hasBase || absolutePath)) {
-        displayDock.openFile(tabId, {
-          kind,
-          path: request.path,
-          workspaceRoot: context.workspaceRoot,
-          documentPath: context.documentPath,
-          title: request.path.replace(/\\/g, '/').split('/').pop() ?? request.path,
-        });
-        return;
+      if (!tabId || !displayDock) {
+        const reason = `No display surface is available to open ${request.path}.`;
+        console.error(`${LOG_PREFIX} ${reason}`);
+        throw new Error(reason);
       }
-      await this.openInDock(request, context);
+      displayDock.openFile(tabId, {
+        kind: displayKindForPath(request.path),
+        path: request.path,
+        workspaceRoot: context.workspaceRoot,
+        documentPath: context.documentPath,
+        title: request.path.replace(/\\/g, '/').split('/').pop() ?? request.path,
+      });
       return;
     }
     await this.openInVsCode(request, context);
-  }
-
-  /**
-   * Reveal the dock and open the file read-only in the review shell's spot
-   * editor (`ReviewNavigationService.openFile`, Changes tab).
-   *
-   * `setEditorPanelVisible` runs FIRST and synchronously: it is what triggers
-   * the shell's lazy dock load, so the dock chunk and this import fetch in
-   * parallel rather than in series. If the open then fails, the reveal is
-   * undone when the dock was hidden before — a revealed empty dock is a worse
-   * answer than no dock at all (L-11). A backend refusal is not a failure
-   * here: the spot editor shows the blocked state with its reason.
-   */
-  private async openInDock(
-    request: FileLinkOpenRequest,
-    context: LinkContext,
-  ): Promise<void> {
-    // L-11: remember what the dock was doing, so a failure can put it back
-    // rather than leaving a revealed, empty panel the user did not ask for.
-    const dockWasVisible = this.layout.editorPanelVisible();
-    this.layout.setEditorPanelVisible(true);
-    try {
-      const git = await import('@ptah-extension/git-ui');
-      this.injector
-        .get(git.ReviewNavigationService)
-        .openFile(request.path, request.line, {
-          column: request.column,
-          workspaceRoot: context.workspaceRoot,
-          documentPath: context.documentPath,
-        });
-    } catch (error: unknown) {
-      if (!dockWasVisible) this.layout.setEditorPanelVisible(false);
-      console.error(`${LOG_PREFIX} Failed to open ${request.path}`, error);
-      throw error instanceof Error
-        ? error
-        : new Error(`Failed to open ${request.path}`);
-    }
   }
 
   /**
@@ -208,6 +184,7 @@ export class FileLinkRouterService
     const start =
       origin?.closest(MARKDOWN_HOST_SELECTOR)?.parentElement ?? origin;
     const marker = start?.closest(LINK_CONTEXT_SELECTOR) ?? null;
+    const tabId = marker?.getAttribute(TAB_ID_ATTR) ?? undefined;
 
     const documentPath = marker?.getAttribute(DOCUMENT_ATTR) ?? null;
     if (documentPath) {
@@ -215,15 +192,15 @@ export class FileLinkRouterService
         documentPath,
         workspaceRoot:
           marker?.getAttribute(ROOT_ATTR) ?? this.activeWorkspaceRoot(),
+        tabId,
       };
     }
 
-    const tabId = marker?.getAttribute(TAB_ID_ATTR) ?? null;
     const tabRoot = tabId
       ? this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.workspacePath
       : undefined;
 
-    return { workspaceRoot: tabRoot ?? this.activeWorkspaceRoot() };
+    return { workspaceRoot: tabRoot ?? this.activeWorkspaceRoot(), tabId };
   }
 
   /** `WebviewConfig.workspaceRoot` defaults to `''`; an empty root is no root. */

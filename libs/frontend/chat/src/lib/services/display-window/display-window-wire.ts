@@ -271,7 +271,15 @@ const SurfaceWireSchema = z.strictObject({
 });
 
 const FileWireSchema = z.strictObject({
-  kind: z.enum(['markdown-file', 'image-file', 'pdf-file']),
+  kind: z.enum([
+    'markdown-file',
+    'image-file',
+    'pdf-file',
+    'html-file',
+    'video-file',
+    'audio-file',
+    'unsupported-file',
+  ]),
   key: z.string().startsWith('file:'),
   path: z.string().min(1),
   workspaceRoot: z.string().min(1).optional(),

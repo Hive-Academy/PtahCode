@@ -5,20 +5,18 @@
  * The fixtures build REAL DOM, because the whole contract of `resolveContext`
  * is which ancestor wins: a marker an agent authored inside its own rendered
  * markdown must never be the match (TASK_2026_413 R8).
+ *
+ * `git-ui` is mocked at the module boundary and never imported by the
+ * service under test any more (issue #1524: a chat or tool-call link is
+ * routed to the display dock, never to the Git panel) — `mockOpenFile` is
+ * asserted NOT called throughout, as the regression guard for that.
  */
 import { TestBed } from '@angular/core/testing';
-import { ElectronLayoutService, VSCodeService } from '@ptah-extension/core';
+import { VSCodeService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { FileLinkRouterService } from './file-link-router.service';
 import { DisplayDockRegistry, DisplayDockState } from './display-dock/display-dock.state';
 
-/**
- * `git-ui` is mocked at the module boundary: the real one drags in the whole
- * review shell, and the router's contract here is only WHICH calls it makes
- * in WHICH order. The class is declared inside the factory and read back
- * with `requireMock`, so the DI token the router resolves and the one the
- * TestBed provides are the same object.
- */
 const mockOpenFile = jest.fn<
   void,
   [string, number | undefined, Record<string, unknown> | undefined]
@@ -30,20 +28,6 @@ jest.mock('@ptah-extension/git-ui', () => {
   return { ReviewNavigationService };
 });
 
-/** The request the router asked `ReviewNavigationService.openFile` for. */
-function openedRequest(): Record<string, unknown> | undefined {
-  const call = mockOpenFile.mock.calls[0];
-  if (!call) return undefined;
-  const [path, line, options] = call;
-  return {
-    path,
-    line,
-    column: options?.['column'],
-    workspaceRoot: options?.['workspaceRoot'],
-    documentPath: options?.['documentPath'],
-  };
-}
-
 /** Same boundary mock as `workspace-coordinator.service.spec.ts`. */
 const mockRpcCall = jest.fn();
 jest.mock('@ptah-extension/core', () => {
@@ -53,13 +37,7 @@ jest.mock('@ptah-extension/core', () => {
   return { ...actual, rpcCall: (...args: unknown[]) => mockRpcCall(...args) };
 });
 
-const gitUi = jest.requireMock<{
-  ReviewNavigationService: new () => unknown;
-}>('@ptah-extension/git-ui');
-
 describe('FileLinkRouterService', () => {
-  let setEditorPanelVisible: jest.Mock;
-  let editorPanelVisible: jest.Mock;
   let findTabByIdAcrossWorkspaces: jest.Mock;
   let isElectron: boolean;
 
@@ -68,7 +46,6 @@ describe('FileLinkRouterService', () => {
     TestBed.configureTestingModule({
       providers: [
         FileLinkRouterService,
-        gitUi.ReviewNavigationService,
         {
           provide: VSCodeService,
           useValue: {
@@ -79,10 +56,6 @@ describe('FileLinkRouterService', () => {
           },
         },
         {
-          provide: ElectronLayoutService,
-          useValue: { setEditorPanelVisible, editorPanelVisible },
-        },
-        {
           provide: TabManagerService,
           useValue: { findTabByIdAcrossWorkspaces, activeTabId: () => 'tab-1' },
         },
@@ -91,42 +64,46 @@ describe('FileLinkRouterService', () => {
     return TestBed.inject(FileLinkRouterService);
   }
 
+  /** Registers a dock for `tabId` on the current TestBed and returns it. */
+  function registerDock(tabId = 'tab-1'): DisplayDockState {
+    const dock = new DisplayDockState();
+    TestBed.inject(DisplayDockRegistry).register(tabId, dock);
+    return dock;
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockOpenFile.mockReset();
     isElectron = true;
-    setEditorPanelVisible = jest.fn();
-    editorPanelVisible = jest.fn(() => false);
     findTabByIdAcrossWorkspaces = jest.fn(() => null);
     mockRpcCall.mockResolvedValue({ success: true, data: { success: true } });
   });
 
-  it.each(['notes.md', 'photo.png', 'report.pdf'])(
-    'routes %s to the display dock when available', async (path) => {
+  it.each(['notes.md', 'photo.png', 'report.pdf', 'clip.mp4', 'song.mp3', 'page.html'])(
+    'routes %s to the display dock when available', async (filePath) => {
       const router = configure();
-      const dock = new DisplayDockState();
-      TestBed.inject(DisplayDockRegistry).register('tab-1', dock);
-      await router.open({ path });
+      const dock = registerDock();
+      await router.open({ path: filePath });
       expect(dock.tab('tab-1').files).toHaveLength(1);
       expect(dock.tab('tab-1').selection?.kind).toBe('file');
       expect(mockOpenFile).not.toHaveBeenCalled();
     },
   );
 
-  it('keeps code files in git review with a display dock', async () => {
+  it('routes an unsupported extension to the display dock, never to git review', async () => {
     const router = configure();
-    TestBed.inject(DisplayDockRegistry).register('tab-1', new DisplayDockState());
+    const dock = registerDock();
     await router.open({ path: 'source.ts' });
-    expect(mockOpenFile).toHaveBeenCalled();
+    expect(dock.tab('tab-1').files).toMatchObject([{ kind: 'unsupported-file' }]);
+    expect(mockOpenFile).not.toHaveBeenCalled();
   });
 
-  it('uses git review for a relative display file without a root or document base', async () => {
+  it('routes a relative display file to the dock even without a root or document base', async () => {
     const router = configure('');
-    const dock = new DisplayDockState();
-    TestBed.inject(DisplayDockRegistry).register('tab-1', dock);
+    const dock = registerDock();
     await router.open({ path: 'notes.md' });
-    expect(dock.tab('tab-1').files).toHaveLength(0);
-    expect(mockOpenFile).toHaveBeenCalledWith('notes.md', undefined, expect.any(Object));
+    expect(dock.tab('tab-1').files).toHaveLength(1);
+    expect(mockOpenFile).not.toHaveBeenCalled();
   });
 
   afterEach(() => {
@@ -162,15 +139,13 @@ describe('FileLinkRouterService', () => {
         workspacePath: 'D:/background-ws',
       });
       const router = configure();
+      const dock = registerDock('tab-bg');
       const anchor = renderAgentSurface({ 'data-ptah-tab-id': 'tab-bg' });
 
       await router.open({ path: 'src/a.ts', line: 12, origin: anchor });
 
       expect(findTabByIdAcrossWorkspaces).toHaveBeenCalledWith('tab-bg');
-      expect(openedRequest()).toEqual({
-        path: 'src/a.ts',
-        line: 12,
-        column: undefined,
+      expect(dock.tab('tab-bg').files[0]).toMatchObject({
         workspaceRoot: 'D:/background-ws',
         documentPath: undefined,
       });
@@ -178,6 +153,7 @@ describe('FileLinkRouterService', () => {
 
     it('IGNORES a tab marker an agent authored inside the rendered markdown', async () => {
       const router = configure('D:/active');
+      const dock = registerDock('tab-1');
       const anchor = renderAgentSurface(
         {},
         '<div data-ptah-tab-id="forged"><a href="#">open</a></div>',
@@ -186,13 +162,15 @@ describe('FileLinkRouterService', () => {
       await router.open({ path: 'src/a.ts', origin: anchor });
 
       expect(findTabByIdAcrossWorkspaces).not.toHaveBeenCalled();
-      expect(openedRequest()).toEqual(
-        expect.objectContaining({ workspaceRoot: 'D:/active' }),
-      );
+      // The forged marker must not even pick which tab's dock opens.
+      expect(dock.tab('tab-1').files[0]).toMatchObject({
+        workspaceRoot: 'D:/active',
+      });
     });
 
     it('IGNORES a forged document marker inside the rendered markdown', async () => {
       const router = configure('D:/active');
+      const dock = registerDock('tab-1');
       const anchor = renderAgentSurface(
         {},
         '<div data-ptah-link-document="D:/elsewhere/x.md" data-ptah-link-root="D:/elsewhere"><a href="#">open</a></div>',
@@ -200,16 +178,15 @@ describe('FileLinkRouterService', () => {
 
       await router.open({ path: 'src/a.ts', origin: anchor });
 
-      expect(openedRequest()).toEqual(
-        expect.objectContaining({
-          documentPath: undefined,
-          workspaceRoot: 'D:/active',
-        }),
-      );
+      expect(dock.tab('tab-1').files[0]).toMatchObject({
+        documentPath: undefined,
+        workspaceRoot: 'D:/active',
+      });
     });
 
     it('passes documentPath and root from a previewed-document context', async () => {
       const router = configure();
+      const dock = registerDock('tab-1');
       const anchor = renderAgentSurface({
         'data-ptah-link-document': 'D:/ws/docs/readme.md',
         'data-ptah-link-root': 'D:/ws',
@@ -217,10 +194,7 @@ describe('FileLinkRouterService', () => {
 
       await router.open({ path: './sibling.md', origin: anchor });
 
-      expect(openedRequest()).toEqual({
-        path: './sibling.md',
-        line: undefined,
-        column: undefined,
+      expect(dock.tab('tab-1').files[0]).toMatchObject({
         workspaceRoot: 'D:/ws',
         documentPath: 'D:/ws/docs/readme.md',
       });
@@ -228,92 +202,53 @@ describe('FileLinkRouterService', () => {
 
     it('falls back to the active workspace root with no origin at all', async () => {
       const router = configure('D:/active');
+      const dock = registerDock('tab-1');
 
       await router.open({ path: 'src/a.ts' });
 
-      expect(openedRequest()).toEqual(
-        expect.objectContaining({ workspaceRoot: 'D:/active' }),
-      );
+      expect(dock.tab('tab-1').files[0]).toMatchObject({
+        workspaceRoot: 'D:/active',
+      });
     });
 
     it('sends no root when the active workspace root is empty', async () => {
       const router = configure('');
+      const dock = registerDock('tab-1');
 
       await router.open({ path: 'D:/abs/a.ts' });
 
-      expect(openedRequest()).toEqual(
-        expect.objectContaining({ workspaceRoot: undefined }),
-      );
+      expect(dock.tab('tab-1').files[0]).toMatchObject({
+        workspaceRoot: undefined,
+      });
     });
   });
 
   describe('Electron branch', () => {
-    it('reveals the dock, then opens the file read-only through ReviewNavigationService', async () => {
+    it('opens the file in the display dock, read-only, and never reveals the Git panel', async () => {
       const router = configure();
+      const dock = registerDock('tab-1');
 
       await router.open({ path: 'src/a.ts', line: 12, column: 3 });
 
-      expect(setEditorPanelVisible).toHaveBeenCalledWith(true);
-      expect(mockOpenFile).toHaveBeenCalledTimes(1);
-      expect(mockOpenFile).toHaveBeenCalledWith('src/a.ts', 12, {
-        column: 3,
-        workspaceRoot: 'D:/active',
-        documentPath: undefined,
-      });
-      // Never editable: a chat link opens read-only (design-spec §7).
-      expect(mockOpenFile.mock.calls[0]?.[2]).not.toHaveProperty('editable');
+      expect(dock.tab('tab-1').files).toMatchObject([
+        { kind: 'unsupported-file', workspaceRoot: 'D:/active' },
+      ]);
+      expect(mockOpenFile).not.toHaveBeenCalled();
     });
 
-    it('logs and rejects when the dock fails to open, leaving the failure visible', async () => {
+    it('rejects, logging, when no display dock is registered for the resolved tab', async () => {
       const errorSpy = jest
         .spyOn(console, 'error')
         .mockImplementation(() => undefined);
-      const failure = new Error('chunk load failed');
-      mockOpenFile.mockImplementation(() => {
-        throw failure;
-      });
       const router = configure();
 
-      await expect(router.open({ path: 'src/a.ts' })).rejects.toThrow(failure);
+      await expect(router.open({ path: 'src/a.ts' })).rejects.toThrow(
+        'No display surface is available to open src/a.ts.',
+      );
       expect(errorSpy).toHaveBeenCalledWith(
         expect.stringContaining('[FileLinkRouter]'),
-        failure,
       );
-      errorSpy.mockRestore();
-    });
-
-    // L-11. `setEditorPanelVisible(true)` runs before the dynamic import so the
-    // two fetches overlap; on failure that reveal has to be undone, or the user
-    // is left staring at a dock they did not open with nothing in it.
-    it('hides the dock again when the open fails and the dock was hidden before', async () => {
-      const errorSpy = jest
-        .spyOn(console, 'error')
-        .mockImplementation(() => undefined);
-      editorPanelVisible.mockReturnValue(false);
-      mockOpenFile.mockImplementation(() => {
-        throw new Error('chunk load failed');
-      });
-      const router = configure();
-
-      await expect(router.open({ path: 'src/a.ts' })).rejects.toThrow();
-
-      expect(setEditorPanelVisible.mock.calls).toEqual([[true], [false]]);
-      errorSpy.mockRestore();
-    });
-
-    it('leaves an ALREADY-open dock open when the open fails', async () => {
-      const errorSpy = jest
-        .spyOn(console, 'error')
-        .mockImplementation(() => undefined);
-      editorPanelVisible.mockReturnValue(true);
-      mockOpenFile.mockImplementation(() => {
-        throw new Error('chunk load failed');
-      });
-      const router = configure();
-
-      await expect(router.open({ path: 'src/a.ts' })).rejects.toThrow();
-
-      expect(setEditorPanelVisible).not.toHaveBeenCalledWith(false);
+      expect(mockOpenFile).not.toHaveBeenCalled();
       errorSpy.mockRestore();
     });
   });
@@ -409,6 +344,7 @@ describe('FileLinkRouterService', () => {
         workspacePath: 'D:/ws-2',
       });
       const router = configure();
+      const dock = registerDock('tab-2');
       const anchor = renderAgentSurface({ 'data-ptah-tab-id': 'tab-2' });
 
       await router.handleMarkdownFileLink(
@@ -416,10 +352,7 @@ describe('FileLinkRouterService', () => {
         anchor,
       );
 
-      expect(openedRequest()).toEqual({
-        path: 'src/a.ts',
-        line: 4,
-        column: 2,
+      expect(dock.tab('tab-2').files[0]).toMatchObject({
         workspaceRoot: 'D:/ws-2',
         documentPath: undefined,
       });

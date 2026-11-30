@@ -13,8 +13,10 @@ describe('DisplayFileViewerComponent', () => {
     Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
   });
 
-  it.each(['image-file', 'pdf-file'] as const)('fills the available area for %s', async kind => {
-    call.mockResolvedValue({ success: true, data: { success: true, kind: kind === 'pdf-file' ? 'pdf' : 'image', mime: kind === 'pdf-file' ? 'application/pdf' : 'image/png', dataBase64: 'AA==' } });
+  it.each(['image-file', 'pdf-file', 'video-file', 'audio-file'] as const)('fills the available area for %s', async kind => {
+    const binaryKind = kind === 'pdf-file' ? 'pdf' : kind === 'video-file' ? 'video' : kind === 'audio-file' ? 'audio' : 'image';
+    const mime = kind === 'pdf-file' ? 'application/pdf' : kind === 'video-file' ? 'video/mp4' : kind === 'audio-file' ? 'audio/mpeg' : 'image/png';
+    call.mockResolvedValue({ success: true, data: { success: true, kind: binaryKind, mime, dataBase64: 'AA==' } });
     const fixture = TestBed.createComponent(DisplayFileViewerComponent);
     fixture.componentRef.setInput('file', { ...file, kind });
     fixture.detectChanges();
@@ -28,9 +30,38 @@ describe('DisplayFileViewerComponent', () => {
       expect(image?.classList.contains('object-contain')).toBe(true);
       expect(image?.classList.contains('max-h-full')).toBe(true);
       expect(image?.parentElement?.classList.contains('items-center')).toBe(true);
+    } else if (kind === 'video-file') {
+      expect(host.querySelector('video')?.getAttribute('src')).toBe('blob:preview');
+    } else if (kind === 'audio-file') {
+      expect(host.querySelector('audio')?.getAttribute('src')).toBe('blob:preview');
     } else {
       expect(host.querySelector('iframe')?.classList.contains('h-full')).toBe(true);
     }
+    fixture.destroy();
+  });
+
+  it('renders a sandboxed iframe for html-file, from file:viewContent text', async () => {
+    call.mockResolvedValue({ success: true, data: { success: true, content: '<p>hi</p>' } });
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'html-file' as const });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(call).toHaveBeenCalledWith('file:viewContent', expect.anything());
+    const iframe = fixture.nativeElement.querySelector('iframe');
+    expect(iframe?.getAttribute('sandbox')).toBe('');
+    expect(iframe?.getAttribute('src')).toBe('blob:preview');
+    fixture.destroy();
+  });
+
+  it('shows a fixed notice for unsupported-file, with no RPC call', async () => {
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', { ...file, kind: 'unsupported-file' as const });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(call).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('cannot be previewed');
     fixture.destroy();
   });
 

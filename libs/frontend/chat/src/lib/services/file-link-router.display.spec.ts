@@ -11,8 +11,16 @@ describe('display file routing', () => {
     ['photo.webp', 'image-file'],
     ['photo.bmp', 'image-file'],
     ['report.pdf', 'pdf-file'],
-    ['source.ts', null],
-    ['icon.svg', null],
+    ['page.html', 'html-file'],
+    ['page.HTM', 'html-file'],
+    ['clip.mp4', 'video-file'],
+    ['clip.webm', 'video-file'],
+    ['song.mp3', 'audio-file'],
+    ['song.wav', 'audio-file'],
+    ['song.ogg', 'audio-file'],
+    ['source.ts', 'unsupported-file'],
+    ['icon.svg', 'unsupported-file'],
+    ['no-extension', 'unsupported-file'],
   ])('maps %s to %s', (path, kind) => {
     expect(displayKindForPath(path)).toBe(kind);
   });

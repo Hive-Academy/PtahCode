@@ -20,15 +20,19 @@
 import type { FileViewFailureReason } from './rpc-misc.types';
 
 /**
- * Stat ceiling for `file:viewBinary` (100 MiB). Also the video body ceiling,
+ * Stat ceiling for `file:viewBinary` (50 MiB). Also the video body ceiling,
  * the largest of the four per-type caps below.
  *
  * Anything larger is refused before the body is read. Base64 expands by 4/3,
- * so a file at this cap is about 133 MiB on the wire. This is a preview, not
- * a streaming player: a long or high-bitrate recording is expected to be
- * refused as `too-large` rather than fully buffered.
+ * so a file at this cap is about 67 MiB on the wire — and each hop (the main
+ * process's `Buffer`, its base64 string, the IPC copy, the renderer's
+ * decoded `Uint8Array` and its `Blob`) holds its own copy at once, so the
+ * cap is kept well under what either process can comfortably hold in
+ * memory at the same time. This is a preview, not a streaming player: a
+ * long or high-bitrate recording is expected to be refused as `too-large`
+ * rather than fully buffered.
  */
-export const FILE_VIEW_BINARY_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+export const FILE_VIEW_BINARY_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 
 /**
  * PDF body ceiling (25 MiB).

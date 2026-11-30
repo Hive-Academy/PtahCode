@@ -76,7 +76,7 @@ describe('sniffFileViewBinary', () => {
     expect(sniffFileViewBinary(bytes)).toBeNull();
   });
 
-  it('caps images at 15 MiB, PDF and audio at 25 MiB, and video at 100 MiB, inclusive', () => {
+  it('caps images at 15 MiB, PDF and audio at 25 MiB, and video at 50 MiB, inclusive', () => {
     expect(binaryPayloadWithinCap(FILE_VIEW_BINARY_IMAGE_MAX_BYTES, 'image/png')).toBe(true);
     expect(binaryPayloadWithinCap(FILE_VIEW_BINARY_IMAGE_MAX_BYTES + 1, 'image/jpeg')).toBe(false);
     expect(binaryPayloadWithinCap(FILE_VIEW_BINARY_IMAGE_MAX_BYTES + 1, 'image/gif')).toBe(false);

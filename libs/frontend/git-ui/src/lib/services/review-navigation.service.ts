@@ -52,7 +52,9 @@ export interface ReviewChangeSetFile {
  * - `change-set` — narrow the canvas to an agent turn's files; drafts written
  *                  there go to `ownerSessionId`
  * - `file`       — the spot editor mode (design-spec §3.3); `editable` is set
- *                  only by the canvas "Edit" action, chat links open read-only
+ *                  only by the canvas "Edit" action. A change-set card's file
+ *                  link opens this read-only; a chat or tool-call link never
+ *                  does — those open in the display dock instead (#1524)
  */
 export type ReviewTarget =
   | { kind: 'none' }
@@ -135,8 +137,10 @@ const INITIAL: ReviewNavigation = {
 /**
  * ReviewNavigationService — where the review shell is pointed: which tab,
  * which comparison, and what to bring into view. Entry points (the change-set
- * card, chat file links, the history timeline, the stash popover) call it; the
- * shell and the Changes tab render from {@link current}.
+ * card, the canvas "Edit" action, the history timeline, the stash popover)
+ * call it; the shell and the Changes tab render from {@link current}. A chat
+ * or tool-call file link never does — those open in the display dock
+ * (`FileLinkRouterService`, issue #1524).
  *
  * It holds view state only. It never reveals the dock (callers outside the
  * dock do that first) and never reads diffs (`ReviewDiffService` does, for the
@@ -222,8 +226,8 @@ export class ReviewNavigationService {
    * `editable` is set (the canvas "Edit" action, design-spec §7).
    *
    * `workspaceRoot` and `documentPath` are where a relative path resolves (a
-   * chat link's session workspace, or the previewed document it was written
-   * in); the backend re-authorizes the path either way. A `workspaceRoot`
+   * change-set card's session workspace, or the previewed document it was
+   * written in); the backend re-authorizes the path either way. A `workspaceRoot`
    * other than the active workspace (a turn's worktree) points the
    * comparison at that worktree, read-only, so "Back to review" shows its
    * diffs; such a file never opens editable.
