@@ -242,7 +242,7 @@ describe('OpenAIResponseTranslator — tool-call streaming', () => {
 
     const parsed = parseAll(events);
     const messageDelta = parsed.find((p) => p.event === 'message_delta');
-    // This is the Copilot/GPT footgun — upstream lies, translator corrects.
+    // The upstream response omitted the tool-call stop reason.
     expect(messageDelta?.data).toMatchObject({
       delta: { stop_reason: 'tool_use' },
     });

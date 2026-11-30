@@ -66,7 +66,6 @@ import type {
 import {
   isDirectAnthropic,
   getAllAnthropicProviders,
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   NAMED_ACCOUNT_ADMISSION_BUDGET_MS,
   formatActivityOverdue,
@@ -155,10 +154,7 @@ export function resolveCapacityRoute(authEnv: AuthEnv): ContextCapacityRoute {
         route.hostname,
       );
       if (local && !route.search && !route.hash && route.pathname === '/') {
-        switch (authEnv.ANTHROPIC_AUTH_TOKEN) {
-          case COPILOT_PROXY_TOKEN_PLACEHOLDER:
-            providerId = 'github-copilot';
-            break;
+                switch (authEnv.ANTHROPIC_AUTH_TOKEN) {
           case OPENROUTER_PROXY_TOKEN_PLACEHOLDER:
             providerId = 'openrouter';
             break;

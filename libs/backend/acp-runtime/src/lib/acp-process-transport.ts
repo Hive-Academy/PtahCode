@@ -30,7 +30,7 @@
  * `.cmd` wrapper before it spawns), so early stdin writes are queued and
  * flushed once the child exists.
  */
-import { killProcessTree } from '@ptah-extension/platform-core';
+import { killProcessTree, terminateProcessHandle } from '@ptah-extension/platform-core';
 import type {
   IProcessSpawner,
   ProcessErrorListener,
@@ -81,6 +81,8 @@ export interface AcpProcessTransport {
   getPid(): number | undefined;
   /** Resolves when the child ends. Never rejects. */
   readonly exited: Promise<AcpProcessExit>;
+  /** Joins exit, tree kill and orphan cleanup, or rejects if exit cannot be confirmed. */
+  readonly stopped?: Promise<void>;
   /**
    * Resolves with the child's pid once it is spawned, or `undefined` when it
    * never started or ended before its spawn was confirmed. Never rejects.
@@ -350,25 +352,23 @@ export const spawnAcpProcess: AcpTransportFactory = (
 
   /** End stdin, then tree-kill via `whenSpawned` (works for inline and
    *  off-thread spawns alike; settles to null when the child never started). */
+  let treeKill: Promise<void> | undefined;
+  let reportKillFailure: (error: unknown) => void = () => undefined;
+  const killFailure = new Promise<unknown>((resolve) => { reportKillFailure = resolve; });
   const killChild = (): void => {
     endStdin();
     const target = child;
     if (!target) return;
-    void target.whenSpawned.then((pid) => {
-      if (pid === null || pid === undefined) return;
-      if (!target.killed && !processGone) {
-        void killProcessTree(pid);
-        return;
-      }
-      // The leader exited: its bare pid may already belong to another process,
-      // so it is never signalled. On POSIX the child led its own process group
-      // (detached), and descendants that outlived it are still in that group:
-      // signal the group only (PR #1445 review). Windows descendants are
-      // reaped by `cleanupOrphanDescendants`.
-      if (processGone && process.platform !== 'win32') {
-        void killProcessTree(pid, 'SIGTERM', undefined, { groupOnly: true });
-      }
-    });
+    treeKill = terminateProcessHandle(
+      target, exited.then(() => undefined), () => processGone, killProcessTree,
+      (error) => logger?.warn('[AcpProcessTransport] process termination failed', {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+      true,
+    );
+    // degradation-audit: reported — reportKillFailure settles killFailure,
+    // which the transport surfaces to its caller.
+    void treeKill.catch(reportKillFailure);
   };
 
   /** Set right before the spawner is called; until then a kill needs no child. */
@@ -584,6 +584,14 @@ export const spawnAcpProcess: AcpTransportFactory = (
     stream: { readable, writable },
     getPid: () => (processGone ? undefined : child?.pid),
     exited,
+    get stopped() {
+      return Promise.race([
+        exited.then(async () => {
+          await Promise.all([treeKill, child?.orphanCleanupDone]);
+        }),
+        killFailure.then((error) => { throw error; }),
+      ]);
+    },
     spawned,
     kill,
   };

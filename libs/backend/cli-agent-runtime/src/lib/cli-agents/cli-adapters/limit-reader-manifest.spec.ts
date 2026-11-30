@@ -1,6 +1,5 @@
 import { AntigravityCliAdapter } from './antigravity-cli.adapter';
-import { CopilotSdkAdapter } from './copilot-sdk.adapter';
-import { CopilotPermissionBridge } from './copilot-permission-bridge';
+import { CopilotCliAdapter } from './copilot-cli.adapter';
 import { CursorCliAdapter } from './cursor-cli.adapter';
 import { GrokCliAdapter } from './grok-cli.adapter';
 import { OpencodeCliAdapter } from './opencode-cli.adapter';
@@ -16,7 +15,7 @@ describe('CLI limit reader manifests', () => {
   });
 
   it.each([
-    ['copilot', new CopilotSdkAdapter(new CopilotPermissionBridge())],
+    ['copilot', new CopilotCliAdapter()],
     ['cursor', new CursorCliAdapter()],
     ['pi', new PiCliAdapter()],
   ] as const)('%s has no reliable reader', (_cli, adapter) => {

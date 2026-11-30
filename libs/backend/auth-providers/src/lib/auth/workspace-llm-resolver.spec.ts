@@ -30,7 +30,6 @@ import { ModelResolver } from './model-resolver';
 import type { AuthManager } from './auth-manager';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
-import type { ICopilotAuthService } from '../providers/copilot';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { ProviderQuotaStore } from './provider-quota.store';
 
@@ -347,7 +346,6 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     apiKey?: string;
     ambientState?: ProviderAmbientClaudeStatus['state'];
     acquireImpl?: jest.Mock;
-    copilotAuth?: Partial<ICopilotAuthService>;
     openRouterAuth?: Partial<IOpenRouterAuthService>;
     cooldowns?: Record<string, number>;
   }) {
@@ -409,7 +407,6 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       { acquire } as unknown as ProviderProxyPool,
       new CodexHomeResolver('synthetic-codex-home'),
       { read: ambientRead },
-      opts.copilotAuth as ICopilotAuthService | undefined,
       opts.openRouterAuth as IOpenRouterAuthService | undefined,
     );
     const resolver = new WorkspaceLlmResolver(

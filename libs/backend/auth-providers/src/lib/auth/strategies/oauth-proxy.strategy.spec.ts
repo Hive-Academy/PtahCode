@@ -1,17 +1,7 @@
 /**
  * OAuthProxyStrategy — unit specs.
  *
- * The OAuth proxy strategy multiplexes two sub-providers:
- *   - 'github-copilot' (default branch):
- *       * isAuthenticated() → if false, tryRestoreAuth() must succeed or we
- *         return a "not authenticated" error.
- *       * Starts copilotProxy, points SDK at its URL, injects the proxy
- *         auth-token placeholder.
- *   - 'openai-codex':
- *       * Native intent returns control to the runtime.
- *       * Other intents fail explicitly.
- *
- * teardown() stops the Copilot proxy and clears the codex auth cache.
+ * Covers Codex native routing and teardown of its auth cache.
  *
  * Source-under-test:
  *   `libs/backend/auth-providers/src/lib/auth/strategies/oauth-proxy.strategy.ts`
@@ -19,67 +9,16 @@
 
 import 'reflect-metadata';
 
-import type { Logger, SentryService } from '@ptah-extension/vscode-core';
 import type { AuthEnv } from '@ptah-extension/shared';
-import {
-  createMockLogger,
-  type MockLogger,
-} from '@ptah-extension/shared/testing';
-import { createMockSentryService } from '@ptah-extension/vscode-core/testing';
 
 import { OAuthProxyStrategy } from './oauth-proxy.strategy';
 import type { AuthConfigureContext } from '../auth-strategy.types';
 import { authOperationContextSchema } from '../auth-strategy.types';
-import type {
-  ICopilotAuthService,
-  ICopilotTranslationProxy,
-} from '../../providers/copilot/copilot-provider.types';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../../providers/copilot/copilot-provider.types';
 import type { ICodexAuthService } from '../../providers/codex/codex-provider.types';
-import type { ProviderModelsService } from '../../provider-models.service';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
 // ---------------------------------------------------------------------------
-
-function asLogger(mock: MockLogger): Logger {
-  const surface: Partial<Logger> = mock;
-  return surface as Logger;
-}
-
-function createMockCopilotAuth(): jest.Mocked<ICopilotAuthService> {
-  return {
-    login: jest.fn().mockResolvedValue(false),
-    tryRestoreAuth: jest.fn().mockResolvedValue(false),
-    isAuthenticated: jest.fn().mockResolvedValue(false),
-    getAuthState: jest.fn().mockResolvedValue(null),
-    getHeaders: jest.fn().mockResolvedValue({}),
-    logout: jest.fn().mockResolvedValue(undefined),
-    // never calls these directly (it uses tryRestoreAuth + isAuthenticated),
-    // so a no-op mock is sufficient to satisfy the interface.
-    beginLogin: jest.fn().mockResolvedValue({
-      deviceCode: 'mock-device',
-      userCode: 'MOCK',
-      verificationUri: 'https://github.com/login/device',
-      interval: 5,
-      expiresIn: 600,
-    }),
-    pollLogin: jest.fn().mockResolvedValue(false),
-    cancelLogin: jest.fn(),
-    listModels: jest.fn().mockResolvedValue([]),
-  };
-}
-
-function createMockCopilotProxy(): jest.Mocked<ICopilotTranslationProxy> {
-  return {
-    start: jest
-      .fn<Promise<{ port: number; url: string }>, []>()
-      .mockResolvedValue({ port: 0, url: '' }),
-    stop: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
-    isRunning: jest.fn<boolean, []>().mockReturnValue(false),
-    getUrl: jest.fn<string | undefined, []>().mockReturnValue(undefined),
-  };
-}
 
 function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
   return {
@@ -95,15 +34,6 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
   };
 }
 
-type ProviderModelsSurface = Pick<
-  ProviderModelsService,
-  'switchActiveProvider'
->;
-
-function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
-  return { switchActiveProvider: jest.fn<void, [string]>() };
-}
-
 function makeContext(providerId: string): AuthConfigureContext {
   const authEnv: AuthEnv = {};
   return { providerId, authEnv };
@@ -111,39 +41,12 @@ function makeContext(providerId: string): AuthConfigureContext {
 
 interface Harness {
   strategy: OAuthProxyStrategy;
-  logger: MockLogger;
-  copilotAuth: jest.Mocked<ICopilotAuthService>;
-  copilotProxy: jest.Mocked<ICopilotTranslationProxy>;
   codexAuth: jest.Mocked<ICodexAuthService>;
-  providerModels: jest.Mocked<ProviderModelsSurface>;
 }
 
 function makeStrategy(): Harness {
-  const logger = createMockLogger();
-  const copilotAuth = createMockCopilotAuth();
-  const copilotProxy = createMockCopilotProxy();
   const codexAuth = createMockCodexAuth();
-  const providerModels = createMockProviderModels();
-  const providerModelsSurface: Partial<ProviderModelsService> = providerModels;
-  const sentry = createMockSentryService();
-
-  const strategy = new OAuthProxyStrategy(
-    asLogger(logger),
-    copilotAuth,
-    copilotProxy,
-    codexAuth,
-    providerModelsSurface as ProviderModelsService,
-    sentry as SentryService,
-  );
-
-  return {
-    strategy,
-    logger,
-    copilotAuth,
-    copilotProxy,
-    codexAuth,
-    providerModels,
-  };
+  return { strategy: new OAuthProxyStrategy(codexAuth), codexAuth };
 }
 
 describe('OAuthProxyStrategy', () => {
@@ -160,141 +63,6 @@ describe('OAuthProxyStrategy', () => {
   });
 
   // -------------------------------------------------------------------------
-  // GitHub Copilot branch
-  // -------------------------------------------------------------------------
-
-  describe('GitHub Copilot flow', () => {
-    it.each([undefined, false, true])(
-      'happy path with hostNativeCodex=%s: starts proxy, sets env, and reports success',
-      async (hostNativeCodex) => {
-        const harness = makeStrategy();
-        harness.copilotAuth.isAuthenticated.mockResolvedValueOnce(true);
-        harness.copilotProxy.isRunning.mockReturnValueOnce(false); // not yet running
-        harness.copilotProxy.start.mockResolvedValueOnce({
-          port: 9321,
-          url: 'http://127.0.0.1:9321',
-        });
-
-        const ctx = makeContext('github-copilot');
-        if (hostNativeCodex !== undefined) {
-          ctx.operationContext = authOperationContextSchema.parse({
-            providerId: 'github-copilot',
-            reason: 'provider-selection',
-            hostNativeCodex,
-          });
-        }
-        const result = await harness.strategy.configure(ctx);
-
-        expect(harness.copilotAuth.tryRestoreAuth).not.toHaveBeenCalled();
-        expect(harness.copilotProxy.start).toHaveBeenCalledTimes(1);
-        expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9321');
-        expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
-          COPILOT_PROXY_TOKEN_PLACEHOLDER,
-        );
-        expect(process.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9321');
-        expect(
-          harness.providerModels.switchActiveProvider,
-        ).toHaveBeenCalledWith('github-copilot');
-
-        expect(result.configured).toBe(true);
-        expect(result.details[0]).toContain('GitHub Copilot');
-        expect(result.details[0]).toContain('http://127.0.0.1:9321');
-
-        // cleanup the env var we set
-        delete process.env['ANTHROPIC_BASE_URL'];
-        delete process.env['ANTHROPIC_AUTH_TOKEN'];
-      },
-    );
-
-    it('attempts silent restore when not authed and succeeds', async () => {
-      const harness = makeStrategy();
-      harness.copilotAuth.isAuthenticated.mockResolvedValueOnce(false);
-      harness.copilotAuth.tryRestoreAuth.mockResolvedValueOnce(true);
-      harness.copilotProxy.isRunning.mockReturnValue(false);
-      harness.copilotProxy.start.mockResolvedValueOnce({
-        port: 9322,
-        url: 'http://127.0.0.1:9322',
-      });
-
-      const result = await harness.strategy.configure(
-        makeContext('github-copilot'),
-      );
-
-      expect(harness.copilotAuth.tryRestoreAuth).toHaveBeenCalledTimes(1);
-      // IMPORTANT: source doc explicitly warns NOT to call login() here.
-      expect(harness.copilotAuth.login).not.toHaveBeenCalled();
-      expect(result.configured).toBe(true);
-
-      delete process.env['ANTHROPIC_BASE_URL'];
-      delete process.env['ANTHROPIC_AUTH_TOKEN'];
-    });
-
-    it('auth-required: silent restore fails → returns "Connect via Settings" error', async () => {
-      const harness = makeStrategy();
-      harness.copilotAuth.isAuthenticated.mockResolvedValueOnce(false);
-      harness.copilotAuth.tryRestoreAuth.mockResolvedValueOnce(false);
-
-      const result = await harness.strategy.configure(
-        makeContext('github-copilot'),
-      );
-
-      expect(result.configured).toBe(false);
-      expect(result.errorMessage).toBe(
-        'GitHub Copilot is not authenticated. Connect via Settings > Authentication.',
-      );
-      // No proxy start attempted on auth failure.
-      expect(harness.copilotProxy.start).not.toHaveBeenCalled();
-    });
-
-    it('reuses an already-running proxy (no second start) but still points SDK at its URL', async () => {
-      const harness = makeStrategy();
-      harness.copilotAuth.isAuthenticated.mockResolvedValueOnce(true);
-      harness.copilotProxy.isRunning.mockReturnValue(true);
-      harness.copilotProxy.getUrl.mockReturnValue('http://127.0.0.1:9999');
-
-      const ctx = makeContext('github-copilot');
-      const result = await harness.strategy.configure(ctx);
-
-      expect(harness.copilotProxy.start).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9999');
-      expect(result.configured).toBe(true);
-
-      delete process.env['ANTHROPIC_BASE_URL'];
-      delete process.env['ANTHROPIC_AUTH_TOKEN'];
-    });
-
-    it('returns a restart hint when the running proxy cannot report its URL', async () => {
-      const harness = makeStrategy();
-      harness.copilotAuth.isAuthenticated.mockResolvedValueOnce(true);
-      harness.copilotProxy.isRunning.mockReturnValue(true);
-      harness.copilotProxy.getUrl.mockReturnValue(undefined);
-
-      const result = await harness.strategy.configure(
-        makeContext('github-copilot'),
-      );
-
-      expect(result.configured).toBe(false);
-      expect(result.errorMessage).toContain('Try restarting');
-    });
-
-    it('returns a "port" error when proxy.start() throws', async () => {
-      const harness = makeStrategy();
-      harness.copilotAuth.isAuthenticated.mockResolvedValueOnce(true);
-      harness.copilotProxy.isRunning.mockReturnValue(false);
-      harness.copilotProxy.start.mockRejectedValueOnce(new Error('EADDRINUSE'));
-
-      const result = await harness.strategy.configure(
-        makeContext('github-copilot'),
-      );
-
-      expect(result.configured).toBe(false);
-      expect(result.errorMessage).toBe(
-        'Failed to start Copilot translation proxy. Check if the port is available.',
-      );
-    });
-  });
-
-  // -------------------------------------------------------------------------
   // OpenAI Codex branch
   // -------------------------------------------------------------------------
 
@@ -303,7 +71,6 @@ describe('OAuthProxyStrategy', () => {
       'native %s leaves Claude auth, proxies, watchers and models untouched',
       async (reason) => {
         const harness = makeStrategy();
-        harness.copilotProxy.isRunning.mockReturnValue(true);
         const authEnv: AuthEnv = {
           ANTHROPIC_API_KEY: 'test-claude-key',
           ANTHROPIC_AUTH_TOKEN: 'test-claude-token',
@@ -330,20 +97,10 @@ describe('OAuthProxyStrategy', () => {
         });
         expect(authEnv).toEqual(authBefore);
         expect(process.env).toEqual(envBefore);
-        for (const proxy of [harness.copilotProxy]) {
-          expect(proxy.start).not.toHaveBeenCalled();
-          expect(proxy.stop).not.toHaveBeenCalled();
-          expect(proxy.isRunning).not.toHaveBeenCalled();
-          expect(proxy.getUrl).not.toHaveBeenCalled();
-        }
         expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
         expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.stopWatchingAuthFile).not.toHaveBeenCalled();
         expect(harness.codexAuth.clearCache).not.toHaveBeenCalled();
-        expect(harness.copilotAuth.isAuthenticated).not.toHaveBeenCalled();
-        expect(
-          harness.providerModels.switchActiveProvider,
-        ).not.toHaveBeenCalled();
       },
     );
 
@@ -375,9 +132,6 @@ describe('OAuthProxyStrategy', () => {
       expect(process.env).toEqual(envBefore);
       expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
       expect(harness.codexAuth.startWatchingAuthFile).not.toHaveBeenCalled();
-      expect(
-        harness.providerModels.switchActiveProvider,
-      ).not.toHaveBeenCalled();
     });
 
     it('rejects Codex with no operation context', async () => {
@@ -390,17 +144,6 @@ describe('OAuthProxyStrategy', () => {
           'Codex chat requires a host with the native Codex runtime.',
       });
     });
-
-    it('stops a running Copilot proxy before rejecting non-native Codex', async () => {
-      const harness = makeStrategy();
-      harness.copilotProxy.isRunning.mockReturnValue(true);
-
-      await expect(
-        harness.strategy.configure(makeContext('openai-codex')),
-      ).resolves.toMatchObject({ configured: false });
-
-      expect(harness.copilotProxy.stop).toHaveBeenCalledTimes(1);
-    });
   });
 
   // -------------------------------------------------------------------------
@@ -408,24 +151,18 @@ describe('OAuthProxyStrategy', () => {
   // -------------------------------------------------------------------------
 
   describe('teardown()', () => {
-    it('stops the Copilot proxy (when running) and clears the codex auth cache', async () => {
+    it('clears the Codex auth cache during teardown', async () => {
       const harness = makeStrategy();
-      harness.copilotProxy.isRunning.mockReturnValue(true);
 
       await harness.strategy.teardown();
 
-      expect(harness.copilotProxy.stop).toHaveBeenCalledTimes(1);
       expect(harness.codexAuth.clearCache).toHaveBeenCalledTimes(1);
     });
 
-    it('skips stopping proxies that are not running but still clears codex cache', async () => {
+    it('stops the Codex auth watcher during teardown', async () => {
       const harness = makeStrategy();
-      harness.copilotProxy.isRunning.mockReturnValue(false);
-
       await harness.strategy.teardown();
-
-      expect(harness.copilotProxy.stop).not.toHaveBeenCalled();
-      expect(harness.codexAuth.clearCache).toHaveBeenCalledTimes(1);
+      expect(harness.codexAuth.stopWatchingAuthFile).toHaveBeenCalledTimes(1);
     });
   });
 });

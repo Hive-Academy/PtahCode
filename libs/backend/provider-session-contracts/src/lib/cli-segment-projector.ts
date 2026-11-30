@@ -124,7 +124,17 @@ export function projectToCliSegments(
     case 'modeChanged':
     case 'configChanged':
     case 'diagnostic':
+      return [];
     case 'terminal':
+      if (event.status !== 'completed' && event.usage) {
+        return [{
+          type: 'info',
+          content: 'Provider turn usage.',
+          usage: { ...event.usage, model: event.usage.model ?? 'unknown' },
+        }];
+      }
+      return [];
+    case 'sessionUsage':
       return [];
     default: {
       const unknownEvent: never = event;

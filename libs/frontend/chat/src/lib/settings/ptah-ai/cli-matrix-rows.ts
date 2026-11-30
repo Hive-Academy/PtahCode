@@ -196,8 +196,7 @@ export interface CliMatrixSources {
         | 'detectedClis'
         | 'disabledClis'
         | 'preferredAgentOrder'
-        | 'copilotAutoApprove'
-        | LoadedCliSettingKey
+              | LoadedCliSettingKey
       > &
         Partial<Record<ForwardCliSettingKey, string>> & { readonly missingFields?: readonly string[] })
     | null;
@@ -403,7 +402,7 @@ function systemRows(
       effort: spec.effortKey
         ? { key: spec.effortKey, value: orchestration[spec.effortKey] ?? '' }
         : null,
-      permission: cliPermissionNote(cli, orchestration.copilotAutoApprove),
+      permission: cliPermissionNote(cli),
       credentialAction: cli === 'cursor',
     });
   }

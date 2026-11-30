@@ -14,7 +14,6 @@ import { z } from 'zod';
 
 import {
   CODEX_DEFAULT_TIERS,
-  COPILOT_DEFAULT_TIERS,
   OPENCODE_GO_DEFAULT_TIERS,
   OPENCODE_ZEN_DEFAULT_TIERS,
 } from '@ptah-extension/shared';
@@ -247,8 +246,8 @@ export function modelPanelName(
 type TierName = 'sonnet' | 'opus' | 'haiku';
 
 /**
- * Bare tier aliases from the provider registry. OpenCode, Codex, and Copilot
- * use the exported tables. The others are the registry `defaultTiers`.
+ * Bare tier aliases from the provider registry. Copilot uses the model
+ * reported by the CLI, so it has no static alias table.
  */
 const TIER_ALIASES: Readonly<
   Record<string, Readonly<Record<TierName, string>>>
@@ -257,7 +256,6 @@ const TIER_ALIASES: Readonly<
   'opencode-go': OPENCODE_GO_DEFAULT_TIERS,
   'openai-codex': CODEX_DEFAULT_TIERS,
   codex: CODEX_DEFAULT_TIERS,
-  'github-copilot': COPILOT_DEFAULT_TIERS,
   'z-ai': { sonnet: 'glm-5.1', opus: 'glm-5.2', haiku: 'glm-4.7-flashx' },
   moonshot: {
     sonnet: 'kimi-k2.6',

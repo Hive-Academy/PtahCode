@@ -8,7 +8,7 @@
  * events), so every provider renders through the same two code paths.
  */
 
-/** Token counters of one completed turn, as the provider reported them. */
+/** Token counters of one turn, as the provider reported them. */
 export interface ProviderUsage {
   readonly model?: string;
   readonly inputTokens: number;
@@ -167,6 +167,14 @@ export type ProviderSessionEventBody =
     }
   | { readonly type: 'modeChanged'; readonly mode: string }
   | { readonly type: 'configChanged' }
+  | {
+      /** Session-scoped ACP evidence with no prompt correlation. */
+      readonly type: 'sessionUsage';
+      readonly usage: Partial<ProviderUsage> & {
+        /** Native cumulative cost in the currency the agent reported. */
+        readonly cost?: { readonly amount: number; readonly currency: string };
+      };
+    }
   | {
       readonly type: 'info';
       readonly message: string;

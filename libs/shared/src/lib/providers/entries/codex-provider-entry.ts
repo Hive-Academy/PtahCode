@@ -29,7 +29,6 @@ export function resolveCodexModel(model: string): string {
 /**
  * OpenAI Codex provider entry for the Anthropic-compatible provider registry.
  *
- * Key differences from Copilot provider:
  * - `baseUrl` is empty -- set dynamically to the translation proxy URL at runtime
  * - `authType: 'oauth'` -- uses file-based OAuth from Codex CLI
  * - `requiresProxy: true` -- needs the translation proxy to convert protocols

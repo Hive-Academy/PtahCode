@@ -6,7 +6,7 @@
  *     Messages API request into an OpenAI Chat Completions request.
  *   - Exported helper primitives: `translateSystemPrompt`,
  *     `translateMessages`, `translateTools`, `translateToolChoice`.
- *   - Model-prefix handling (Copilot 'capi:' vs. Codex '' passthrough) with
+ *   - Model-prefix handling (configured prefix vs. empty prefix) with
  *     idempotence (never double-prefixing).
  *   - Field mapping invariants: max_tokens → max_completion_tokens (modern
  *     OpenAI field), stream → stream + stream_options.include_usage, strip
@@ -394,21 +394,21 @@ describe('translateAnthropicToOpenAI (end-to-end round-trip)', () => {
 `);
   });
 
-  it("applies a Copilot-style 'capi:' prefix exactly once (idempotent)", () => {
+  it("applies a configured 'vendor:' prefix exactly once (idempotent)", () => {
     const out = translateAnthropicToOpenAI(baseRequest, {
-      modelPrefix: 'capi:',
+      modelPrefix: 'vendor:',
     });
-    expect(out.model).toBe('capi:claude-sonnet-4-20250514');
+    expect(out.model).toBe('vendor:claude-sonnet-4-20250514');
 
     // Re-translating a pre-prefixed request must NOT double-prefix.
     const preprefixed = {
       ...baseRequest,
-      model: 'capi:claude-sonnet-4-20250514',
+      model: 'vendor:claude-sonnet-4-20250514',
     };
     const out2 = translateAnthropicToOpenAI(preprefixed, {
-      modelPrefix: 'capi:',
+      modelPrefix: 'vendor:',
     });
-    expect(out2.model).toBe('capi:claude-sonnet-4-20250514');
+    expect(out2.model).toBe('vendor:claude-sonnet-4-20250514');
   });
 
   it('omits stream_options when stream is falsy', () => {

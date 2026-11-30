@@ -29,9 +29,7 @@ import {
 } from './provider-quota.store';
 import type { CuratorProxyManager } from './curator-proxy-manager';
 import { ProviderModelsService } from '../provider-models.service';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../providers/copilot';
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
@@ -62,8 +60,6 @@ interface Harness {
   /** This harness's OWN quota store — never the process-wide singleton. */
   quota: ProviderQuotaStore;
   ensureProxy: jest.Mock;
-  copilotAuthed: jest.Mock;
-  copilotRestore: jest.Mock;
   /** Records the `(providerId, scope)` pairs the resolver read tiers for. */
   getModelTiers: jest.Mock;
   /** Records which providers the resolver asked for a live-catalogue derivation. */
@@ -77,7 +73,7 @@ function createHarness(opts: {
   providerKeys?: Record<string, string>;
   configValues?: Record<string, unknown>;
   proxyUrl?: string;
-  copilotAuthed?: boolean;
+  openRouterAuthed?: boolean;
   /**
    * Persisted tier overrides, keyed by provider id then scope. A scope with
    * no entry reads back as all-nulls, which is what a lane sees before the
@@ -133,21 +129,15 @@ function createHarness(opts: {
 
   const ensureProxy = jest.fn(async () => ({
     url: opts.proxyUrl ?? 'http://127.0.0.1:51234',
-    token: COPILOT_PROXY_TOKEN_PLACEHOLDER,
+    token: 'test-proxy-token',
   }));
   const proxyManager: ProxyManagerSurface = {
     ensureProxy,
     isProxyProvider: jest.fn(() => true),
   };
 
-  const copilotAuthed = jest.fn(async () => opts.copilotAuthed ?? true);
-  const copilotRestore = jest.fn(async () => false);
-  const copilotAuth = {
-    isAuthenticated: copilotAuthed,
-    tryRestoreAuth: copilotRestore,
-  } as unknown as ICopilotAuthService;
   const openRouterAuth = {
-    isAuthenticated: jest.fn(async () => true),
+    isAuthenticated: jest.fn(async () => opts.openRouterAuthed ?? true),
   } as unknown as IOpenRouterAuthService;
   // A fresh store per harness. The production one is a module singleton and a
   // shared instance across cases would make the quota specs order-dependent.
@@ -164,7 +154,6 @@ function createHarness(opts: {
     authSecrets as unknown as IAuthSecretsService,
     providerModels as unknown as ProviderModelsService,
     proxyManager as unknown as CuratorProxyManager,
-    copilotAuth,
     openRouterAuth,
     quota,
   );
@@ -175,8 +164,6 @@ function createHarness(opts: {
     config,
     quota,
     ensureProxy,
-    copilotAuthed,
-    copilotRestore,
     getModelTiers,
     getLiveDerivedTiers,
     logger,
@@ -242,6 +229,33 @@ describe('ProviderAuthResolver.resolve', () => {
     expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
   });
 
+  it.each(['', 'github-copilot'])('rejects the retired active Copilot selection (%s) before reading a key', async (requested) => {
+    const { resolver, authSecrets, ensureProxy } = createHarness({
+      activeProviderId: 'github-copilot',
+      providerKeys: { 'github-copilot': 'stale-copilot-key' },
+    });
+    await expect(resolver.resolve(requested)).rejects.toMatchObject({
+      name: 'ProviderAuthError',
+      providerId: 'github-copilot',
+      message: expect.stringContaining('not available in this version'),
+    });
+    expect(authSecrets.getCredential).not.toHaveBeenCalled();
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+    expect(ensureProxy).not.toHaveBeenCalled();
+  });
+
+  it('refuses the native Copilot provider on the Claude SDK auth path', async () => {
+    const { resolver, authSecrets, ensureProxy } = createHarness({
+      activeProviderId: 'copilot-cli',
+    });
+    await expect(resolver.resolve('')).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'copilot-cli',
+    });
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+    expect(ensureProxy).not.toHaveBeenCalled();
+  });
+
   it('an unknown provider id (the retired kimi-code) throws without reading a key, and never falls back to the default provider host', async () => {
     // Same fail-closed guard as the `moonshot` case above (TASK_2026_2350):
     // `kimi-code` is retired from the registry, so `resolve('kimi-code')`
@@ -302,11 +316,11 @@ describe('ProviderAuthResolver.resolve', () => {
       activeProviderId: 'anthropic',
       proxyUrl: 'http://127.0.0.1:60001',
     });
-    const result = await resolver.resolve('github-copilot');
-    expect(ensureProxy).toHaveBeenCalledWith('github-copilot');
+    const result = await resolver.resolve('openrouter');
+    expect(ensureProxy).toHaveBeenCalledWith('openrouter');
     expect(result?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:60001');
     expect(result?.env.ANTHROPIC_AUTH_TOKEN).toBe(
-      COPILOT_PROXY_TOKEN_PLACEHOLDER,
+      'test-proxy-token',
     );
     expect(result?.baseUrl).toBe('http://127.0.0.1:60001');
   });
@@ -314,9 +328,9 @@ describe('ProviderAuthResolver.resolve', () => {
   it('proxy class throws ProviderAuthError when unauthenticated', async () => {
     const { resolver, ensureProxy } = createHarness({
       activeProviderId: 'anthropic',
-      copilotAuthed: false,
+      openRouterAuthed: false,
     });
-    await expect(resolver.resolve('github-copilot')).rejects.toBeInstanceOf(
+    await expect(resolver.resolve('openrouter')).rejects.toBeInstanceOf(
       ProviderAuthError,
     );
     expect(ensureProxy).not.toHaveBeenCalled();
@@ -707,13 +721,13 @@ describe('ProviderAuthResolver — tier scope (TASK_2026_180)', () => {
       activeProviderId: 'anthropic',
       proxyUrl: 'http://127.0.0.1:60001',
       tierOverrides: {
-        'github-copilot': {
+        'openrouter': {
           lane: { haiku: 'lane-haiku', sonnet: 'lane-sonnet' },
         },
       },
     });
 
-    const result = await resolver.resolve('github-copilot', 'lane');
+    const result = await resolver.resolve('openrouter', 'lane');
 
     expect(result?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:60001');
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('lane-haiku');
@@ -1228,25 +1242,13 @@ describe('ProviderAuthResolver draft endpoints', () => {
     expect(ensureProxy).toHaveBeenCalledWith('lm-studio');
     expect(result.baseUrl).toBe('http://127.0.0.1:51234');
   });
-  it('resolves an oauth draft through the persisted proxy and never the draft URL', async () => {
-    // The draft UI lets the user type a base URL for every mode, but an oauth
-    // provider's credential lives behind the curator proxy — a draft URL
-    // would pair saved tokens with an endpoint that never issued them.
-    const { resolver, ensureProxy } = createHarness({
-      activeProviderId: 'anthropic',
-    });
-    const result = await resolver.buildDraftOverride({
-      providerId: 'github-copilot',
+  it('rejects a retired OAuth draft before attempting to acquire a proxy', async () => {
+    const { resolver, ensureProxy } = createHarness({ activeProviderId: 'anthropic' });
+    await expect(resolver.buildDraftOverride({
+      providerId: 'kimi-code',
       authMode: 'oauth',
-      baseUrl: 'http://draft.example:9999',
-    });
-    expect(ensureProxy).toHaveBeenCalledWith('github-copilot');
-    expect(result.baseUrl).toBe('http://127.0.0.1:51234');
-    expect(result.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:51234');
-    expect(result.env.ANTHROPIC_BASE_URL).not.toBe('http://draft.example:9999');
-    expect(result.env.ANTHROPIC_AUTH_TOKEN).toBe(
-      COPILOT_PROXY_TOKEN_PLACEHOLDER,
-    );
+    })).rejects.toBeInstanceOf(ProviderAuthError);
+    expect(ensureProxy).not.toHaveBeenCalled();
   });
   it('fails closed for an apiKey draft with a retired provider id and no base URL', async () => {
     // `getProviderBaseUrl` falls back to the default provider's host for an id

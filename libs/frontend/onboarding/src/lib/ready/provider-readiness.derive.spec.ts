@@ -113,7 +113,7 @@ describe('provider readiness derivation', () => {
     it('keeps the installed CLI ready and defers authentication to ACP', () => {
       expect(deriveProviderSessionReadiness({
         ...base, row: { ...row(true, false), authenticationCheckedOnOpen: true },
-      })).toMatchObject({ state: 'ready', authenticationCheckedOnOpen: true });
+      })).toMatchObject({ state: 'authentication-deferred', source: 'installed' });
     });
 
     it.each([

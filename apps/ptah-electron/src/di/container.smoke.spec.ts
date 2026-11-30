@@ -690,9 +690,6 @@ function registerLaneModelListingFixtures(c: DependencyContainer): void {
   if (!c.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)) {
     c.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, { useValue: {} });
   }
-  if (!c.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)) {
-    c.register(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH, { useValue: {} });
-  }
   if (!c.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)) {
     c.register(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS, { useValue: {} });
   }
@@ -981,6 +978,9 @@ describe('Electron DI — trusted host kind', () => {
       path.join(os.tmpdir(), 'ptah-host-kind-'),
     );
 
+    // Phase 1 schedules SQLite usage finalization. This registration-only
+    // test keeps the timer from opening the store during Jest teardown.
+    jest.useFakeTimers();
     try {
       registerPhase1Infra(
         c,
@@ -1001,6 +1001,8 @@ describe('Electron DI — trusted host kind', () => {
 
       expect(c.resolve(PLATFORM_TOKENS.HOST_KIND)).toBe('electron');
     } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
       fs.rmSync(userDataPath, { recursive: true, force: true });
     }
   });

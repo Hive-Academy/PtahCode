@@ -46,6 +46,26 @@ const codex: CliAdapterManifest = {
 };
 
 describe('lane spawn policy', () => {
+  it('passes the Copilot selection through for ACP validation', () => {
+    expect(resolveLaneEffort({
+      cli: 'copilot',
+      spawnEffort: 'max',
+      setting: 'high',
+      nativeEfforts: { provenance: 'native', supported: ['high'], default: 'high' },
+    })).toMatchObject({ effort: 'max', step: 1, ignored: [] });
+    expect(resolveLaneEffort({
+      cli: 'copilot', setting: 'inherit', chatEffort: 'max',
+    })).toMatchObject({ effort: 'max', step: 3 });
+    expect(resolveLaneEffort({
+      cli: 'copilot', phaseKind: 'review', chatEffort: 'high',
+    })).toMatchObject({ effort: undefined, step: 6 });
+  });
+
+  it('uses session policy without legacy Copilot permission arguments', () => {
+    expect(translateLaneSpawnPolicy('copilot', codex, { permission: 'plan' }))
+      .not.toHaveProperty('argv');
+  });
+
   it.each(['review', 'visual-review', 'tests'] as const)(
     'defaults %s phase effort to medium',
     (phaseKind) => {

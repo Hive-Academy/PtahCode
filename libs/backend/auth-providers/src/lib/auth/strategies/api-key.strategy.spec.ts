@@ -1138,11 +1138,10 @@ describe('ApiKeyStrategy', () => {
     });
 
     it('does not hijack a built-in proxy provider owned by another strategy', async () => {
-      // github-copilot is requiresProxy: true but is configured by
-      // OAuthProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
+      // LM Studio is configured by LocalProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
       const harness = makeStrategy({ providerKeys: {} });
 
-      await harness.strategy.configure(makeContext('github-copilot'));
+      await harness.strategy.configure(makeContext('lm-studio'));
 
       expect(mockCustomProxyFactory).not.toHaveBeenCalled();
     });

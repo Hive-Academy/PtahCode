@@ -303,6 +303,14 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   describe('Accounts tab', () => {
+    it('keeps named Claude accounts out of the Copilot drawer on Electron', () => {
+      render({
+        connection: connection({ id: 'copilot-cli', name: 'GitHub Copilot', authMode: 'cli' }),
+        accountsAvailable: true,
+      });
+      expect(tabLabels()).toEqual(['Overview & Used By', 'Credentials', 'Models & Tiers']);
+    });
+
     it('is absent when the host does not serve named accounts', () => {
       render({ connection: CLAUDE_CLI, accountsAvailable: false });
       expect(tabLabels()).not.toContain('Accounts');

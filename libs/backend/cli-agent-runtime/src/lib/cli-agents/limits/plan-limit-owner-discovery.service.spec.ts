@@ -31,6 +31,7 @@ import {
   type DiscoveryOwnerSource,
   type DiscoverySessions,
 } from './plan-limit-owner-discovery.service';
+import { LaneOwnerResolver } from './lane-owner.resolver';
 
 const ref = (
   providerId: string,
@@ -739,6 +740,20 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     expect(ownerKeyOf(first)).toBe(ANTIGRAVITY.key);
     expect(providerOf(first)).toBe('antigravity');
     expect(h.owners.ownerForProviderKey).not.toHaveBeenCalledWith('antigravity-cli');
+  });
+
+  it('uses the same unknown owner for Copilot discovery and lanes without a credential lookup', async () => {
+    const h = createHarness(THIRD_PARTY('copilot-cli'));
+    const laneOwners = new LaneOwnerResolver(h.logger as unknown as Logger, h.owners);
+    const laneOwner = laneOwners.ownerForLane('copilot');
+    const [first] = await h.service.discoverTargets({});
+    expect(first).toMatchObject({
+      kind: 'known', snapshot: { status: 'no-usage-source' },
+    });
+    expect(ownerKeyOf(first)).toBe(laneOwner?.key);
+    expect(laneOwner).toMatchObject({ providerId: 'copilot-cli', identityKind: 'unknown' });
+    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalledWith('copilot-cli');
+    expect(h.owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
   it('lists the main Kimi CLI-store account with no usage source (TASK_2026_2350_e21a)', async () => {

@@ -1434,8 +1434,8 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
       const { service } = makeService({});
       const read = jest.spyOn(service, 'getCachedModelIds');
       const expected =
-        getAnthropicProvider('github-copilot')?.defaultTiers?.opus;
-      expect(service.resolveEffectiveTiers('github-copilot', {}).opus).toBe(
+        getAnthropicProvider('openai-codex')?.defaultTiers?.opus;
+      expect(service.resolveEffectiveTiers('openai-codex', {}).opus).toBe(
         expected,
       );
       expect(read).not.toHaveBeenCalled();

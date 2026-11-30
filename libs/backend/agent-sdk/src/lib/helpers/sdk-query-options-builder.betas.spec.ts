@@ -186,7 +186,7 @@ describe('SdkQueryOptionsBuilder.build — betas require an API credential', () 
 describe('SdkQueryOptionsBuilder.build — the transport gate still stands alone', () => {
   it('sends NO beta to a third-party endpoint even WITH a credential', async () => {
     // Regression guard: the credential gate is an ADDITIONAL condition, not a
-    // replacement. An Anthropic beta header on OpenRouter/Kimi Code is a 400.
+    // replacement. An Anthropic beta header on OpenRouter is a 400.
     const result = await buildWithAuthEnv({
       ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1',
       ANTHROPIC_AUTH_TOKEN: 'sk-or-fixture',
@@ -203,7 +203,7 @@ describe('SdkQueryOptionsBuilder.build — the transport gate still stands alone
   it('sends NO beta to a local translation proxy even WITH a credential', async () => {
     const result = await buildWithAuthEnv({
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
-      ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
+      ANTHROPIC_AUTH_TOKEN: 'synthetic-auth-token',
     });
 
     expect(result.betas).toBeUndefined();

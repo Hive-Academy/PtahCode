@@ -5,6 +5,9 @@ Benchmark for the Ptah MCP tools and the memory and skills features. It drives a
 (`src/bench-hosts.ts`). Targets are in `project.json`: `bench`, `gate`, `record-baseline`,
 `measure-noise`, `generate` and `test`.
 
+The checked-in references for question `7910f34cf` capture the source tree at
+the time of collection. Its Copilot adapter reference is historical.
+
 ## Ground truth: model panel
 
 Labels for the memory and skills benchmark come from a cross-family model panel, not from human

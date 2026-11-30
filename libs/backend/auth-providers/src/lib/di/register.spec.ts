@@ -50,7 +50,6 @@ describe('required auth registration without the memory curator', () => {
     });
     registerAuthProvidersServices(c, logger);
     // Host-specific auth boundaries are outside this registration contract.
-    c.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH, {});
     c.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, {});
     return { c, logger };
   }

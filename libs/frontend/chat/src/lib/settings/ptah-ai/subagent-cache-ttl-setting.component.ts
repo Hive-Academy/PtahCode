@@ -41,8 +41,8 @@ const LABELS: Readonly<Record<SubagentPromptCacheTtlSetting, string>> = {
 };
 
 /**
- * Subagent prompt-cache TTL (`agentOrchestration.subagentPromptCacheTtl`, TASK_2026_597 N1). Same save model as
- * `CopilotAutoApproveToggleComponent`: the write is `state.saveSettings({orchestration:{subagentPromptCacheTtl}})` through
+ * Subagent prompt-cache TTL (`agentOrchestration.subagentPromptCacheTtl`, TASK_2026_597 N1).
+ * The write is `state.saveSettings({orchestration:{subagentPromptCacheTtl}})` through
  * `SettingsSaveFeedbackService` (toast + Undo), and the select only ever shows the read-back value (D15). An unknown
  * outcome blanks the select and takes no writes until "Check saved setting again" reads the value. Outcomes are
  * reported only in the page toast: `save()` names a failed or unconfirmed write, and a saved write whose read-back

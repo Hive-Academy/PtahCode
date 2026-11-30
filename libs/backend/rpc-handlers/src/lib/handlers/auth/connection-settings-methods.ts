@@ -72,7 +72,9 @@ export class ConnectionSettingsMethods {
             'INVALID_PARAMS',
           );
         }
-        return this.deps.connectionChecker.check(providerId, kind);
+        const result = await this.deps.connectionChecker.check(providerId, kind);
+        if (kind === 'provider-session') this.deps.invalidateAuthStatusCache();
+        return result;
       },
     );
   }

@@ -34,6 +34,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   findModelPricing,
+  OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   registerModelContextWindows,
   registerProviderPricing,
 } from '@ptah-extension/shared';
@@ -588,13 +589,13 @@ describe('StreamTransformer — discovered context windows on proxies (TASK_2026
     const model = 'gpt-ctx-stream-proxy-414';
     registerModelContextWindows(
       [{ id: model, contextLength: 400_000 }],
-      'github-copilot',
+      'openrouter',
     );
 
     const usage = await runResult(
       makeAuthEnv({
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:43123',
-        ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
+        ANTHROPIC_AUTH_TOKEN: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
       }),
       model,
     );

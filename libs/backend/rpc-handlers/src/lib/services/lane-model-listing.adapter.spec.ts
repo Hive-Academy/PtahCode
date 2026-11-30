@@ -11,7 +11,6 @@ jest.mock('@ptah-extension/auth-providers', () => ({
   AUTH_PROVIDERS_TOKENS: {
     SDK_PROVIDER_MODELS: Symbol.for('SdkProviderModels'),
     SDK_CODEX_AUTH: Symbol.for('SdkCodexAuth'),
-    SDK_COPILOT_AUTH: Symbol.for('SdkCopilotAuth'),
   },
 }));
 

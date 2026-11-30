@@ -92,27 +92,6 @@ export type {
   TranslationProxyConfig,
 } from './lib/translation';
 export {
-  CopilotAuthService,
-  VscodeCopilotAuthService,
-  CopilotTranslationProxy,
-  COPILOT_PROVIDER_ENTRY,
-  COPILOT_DEFAULT_TIERS,
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
-  readCopilotToken,
-  readCopilotUsername,
-  getCopilotHostsPath,
-  getCopilotAppsPath,
-  writeCopilotToken,
-} from './lib/providers/copilot';
-export type {
-  ICopilotAuthService,
-  ICopilotTranslationProxy,
-  CopilotAuthState,
-  CopilotDeviceLoginInfo,
-  CopilotHostsFile,
-  CopilotLoginOptions,
-} from './lib/providers/copilot';
-export {
   CodexAuthService,
   CodexHomeResolver,
   CodexAccountUsageService,

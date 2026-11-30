@@ -424,15 +424,11 @@ const providersAuth: readonly ReachabilityEntry[] = [
   },
   {
     id: '#11',
-    capability: 'GitHub Copilot sign-in (OAuth)',
+    capability: 'GitHub Copilot CLI sign-in instructions',
     status: 'present',
     reach: (page) =>
       throughProviderPicker(page, 'GitHub Copilot', async (p) =>
-        visibleEnabled(
-          p.locator(
-            '[data-testid="wizard-sign-in"], [data-testid="wizard-sign-in-waiting"]',
-          ),
-        ),
+        visibleEnabled(p.locator('[data-testid="wizard-cli-check"]')),
       ),
   },
   {
@@ -1174,24 +1170,6 @@ const restoredPending: readonly ReachabilityEntry[] = [
     },
   },
   {
-    id: '#12',
-    capability: 'GitHub Copilot sign out / disconnect',
-    status: 'restored',
-    // Batch 21: drawer Credentials -> Sign out -> inline confirm -> auth:copilotLogout.
-    reach: (page) =>
-      withAuthStatus(page, { copilotAuthenticated: true }, async () => {
-        await credentialsOf(page, 'GitHub Copilot');
-        await confirmWrite(
-          page,
-          'credentials-sign-out',
-          'credentials-sign-out-confirm-button',
-          'auth:copilotLogout',
-          {},
-          'Signed out.',
-        );
-      }),
-  },
-  {
     id: '#25',
     capability: 'Delete a custom provider',
     status: 'restored',
@@ -1357,7 +1335,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
         },
       ),
   },
-  // #43, #44, #54, #70 and #71 (Batch 30) and #47, #49 and #53 (Batch 32) are in `settings-cli-matrix.entries.ts`.
+  // #43, #44, #54, #70 and #71 (Batch 30) and #49 and #53 (Batch 32) are in `settings-cli-matrix.entries.ts`.
 ];
 
 // ---------------------------------------------------------------------------
@@ -1733,8 +1711,13 @@ export const REACHABILITY_TABLE: readonly ReachabilityEntry[] = [
  * Model Roles section and the CLI matrix below them show the same data): 138.
  * TASK_2026_853 added ADV-25 for the Claude Code tools & skills card: 139.
  * TASK_2026_2335 removed ADV-1..4 with the deleted membership card; #80 now checks the Import & export card: 135.
+ * Official Copilot ACP reduced the count to 132:
+ * - #12: Legacy sign-out was removed. Copilot CLI manages its own credentials.
+ * - #47: Inline OAuth was removed. Users sign in with Copilot CLI's /login command.
+ * - #63: The old Copilot auto-approve control was removed with the legacy runner.
+ *   This was the only retired control in the frozen present baseline.
  */
-export const EXPECTED_CAPABILITY_COUNT = 135;
+export const EXPECTED_CAPABILITY_COUNT = 132;
 
 /**
  * The frozen S4 baseline (D14 rule 3): every id that was `'present'` in THIS
@@ -1800,7 +1783,6 @@ export const BASELINE_PRESENT_IDS: readonly string[] = [
   '#60',
   '#61',
   '#62',
-  '#63',
   '#64',
   '#65',
   '#66',

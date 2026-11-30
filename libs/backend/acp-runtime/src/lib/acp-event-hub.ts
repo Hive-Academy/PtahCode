@@ -1,9 +1,8 @@
 /**
  * The event fan-out of one provider session: every event the ACP session
- * emits goes to each live subscription, in order. Nothing is buffered for a
- * later subscriber, so a turn that subscribes before its prompt sees exactly
- * its own events. A subscription ends when its signal aborts or the hub ends
- * (session closed), and then releases its queue.
+ * emits goes to each live subscription, in order. The latest session usage
+ * evidence is also available to later subscribers. A subscription ends when
+ * its signal aborts or the session closes, and then releases its queue.
  */
 import type { ProviderSessionEvent } from '@ptah-extension/provider-session-contracts';
 
@@ -23,6 +22,7 @@ interface Subscription {
 export function createAcpEventHub(): AcpEventHub {
   const subscriptions = new Set<Subscription>();
   let ended = false;
+  let sessionUsage: Extract<ProviderSessionEvent, { type: 'sessionUsage' }> | undefined;
 
   const finish = (subscription: Subscription): void => {
     subscription.done = true;
@@ -33,6 +33,10 @@ export function createAcpEventHub(): AcpEventHub {
 
   return {
     publish(event) {
+      if (event.type === 'sessionUsage') {
+        sessionUsage = { ...event, usage: { ...sessionUsage?.usage, ...event.usage } };
+        event = sessionUsage;
+      }
       for (const subscription of subscriptions) {
         subscription.queue.push(event);
         subscription.wake?.();
@@ -40,6 +44,7 @@ export function createAcpEventHub(): AcpEventHub {
     },
     end() {
       ended = true;
+      sessionUsage = undefined;
       for (const subscription of [...subscriptions]) finish(subscription);
     },
     subscribe(signal) {
@@ -50,6 +55,7 @@ export function createAcpEventHub(): AcpEventHub {
           if (ended || signal.aborted) {
             subscription.done = true;
           } else {
+            if (sessionUsage) subscription.queue.push(sessionUsage);
             subscriptions.add(subscription);
             signal.addEventListener('abort', onAbort, { once: true });
           }

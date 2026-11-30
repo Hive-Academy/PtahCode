@@ -40,7 +40,6 @@ export function createCliRpcHostProfile(
     hostHandlers: {},
     wiring: {
       worktree: false,
-      copilotPermission: false,
       persistCliSession: false,
       sdkSessionIdLookup: false,
       sessionMetadataEvents: false,

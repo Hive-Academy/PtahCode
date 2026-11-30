@@ -462,7 +462,7 @@ export function providerReadiness(
   const status =
     providers.find((entry) => entry.id === provider)?.status ??
     'not-configured';
-  if (status === 'connected' || status === 'reachable') return null;
+  if (status === 'connected' || status === 'reachable' || status === 'authentication-deferred') return null;
   // Local servers are `skipped` and some sign-ins `unknown`: the host cannot check them. Not a failure.
   if (status === 'skipped' || status === 'unknown') {
     return {

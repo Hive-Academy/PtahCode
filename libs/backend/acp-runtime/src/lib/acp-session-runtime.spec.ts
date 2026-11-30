@@ -15,11 +15,13 @@ import {
   type FakeAcpTransport,
 } from './__fixtures__/fake-acp-agent';
 import { readAcpFixture, recordedResult } from './__fixtures__/acp-fixture-reader';
+import { copilotSyntheticPromptResult, copilotSyntheticUsageUpdate } from './__fixtures__/copilot-acp.synthetic';
+import { copilotAcpProfile } from './profiles/copilot-acp-profile';
 import { antigravityAcpProfile } from './profiles/antigravity-acp-profile';
 import { grokAcpProfile } from './profiles/grok-acp-profile';
 import type { AcpSpawnOptions } from './acp-process-transport';
 import * as loader from './acp-sdk-loader';
-import { createAcpSession, readAvailableCommands, type AcpSession } from './acp-session-runtime';
+import { createAcpSession, readAvailableCommands, type AcpPromptErrorObserver, type AcpSession } from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
 
 const SESSION_ID = 'sess-1';
@@ -50,6 +52,7 @@ function start(
   script?: (agent: FakeAcpAgent) => void,
   sessionProfile: AcpVendorProfile = profile,
   sessionOptions: Partial<AcpSessionOptions> = {},
+  onPromptError?: AcpPromptErrorObserver,
 ): Harness {
   const agent = createFakeAcpAgent({ sessionId: SESSION_ID, ...agentOptions });
   live.push(agent);
@@ -77,6 +80,7 @@ function start(
     logger,
     signal: abort.signal,
     onEvent: (event) => events.push(event),
+    ...(onPromptError ? { onPromptError } : {}),
     onSessionResolved: (id) => resolved.push(id),
   });
   return {
@@ -253,7 +257,7 @@ describe('createAcpSession', () => {
     h.abort.abort();
   });
 
-  it('reads the protocol PromptResponse.usage and names the advertised model (no drain wait)', async () => {
+  it('reads Copilot ACP PromptResponse.usage and names the advertised model (no drain wait)', async () => {
     const h = start(
       {
         configOptions: [
@@ -268,24 +272,10 @@ describe('createAcpSession', () => {
       },
       (agent) =>
         agent.handle('session/prompt', async (params, fake) => {
-          await fake.sessionUpdate(String(params['sessionId']), {
-            sessionUpdate: 'usage_update',
-            used: 900,
-            size: 1000,
-          });
-          return {
-            result: {
-              stopReason: 'end_turn',
-              usage: {
-                inputTokens: 7,
-                outputTokens: 2,
-                cachedReadTokens: 5,
-                cachedWriteTokens: null,
-                totalTokens: 14,
-              },
-            },
-          };
+          await fake.sessionUpdate(String(params['sessionId']), copilotSyntheticUsageUpdate);
+          return { result: copilotSyntheticPromptResult };
         }),
+      copilotAcpProfile,
     );
     await h.session.start();
     const started = Date.now();
@@ -297,14 +287,96 @@ describe('createAcpSession', () => {
         inputTokens: 7,
         outputTokens: 2,
         cacheReadTokens: 5,
-        contextTokens: 900,
-        // The window from `usage_update.size` (issue #1459: context fill).
-        contextWindow: 1000,
       },
     });
     const usage = h.events.find((event) => event.type === 'usage');
     expect(usage?.type === 'usage' && usage.usage).not.toHaveProperty('cacheWriteTokens');
     h.abort.abort();
+  });
+
+  it('keeps usage after the old drain and during a later prompt session-scoped', async () => {
+    const h = start({}, (agent) => {
+      agent.handle('session/prompt', () => ({ result: copilotSyntheticPromptResult }));
+    }, copilotAcpProfile);
+    await h.session.start();
+    await expect(h.session.prompt('first')).resolves.toBe(0);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+    try {
+      await jest.advanceTimersByTimeAsync(2_001); // Beyond the former two-second drain.
+      await h.agent.sessionUpdate(SESSION_ID, copilotSyntheticUsageUpdate);
+      h.agent.handle('session/prompt', async (_params, agent) => {
+        await agent.sessionUpdate(SESSION_ID, { ...copilotSyntheticUsageUpdate, used: 777 });
+        return { result: copilotSyntheticPromptResult };
+      });
+      await expect(h.session.prompt('second')).resolves.toBe(0);
+      const evidence = h.events.filter((event) => event.type === 'sessionUsage');
+      expect(evidence.map((event) => event.usage)).toEqual([
+        { contextTokens: 900, contextWindow: 1000 },
+        { contextTokens: 777, contextWindow: 1000 },
+      ]);
+      for (const event of evidence) {
+        expect(event.sessionId).toBe(SESSION_ID);
+        expect(event).not.toHaveProperty('turnId');
+      }
+      for (const event of h.events.filter((event) => event.type === 'usage')) {
+        expect(event.usage).not.toHaveProperty('contextTokens');
+      }
+    } finally {
+      jest.useRealTimers();
+      h.abort.abort();
+    }
+  });
+
+  it.each([
+    ['refusal', 'failed'],
+    ['cancelled', 'interrupted'],
+  ] as const)('retains reported usage when Copilot stops with %s', async (stopReason, status) => {
+    const h = start({}, (agent) => {
+      agent.handle('session/prompt', () => ({
+        result: {
+          ...copilotSyntheticPromptResult,
+          stopReason,
+          _meta: { usage: { model: 'billed-model', cacheWriteTokens: 3, costUsd: 0.01 } },
+        },
+      }));
+    }, copilotAcpProfile);
+    try {
+      await h.session.start();
+      await expect(h.session.prompt('hi')).resolves.toBe(1);
+      expect(h.events.at(-1)).toMatchObject({
+        type: 'terminal',
+        status,
+        usage: {
+          inputTokens: 7, outputTokens: 2, cacheReadTokens: 5,
+          cacheWriteTokens: 3, model: 'billed-model', costUsd: 0.01,
+        },
+      });
+    } finally {
+      h.abort.abort();
+    }
+  });
+
+  it('preserves session evidence and correlated error usage on prompt rejection', async () => {
+    const h = start({}, (agent) => {
+      agent.handle('session/prompt', async (_params, active) => {
+        await active.sessionUpdate(SESSION_ID, copilotSyntheticUsageUpdate);
+        return {
+          error: { code: -32603, message: 'Synthetic failure', data: copilotSyntheticPromptResult },
+        };
+      });
+    }, copilotAcpProfile);
+    try {
+      await h.session.start();
+      await expect(h.session.prompt('hi')).resolves.toBe(1);
+      expect(h.events).toContainEqual(expect.objectContaining({
+        type: 'sessionUsage', usage: { contextTokens: 900, contextWindow: 1000 },
+      }));
+      expect(h.events.at(-1)).toMatchObject({
+        type: 'terminal', status: 'failed', usage: { inputTokens: 7, outputTokens: 2 },
+      });
+    } finally {
+      h.abort.abort();
+    }
   });
 
   it('emits trimmed stderr lines as diagnostics and drops blank ones', () => {
@@ -547,6 +619,123 @@ describe('per-call usage (Grok `response_completed`)', () => {
     await expect(h.session.prompt('hi')).resolves.toBe(0);
     expect(h.events.some((event) => event.type === 'usageProgress')).toBe(false);
     expect(h.events.filter((event) => event.type === 'usage')).toHaveLength(1);
+    h.abort.abort();
+  });
+});
+
+
+describe('advertised Copilot ACP controls', () => {
+  const http = { name: 'synthetic-http', url: 'http://localhost/mcp', headers: [] };
+  const sse = { ...http, name: 'synthetic-sse', type: 'sse' as const };
+  const configOptions = [
+    {
+      id: 'synthetic-model-selector', category: 'model', type: 'select',
+      currentValue: 'default', options: [{ value: 'default' }, { value: 'selected' }],
+    },
+    {
+      id: 'synthetic-effort-selector', category: 'thought_level', type: 'select',
+      currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }],
+    },
+  ];
+
+  it('uses advertised option IDs and attaches only advertised remote transports', async () => {
+    const h = start(
+      { agentCapabilities: { mcpCapabilities: { http: true } }, configOptions },
+      undefined,
+      copilotAcpProfile,
+      { mcp: [http, sse], model: 'selected', reasoningEffort: 'high' },
+    );
+    expect(await h.session.start()).toMatchObject({ ok: true });
+    expect(h.agent.received.find(({ method }) => method === 'session/new')?.params)
+      .toMatchObject({ cwd: process.cwd(), mcpServers: [{ ...http, type: 'http' }] });
+    expect(h.agent.received.filter(({ method }) => method === 'session/set_config_option')
+      .map(({ params }) => params)).toEqual([
+      { sessionId: SESSION_ID, configId: 'synthetic-model-selector', value: 'selected' },
+      { sessionId: SESSION_ID, configId: 'synthetic-effort-selector', value: 'high' },
+    ]);
+    h.abort.abort();
+  });
+
+  it('leaves defaults in place and omits unadvertised remote transports', async () => {
+    const h = start({ agentCapabilities: {} }, undefined, copilotAcpProfile, { mcp: [http, sse] });
+    expect(await h.session.start()).toMatchObject({ ok: true });
+    expect(h.agent.received.find(({ method }) => method === 'session/new')?.params)
+      .toMatchObject({ mcpServers: [] });
+    expect(h.agent.received.some(({ method }) => method === 'session/set_config_option')).toBe(false);
+    h.abort.abort();
+  });
+
+  it.each([
+    { advertised: [], options: { model: 'selected' }, message: /does not advertise the "model"/ },
+    { advertised: configOptions, options: { model: 'missing' }, message: /does not offer "missing"/ },
+    { advertised: configOptions, options: { reasoningEffort: 'max' }, message: /does not offer "max"/ },
+  ])('rejects unsupported explicit configuration $options without a write', async ({
+    advertised, options, message,
+  }) => {
+    const h = start({ configOptions: advertised }, undefined, copilotAcpProfile, options);
+    expect(await h.session.start()).toEqual({ ok: false });
+    expect(h.events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      error: { code: 'request-failed', message: expect.stringMatching(message) },
+    }));
+    expect(h.agent.received.some(({ method }) => method === 'session/set_config_option')).toBe(false);
+  });
+
+  it.each([antigravityAcpProfile, grokAcpProfile])(
+    'preserves unadvertised binding options and MCP attachments for $displayName',
+    async (vendorProfile) => {
+      const h = start({ agentCapabilities: {} }, undefined, vendorProfile, {
+        model: 'selected',
+        mcp: [http],
+      });
+      expect(await h.session.start()).toMatchObject({ ok: true });
+      expect(h.agent.received.find(({ method }) => method === 'session/new')?.params)
+        .toMatchObject({ mcpServers: [expect.objectContaining({ url: http.url })] });
+      expect(h.agent.received.find(({ method }) => method === 'session/set_config_option')?.params)
+        .toMatchObject({ configId: 'model', value: 'selected' });
+      h.abort.abort();
+    },
+  );
+});
+
+
+describe('ACP prompt error observer', () => {
+  it('forwards the original JSON-RPC code, message and structured data while preserving error events', async () => {
+    const rpcError = { code: 429, message: 'Synthetic rate limit', data: { retryAfter: 9 } };
+    const observe = jest.fn();
+    const h = start({}, (agent) => {
+      agent.handle('session/prompt', () => ({ error: rpcError }));
+    }, copilotAcpProfile, {}, observe);
+    expect(await h.session.start()).toMatchObject({ ok: true });
+    await expect(h.session.prompt('test')).resolves.toBe(1);
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledWith(rpcError);
+    expect(h.events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      error: { code: 'request-failed', message: expect.stringContaining('Synthetic rate limit') },
+    }));
+    h.abort.abort();
+  });
+
+  it('does not call the observer on a successful prompt', async () => {
+    const observe = jest.fn();
+    const h = start({}, undefined, copilotAcpProfile, {}, observe);
+    await h.session.start();
+    await expect(h.session.prompt('test')).resolves.toBe(0);
+    expect(observe).not.toHaveBeenCalled();
+    h.abort.abort();
+  });
+
+  it('omits oversized structured data while preserving the original error code', async () => {
+    const observe = jest.fn();
+    const h = start({}, (agent) => {
+      agent.handle('session/prompt', () => ({
+        error: { code: -32001, message: 'Synthetic failure', data: { value: 'x'.repeat(9000) } },
+      }));
+    }, copilotAcpProfile, {}, observe);
+    await h.session.start();
+    await expect(h.session.prompt('test')).resolves.toBe(1);
+    expect(observe).toHaveBeenCalledWith({ code: -32001, message: 'Synthetic failure' });
     h.abort.abort();
   });
 });

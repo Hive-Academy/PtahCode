@@ -31,6 +31,23 @@ export const ANTIGRAVITY_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   providerSession: 'antigravity',
 };
 
+/** GitHub Copilot CLI as a native ACP main-chat provider. */
+export const COPILOT_CLI_PROVIDER_ENTRY: AnthropicProvider = {
+  id: 'copilot-cli',
+  name: 'GitHub Copilot',
+  baseUrl: '',
+  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+  authType: 'oauth',
+  requiresProxy: false,
+  keyPrefix: '',
+  helpUrl: 'https://docs.github.com/en/copilot/how-tos/copilot-cli/install-copilot-cli',
+  description: 'Models via the GitHub Copilot CLI sign-in',
+  keyPlaceholder: 'Sign in via Copilot CLI',
+  maskedKeyDisplay: 'Copilot CLI',
+  pricingModel: 'subscription',
+  providerSession: 'copilot',
+};
+
 /**
  * Kimi Code (`kimi`) as a main-chat provider, driven over ACP by the `kimi`
  * provider-session profile (TASK_2026_2350). The renderer offers it only when

@@ -200,7 +200,7 @@ export interface EmbedderStatusChangedPayload {
 /**
  * Payload for MESSAGE_TYPES.AUTH_DEVICE_CODE ('auth:deviceCode').
  *
- * `provider` is the provider registry id ('github-copilot', 'openai-codex').
+ * `provider` is the provider registry id ('copilot-cli', 'openai-codex').
  * `userCode` is absent when the underlying CLI printed only a verification URL.
  */
 export interface AuthDeviceCodePayload {

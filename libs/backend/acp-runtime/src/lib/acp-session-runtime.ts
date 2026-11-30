@@ -58,7 +58,6 @@ import type {
   ProviderSessionLogger,
   ProviderUsage,
 } from '@ptah-extension/provider-session-contracts';
-import type { z } from 'zod';
 import {
   requestAcpApproval,
   toProviderApprovalRequest,
@@ -99,6 +98,7 @@ import {
   modelEntriesOf,
   readAuthoritativeConfigOptions,
   readAcpStandardUsage,
+  readAcpUsageFields,
   readConfigOptions,
   readCurrentModelId,
   readJsonRpcError,
@@ -151,8 +151,6 @@ export const ACP_CANCEL_GRACE_MS = 1_500;
  * stdin), so the write itself is bounded; past this the agent is stopped.
  */
 export const ACP_CANCEL_WRITE_TIMEOUT_MS = 1_500;
-/** Bound for agents that return a prompt response without usage metadata or a usage_update. */
-export const ACP_USAGE_DRAIN_MS = 2_000;
 /**
  * After an interrupt's `session/cancel`, how long an `await-reply` agent gets
  * to answer the cancelled prompt before it is stopped (and the session is
@@ -171,6 +169,16 @@ const MAX_REPORTED_EXTENSION_METHODS = 32;
 
 /** Title used when a refused permission request carried none. */
 const FALLBACK_REFUSED_TITLE = 'a tool call';
+
+/** A JSON-RPC error from a failed `session/prompt`. */
+export interface AcpPromptError {
+  readonly code: number;
+  readonly message: string;
+  /** Untrusted wire data. Omitted if absent or over the observer size limit. */
+  readonly data?: unknown;
+}
+
+export type AcpPromptErrorObserver = (error: AcpPromptError) => void;
 
 export interface AcpSessionConfig {
   readonly profile: AcpVendorProfile;
@@ -194,6 +202,8 @@ export interface AcpSessionConfig {
   readonly signal: AbortSignal;
   /** Every event, in order. Called synchronously; must not throw. */
   readonly onEvent: (event: ProviderSessionEvent) => void;
+  /** Optional synchronous observer of structured prompt failures. */
+  readonly onPromptError?: AcpPromptErrorObserver;
   /** The native session id, once `session/new` (or a resume) settled it. */
   readonly onSessionResolved?: (sessionId: string) => void;
   /**
@@ -275,6 +285,7 @@ export interface AcpSession {
   getAvailableCommands(): readonly AcpAvailableCommand[];
   /** Resolves when the current agent process ends. Never rejects. */
   readonly exited: Promise<AcpProcessExit>;
+  readonly stopped: Promise<void>;
   /**
    * Resolves with the current agent process's pid once it is spawned, or
    * `undefined` when it never started or already ended. Never rejects.
@@ -353,6 +364,25 @@ export function acpInstructionsPrefix(instructions: string): string {
   return `<ptah-session-instructions>\n${instructions}\n</ptah-session-instructions>`;
 }
 
+const ACP_PROMPT_ERROR_DATA_LIMIT = 8 * 1024;
+const ACP_PROMPT_ERROR_MESSAGE_LIMIT = 1024;
+
+function promptErrorForObserver(error: AcpPromptError): AcpPromptError {
+  const { code, data } = error;
+  const message = error.message.slice(0, ACP_PROMPT_ERROR_MESSAGE_LIMIT);
+  if (data !== undefined) {
+    try {
+      const json = JSON.stringify(data);
+      if (json !== undefined && Buffer.byteLength(json) <= ACP_PROMPT_ERROR_DATA_LIMIT) {
+        return { code, message, data };
+      }
+    } catch {
+      // An unrepresentable payload cannot be forwarded as bounded JSON.
+    }
+  }
+  return { code, message };
+}
+
 /** A turn failure whose message is already user-facing. */
 class AcpTurnFailure extends Error {
   constructor(
@@ -361,6 +391,7 @@ class AcpTurnFailure extends Error {
     readonly rpcCode?: number,
     /** The message came from the profile's `describeError`. */
     readonly described = false,
+    readonly usage?: ProviderUsage,
   ) {
     super(message);
     this.name = 'AcpTurnFailure';
@@ -468,12 +499,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
    * an old message instead of rendering (live test 2026-11-21, bug 5).
    */
   const runtimeInstance = randomUUID().slice(0, 8);
-  let latestUpdateUsage: z.infer<typeof acpPromptUsageSchema> | undefined;
-  /** The context size (`used`) of the current turn's last `usage_update`. */
-  let latestUpdateUsed: number | undefined;
-  /** The context window (`size`) of the current turn's last `usage_update`. */
-  let latestUpdateSize: number | undefined;
-  let resolveUsageUpdate: (() => void) | undefined;
   /** Title of the first request the policy refused during the current prompt. */
   let refusedThisTurn: string | undefined;
   /** The running turn was cancelled by {@link interrupt} or the watchdog. */
@@ -496,7 +521,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       processGeneration: gen.number,
       sequence: ++eventSequence,
       ...(sessionId ? { sessionId } : {}),
-      ...(currentTurnId ? { turnId: currentTurnId } : {}),
+      ...(currentTurnId && body.type !== 'sessionUsage' ? { turnId: currentTurnId } : {}),
       ...body,
     });
   };
@@ -545,6 +570,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     target: Generation,
     request: RequestPermissionRequest,
   ): Promise<RequestPermissionResponse> => {
+    if (signal.aborted || target.closed || target.retired || turnCancelledByPtah) {
+      return cancelledResponse();
+    }
     if (!config.approvals) {
       const decision = decideAcpPermission(request, {
         autoApprove: options.autoApprove,
@@ -654,25 +682,23 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         const updated = readAuthoritativeConfigOptions(notification.update);
         if (updated) advertisedConfig = updated;
       }
-      if (promptInFlight) {
-        const update = acpUsageUpdateSchema.safeParse(notification.update);
-        if (update.success) {
-          latestUpdateUsed = update.data.used;
-          if (typeof update.data.size === 'number')
-            latestUpdateSize = update.data.size;
-        }
-        if (update.success && update.data._meta?.usage) {
-          latestUpdateUsage = {
-            ...update.data._meta.usage,
-            contextTokens:
-              update.data._meta.usage.contextTokens ?? update.data.used,
-            ...(update.data._meta.usage.contextWindow === undefined &&
-            typeof update.data.size === 'number'
-              ? { contextWindow: update.data.size }
+      const update = acpUsageUpdateSchema.safeParse(notification.update);
+      if (update.success) {
+        const { used, size, cost, _meta } = update.data;
+        const usage = readAcpUsageFields(_meta?.usage);
+        // ACP identifies the session only. A notification may arrive during
+        // a later prompt, so the active turn ID cannot identify its owner.
+        emit({
+          type: 'sessionUsage',
+          usage: {
+            ...usage,
+            contextTokens: usage.contextTokens ?? used,
+            ...(cost ? { cost } : {}),
+            ...(typeof size === 'number' && usage.contextWindow === undefined
+              ? { contextWindow: size }
               : {}),
-          };
-          resolveUsageUpdate?.();
-        }
+          },
+        });
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },
@@ -960,12 +986,26 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       });
       const failure = { method, ...rpc, ...context, options };
       const described = profile.describeError?.(failure);
-      throw new AcpTurnFailure(
+      const turnFailure = new AcpTurnFailure(
         described || genericFailure(failure),
         'request-failed',
         rpc.code,
         !!described,
+        method === 'session/prompt' ? reportedUsage(rpc.data) : undefined,
       );
+      if (
+        method === 'session/prompt' &&
+        config.onPromptError &&
+        !signal.aborted &&
+        !turnCancelledByPtah
+      ) {
+        try {
+          config.onPromptError(promptErrorForObserver(rpc));
+        } catch {
+          logger?.warn('[AcpSessionHandle] prompt error observer failed', logContext);
+        }
+      }
+      throw turnFailure;
     }
   };
 
@@ -1093,8 +1133,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
 
   /**
    * Apply the profile's config entries (R6). An entry the profile marks
-   * `binding` (e.g. the model) is always sent, advertised or not, and fails
-   * the turn when rejected. Any other entry (e.g. the reasoning effort, whose
+   * `binding` (e.g. the model) fails the turn when rejected. Strict profiles
+   * validate the advertised option and value before sending a binding entry.
+   * Any other entry (e.g. the reasoning effort, whose
    * allowed values vary per model) is a hint, skipped with an info when the
    * setting or value is not advertised or when the agent rejects it.
    */
@@ -1104,6 +1145,23 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     sessionOptions: AcpSessionOptions,
   ): Promise<boolean> =>
     applyConfigEntries(conn, id, profile.sessionConfig?.(sessionOptions) ?? []);
+
+  const requireAdvertisedConfig = (
+    option: Record<string, unknown> | undefined,
+    configId: string,
+    value: string | boolean,
+  ): void => {
+    if (!option || typeof option['id'] !== 'string') {
+      throw new AcpTurnFailure(`${name} does not advertise the "${configId}" setting.`);
+    }
+    const values = advertisedValuesOf(option);
+    if (typeof value === 'string' && !values.includes(value)) {
+      const available = values.length ? ` Available: ${values.join(', ')}.` : '';
+      throw new AcpTurnFailure(
+        `${name} does not offer "${value}" for "${configId}".${available}`,
+      );
+    }
+  };
 
   /** Apply config entries (rules above); resolves whether none was skipped. */
   const applyConfigEntries = async (
@@ -1115,8 +1173,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     for (const entry of entries) {
       const binding = entry.binding === true;
       const option = advertisedConfig.find(
-        (item) => item['id'] === entry.configId,
+        (item) =>
+          item['id'] === entry.configId ||
+          (profile.strictAdvertisedControls && item['category'] === entry.configId),
       );
+      if (profile.strictAdvertisedControls && binding) {
+        requireAdvertisedConfig(option, entry.configId, entry.value);
+      }
       if (!option && !binding) {
         emitInfo(
           `${name} does not offer the "${entry.configId}" setting, so ${String(entry.value)} was not applied`,
@@ -1138,7 +1201,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         continue;
       }
       try {
-        await writeConfig(conn, id, entry.configId, entry.value, values);
+        const configId =
+          profile.strictAdvertisedControls && typeof option?.['id'] === 'string'
+            ? option['id']
+            : entry.configId;
+        await writeConfig(conn, id, configId, entry.value, values);
       } catch (error: unknown) {
         if (binding || !(error instanceof AcpTurnFailure)) throw error;
         emitInfo(
@@ -1358,7 +1425,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     }
 
     enterHandshakePhase?.('session');
-    const mcpServers = profile.buildMcpServers(options);
+    const mcpServers = profile.strictAdvertisedControls
+      ? profile.buildMcpServers(options, init.agentCapabilities)
+      : profile.buildMcpServers(options);
     sentMcpServers = mcpServers.length > 0;
     let restoredContext = false;
     let response: unknown;
@@ -1561,6 +1630,20 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     return setup.ok;
   };
 
+  const reportedUsage = (response: unknown): ProviderUsage | undefined => {
+    if (!isRecord(response)) return undefined;
+    const meta = response['_meta'];
+    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined);
+    const standard = readAcpStandardUsage(response['usage']);
+    const usage = acpPromptUsageSchema.safeParse({
+      ...extension,
+      ...standard,
+    });
+    if (!usage.success) return undefined;
+    const model = usage.data.model ?? sessionModel();
+    return model ? { ...usage.data, model } : usage.data;
+  };
+
   /**
    * One accepted prompt. Every path, including a failed respawn, a missing
    * session and a prompt after abort, ends with exactly one `terminal`.
@@ -1571,9 +1654,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     // Allocated first, so a respawn failure's error carries the turn id too.
     const turnId = `${sessionId ?? budgetRunId}:${budgetRunId}:${runtimeInstance}:${++promptSequence}`;
     currentTurnId = turnId;
-    latestUpdateUsage = undefined;
-    latestUpdateUsed = undefined;
-    latestUpdateSize = undefined;
     turnCancelledByPtah = false;
     refusedThisTurn = undefined;
     // Tools of an earlier turn that never finished are abandoned.
@@ -1583,6 +1663,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     /** The usage this turn reported; repeated on its terminal (the chat's turn stats). */
     let turnUsage: ProviderUsage | undefined;
     let timedOut = false;
+    let stoppedByAgent = false;
     /** The turn ended before `session/prompt`: the session cannot take it. */
     let notStarted = false;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -1685,8 +1766,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             : content,
         }),
       );
-      // The answer is in: the watchdog can no longer fire during the usage drain.
+      // The prompt has answered, so the watchdog can be cleared.
       clearTimeout(watchdog);
+      if (target === gen) turnUsage = reportedUsage(response);
       if (dropStale(target, 'session/prompt reply')) return 1;
       // A reply that raced the watchdog stays failed: its error is already out.
       if (timedOut) return 1;
@@ -1700,73 +1782,30 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         refusedPermissionTitle: refusedThisTurn,
         displayName: name,
       });
-      if (mapped.exitCode === 0) {
-        const meta = isRecord(response) ? response['_meta'] : undefined;
-        const rawUsage = isRecord(meta) ? meta['usage'] : undefined;
-        const promptUsage = acpPromptUsageSchema.safeParse(rawUsage);
-        const standardUsage = readAcpStandardUsage(
-          isRecord(response) ? response['usage'] : undefined,
-          latestUpdateUsed,
-          latestUpdateSize,
-        );
-        if (!promptUsage.success && !standardUsage && !latestUpdateUsage) {
-          // ACP agents can send usage_update after the prompt response. Wait
-          // for that notification, with a safety bound for agents omitting it.
-          let usageDrainTimer: NodeJS.Timeout | undefined;
-          const onDrainAbort = (): void => {
-            resolveUsageUpdate?.();
-          };
-          try {
-            await new Promise<void>((resolve) => {
-              usageDrainTimer = setTimeout(resolve, ACP_USAGE_DRAIN_MS);
-              usageDrainTimer.unref();
-              resolveUsageUpdate = resolve;
-              signal.addEventListener('abort', onDrainAbort, { once: true });
-              if (latestUpdateUsage || signal.aborted) resolve();
-            });
-          } finally {
-            clearTimeout(usageDrainTimer);
-            signal.removeEventListener('abort', onDrainAbort);
-            resolveUsageUpdate = undefined;
-          }
-        }
-        const counted = promptUsage.success
-          ? promptUsage.data
-          : (standardUsage ?? latestUpdateUsage);
-        // The window the agent reported in its last `usage_update`, when the
-        // usage itself does not name one (issue #1459: context fill).
-        const reported =
-          counted &&
-          counted.contextWindow === undefined &&
-          latestUpdateSize !== undefined
-            ? { ...counted, contextWindow: latestUpdateSize }
-            : counted;
-        // Usage without a model (agy's protocol usage, Grok's extension) names
-        // the session's model, so the lane's actual model is not lost.
-        const model = reported?.model ?? sessionModel();
-        const usage = reported && model ? { ...reported, model } : reported;
-        turnUsage = usage;
-        emit({ type: 'usage', provider: name, turnId, usage });
-      }
+      stoppedByAgent = stopReason === 'cancelled' && !refusedThisTurn;
       if (mapped.segment?.type === 'error') {
         emitError(mapped.segment.content);
       } else if (mapped.segment) {
         emitInfo(mapped.segment.content);
       }
-      exitCode = mapped.exitCode;
+      exitCode = signal.aborted || turnCancelledByPtah ? 1 : mapped.exitCode;
       return exitCode;
     } catch (error: unknown) {
+      if (target === gen && error instanceof AcpTurnFailure) turnUsage = error.usage;
       if (timedOut || dropStale(target, 'session/prompt failure')) return 1;
       return await reportFailure(error);
     } finally {
       clearTimeout(watchdog);
       if (target === gen) {
+        if (exitCode === 0) {
+          emit({ type: 'usage', provider: name, turnId, usage: turnUsage });
+        }
         emit({
           type: 'terminal',
           status:
             exitCode === 0
               ? 'completed'
-              : (signal.aborted || turnCancelledByPtah) && !timedOut
+              : (signal.aborted || turnCancelledByPtah || stoppedByAgent) && !timedOut
                 ? 'interrupted'
                 : 'failed',
           // A retired process (a failed cancel write, a kill-style interrupt)
@@ -1781,10 +1820,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       promptInFlight = false;
       turnApprovals = undefined;
       currentTurnId = undefined;
-      resolveUsageUpdate = undefined;
-      latestUpdateUsage = undefined;
-      latestUpdateUsed = undefined;
-      latestUpdateSize = undefined;
       refusedThisTurn = undefined;
       turnCancelledByPtah = false;
     }
@@ -1889,6 +1924,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const configId =
       typeof option?.['id'] === 'string' ? option['id'] : 'model';
     try {
+      if (profile.strictAdvertisedControls) {
+        requireAdvertisedConfig(option, 'model', model);
+      }
       await writeConfig(
         conn,
         id,
@@ -1921,10 +1959,18 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     ).filter(
       (entry) => entry.configId !== 'model' && entry.configId !== modelId,
     );
-    const applied = await applyConfigEntries(conn, id, entries);
-    acknowledgedEffort = { value: effort };
-    if (entries.length > 0) emit({ type: 'configChanged' });
-    return applied;
+    try {
+      const applied = await applyConfigEntries(conn, id, entries);
+      acknowledgedEffort = { value: effort };
+      if (entries.length > 0) emit({ type: 'configChanged' });
+      return applied;
+    } catch (error: unknown) {
+      if (!profile.strictAdvertisedControls || !(error instanceof AcpTurnFailure)) {
+        throw error;
+      }
+      emitError(error.message, error.code);
+      return false;
+    }
   };
 
   /** Mode ids: the session's `modes`, else the values of a `mode` config option. */
@@ -1953,7 +1999,11 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const effortOption =
       effortConfigId === undefined
         ? undefined
-        : advertisedConfig.find((option) => option['id'] === effortConfigId);
+        : advertisedConfig.find(
+            (option) =>
+              option['id'] === effortConfigId ||
+              (profile.strictAdvertisedControls && option['category'] === effortConfigId),
+          );
     const currentEffort = effortOption?.['currentValue'];
     const effort =
       typeof currentEffort === 'string' && currentEffort ? currentEffort : null;
@@ -2003,6 +2053,9 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     getAvailableCommands: () => availableCommands,
     get exited() {
       return gen.transport.exited;
+    },
+    get stopped() {
+      return gen.transport.stopped ?? gen.transport.exited.then(() => undefined);
     },
     get spawned() {
       // An in-memory transport (specs) has no spawn to wait for.

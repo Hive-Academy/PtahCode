@@ -436,6 +436,36 @@ describe('process generations', () => {
   });
 });
 
+describe('headless approvals after cancellation', () => {
+  it.each(['auto-edit', 'yolo'] as const)('cancels a late edit in %s mode', async (permission) => {
+    const [request] = permissionRequests();
+    let answer: unknown;
+    const h = start({
+      options: { permission, autoApprove: permission === 'yolo' },
+      profile: { cancelBehavior: 'await-reply', grantsWithoutAutoApprove: () => true },
+      script: (agent) => agent.handle('session/prompt', async (params, fake) => {
+        await fake.next((message) => message.method === 'session/cancel');
+        answer = (await fake.request('session/request_permission', {
+          ...request,
+          sessionId: params['sessionId'],
+          toolCall: { toolCallId: 'late-edit', kind: 'edit', title: 'Edit' },
+        })).result;
+        return { result: { stopReason: 'cancelled' } };
+      }),
+    });
+    try {
+      await h.session.start();
+      const turn = h.session.prompt('edit');
+      await h.agents[0].next((message) => message.method === 'session/prompt');
+      await expect(h.session.interrupt()).resolves.toBe(true);
+      await expect(turn).resolves.toBe(1);
+      expect(answer).toEqual({ outcome: { outcome: 'cancelled' } });
+    } finally {
+      h.abort.abort();
+    }
+  });
+});
+
 describe('approvals through a sink (A17)', () => {
   const [executeRequest] = permissionRequests();
 

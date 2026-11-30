@@ -271,9 +271,13 @@ export function createFlatStreamProjector(
           ...base(state.messageId, 'complete'),
           eventType: 'message_complete',
           stopReason: event.status,
+          ...(event.usage && {
+            tokenUsage: { input: event.usage.inputTokens, output: event.usage.outputTokens },
+          }),
         });
         return out;
       }
+      case 'sessionUsage':
       case 'fileChange':
       case 'plan':
       case 'approvalRequested':

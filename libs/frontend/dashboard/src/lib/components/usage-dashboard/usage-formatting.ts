@@ -233,7 +233,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   'opencode-go': 'OpenCode Go',
   'opencode-zen': 'OpenCode Zen',
   antigravity: 'Antigravity',
-  'github-copilot': 'GitHub Copilot',
+  'copilot-cli': 'GitHub Copilot',
   copilot: 'Copilot',
   ollama: 'Ollama',
   'ollama-cloud': 'Ollama Cloud',

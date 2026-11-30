@@ -387,7 +387,7 @@ export class WebviewMessageHandlerService {
    * - Triggered by: User clicking Allow/Deny on agent card permission UI
    * - Message type: MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_RESPONSE
    * - Delegates to: RPC method 'agent:permissionResponse' (registered in AgentRpcHandlers)
-   *   which resolves the pending Promise in CopilotPermissionBridge
+   *   which resolves the pending approval request
    *
    * This handler forwards the raw postMessage to the existing RPC method
    * rather than duplicating the bridge resolution logic.

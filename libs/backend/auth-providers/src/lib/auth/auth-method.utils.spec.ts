@@ -86,7 +86,7 @@ describe('normalizeAuthMethod', () => {
     });
 
     it('maps unknown strings → "apiKey"', () => {
-      expect(normalizeAuthMethod('github-copilot')).toBe('claudeCli');
+      expect(normalizeAuthMethod('unknown-auth')).toBe('claudeCli');
       expect(normalizeAuthMethod('auto')).toBe('claudeCli');
       expect(normalizeAuthMethod('garbage')).toBe('claudeCli');
     });

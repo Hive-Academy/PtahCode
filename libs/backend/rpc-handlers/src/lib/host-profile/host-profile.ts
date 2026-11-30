@@ -27,7 +27,6 @@ export interface HostWiring {
     data: WorktreeCreatedData,
   ) => Promise<string | undefined>;
   /** Bridge Copilot permission prompts into the host UI. */
-  readonly copilotPermission: boolean;
   /** Persist rival-CLI sessions to the parent session's metadata. */
   readonly persistCliSession: boolean;
   /**

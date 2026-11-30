@@ -137,6 +137,8 @@ export interface SpawnedProcessHandle {
    * `undefined` until then; `whenSpawned` is the one every tree-kill site awaits.
    */
   readonly whenSpawned: Promise<number | null>;
+  /** Read after exit to join any descendant sweep started by the spawner. */
+  readonly orphanCleanupDone?: Promise<void>;
   readonly pid: number | undefined;
   readonly killed: boolean;
   readonly exitCode: number | null;

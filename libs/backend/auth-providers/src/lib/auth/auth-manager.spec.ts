@@ -13,9 +13,7 @@
  *
  * No DI container is used — each IAuthStrategy is injected as a jest.Mocked
  * stub via the constructor, matching the pattern in
- * `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle-manager.spec.ts`
- * and the typed-mock style in
- * `libs/backend/agent-sdk/src/lib/copilot-provider/copilot-auth.service.spec.ts`.
+ * `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle-manager.spec.ts`.
  *
  * Source-under-test:
  *   `libs/backend/agent-sdk/src/lib/helpers/auth-manager.ts`
@@ -445,7 +443,7 @@ describe('AuthManager', () => {
       expect(strategies.cli.configure).not.toHaveBeenCalled();
     });
 
-    it.each(['github-copilot', 'openai-codex'])(
+    it.each(['openai-codex'])(
       "routes 'thirdParty' + %s to oauth-proxy",
       async (providerId) => {
         const { manager, strategies } = makeManager({
@@ -990,9 +988,8 @@ describe('AuthManager', () => {
     it.each([
       { ...context, reason: 'legacy-session-start' as const },
       { ...context, hostNativeCodex: false },
-      { ...context, providerId: 'github-copilot' },
     ])(
-      'delegates legacy and Copilot intent to the existing proxy strategy',
+      'delegates legacy Codex intent to the existing OAuth strategy',
       async (intent) => {
         const { manager, strategies } = makeManager();
         strategies.oauthProxy.configure.mockResolvedValue({
@@ -1013,7 +1010,7 @@ describe('AuthManager', () => {
       { normalizedHome: '/home/codex-b' },
       { reason: 'reauth' as const },
       { hostNativeCodex: true },
-      { providerId: 'github-copilot' },
+      { providerId: 'openrouter' },
     ])(
       'serializes incompatible flights without sharing results: %j',
       async (change) => {
@@ -1022,6 +1019,7 @@ describe('AuthManager', () => {
         strategies.oauthProxy.configure
           .mockReturnValueOnce(gate.promise)
           .mockResolvedValue({ configured: true, details: ['second'] });
+        strategies.apiKey.configure.mockResolvedValue({ configured: true, details: ['second'] });
         const intent = { ...context, hostNativeCodex: false };
         const first = manager.configureAuthentication('thirdParty', intent);
         const second = manager.configureAuthentication('thirdParty', {
@@ -1038,7 +1036,7 @@ describe('AuthManager', () => {
         expect(results[0]).not.toBe(results[1]);
         expect(results[1]).toBe(results[2]);
         expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(
-          'hostNativeCodex' in change ? 1 : 2,
+          'hostNativeCodex' in change || 'providerId' in change ? 1 : 2,
         );
       },
     );
@@ -1062,7 +1060,7 @@ describe('AuthManager', () => {
         reason: 'legacy-session-start',
       };
       const second = manager.configureAuthentication('thirdParty', intent);
-      intent.providerId = 'github-copilot';
+      intent.providerId = 'openrouter';
       gate.resolve({ configured: false, details: [] });
       await failure;
       expect((await second).details).toEqual(['legacy']);
@@ -1076,21 +1074,19 @@ describe('AuthManager', () => {
         config: { anthropicProviderId: 'openai-codex' },
       });
       const gate = deferred<AuthConfigureResult>();
-      strategies.oauthProxy.configure
-        .mockReturnValueOnce(gate.promise)
-        .mockResolvedValueOnce({ configured: true, details: ['copilot'] });
+      strategies.oauthProxy.configure.mockReturnValueOnce(gate.promise);
+      strategies.apiKey.configure.mockResolvedValueOnce({ configured: true, details: ['openrouter'] });
       const first = manager.configureAuthentication('thirdParty');
       scopeResolver.read.mockImplementation((key) =>
-        key === 'anthropicProviderId' ? 'github-copilot' : undefined,
+        key === 'anthropicProviderId' ? 'openrouter' : undefined,
       );
       const second = manager.configureAuthentication('thirdParty');
       expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(1);
       gate.resolve({ configured: true, details: ['codex'] });
       expect((await first).details).toEqual(['codex']);
-      expect((await second).details).toEqual(['copilot']);
-      expect(strategies.oauthProxy.configure).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ providerId: 'github-copilot' }),
+      expect((await second).details).toEqual(['openrouter']);
+      expect(strategies.apiKey.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'openrouter' }),
       );
     });
 

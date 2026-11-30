@@ -49,7 +49,6 @@ import {
   type CliProviderInfoKind,
 } from './cli-provider-card-popovers.component';
 import { CliCapabilityDetailComponent } from './cli-capability-detail.component';
-import { CopilotAutoApproveToggleComponent } from './copilot-auto-approve-toggle.component';
 import { cliCapabilityView } from './cli-capability-view';
 
 /** Inline capability facts of the detail (decision 13): icon + label + value, read-only. */
@@ -84,7 +83,6 @@ const NATIVE_CLAMP_CHARS = 72;
     CursorCredentialPopoverComponent,
     CliProviderCardPopoversComponent,
     CliCapabilityDetailComponent,
-    CopilotAutoApproveToggleComponent,
   ],
   encapsulation: ViewEncapsulation.None,
   styleUrl: './lanes-table-detail.component.css',

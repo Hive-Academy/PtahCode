@@ -5,6 +5,6 @@
  * auth-status payloads can name a profile without depending on a backend
  * library.
  */
-export const PROVIDER_SESSION_PROFILE_IDS = ['antigravity', 'grok', 'kimi', 'opencode'] as const;
+export const PROVIDER_SESSION_PROFILE_IDS = ['antigravity', 'copilot', 'grok', 'kimi', 'opencode'] as const;
 
 export type ProviderSessionProfileId = (typeof PROVIDER_SESSION_PROFILE_IDS)[number];

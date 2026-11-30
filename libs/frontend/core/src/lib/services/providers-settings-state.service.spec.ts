@@ -1368,7 +1368,7 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.cliModels().status).toBe('error');
     expect(service.cliAgents().status).toBe('unloaded');
   });
-  it('keeps the existing host OAuth marker inside the state-owned CLI create command', async () => {
+  it('passes a CLI create credential through without synthesizing an OAuth marker', async () => {
     handlers.set('ptahCli:create', async () => success({ success: true }));
     await service.saveSettings(
       {
@@ -1376,8 +1376,8 @@ describe('ProvidersSettingsStateService', () => {
           {
             action: 'create',
             params: {
-              name: 'Copilot',
-              providerId: 'github-copilot',
+              name: 'Kimi Code',
+              providerId: 'kimi-code',
               apiKey: '',
             },
           },
@@ -1388,9 +1388,9 @@ describe('ProvidersSettingsStateService', () => {
     expect(call).toHaveBeenCalledWith(
       'ptahCli:create',
       {
-        name: 'Copilot',
-        providerId: 'github-copilot',
-        apiKey: 'copilot-oauth',
+        name: 'Kimi Code',
+        providerId: 'kimi-code',
+        apiKey: '',
       },
       undefined,
     );
@@ -2425,7 +2425,6 @@ describe('ProvidersSettingsStateService', () => {
       disabledClis: ['copilot'],
       preferredAgentOrder: ['codex', 'ptah-cli-1'],
       maxConcurrentAgents: 3,
-      copilotAutoApprove: false,
       cursorApiKeyConfigured: true,
       cursorApiKeyStored: true,
       cursorApiKeyEnvSet: false,
@@ -2902,13 +2901,12 @@ describe('ProvidersSettingsStateService', () => {
       expect(service.cliTest().data).toBeNull();
     });
 
-    it('labels the signed-in Copilot account and flags a stale Codex token', async () => {
+    it('recognizes a signed-in Copilot CLI and flags a stale Codex token', async () => {
       handlers.set('auth:getAuthStatus', async () =>
         success({
           authMethod: 'apiKey',
           hasApiKey: false,
-          copilotAuthenticated: true,
-          copilotUsername: 'octocat',
+          providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } },
           codexAuthenticated: true,
           codexTokenStale: true,
         }),
@@ -2916,8 +2914,9 @@ describe('ProvidersSettingsStateService', () => {
       await service.refreshConnections();
       const byId = (id: string) =>
         service.connections().data?.find((entry) => entry.id === id);
-      expect(byId('github-copilot')).toMatchObject({
-        accountLabel: 'octocat',
+      expect(byId('copilot-cli')).toMatchObject({
+        accountLabel: null,
+        authMode: 'cli',
         tokenStale: false,
         configured: true,
       });
@@ -2934,12 +2933,11 @@ describe('ProvidersSettingsStateService', () => {
         success({
           authMethod: 'apiKey',
           hasApiKey: false,
-          copilotAuthenticated: false,
-          copilotUsername: 'octocat',
+          providerSessionStatus: { copilot: { installed: true, authenticated: false, signInHint: 'Run copilot then /login.' } },
         }),
       );
       await service.refreshConnections();
-      expect(byId('github-copilot')?.accountLabel).toBeNull();
+      expect(byId('copilot-cli')?.configured).toBe(false);
     });
 
     describe('provider-session connections', () => {

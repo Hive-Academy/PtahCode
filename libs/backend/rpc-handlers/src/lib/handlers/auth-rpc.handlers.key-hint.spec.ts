@@ -30,11 +30,9 @@ import {
   type MockSentryService,
 } from '@ptah-extension/vscode-core/testing';
 import type {
-  IPlatformAuthProvider,
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import {
-  createMockAuthProvider,
   createMockPlatformCommands,
 } from '@ptah-extension/platform-core/testing';
 import type {
@@ -42,7 +40,6 @@ import type {
   SdkAgentAdapter,
 } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
   DraftVerificationService,
   ICodexAuthService,
   ProviderModelsService,
@@ -179,9 +176,6 @@ function makeHarness(
       scopeResolver as unknown as WorkspaceScopeResolver,
     ),
     {
-      isAuthenticated: jest.fn(async () => false),
-    } as unknown as CopilotAuthService,
-    {
       getTokenStatus: jest.fn(async () => ({
         authenticated: false,
         stale: false,
@@ -189,7 +183,6 @@ function makeHarness(
       clearCache: jest.fn(),
     } as unknown as ICodexAuthService,
     createMockPlatformCommands() as unknown as IPlatformCommands,
-    createMockAuthProvider() as unknown as IPlatformAuthProvider,
     {
       performHealthCheck: jest.fn(async () => ({
         available: false,
@@ -280,7 +273,7 @@ describe('AuthRpcHandlers — auth:getApiKeyStatus keyHint', () => {
     const result = (await rpc(h, 'auth:getApiKeyStatus'))
       .data as AuthGetApiKeyStatusResult;
 
-    for (const id of ['github-copilot', 'openai-codex', 'claude-cli']) {
+    for (const id of ['openai-codex', 'claude-cli']) {
       expect(
         result.providers.find((p) => p.provider === id)?.keyHint,
       ).toBeUndefined();

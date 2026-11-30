@@ -123,7 +123,7 @@ describe('provider consumer rows', () => {
   });
 
   it('lists Codex as unsupported for Setup and Memory curator, and provider sessions for every role', () => {
-    const sessions = ['antigravity-cli', 'grok-cli', 'kimi-cli', 'opencode-cli'];
+    const sessions = ['antigravity-cli', 'copilot-cli', 'grok-cli', 'kimi-cli', 'opencode-cli'];
     expect(CURATOR_UNSUPPORTED_PROVIDER_IDS).toEqual(['openai-codex', ...sessions]);
     const [setup, curator, enhancement] = buildConsumerRows(sources(), route, () => null);
     expect(setup.unsupportedProviders).toBe(CURATOR_UNSUPPORTED_PROVIDER_IDS);

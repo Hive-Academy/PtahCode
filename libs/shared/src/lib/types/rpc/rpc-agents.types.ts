@@ -495,7 +495,7 @@ export interface AgentOrchestrationConfig {
   cursorApiKeyEnvSet: boolean;
   /** Codex reasoning effort (empty string = SDK default) */
   codexReasoningEffort: string;
-  /** Copilot reasoning effort (empty string = SDK default) */
+  /** Copilot reasoning effort (empty string = CLI default) */
   copilotReasoningEffort: string;
   /** Grok reasoning effort mapped to its `reasoning_effort` session option. */
   grokReasoningEffort?: string;
@@ -519,8 +519,6 @@ export interface AgentOrchestrationConfig {
   subagentPromptCacheTtl?: SubagentPromptCacheTtlSetting;
   /** Value of the host's `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` env var when set; it overrides the setting. Absent when unset. */
   subagentPromptCacheTtlEnvOverride?: SubagentPromptCacheTtlEnvOverride;
-  /** Auto-approve all Copilot tool calls without user prompt (default: true) */
-  copilotAutoApprove: boolean;
   /** MCP server port (default: 51820) */
   mcpPort: number;
   /** Access granted to external MCP callers (default: 'read-only'). */
@@ -756,8 +754,6 @@ export interface AgentSetConfigParams {
   cursorApiKey?: string;
   /** @deprecated Codex always runs in full-auto headless mode. No-op, kept for backward compat. */
   codexAutoApprove?: boolean;
-  /** Auto-approve all Copilot tool calls (default: true) */
-  copilotAutoApprove?: boolean;
   /** Codex reasoning effort override */
   codexReasoningEffort?: string;
   /** Count of identical lane tool calls at which the lane is asked to hand off (paused at twice the count). Rejected, never clamped, when invalid. */

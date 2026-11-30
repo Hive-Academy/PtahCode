@@ -92,7 +92,7 @@ describe('Performance smoke — PtahFileSettingsManager (Gap E)', () => {
         'authMethod',
         'llm.defaultProvider',
         'provider.openrouter.selectedModel',
-        'agentOrchestration.copilotAutoApprove',
+        'agentOrchestration.hostRouting',
         'reasoningEffort',
       ];
 

@@ -32,7 +32,6 @@ import { ProviderQuotaError } from './provider-quota.error';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
 import type { ProviderQuotaStore } from './provider-quota.store';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
 
 /**
@@ -121,8 +120,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     private readonly providerModels: ProviderModelsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_PROXY_MANAGER)
     private readonly curatorProxyManager: CuratorProxyManager,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuth: ICopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH)
     private readonly openRouterAuth: IOpenRouterAuthService,
     /**
@@ -168,18 +165,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       return null;
     }
 
-    // Past both returns `providerId === requested`, non-empty and not active.
-    const provider = getAnthropicProvider(providerId);
-    const isDirectAnthropic =
-      providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey';
-    if (isDirectAnthropic) {
+    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
       return this.resolveDirectAnthropic();
     }
     if (providerId === 'claudeCli') {
       return this.resolveCli();
     }
 
-    const strategy = resolveStrategy('thirdParty', provider);
+    const strategy = resolveStrategy('thirdParty', getAnthropicProvider(providerId));
     if (strategy === 'cli') {
       return this.resolveCli();
     }
@@ -291,15 +284,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): Promise<OneShotAuthOverride> {
-    // An id the registry does not know (a provider removed in an earlier
-    // release) fails closed before any key is read: `getProviderBaseUrl` would
-    // otherwise route that key to the default provider's host.
-    if (!getAnthropicProvider(providerId)) {
-      throw new ProviderAuthError(
-        providerId,
-        unavailableProviderMessage(providerId),
-      );
-    }
     const providerKey = await this.authSecrets.getProviderKey(providerId);
     if (!providerKey?.trim()) {
       throw new ProviderAuthError(
@@ -354,18 +338,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
   }
 
   private async assertProxyAuthenticated(providerId: string): Promise<void> {
-    if (providerId === 'github-copilot') {
-      const ok =
-        (await this.copilotAuth.isAuthenticated()) ||
-        (await this.copilotAuth.tryRestoreAuth());
-      if (!ok) {
-        throw new ProviderAuthError(
-          providerId,
-          'GitHub Copilot is not authenticated.',
-        );
-      }
-      return;
-    }
     if (providerId === 'openrouter') {
       if (!(await this.openRouterAuth.isAuthenticated())) {
         throw new ProviderAuthError(
@@ -612,6 +584,8 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
         return this.resolveCli();
       // OAuth has no editable draft endpoint; use its authenticated proxy.
       case 'oauth':
+        this.assertKnownProvider(providerId);
+        return this.resolveProxyProvider(providerId, 'mainAgent');
       case 'local-proxy':
         return this.resolveProxyProvider(providerId, 'mainAgent');
       case 'local-native':

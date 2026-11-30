@@ -51,6 +51,7 @@ export const PTAH_CLI_PROVIDER_MARK_IDS: Readonly<Record<string, string>> = {
   'opencode-go': 'opencode-go',
   'openai-codex': 'openai-codex',
   'github-copilot': 'github-copilot',
+  'copilot-cli': 'github-copilot',
   openai: 'openai',
   xai: 'xai',
 };
