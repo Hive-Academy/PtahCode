@@ -273,8 +273,13 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   ): Promise<WorkspaceSetupResolution> {
     const path = workspaceRoot?.trim() ?? '';
     const stored = this.scope.readSetupPair();
-    if (stored.provider === null && stored.model === null) {
-      return this.resolveUnsetSetup(path);
+    if (stored.provider === null) {
+      // No pinned provider: either nothing is stored at all (follow the
+      // workspace's own model too), or only a model preference is stored
+      // (follow the workspace provider, but with this model — #1559).
+      return stored.model === null
+        ? this.resolveUnsetSetup(path)
+        : this.resolveSetupFollowWithModel(path, stored.model);
     }
     return this.resolveSetSetup(path, stored.provider, stored.model);
   }
@@ -297,8 +302,10 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       typeof pair.model === 'string' && pair.model.trim().length > 0
         ? pair.model.trim()
         : null;
-    if (provider === null && model === null) {
-      return this.resolveUnsetSetup(path);
+    if (provider === null) {
+      return model === null
+        ? this.resolveUnsetSetup(path)
+        : this.resolveSetupFollowWithModel(path, model);
     }
     return this.resolveSetSetup(path, provider, model);
   }
@@ -430,6 +437,153 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         : {
             kind: 'invalid',
             source: 'workspace',
+            provider: activeAuth.providerId,
+            model: concreteModel,
+            cause: built.cause,
+          };
+    }
+
+    return {
+      kind: 'unset',
+      snapshot: this.toSetupSnapshot(built.profile),
+    };
+  }
+
+  /**
+   * Resolve Setup when no provider is pinned but a model preference IS
+   * stored (#1559): "Active provider (default)" plus a chosen model. The
+   * provider always follows the workspace's active one, so a later change of
+   * the main connection is picked up on the next resolve, same as
+   * {@link resolveUnsetSetup}. Unlike that fully-unset case, the model comes
+   * from Setup's own stored choice, not the workspace's per-provider setting,
+   * so a model failure attributes to `source: 'setup'`.
+   *
+   * A concrete id saved under one provider can go stale once the active
+   * provider changes — that is the point of following instead of pinning.
+   * Rather than failing, it falls back to the new provider's tier mapping,
+   * the same fallback an unset model already gets, so Setup keeps working
+   * under the new provider instead of surfacing a stale-model error.
+   */
+  private async resolveSetupFollowWithModel(
+    workspacePath: string,
+    requestedModel: string,
+  ): Promise<UnsetSetupResolution> {
+    const activeAuth =
+      await this.profileResolver.resolveSetupWorkspaceAuth(workspacePath);
+
+    if (
+      activeAuth.providerId === 'openai-codex' ||
+      isProviderSessionProviderId(activeAuth.providerId)
+    ) {
+      return {
+        kind: 'invalid',
+        source: 'workspace',
+        provider: activeAuth.providerId,
+        model: requestedModel,
+        cause: 'provider-unsupported',
+      };
+    }
+    if (
+      activeAuth.authMethod === 'thirdParty' &&
+      !getAnthropicProvider(activeAuth.providerId)
+    ) {
+      return {
+        kind: 'invalid',
+        source: 'workspace',
+        provider: activeAuth.providerId,
+        model: requestedModel,
+        cause: 'provider-unknown',
+      };
+    }
+
+    const catalogueProviderId =
+      activeAuth.authMethod === 'thirdParty'
+        ? activeAuth.providerId
+        : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
+
+    const tierFallback = (): string | undefined => {
+      const persistedTiers = this.providerModels.getModelTiers(
+        catalogueProviderId,
+        'mainAgent',
+      );
+      const tiers = this.providerModels.resolveEffectiveTiers(
+        catalogueProviderId,
+        persistedTiers,
+      );
+      const lowerAlias = requestedModel.toLowerCase();
+      const candidates: Array<string | undefined> =
+        lowerAlias === 'opus' || lowerAlias === 'sonnet' || lowerAlias === 'haiku'
+          ? [tiers[lowerAlias], tiers.sonnet, tiers.opus, tiers.haiku]
+          : [tiers.opus, tiers.sonnet, tiers.haiku];
+      return candidates.find(
+        (candidate): candidate is string =>
+          typeof candidate === 'string' && isConcreteModelId(candidate),
+      );
+    };
+
+    let concreteModel: string | undefined;
+    if (isConcreteModelId(requestedModel)) {
+      concreteModel =
+        catalog === null || catalog.includes(requestedModel)
+          ? requestedModel
+          : tierFallback();
+    } else {
+      concreteModel = tierFallback();
+    }
+
+    // Direct Anthropic has no registry `defaultTiers` and no live catalogue,
+    // so no concrete id can resolve above. Keep the tier alias instead, as
+    // the chat path does: the Claude CLI resolves it.
+    if (
+      !concreteModel &&
+      catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID &&
+      isSetupModelIdForAuth(requestedModel, activeAuth.authMethod)
+    ) {
+      concreteModel = requestedModel.toLowerCase();
+    }
+
+    if (!concreteModel) {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider: activeAuth.providerId,
+        model: requestedModel,
+        cause: 'model-missing',
+      };
+    }
+
+    if (
+      catalog !== null &&
+      !isTierAliasModelId(concreteModel) &&
+      !catalog.includes(concreteModel)
+    ) {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider: activeAuth.providerId,
+        model: concreteModel,
+        cause: 'model-stale',
+      };
+    }
+
+    const built = await this.profileResolver.buildSetupProfile(
+      activeAuth,
+      workspacePath,
+      concreteModel,
+    );
+    if (!built.ok) {
+      return built.kind === 'unavailable'
+        ? {
+            kind: 'unavailable',
+            source: 'setup',
+            provider: activeAuth.providerId,
+            model: concreteModel,
+            cause: 'provider-unavailable',
+          }
+        : {
+            kind: 'invalid',
+            source: 'setup',
             provider: activeAuth.providerId,
             model: concreteModel,
             cause: built.cause,
