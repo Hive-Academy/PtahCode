@@ -6,10 +6,10 @@ The Claude SDK output iterator returned `done: true` around 15:37:27 UTC. Ptah t
 
 ## Evidence
 
-Paths below are relative to the worktree unless otherwise indicated. Installed source line numbers refer to `C:\Users\abdal\AppData\Local\Programs\Ptah\resources\app.asar\main.mjs.map` and its embedded sources. The package inside that archive is Claude Agent SDK 0.3.329.
+Paths below are relative to the worktree unless otherwise indicated. Installed source line numbers refer to `%USERPROFILE%\AppData\Local\Programs\Ptah\resources\app.asar\main.mjs.map` and its embedded sources. The package inside that archive is Claude Agent SDK 0.3.329.
 
-- **E** = `C:\Users\abdal\AppData\Roaming\Ptah\logs\Ptah Electron-2026-11-30.log`
-- **T** = `C:\Users\abdal\.claude\projects\D--projects-PtahCode\1f8bc698-7c17-459f-8773-36f949115574.jsonl`
+- **E** = `%USERPROFILE%\AppData\Roaming\Ptah\logs\Ptah Electron-2026-11-30.log`
+- **T** = `%USERPROFILE%\.claude\projects\D--projects-PtahCode\1f8bc698-7c17-459f-8773-36f949115574.jsonl`
 - **Prior** = `D:\projects\PtahCode\.ptah\tmp\lane-completion-delivery-investigation.md`
 
 1. **Clock and identity.** E:186276 maps tab `2b524c94-ba6d-4e52-a2d0-7cc1530ab271` to parent `1f8bc698-7c17-459f-8773-36f949115574`. Both the Electron log and transcript use ISO timestamps ending in `Z` (E:186405, T:934), so the quoted times have zero UTC offset. The Windows host reported Egypt Standard Time, UTC+02:00 on that date.
