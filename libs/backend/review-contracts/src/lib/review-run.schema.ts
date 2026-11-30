@@ -24,6 +24,7 @@ export const ReviewStageNameSchema = z.enum([
   'checks',
   'triage',
   'lenses',
+  'lens-attempt',
   'verification',
   'identity',
   'publication',

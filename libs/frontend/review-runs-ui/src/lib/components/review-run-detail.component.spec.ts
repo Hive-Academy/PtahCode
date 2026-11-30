@@ -112,6 +112,28 @@ describe('ReviewRunDetailComponent', () => {
     expect(host.querySelectorAll('[data-testid="review-detail-stages"] li')).toHaveLength(2);
     expect(host.textContent).not.toContain('Weaker evidence');
   });
+  it('labels an earlier lens try in the stage grid without counting it as lens coverage', () => {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+      rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
+    } }] });
+    const fixture = TestBed.createComponent(ReviewRunDetailComponent);
+    fixture.componentRef.setInput('run', {
+      ...run, status: 'succeeded', stages: [
+        { name: 'lens-attempt', status: 'partial', family: 'codex', scope: 'security-privacy',
+          durationMs: 100, error: 'status-failed: usage-limit', artifactPath: null },
+        { name: 'lenses', status: 'succeeded', family: 'claude', scope: 'security-privacy',
+          durationMs: 500, error: null, artifactPath: null },
+      ],
+    } satisfies ReviewRun);
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const cards = host.querySelectorAll('[data-testid="review-detail-stages"] li');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].firstElementChild?.textContent?.trim()).toBe('Earlier lens try (security-privacy)');
+    expect(cards[0].textContent).toContain('status-failed: usage-limit');
+    expect(host.querySelector('[data-testid="review-detail-lens-count"]')?.textContent).toContain('1 of 1 lenses completed');
+  });
   it('shows no lens count when the run has no lens record', () => {
     TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
