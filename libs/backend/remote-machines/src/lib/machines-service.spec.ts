@@ -5,6 +5,7 @@ import {
   MachineConnection,
   type MachineConnectionOptions,
 } from './machine-connection';
+import type { runSshWorkerCommand } from './ssh-worker-commands';
 
 describe('MachinesService', () => {
   it('reloads a recovered credential on startup retry of a cached unpaired connection', async () => {
@@ -634,7 +635,7 @@ describe('pairing review regressions', () => {
       webviewManager: { broadcastMessage: async () => undefined },
       ptahVersion: '1',
       createConnection: () => h.connection as unknown as MachineConnection,
-      sshCommand,
+      sshCommand: sshCommand as unknown as typeof runSshWorkerCommand,
     });
     await service.list();
     await expect(service.pairViaSsh('local')).rejects.toThrow(
@@ -655,7 +656,7 @@ describe('pairing review regressions', () => {
       webviewManager: { broadcastMessage: async () => undefined },
       ptahVersion: '1',
       createConnection: () => h.connection as unknown as MachineConnection,
-      sshCommand,
+      sshCommand: sshCommand as unknown as typeof runSshWorkerCommand,
     });
     await service.list();
     const first = service.pairViaSsh('local');
