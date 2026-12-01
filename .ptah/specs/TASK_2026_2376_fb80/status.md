@@ -27,3 +27,4 @@ was running; read `gh pr checks 1590`. Steps 2 and 3 are not created yet.
   `Include /etc/ssh/sshd_config.d/*.conf`, default `/run/sshd.pid`, `UsePAM yes`, plus an unrelated local account.
   PID fallback must verify a real listener re-exec, not only signal delivery.
 - B15 MUST migrate MachinesService.pairViaSsh (and status calls) to the pinned invocation; until then they reject with pin-required at runtime (tests mock the runner, so they do not show it). Remove the D23 test-only casts in machines-service.spec.ts. (B08, 2026-12-01)
+- B13/B15 MUST migrate MachinesService enrollment (machines-service.ts:245-265) from token-store set() to preflight + stage(machineId, freshSlotId, token, effectivePolicy, acknowledgePlaintext), commit only the slot ID, and deletePending on rollback; today it deletes the legacy credential on any commit failure. (B07 interim report, 2026-12-01)
