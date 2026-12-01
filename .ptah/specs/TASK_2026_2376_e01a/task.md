@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2376_e01a
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Isolate Setup queries from main chat authentication health
 depends_on: []
