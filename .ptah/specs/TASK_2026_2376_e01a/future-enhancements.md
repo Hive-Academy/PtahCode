@@ -7,3 +7,5 @@ No additional implementation is authorized by this list.
 - Setup picker availability/catalog wording remains an observed issue in the prior package. This task does not change that UI or claim it is fixed.
 
 These are source/incident observations, not a roadmap commitment or verified runtime improvement.
+
+- Observed in corrected packaged runtime: provider quota text is written as4 completed analysis outputs and indexed in CLAUDE.md. A separately scoped follow-up should distinguish provider failure from useful output before completion/indexing. No fix was added to this task.
