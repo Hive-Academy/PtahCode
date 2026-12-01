@@ -909,6 +909,7 @@ export class ProviderConsumerAssignmentsComponent {
       route?.providers ?? [],
       !!inheritedId,
       row.unsupportedProviders,
+      row.name,
     );
   }
   protected toggleEdit(id: ProviderConsumerId): void {

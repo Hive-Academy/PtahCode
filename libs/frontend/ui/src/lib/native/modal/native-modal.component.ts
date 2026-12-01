@@ -159,10 +159,6 @@ export function updatePtahDialogName(ref: DialogRef, label?: string, labelledBy?
         radial-gradient(farthest-side at 50% 0, rgb(0 0 0 / 0.14), transparent) top / 100% 0.75rem no-repeat scroll,
         radial-gradient(farthest-side at 50% 100%, rgb(0 0 0 / 0.14), transparent) bottom / 100% 0.75rem no-repeat scroll;
     }
-
-    :host-context([data-glass='on']) .ptah-modal-scroll-shadow {
-      background: none;
-    }
   `,
 })
 export class NativeModalComponent implements OnDestroy {
@@ -217,6 +213,7 @@ export class NativeModalComponent implements OnDestroy {
             viewContainerRef: this.viewContainerRef,
             ariaLabel: this.ariaLabel(),
             ariaLabelledBy: this.ariaLabelledby(),
+            backdropClass: ['cdk-overlay-dark-backdrop', 'ptah-modal-backdrop'],
             // The panel trap below owns the first Tab stop. The dialog's own
             // autofocus would land on that trap's start anchor and jump to the
             // last control.
