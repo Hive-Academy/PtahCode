@@ -93,7 +93,6 @@ const AGENT_CONTROL_TOOLS: ReadonlySet<string> = new Set([
   'ptah_agent_message_ack',
   'ptah_agent_report',
   'ptah_agent_stop',
-  'ptah_agent_wait',
   'ptah_session_start',
   'ptah_session_send',
   'ptah_session_stop',

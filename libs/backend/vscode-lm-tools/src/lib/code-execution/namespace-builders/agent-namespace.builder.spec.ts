@@ -372,7 +372,7 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
       expect.objectContaining({
         parentSessionId: undefined,
         notice: expect.stringContaining(
-          'completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.',
+          'completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.',
         ),
       }),
     );
@@ -1292,6 +1292,21 @@ describe('buildAgentNamespace — thin delegates', () => {
     );
   });
 
+  it('read() refuses an agent that belongs to another workspace, same as getStatus', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.getStatus.mockImplementation(() => {
+      throw new Error(
+        'Agent x exists but belongs to another workspace: its working directory is /other, and this call is scoped to /mine.',
+      );
+    });
+
+    await expect(buildAgentNamespace(deps).read('x')).rejects.toThrow(
+      /belongs to another workspace/,
+    );
+    expect(mocks.processManager.getStatus).toHaveBeenCalledWith('x');
+    expect(mocks.processManager.readOutput).not.toHaveBeenCalled();
+  });
+
   it('message() routes through sendToAgent and RETURNS the outcome', async () => {
     // The outcome must not be swallowed: `unsupported` means nothing was
     // delivered and `interrupt-resume` means a turn's partial work is gone.
@@ -1923,6 +1938,37 @@ describe('buildAgentNamespace — spawn boundary', () => {
       } as unknown as SpawnAgentRequest),
     ).rejects.toThrow(/"effort" must be a string of 1 to 32 characters/);
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses plan permission combined with declared deliverables, same message as the MCP schema', async () => {
+    const { deps, mocks } = makeDeps();
+
+    await expect(
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        permission: 'plan',
+        deliverables: ['report.md'],
+      } as unknown as SpawnAgentRequest),
+    ).rejects.toThrow(
+      /permission "plan" refuses writes, so declared deliverables can never be produced/,
+    );
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('allows plan permission alone, and deliverables under another permission, without refusing', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'spawned-1' } as SpawnAgentResult);
+
+    await buildAgentNamespace(deps).spawn({
+      task: 't',
+      permission: 'plan',
+    } as unknown as SpawnAgentRequest);
+    await buildAgentNamespace(deps).spawn({
+      task: 't',
+      permission: 'yolo',
+      deliverables: ['report.md'],
+    } as unknown as SpawnAgentRequest);
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(2);
   });
 
   it('passes a valid effort through to a system-CLI lane', async () => {

@@ -109,6 +109,33 @@ describe('AgentSpawnArgsSchema', () => {
     expect(AgentSpawnArgsSchema.safeParse({ task: 't', network: 'open' }).success).toBe(false);
   });
 
+  it('refuses plan permission combined with declared deliverables', () => {
+    const planWithDeliverables = AgentSpawnArgsSchema.safeParse({
+      task: 't',
+      permission: 'plan',
+      deliverables: ['report.md'],
+    });
+    expect(planWithDeliverables.success).toBe(false);
+    // Plan alone, and deliverables under any other permission, both remain fine.
+    expect(
+      AgentSpawnArgsSchema.safeParse({ task: 't', permission: 'plan' }).success,
+    ).toBe(true);
+    expect(
+      AgentSpawnArgsSchema.safeParse({
+        task: 't',
+        permission: 'ask',
+        deliverables: ['report.md'],
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentSpawnArgsSchema.safeParse({
+        task: 't',
+        permission: 'plan',
+        deliverables: [],
+      }).success,
+    ).toBe(true);
+  });
+
   it('accepts only a boolean force override', () => {
     expect(
       AgentSpawnArgsSchema.safeParse({ task: 't', force: true }).success,

@@ -1,5 +1,6 @@
 import {
-  CLI_LANE_BUILT_IN_NETWORK_ORDER, CLI_LANE_BUILT_IN_PERMISSION_ORDER, PTAH_CLI_PERMISSION_CAPABILITIES, resolveCliLaneDefaultPair,
+  CLI_LANE_BUILT_IN_NETWORK_ORDER, CLI_LANE_BUILT_IN_PERMISSION_ORDER, PTAH_CLI_PERMISSION_CAPABILITIES,
+  laneDeliverablesPlanRefusal, resolveCliLaneDefaultPair,
 } from './cli-lane-defaults.types';
 
 describe('resolveCliLaneDefaultPair', () => {
@@ -41,5 +42,25 @@ describe('resolveCliLaneDefaultPair', () => {
   it('rejects a partial row without a supported pair', () => {
     expect(resolveCliLaneDefaultPair(PTAH_CLI_PERMISSION_CAPABILITIES, { network: 'deny' }))
       .toHaveProperty('unsupported');
+  });
+});
+
+describe('laneDeliverablesPlanRefusal', () => {
+  it('refuses plan permission combined with declared deliverables', () => {
+    expect(laneDeliverablesPlanRefusal({ permission: 'plan', deliverables: ['report.md'] }))
+      .toMatch(/permission "plan" refuses writes/);
+  });
+
+  it('allows plan permission alone', () => {
+    expect(laneDeliverablesPlanRefusal({ permission: 'plan' })).toBeUndefined();
+  });
+
+  it('allows deliverables under a non-plan permission', () => {
+    expect(laneDeliverablesPlanRefusal({ permission: 'yolo', deliverables: ['report.md'] }))
+      .toBeUndefined();
+  });
+
+  it('allows an empty deliverables list under plan permission', () => {
+    expect(laneDeliverablesPlanRefusal({ permission: 'plan', deliverables: [] })).toBeUndefined();
   });
 });

@@ -814,7 +814,7 @@ export function buildAgentSpawnTool({
     description:
       `Spawn an independent headless lane for a task. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: the cli enum lists supported adapters, not installed agents; choose a listed system CLI or ptahCliId. ` +
       'Declare every required file in deliverables so completion verifies it was written. Spawn is asynchronous: continue work, then use the completion signal or ' +
-      `${transport === 'stdio' ? 'agent_wait' : 'ptah_agent_wait'}; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
+      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
       'Resume with resume_session_id. modelTier selects capability tier; model is a CLI-specific model ID. Follow the agent-lanes skill for the full lane contract.',
     inputSchema: {
       type: 'object',
