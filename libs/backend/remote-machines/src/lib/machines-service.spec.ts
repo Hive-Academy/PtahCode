@@ -1,674 +1,1191 @@
-import { MachinesService } from './machines-service';
-import { MachineRegistry } from './machine-registry';
-import { MachineTokenStore } from './machine-token-store';
+import type {
+  WorkerMethod,
+  WorkerMethodParams,
+} from '@ptah-extension/worker-protocol';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MESSAGE_TYPES,
+  type MachinePairingSelection,
+  type MachineSecurityProfile,
+} from '@ptah-extension/shared';
 import {
   MachineConnection,
   type MachineConnectionOptions,
 } from './machine-connection';
-import type { runSshWorkerCommand } from './ssh-worker-commands';
+import { MachineRegistry, type MachineRegistryData } from './machine-registry';
+import {
+  MachineSecurityStore,
+  type MachineSecurityRecord,
+} from './machine-security-store';
+import { MachineTokenStore } from './machine-token-store';
+import {
+  MachinesService,
+  type MachinesServiceOptions,
+} from './machines-service';
+import { SshHostTrustError, type PinnedSshInvocation } from './ssh-host-trust';
+import {
+  SshWorkerCommandError,
+  type PairOptions,
+  type SshWorkerWorkspace,
+} from './ssh-worker-commands';
+
+const workspaceId = 'ws_0123456789ab';
+const selection = {
+  mode: 'selected',
+  workspaceIds: [workspaceId],
+} satisfies MachinePairingSelection;
+const pairOptions = { selection, acknowledgePlaintext: true };
+const code = 'ABCD-1234';
+const lan = {
+  preset: 'trusted-lan',
+  overrides: {},
+} satisfies MachineSecurityProfile;
+const remote = {
+  preset: 'remote-vps',
+  overrides: { hostKey: 'auto-pin', tokenStorage: 'keyring-preferred' },
+} satisfies MachineSecurityProfile;
+const strict = {
+  preset: 'strict',
+  overrides: { hostKey: 'auto-pin', tokenStorage: 'keyring-preferred' },
+} satisfies MachineSecurityProfile;
+
+const endpoint = {
+  alias: 'host',
+  host: 'example.test',
+  port: 22,
+  user: 'operator',
+  pinRef: 'test-pin',
+};
+const pin = {
+  endpoint,
+  fingerprint: 'SHA256:' + 'A'.repeat(43),
+  verifiedBy: 'auto-pin',
+} as const;
+const tunnelKey = {
+  endpoint,
+  operationId: 'test-op',
+  tag: 'test-op',
+  publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43),
+};
+const invocation: PinnedSshInvocation = {
+  route: {
+    alias: 'host',
+    host: endpoint.host,
+    port: 22,
+    user: endpoint.user,
+    proxyJump: null,
+  },
+  knownHostsFile: '/test/known_hosts',
+  hostKeyAlias: endpoint.pinRef,
+  args: ['-o', 'StrictHostKeyChecking=yes'],
+};
+
+type ExchangeResult = Awaited<ReturnType<MachineConnection['exchange']>>;
+function exchanged(workerMachineId = 'worker-a'): ExchangeResult {
+  return {
+    token: 'new-secret',
+    tokenId: 'grant-id',
+    workerMachineId,
+    grant: { machineId: workerMachineId, workspaceIds: [workspaceId] },
+  };
+}
+
+class TestConnection extends MachineConnection {
+  readonly revoke = jest.fn(async () => undefined);
+  readonly connectMock = jest.fn(async () => undefined);
+  readonly exchangeMock = jest.fn(async () => exchanged());
+  readonly requirementsChanged = jest.fn();
+  readonly remoteCall = jest.fn();
+  snapshot: NonNullable<MachineConnectionOptions['requirements']>;
+
+  constructor(readonly init: MachineConnectionOptions) {
+    super(init);
+    if (!init.requirements) throw new Error('Missing requirements');
+    this.snapshot = init.requirements;
+  }
+
+  override connect() {
+    return this.connectMock();
+  }
+
+  override async setRequirements(requirements: typeof this.snapshot) {
+    this.snapshot = requirements;
+    this.requirementsChanged(requirements);
+    return super.setRequirements(requirements);
+  }
+
+  override async exchange(
+    ...[code, validate]: Parameters<MachineConnection['exchange']>
+  ) {
+    this.remoteCall('exchange', code);
+    const result = await this.exchangeMock();
+    await validate?.(result, this.revoke);
+    return result;
+  }
+
+  override async call<M extends WorkerMethod>(
+    method: M,
+    params: WorkerMethodParams<M>,
+  ) {
+    this.remoteCall(method, params);
+    return super.call(method, params);
+  }
+}
+
+function latch() {
+  let release: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, resolve: release };
+}
+
+let root: string;
+let services: MachinesService[];
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'ptah-b15-'));
+  services = [];
+});
+
+afterEach(async () => {
+  for (const service of services) service.dispose();
+  // Disposal schedules its reconciliation after queued serialized writes.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await rm(root, { recursive: true, force: true });
+});
+
+async function fixture({
+  entries = [{ machineId: 'local', alias: 'host' }],
+  record = { profile: lan, pin },
+  legacy = false,
+  oldToken = false,
+  autoList = true,
+  protectedStorage = false,
+}: {
+  entries?: MachineRegistryData['machines'];
+  record?: MachineSecurityRecord;
+  legacy?: boolean;
+  oldToken?: boolean;
+  autoList?: boolean;
+  protectedStorage?: boolean;
+} = {}) {
+  const registry = new MachineRegistry(join(root, 'machines.json'));
+  await registry.write({ machines: entries });
+  const security = new MachineSecurityStore(join(root, 'security.json'));
+  if (!legacy) await security.update('local', () => record);
+  const data = new Map<string, string>();
+  if (oldToken)
+    for (const { machineId } of entries)
+      data.set('remote-machine:' + machineId + ':token', 'prior-secret');
+  const get = jest.fn(async (key: string) => data.get(key));
+  const removeSecret = jest.fn(async (key: string) => {
+    data.delete(key);
+  });
+  const store = jest.fn(async (key: string, value: string) => {
+    data.set(key, value);
+  });
+  const storeProtected = jest.fn(async (key: string, value: string) => {
+    data.set(key, value);
+  });
+  const tokens = new MachineTokenStore({
+    get,
+    delete: removeSecret,
+    store,
+    ...(protectedStorage && {
+      getStorageBackend: () => 'protected' as const,
+      storeProtected,
+    }),
+    onDidChange: () => ({
+      dispose() {
+        /* no subscriptions */
+      },
+    }),
+  });
+  const trust: MachinesServiceOptions['trust'] = {
+    observe: jest.fn(async () => ({
+      observationId: 'observed',
+      fingerprint: pin.fingerprint,
+      host: endpoint.host,
+      port: 22,
+    })),
+    confirm: jest.fn(async () => ({
+      status: 'pending-first-connect' as const,
+      fingerprint: pin.fingerprint,
+    })),
+    async useApproved(request, _observationId, verify) {
+      const candidate = {
+        ...invocation,
+        route: { ...invocation.route, alias: request.alias },
+      };
+      const result = await verify(candidate, new AbortController().signal);
+      if (result.status === 'failed')
+        throw new SshHostTrustError(result.reason);
+      return {
+        pin: { ...pin, endpoint: { ...endpoint, alias: request.alias } },
+        value: result.value,
+      };
+    },
+    pinned: jest.fn(async (alias) => ({
+      ...invocation,
+      route: { ...invocation.route, alias },
+    })),
+    retire: jest.fn(),
+  };
+  const operator = jest.fn(
+    async (
+      _target: PinnedSshInvocation | string,
+      verb: 'status' | 'pair' | 'workspace-list',
+      _options?: PairOptions,
+    ) => (verb === 'pair' ? { code, expiresAt: 10, workspaces: [] } : {}),
+  );
+  const inventory = jest.fn(async (): Promise<SshWorkerWorkspace[]> => [
+    { workspaceId, name: 'workspace', path: '/workspace' },
+  ]);
+  // Model both production overloads, including the inventory result type.
+  function sshCommand(
+    target: PinnedSshInvocation,
+    verb: 'workspace-list',
+    options?: PairOptions,
+  ): Promise<SshWorkerWorkspace[]>;
+  function sshCommand(
+    target: PinnedSshInvocation | string,
+    verb: 'status' | 'pair',
+    options?: PairOptions,
+  ): Promise<unknown>;
+  function sshCommand(
+    target: PinnedSshInvocation | string,
+    verb: 'status' | 'pair' | 'workspace-list',
+    options?: PairOptions,
+  ): Promise<unknown> {
+    return verb === 'workspace-list'
+      ? inventory()
+      : operator(target, verb, options);
+  }
+  const cleanup = jest.fn(
+    async (): Promise<
+      Awaited<ReturnType<MachinesServiceOptions['tunnel']['cleanup']>>
+    > => ({ status: 'removed' }),
+  );
+  const install = jest.fn(
+    async (): Promise<
+      Awaited<ReturnType<MachinesServiceOptions['tunnel']['install']>>
+    > => {
+      await security.update(
+        'local',
+        (latest) => latest && { ...latest, pendingCleanup: tunnelKey },
+      );
+      return {
+        status: 'failed',
+        disposition: 'refused',
+        reason: 'verification-failed',
+        cleanup: {
+          status: 'pending',
+          operationId: tunnelKey.operationId,
+          reason: 'ssh-unreachable',
+        },
+      };
+    },
+  );
+  const verifyWorkerHost = jest.fn(async () => 'worker-a');
+  const connections = new Map<string, TestConnection>();
+  const broadcastMessage = jest.fn<
+    ReturnType<MachinesServiceOptions['webviewManager']['broadcastMessage']>,
+    Parameters<MachinesServiceOptions['webviewManager']['broadcastMessage']>
+  >(async () => undefined);
+  const sshAliases = jest.fn(async () => ['host']);
+  const logger = { error: jest.fn() };
+  const createConnection = jest.fn((options: MachineConnectionOptions) => {
+    const connection = new TestConnection(options);
+    connections.set(options.machineId, connection);
+    return connection;
+  });
+  const service = new MachinesService({
+    registry,
+    security,
+    trust,
+    tokens,
+    sshCommand,
+    verifyWorkerHost,
+    tunnel: {
+      install,
+      confirmInstall: install,
+      cleanup,
+      identityFile: () => '/test/id_ed25519',
+    },
+    createConnection,
+    webviewManager: { broadcastMessage },
+    sshAliases,
+    logger,
+    ptahVersion: '1',
+  });
+  services.push(service);
+  if (autoList) await service.list();
+  function connection(id = 'local') {
+    const conn = connections.get(id);
+    if (!conn) throw new Error('Missing connection');
+    return conn;
+  }
+  return {
+    service,
+    createConnection,
+    broadcastMessage,
+    sshAliases,
+    logger,
+    storeProtected,
+    registry,
+    security,
+    tokens,
+    trust,
+    verifyWorkerHost,
+    get,
+    store,
+    removeSecret,
+    operator,
+    inventory,
+    cleanup,
+    install,
+    connection,
+    data,
+  };
+}
 
 describe('MachinesService', () => {
-  it('reloads a recovered credential on startup retry of a cached unpaired connection', async () => {
-    let stored: string | undefined;
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'unpaired',
-      hasToken: jest.fn(() => stored === 'loaded'),
-      setWorkerMachineId: jest.fn(),
-      setToken: jest.fn((token: string) => {
-        expect(token).toBe('recovered-secret');
-        connection.state = 'offline';
-        stored = 'loaded';
-      }),
-      retry: jest.fn(async () => {
-        if (connection.state === 'offline') connection.state = 'connected';
-      }),
-    };
-    const tokens = { get: jest.fn(async () => stored ?? undefined) };
-    const service = new MachinesService({
-      registry: {
-        read: async () => ({
-          machines: [
-            { machineId: 'local', alias: 'host', workerMachineId: 'worker' },
-          ],
-        }),
-      } as unknown as MachineRegistry,
-      tokens: tokens as unknown as MachineTokenStore,
-      webviewManager: { broadcastMessage: async () => undefined },
-      ptahVersion: '1',
-      createConnection: () => connection as unknown as MachineConnection,
-    });
-    expect((await service.list()).machines[0].state).toBe('unpaired');
-    stored = 'recovered-secret';
-    expect((await service.retry('local')).machine.state).toBe('connected');
-    expect(tokens.get).toHaveBeenCalledTimes(2);
-    expect(connection.setWorkerMachineId).toHaveBeenCalledWith('worker');
-    expect(connection.setToken).toHaveBeenCalledTimes(1);
-    expect(connection.retry).toHaveBeenCalledTimes(1);
-  });
-  it('serializes add and offline removal while deleting local credentials', async () => {
-    let machines: { machineId: string; alias: string }[] = [];
-    const registry = {
-      read: async () => ({ machines }),
-      write: async (value: { machines: typeof machines }) => {
-        machines = value.machines;
-      },
-    } as unknown as MachineRegistry;
-    const deleted: string[] = [];
-    const tokens = {
-      get: async () => undefined,
-      delete: async (id: string) => {
-        deleted.push(id);
-      },
-    } as unknown as MachineTokenStore;
-    const service = new MachinesService({
-      registry,
-      tokens,
-      ptahVersion: '1',
-      webviewManager: { broadcastMessage: async () => undefined },
-      sshAliases: async () => ['host'],
-    });
-    const added = await service.add('host');
-    expect(added.machine.state).toBe('unpaired');
-    expect(await service.remove(added.machine.machineId)).toEqual({
-      removed: true,
-      revokedOnWorker: false,
-    });
-    expect(machines).toEqual([]);
-    expect(deleted).toEqual([added.machine.machineId]);
-    service.dispose();
-    service.dispose();
-  });
-});
-
-describe('MachinesService removal and pairing', () => {
-  function fixture(
-    state: 'connected' | 'unpaired',
-    revoke: () => Promise<object>,
-  ) {
-    let machines = [{ machineId: 'm', alias: 'host' }];
-    const order: string[] = [];
-    const connection = {
-      machineId: 'm',
-      alias: 'host',
-      state,
-      call: jest.fn(async (method: string) => {
-        order.push(method);
-        return revoke();
-      }),
-      dispose: jest.fn(() => order.push('dispose')),
-      exchange: jest.fn(async () => ({
-        token: 'secret-token',
-        workerMachineId: 'm',
-        tokenId: 't',
-        grant: { machineId: 'm', workspaceIds: [] },
-      })),
-      setToken: jest.fn(() => {
-        connection.state = 'connected';
-      }),
-      clearToken: jest.fn(),
-      setWorkerMachineId: jest.fn(),
-      connect: jest.fn(async () => undefined),
-    };
-    const registry = {
-      read: async () => ({ machines }),
-      write: async (value: { machines: typeof machines }) => {
-        machines = value.machines;
-        order.push('registry');
-      },
-    } as unknown as MachineRegistry;
-    const tokens = {
-      get: async () => undefined,
-      set: jest.fn(async () => {
-        order.push('token.set');
-      }),
-      delete: jest.fn(async () => {
-        order.push('token.delete');
-      }),
-    } as unknown as MachineTokenStore;
-    const service = new MachinesService({
-      registry,
-      tokens,
-      ptahVersion: '1',
-      webviewManager: { broadcastMessage: async () => undefined },
-      createConnection: () => connection as unknown as MachineConnection,
-    });
-    return {
-      service,
-      connection,
-      tokens,
-      order,
-      registry,
-      machines: () => machines,
-    };
-  }
-  it('revokes before deleting token, registry and transport', async () => {
-    const f = fixture('connected', async () => ({}));
-    await f.service.list();
-    expect(await f.service.remove('m')).toEqual({
-      removed: true,
-      revokedOnWorker: true,
-    });
-    expect(f.order).toEqual([
-      'token.revokeSelf',
-      'token.delete',
-      'registry',
-      'dispose',
+  it('registers valid aliases and serializes competing adds', async () => {
+    const { service, registry } = await fixture();
+    const results = await Promise.allSettled([
+      service.add('other'),
+      service.add('other'),
     ]);
-    expect(f.machines()).toEqual([]);
-    expect(f.connection.dispose).toHaveBeenCalledTimes(1);
+    expect(results.map(({ status }) => status)).toEqual([
+      'fulfilled',
+      'rejected',
+    ]);
+    expect((await registry.read()).machines.map(({ alias }) => alias)).toEqual([
+      'host',
+      'other',
+    ]);
   });
-  it('keeps the registry entry if token deletion fails', async () => {
-    const f = fixture('unpaired', async () => ({}));
-    await f.service.list();
-    jest.spyOn(f.tokens, 'delete').mockImplementationOnce(async () => {
-      f.order.push('token.delete');
-      throw new Error('keyring failed');
+
+  it('uses pinned status and discovery and binds All selection to that inventory', async () => {
+    const { service, operator, inventory } = await fixture();
+    const draft = await service.draftCreate({
+      alias: 'host',
+      machineId: 'local',
+      profile: lan,
     });
-    await expect(f.service.remove('m')).rejects.toMatchObject({
-      code: 'MACHINE_UNREACHABLE',
-    });
-    expect(f.machines()).toHaveLength(1);
-    expect(f.order).toEqual(['token.delete', 'dispose']);
+    await service.sshStatus('local');
+    expect(operator).toHaveBeenCalledWith(invocation, 'status', undefined);
+    const result = await service.inventory(draft);
+    expect(result.status).toBe('available');
+    expect(inventory).toHaveBeenCalledTimes(1);
+    await expect(
+      service.pairViaSsh('local', {
+        selection: {
+          mode: 'all',
+          inventoryId: 'unknown',
+          workspaceIds: [workspaceId],
+        },
+        draft,
+      }),
+    ).rejects.toThrow('stale');
+    expect(operator).toHaveBeenCalledTimes(1);
   });
-  it('leaves an unpaired entry if registry writing fails after token deletion', async () => {
-    const f = fixture('unpaired', async () => ({}));
-    await f.service.list();
+
+  it('requires explicit scope and uses a single pinned assisted call with a 600 second TTL', async () => {
+    const { service, operator, security, connection } = await fixture();
+    await expect(service.pairViaSsh('local')).rejects.toThrow(
+      'Select at least one workspace',
+    );
+    const first = service.pairViaSsh('local', pairOptions);
+    await expect(service.pairViaSsh('local', pairOptions)).rejects.toThrow(
+      'already in progress',
+    );
+    await expect(first).resolves.toMatchObject({
+      machine: { machineId: 'local' },
+    });
+    expect(operator).toHaveBeenCalledTimes(1);
+    expect(operator).toHaveBeenCalledWith(invocation, 'pair', {
+      workspaces: [workspaceId],
+      ttlSeconds: 600,
+    });
+    expect(connection().exchangeMock).toHaveBeenCalledTimes(1);
+    expect(
+      (await security.read('local'))?.credential?.committedSlot,
+    ).toBeTruthy();
+  });
+
+  it('offers the manual route when the alias operator identity is unavailable', async () => {
+    const { service, operator, connection } = await fixture();
+    operator.mockRejectedValueOnce(
+      new SshWorkerCommandError('operator-unavailable', 'Unavailable'),
+    );
+    await expect(
+      service.pairViaSsh('local', pairOptions),
+    ).rejects.toMatchObject({
+      message: 'Use manual pairing',
+      enrollment: { status: 'operator-unavailable' },
+    });
+    expect(connection().exchangeMock).not.toHaveBeenCalled();
+    await expect(
+      service.pair('local', code, pairOptions),
+    ).resolves.toBeDefined();
+  });
+
+  it('rejects an exact stored worker mismatch and compensates on the exchange', async () => {
+    const { service, connection, store } = await fixture({
+      entries: [
+        { machineId: 'local', alias: 'host', workerMachineId: 'worker-b' },
+      ],
+    });
+    await expect(
+      service.pair('local', code, pairOptions),
+    ).rejects.toMatchObject({
+      enrollment: { status: 'rejected-grant', reason: 'worker-mismatch' },
+    });
+    expect(connection().revoke).toHaveBeenCalledTimes(1);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it('rejects a grant whose worker ID differs from hello without persisting it', async () => {
+    const h = await fixture();
+    const conn = h.connection();
+    const result = exchanged();
+    conn.exchangeMock.mockResolvedValueOnce({
+      ...result,
+      grant: { ...result.grant, machineId: 'different-grant-worker' },
+    });
+    const write = jest.spyOn(h.registry, 'write');
+    await expect(
+      h.service.pair('local', code, pairOptions),
+    ).rejects.toMatchObject({
+      enrollment: {
+        status: 'rejected-grant',
+        reason: 'worker-mismatch',
+        compensation: {
+          remoteRevocation: { status: 'revoked', tokenId: result.tokenId },
+        },
+      },
+    });
+    expect(conn.revoke).toHaveBeenCalledTimes(1);
+    expect(conn.hasToken()).toBe(false);
+    expect(h.store).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect((await h.security.read('local'))?.credential).toBeUndefined();
+  });
+
+  it('rolls back only the staged slot and preserves the legacy grant after a commit failure', async () => {
+    const { service, registry, security, connection, data, removeSecret } =
+      await fixture({ oldToken: true });
     jest
-      .spyOn(f.registry, 'write')
-      .mockRejectedValueOnce(new Error('disk failed'));
-    await expect(f.service.remove('m')).rejects.toMatchObject({
-      code: 'MACHINE_UNREACHABLE',
+      .spyOn(security, 'commitCredential')
+      .mockRejectedValueOnce(new Error('write failed'));
+    await expect(
+      service.pair('local', code, pairOptions),
+    ).rejects.toMatchObject({
+      enrollment: { status: 'commit-failed' },
     });
-    expect(f.machines()).toHaveLength(1);
-    expect(f.order).toEqual(['token.delete', 'dispose']);
-    const listed = await f.service.list();
-    expect(listed.machines[0].state).toBe('unpaired');
+    expect(connection().revoke).toHaveBeenCalledTimes(1);
+    expect(removeSecret).toHaveBeenCalledWith(
+      expect.stringMatching(/^remote-machine-pending:local:/),
+    );
+    expect(data.get('remote-machine:local:token')).toBe('prior-secret');
+    expect(
+      (await registry.read()).machines[0]?.workerMachineId,
+    ).toBeUndefined();
   });
-  it('finishes local removal after a five-second revoke timeout', async () => {
-    jest.useFakeTimers();
+
+  it('retires old requirements before reconnect and invalidates enrollment on a profile edit', async () => {
+    const { service, connection, store } = await fixture();
+    const current = connection();
+    const obsolete = current.snapshot;
+    const pause = latch();
+    const issuing = latch();
+    current.exchangeMock.mockImplementationOnce(async () => {
+      issuing.resolve();
+      await pause.promise;
+      return exchanged();
+    });
+    const pairing = service.pair('local', code, pairOptions);
+    const rejected = expect(pairing).rejects.toMatchObject({
+      enrollment: { status: 'stale' },
+    });
+    await issuing.promise;
+    await service.saveProfile('local', 0, strict);
+    await expect(
+      obsolete.prepareTransport(new AbortController().signal),
+    ).rejects.toThrow('stale');
+    pause.resolve();
+    await rejected;
+    expect(current.revoke).toHaveBeenCalledTimes(1);
+    expect(current.requirementsChanged).toHaveBeenCalledTimes(1);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it('allows Remote advisory mode and blocks Strict operator, readiness and connection prerequisites', async () => {
+    const { service, connection, operator } = await fixture({
+      record: { profile: remote, pin },
+      oldToken: true,
+    });
+    await expect(
+      connection().snapshot.prepareTransport(new AbortController().signal),
+    ).resolves.toMatchObject({ identityFile: '' });
+    await service.sshStatus('local');
+    await service.saveProfile('local', 0, strict);
+    await expect(service.sshStatus('local')).rejects.toThrow('verified tunnel');
+    await expect(service.call('local', 'machine.info', {})).rejects.toThrow(
+      'verified tunnel',
+    );
+    await expect(
+      connection().snapshot.prepareTransport(new AbortController().signal),
+    ).rejects.toThrow('verified tunnel');
+    await expect(service.readiness('local')).resolves.toMatchObject({
+      remote: null,
+      local: { checks: expect.any(Array) },
+    });
+    expect(operator).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot pair with cleanup pending and keeps a verified key on successful re-pair', async () => {
+    const { service, operator, security } = await fixture({
+      record: { profile: strict, pin, tunnelKey, pendingCleanup: tunnelKey },
+    });
+    await expect(service.pairViaSsh('local', pairOptions)).rejects.toThrow(
+      'cleanup is pending',
+    );
+    expect(operator).not.toHaveBeenCalled();
+    await security.update('local', () => ({ profile: strict, pin, tunnelKey }));
+    await service.pairViaSsh('local', pairOptions);
+    expect((await security.read('local'))?.tunnelKey).toEqual(tunnelKey);
+  });
+
+  it('allows the owning wizard to discover workspaces with a verified staged key before save', async () => {
+    const { service, install, security, operator } = await fixture({
+      record: { profile: strict, pin },
+    });
+    install.mockImplementationOnce(async () => {
+      await security.update(
+        'local',
+        (record) => record && { ...record, pendingCleanup: tunnelKey },
+      );
+      return {
+        status: 'verified',
+        intent: tunnelKey,
+        identityFile: '/test/id_ed25519',
+        checks: {
+          workerForward: true,
+          shellDenied: true,
+          commandDenied: true,
+          subsystemDenied: true,
+          reverseForwardDenied: true,
+          otherDestinationDenied: true,
+        },
+      };
+    });
+    const draft = await service.draftCreate({
+      alias: 'host',
+      machineId: 'local',
+      profile: strict,
+    });
+    await service.tunnelInstall(draft);
+    await expect(service.inventory(draft)).resolves.toMatchObject({
+      status: 'available',
+    });
+    await expect(service.pairViaSsh('local', pairOptions)).rejects.toThrow(
+      'cleanup is pending',
+    );
+    expect(operator).not.toHaveBeenCalled();
+    await expect(service.draftSave(draft)).resolves.toMatchObject({
+      status: 'saved',
+    });
+    await expect(
+      service.pairViaSsh('local', pairOptions),
+    ).resolves.toBeDefined();
+    expect((await security.read('local'))?.tunnelKey).toEqual(tunnelKey);
+  });
+
+  it('never promotes a failed install and keeps the intent pending on Cancel', async () => {
+    const { service, cleanup, security } = await fixture();
+    cleanup.mockResolvedValue({
+      status: 'pending',
+      operationId: tunnelKey.operationId,
+      reason: 'ssh-unreachable',
+    });
+    const draft = await service.draftCreate({
+      alias: 'host',
+      machineId: 'local',
+      profile: lan,
+    });
+    await expect(service.tunnelInstall(draft)).resolves.toMatchObject({
+      status: 'failed',
+    });
+    await expect(service.draftSave(draft)).resolves.toEqual({
+      status: 'cleanup-pending',
+    });
+    await expect(service.draftCancel(draft)).resolves.toMatchObject({
+      status: 'pending',
+    });
+    expect((await security.read('local'))?.pendingCleanup).toEqual(tunnelKey);
+  });
+
+  it('blocks remote removal with invalid trust and supports explicit local-only recovery', async () => {
+    const { service, cleanup, trust, security } = await fixture({
+      oldToken: true,
+      record: { profile: lan, pin, tunnelKey },
+    });
+    jest
+      .mocked(trust.pinned)
+      .mockRejectedValue(new SshHostTrustError('host-key-changed'));
+    await expect(service.remove('local')).rejects.toThrow('host-key-changed');
+    expect(cleanup).not.toHaveBeenCalled();
+    await expect(service.remove('local', 'local-only')).resolves.toEqual({
+      removed: true,
+      revokeAttempted: false,
+      revokedOnWorker: false,
+      credentialExisted: true,
+      cleanup: { status: 'pending', operationId: tunnelKey.operationId },
+    });
+    expect(cleanup).not.toHaveBeenCalled();
+    expect((await security.read('local'))?.pendingCleanup).toEqual(tunnelKey);
+  });
+
+  it('distinguishes a revoke request from confirmation, and reports absent offline credentials', async () => {
+    const { service, connection } = await fixture({
+      oldToken: true,
+      entries: [
+        { machineId: 'local', alias: 'host' },
+        { machineId: 'second', alias: 'second' },
+      ],
+    });
+    connection().state = 'connected';
+    await expect(service.remove('local')).resolves.toMatchObject({
+      revokeAttempted: true,
+      revokedOnWorker: false,
+      credentialExisted: true,
+    });
+    expect(connection().remoteCall).toHaveBeenCalledWith(
+      'token.revokeSelf',
+      {},
+    );
+    await expect(service.remove('second')).resolves.toMatchObject({
+      revokeAttempted: false,
+      revokedOnWorker: false,
+      credentialExisted: true,
+    });
+  });
+
+  it('reports server-confirmed revocation over the existing authenticated connection', async () => {
+    const { service, connection } = await fixture({ oldToken: true });
+    const conn = connection();
+    conn.state = 'connected';
+    jest.spyOn(conn, 'call').mockResolvedValueOnce({});
+    await expect(service.remove('local')).resolves.toMatchObject({
+      revokeAttempted: true,
+      revokedOnWorker: true,
+      credentialExisted: true,
+    });
+  });
+
+  it('retains the row and exact cleanup intent if standard removal times out', async () => {
+    const { service, cleanup, registry, security } = await fixture({
+      record: { profile: lan, pin, tunnelKey },
+    });
+    const started = latch();
+    const release = latch();
+    const set = globalThis.setTimeout;
+    const timer = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) =>
+        set(callback, delay === 5_000 ? 10 : delay, ...args),
+      );
     try {
-      const f = fixture('connected', () => new Promise(() => undefined));
-      await f.service.list();
-      const removal = f.service.remove('m');
-      await Promise.resolve();
-      await Promise.resolve();
-      await jest.advanceTimersByTimeAsync(5000);
-      expect(await removal).toEqual({ removed: true, revokedOnWorker: false });
-      expect(f.order).toContain('token.delete');
-      expect(f.connection.dispose).toHaveBeenCalledTimes(1);
+      cleanup.mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        return {
+          status: 'pending',
+          operationId: tunnelKey.operationId,
+          reason: 'ssh-unreachable',
+        };
+      });
+      const removal = service.remove('local');
+      const failed = expect(removal).rejects.toThrow('cleanup is pending');
+      await started.promise;
+      await failed;
+      expect((await registry.read()).machines).toHaveLength(1);
+      expect((await security.read('local'))?.pendingCleanup).toEqual(tunnelKey);
     } finally {
-      jest.useRealTimers();
+      release.resolve();
+      timer.mockRestore();
     }
   });
-  it('persists the token only after authenticated connect succeeds', async () => {
-    const f = fixture('unpaired', async () => ({}));
-    await f.service.list();
-    const result = await f.service.pair('m', 'code');
-    expect(result.machine.state).toBe('connected');
-    expect(JSON.stringify(result)).not.toContain('secret-token');
-    expect(f.connection.exchange).toHaveBeenCalledWith(
-      'code',
-      expect.any(Function),
-    );
-    expect(f.connection.connect).toHaveBeenCalledTimes(1);
-    expect(f.tokens.set).toHaveBeenCalledWith('m', 'secret-token');
-    expect(f.order).toEqual(['token.set', 'registry']);
-  });
-});
 
-describe('MachinesService lifecycle regressions', () => {
-  it('creates one connection for concurrent lists', async () => {
-    let releases: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      releases = resolve;
+  it('stops before issuance when preferred storage has no plaintext acknowledgment', async () => {
+    const { service, operator, store } = await fixture();
+    await expect(
+      service.pairViaSsh('local', { selection }),
+    ).rejects.toMatchObject({
+      enrollment: { status: 'acknowledgment-required' },
     });
-    const registry = {
-      read: async () => ({ machines: [{ machineId: 'm', alias: 'host' }] }),
-    } as unknown as MachineRegistry;
-    const tokens = {
-      get: async () => {
-        await gate;
-        return undefined;
-      },
-    } as unknown as MachineTokenStore;
-    const createConnection = jest.fn(
-      () =>
-        ({
-          machineId: 'm',
-          alias: 'host',
-          state: 'unpaired',
-          dispose: jest.fn(),
-        }) as unknown as MachineConnection,
-    );
-    const service = new MachinesService({
-      registry,
-      tokens,
-      ptahVersion: '1',
-      webviewManager: { broadcastMessage: async () => undefined },
-      createConnection,
+    expect(operator).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  it('reloads a recovered credential on startup retry of a cached unpaired connection', async () => {
+    const { service, connection, data, createConnection } = await fixture({
+      legacy: true,
     });
-    const first = service.list();
-    const second = service.list();
-    releases?.();
-    await Promise.all([first, second]);
+    const cached = connection();
+    expect(cached.init.token).toBeUndefined();
+    expect(cached.state).toBe('unpaired');
+    data.set('remote-machine:local:token', 'prior-secret');
+    await service.retry('local');
+    expect(cached.hasToken()).toBe(true);
+    expect(cached.connectMock).toHaveBeenCalledTimes(1);
     expect(createConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a durable cleanup entry on failed shutdown cleanup', async () => {
+    const { service, cleanup, security } = await fixture({
+      record: { profile: lan, pin, pendingCleanup: tunnelKey },
+    });
+    const started = latch();
+    cleanup.mockImplementationOnce(async () => {
+      started.resolve();
+      return {
+        status: 'pending',
+        operationId: tunnelKey.operationId,
+        reason: 'ssh-unreachable',
+      };
+    });
     service.dispose();
+    await started.promise;
+    expect((await security.read('local'))?.pendingCleanup).toEqual(tunnelKey);
   });
-  it('disposes a connection when credential deletion fails', async () => {
-    const connection = {
-      machineId: 'm',
-      alias: 'host',
-      state: 'unpaired',
-      dispose: jest.fn(),
-    } as unknown as MachineConnection;
-    const registry = {
-      read: async () => ({ machines: [{ machineId: 'm', alias: 'host' }] }),
-      write: async () => undefined,
-    } as unknown as MachineRegistry;
-    const tokens = {
-      get: async () => undefined,
-      delete: async () => {
-        throw new Error('keyring');
-      },
-    } as unknown as MachineTokenStore;
-    const service = new MachinesService({
-      registry,
-      tokens,
-      ptahVersion: '1',
-      webviewManager: { broadcastMessage: async () => undefined },
-      createConnection: () => connection,
-    });
-    await service.list();
-    await expect(service.remove('m')).rejects.toThrow(/credential/);
-    expect(connection.dispose).toHaveBeenCalledTimes(1);
-    expect((await registry.read()).machines).toHaveLength(1);
-  });
-  it('rejects a grant whose worker identity differs from hello without storing a token', async () => {
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'unpaired',
-      exchange: async (
-        _code: string,
-        validate: (
-          result: {
-            token: string;
-            workerMachineId: string;
-            grant: { machineId: string; workspaceIds: string[] };
-          },
-          revoke: () => Promise<void>,
-        ) => Promise<void>,
-      ) => {
-        const result = {
-          token: 'secret',
-          workerMachineId: 'worker-a',
-          grant: { machineId: 'worker-b', workspaceIds: [] },
-        };
-        await validate(result, async () => undefined);
-        return result;
-      },
-      dispose: jest.fn(),
-    } as unknown as MachineConnection;
-    const registry = {
-      read: async () => ({ machines: [{ machineId: 'local', alias: 'host' }] }),
-      write: jest.fn(),
-    } as unknown as MachineRegistry;
-    const tokens = {
-      get: async () => undefined,
-      set: jest.fn(),
-    } as unknown as MachineTokenStore;
-    const service = new MachinesService({
-      registry,
-      tokens,
-      ptahVersion: '1',
-      webviewManager: { broadcastMessage: async () => undefined },
-      createConnection: () => connection,
-    });
-    await service.list();
-    await expect(service.pair('local', 'code')).rejects.toThrow(
-      'different worker',
+
+  it('boots gatsby, horus and chappie with their exact legacy credential keys and persists identity after verification', async () => {
+    const entries = [
+      { machineId: 'gatsby', alias: 'gatsby', workerMachineId: 'worker-a' },
+      { machineId: 'horus', alias: 'horus' },
+      { machineId: 'chappie', alias: 'chappie' },
+    ];
+    const { service, registry, security, get, connection, removeSecret } =
+      await fixture({ entries, legacy: true, oldToken: true });
+    for (const { machineId } of entries) {
+      const conn = connection(machineId);
+      expect(get).toHaveBeenCalledWith(
+        'remote-machine:' + machineId + ':token',
+      );
+      expect(conn.init.token).toBe('prior-secret');
+      expect(conn.connectMock).toHaveBeenCalledTimes(1);
+      const signal = new AbortController().signal;
+      await conn.snapshot.prepareTransport(signal);
+      expect(await security.read(machineId)).toBeUndefined();
+      await conn.snapshot.persistWorkerIdentity?.('worker-a', signal);
+      expect((await security.read(machineId))?.pin?.endpoint.alias).toBe(
+        machineId,
+      );
+    }
+    expect((await registry.read()).machines).toEqual(
+      entries.map((entry) => ({ ...entry, workerMachineId: 'worker-a' })),
     );
-    expect(tokens.set).not.toHaveBeenCalled();
-    expect(registry.write).not.toHaveBeenCalled();
+    expect(removeSecret).not.toHaveBeenCalled();
+    expect((await service.list()).machines).toHaveLength(3);
+  });
+
+  it('stops legacy migration before handing a transport to auth when bearer-free hello disagrees', async () => {
+    const { connection, security, verifyWorkerHost } = await fixture({
+      entries: [
+        { machineId: 'local', alias: 'host', workerMachineId: 'worker-a' },
+      ],
+      legacy: true,
+      oldToken: true,
+    });
+    verifyWorkerHost.mockResolvedValueOnce('wrong');
+    await expect(
+      connection().snapshot.prepareTransport(new AbortController().signal),
+    ).rejects.toThrow('verification-failed');
+    expect(await security.read('local')).toBeUndefined();
+  });
+
+  it('retains a legacy credential and does not publish a pin on worker identity mismatch', async () => {
+    const { connection, security, data } = await fixture({
+      entries: [
+        { machineId: 'local', alias: 'host', workerMachineId: 'worker-a' },
+      ],
+      legacy: true,
+      oldToken: true,
+    });
+    const controller = new AbortController();
+    await connection().snapshot.prepareTransport(controller.signal);
+    await expect(
+      connection().snapshot.persistWorkerIdentity?.('wrong', controller.signal),
+    ).rejects.toThrow();
+    controller.abort();
+    expect(await security.read('local')).toBeUndefined();
+    expect(data.get('remote-machine:local:token')).toBe('prior-secret');
   });
 });
 
-describe('MachinesService failure regressions', () => {
-  function setup(
-    connection: Record<string, unknown>,
-    tokenSet: () => Promise<void> = async () => undefined,
-    broadcastMessage: (
-      type: string,
-      payload: unknown,
-    ) => Promise<unknown> = async () => undefined,
-  ) {
-    const registry = {
-      read: jest.fn(async () => ({
-        machines: [{ machineId: 'local', alias: 'host' }],
-      })),
-      write: jest.fn(async () => undefined),
-    };
-    const tokens = {
-      get: jest.fn(async () => undefined),
-      set: jest.fn(tokenSet),
-      delete: jest.fn(async () => undefined),
-    };
-    const options: MachineConnectionOptions[] = [];
-    const service = new MachinesService({
-      registry: registry as unknown as MachineRegistry,
-      tokens: tokens as unknown as MachineTokenStore,
-      ptahVersion: '1',
-      webviewManager: { broadcastMessage },
-      createConnection: (value) => {
-        options.push(value);
-        return connection as unknown as MachineConnection;
-      },
+describe('MachinesService parity regressions', () => {
+  it('creates one connection for concurrent lists', async () => {
+    const h = await fixture({ autoList: false });
+    const started = latch();
+    const release = latch();
+    h.get.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return undefined;
     });
-    return { service, registry, tokens, options };
-  }
-  it('L9 rejects pairing a connected machine and preserves its live link', async () => {
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'connected',
-      exchange: jest.fn(),
-      close: jest.fn(),
-      clearToken: jest.fn(),
-      dispose: jest.fn(),
-    };
-    const h = setup(connection);
-    await h.service.list();
-    await expect(h.service.pair('local', 'code')).rejects.toThrow(
-      'Disconnect before pairing again',
-    );
-    expect(connection.exchange).not.toHaveBeenCalled();
-    expect(connection.clearToken).not.toHaveBeenCalled();
-    expect(connection.dispose).not.toHaveBeenCalled();
-    expect(connection.state).toBe('connected');
-    expect(h.tokens.set).not.toHaveBeenCalled();
+    const first = h.service.list();
+    await started.promise;
+    const second = h.service.list();
+    release.resolve();
+    const [left, right] = await Promise.all([first, second]);
+    expect(left).toEqual(right);
+    expect(left.machines.map(({ machineId }) => machineId)).toEqual(['local']);
+    expect(h.createConnection).toHaveBeenCalledTimes(1);
   });
-  it('L9 revokes a new worker token if keyring persistence fails', async () => {
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'unpaired',
-      exchange: jest.fn(async () => ({
-        token: 'new-secret',
-        workerMachineId: 'worker',
-        grant: { machineId: 'worker', workspaceIds: [] },
-      })),
-      setWorkerMachineId: jest.fn(),
-      setToken: jest.fn(() => {
-        connection.state = 'offline';
-      }),
-      connect: jest.fn(async () => {
-        connection.state = 'connected';
-      }),
-      call: jest.fn(async () => ({ revoked: true })),
-      clearToken: jest.fn(() => {
-        connection.state = 'unpaired';
-      }),
-      dispose: jest.fn(),
-    };
-    const h = setup(connection, async () => {
-      throw new Error('keyring refused');
+
+  it('keeps listing other machines when one credential read fails or is malformed', async () => {
+    const h = await fixture({
+      autoList: false,
+      entries: ['a', 'b', 'c'].map((id) => ({ machineId: id, alias: id })),
+      oldToken: true,
     });
-    await h.service.list();
-    await expect(h.service.pair('local', 'code')).rejects.toThrow(
-      'keyring refused',
+    h.get.mockRejectedValueOnce(new Error('sensitive provider diagnostic'));
+    // Model a provider that violates its declared return type at runtime.
+    h.get.mockResolvedValueOnce({
+      secret: 'invalid-provider-value',
+    } as unknown as string);
+    const { machines } = await h.service.list();
+    expect(machines.map(({ state }) => state)).toEqual([
+      'unpaired',
+      'unpaired',
+      'offline',
+    ]);
+    expect(
+      h.createConnection.mock.calls.map(([options]) => options.token),
+    ).toEqual([undefined, undefined, 'prior-secret']);
+    expect(h.logger.error).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(h.logger.error.mock.calls)).not.toMatch(
+      /sensitive provider diagnostic|invalid-provider-value/,
     );
-    expect(connection.call).toHaveBeenCalledWith('token.revokeSelf', {});
-    expect(connection.clearToken).toHaveBeenCalledTimes(1);
-    expect(h.registry.write).not.toHaveBeenCalled();
-    expect(h.tokens.delete).toHaveBeenCalledWith('local');
-    expect(connection.state).toBe('unpaired');
   });
+
   it('L10 returns local readiness when remote machine.info rejects', async () => {
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'connected',
-      call: jest.fn(async () => {
-        throw new Error('offline');
-      }),
-      dispose: jest.fn(),
-    };
-    const h = setup(connection);
-    await h.service.list();
+    const h = await fixture({ oldToken: true });
+    const conn = h.connection();
+    conn.state = 'connected';
+    const call = jest
+      .spyOn(conn, 'call')
+      .mockRejectedValueOnce(new Error('offline'));
     const result = await h.service.readiness('local');
+    expect(call).toHaveBeenCalledWith('machine.info', {});
     expect(result.remote).toBeNull();
     expect(result.local.checks).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'driver-lock' })]),
     );
   });
+
   it('L13 handles rejecting event and state broadcasts', async () => {
-    const rejected = jest.fn(async () => {
-      throw new Error('broadcast failed');
-    });
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'unpaired',
-      dispose: jest.fn(),
-    };
-    const h = setup(connection, undefined, rejected);
-    await h.service.list();
-    const hooks = h.options[0];
-    hooks.onEvent?.({
+    const h = await fixture();
+    h.broadcastMessage.mockRejectedValue(new Error('broadcast failed'));
+    const { onEvent, onState } = h.connection().init;
+    const event = {
       machineId: 'local',
       sessionId: 's',
       epoch: 'e',
       seq: 1,
       type: 'chat:chunk',
       payload: {},
-    });
-    hooks.onState?.({ machineId: 'local', state: 'unpaired' });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(rejected).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('CodeRabbit regressions', () => {
-  it('keeps listing other machines when one credential read fails or is malformed', async () => {
-    const logger = { error: jest.fn() };
-    const tokens = {
-      get: jest.fn(async (id: string) => {
-        if (id === 'a') throw new Error('keyring unavailable');
-        if (id === 'b') return { secret: 'never-log-me' };
-        return 'valid-token';
-      }),
     };
-    const options: MachineConnectionOptions[] = [];
-    const service = new MachinesService({
-      registry: {
-        read: async () => ({
-          machines: ['a', 'b', 'c'].map((machineId) => ({
-            machineId,
-            alias: machineId,
-            workerMachineId: machineId,
-          })),
-        }),
-      } as unknown as MachineRegistry,
-      tokens: tokens as unknown as MachineTokenStore,
-      webviewManager: { broadcastMessage: async () => undefined },
-      ptahVersion: '1',
-      logger,
-      createConnection: (value) => {
-        options.push(value);
-        return {
-          machineId: value.machineId,
-          alias: value.alias,
-          state: value.token ? 'offline' : 'unpaired',
-        } as MachineConnection;
+    const state = { machineId: 'local', state: 'unpaired' as const };
+    onEvent?.(event);
+    onState?.(state);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.broadcastMessage.mock.calls).toEqual([
+      [MESSAGE_TYPES.MACHINES_EVENT, event],
+      [MESSAGE_TYPES.MACHINES_STATE, state],
+    ]);
+    await expect(h.service.list()).resolves.toMatchObject({
+      machines: [{ machineId: 'local' }],
+    });
+  });
+
+  it('accepts a valid alias absent from the SSH suggestion list', async () => {
+    const h = await fixture();
+    await expect(h.service.sshAliases()).resolves.toEqual({
+      aliases: ['host'],
+    });
+    const result = await h.service.add('typed-alias');
+    expect(result.machine.alias).toBe('typed-alias');
+    expect((await h.registry.read()).machines).toContainEqual({
+      alias: 'typed-alias',
+      machineId: result.machine.machineId,
+    });
+  });
+
+  it('persists only after the verified exchange and reconnects with the committed credential', async () => {
+    const h = await fixture();
+    const conn = h.connection();
+    const started = latch();
+    const release = latch();
+    conn.exchangeMock.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return exchanged();
+    });
+    conn.connectMock.mockImplementationOnce(async () => {
+      const record = await h.security.read('local');
+      expect(record?.credential?.pending).toBeUndefined();
+      expect(record?.credential?.committedSlot).toBeDefined();
+      expect(
+        await h.tokens.get(
+          'local',
+          'keyring-preferred',
+          record?.credential?.committedSlot,
+        ),
+      ).toBe('new-secret');
+    });
+    const pairing = h.service.pair('local', code, pairOptions);
+    await started.promise;
+    try {
+      expect(h.store).not.toHaveBeenCalled();
+      expect(
+        (await h.registry.read()).machines[0]?.workerMachineId,
+      ).toBeUndefined();
+      expect((await h.security.read('local'))?.credential).toBeUndefined();
+      expect(conn.connectMock).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
+    const result = await pairing;
+    await conn.connectMock.mock.results[0]?.value;
+    expect(conn.connectMock).toHaveBeenCalledTimes(1);
+    expect(h.store).toHaveBeenCalledWith(
+      expect.stringMatching(/^remote-machine-pending:local:/),
+      'new-secret',
+    );
+    expect((await h.registry.read()).machines[0]?.workerMachineId).toBe(
+      'worker-a',
+    );
+    expect(JSON.stringify(result)).not.toContain('new-secret');
+  });
+
+  it('L9 revokes a new worker token if protected keyring persistence fails', async () => {
+    const h = await fixture({ protectedStorage: true });
+    const conn = h.connection();
+    h.storeProtected.mockRejectedValueOnce(new Error('provider refused write'));
+    await expect(
+      h.service.pair('local', code, pairOptions),
+    ).rejects.toMatchObject({
+      enrollment: {
+        status: 'commit-failed',
+        compensation: {
+          remoteRevocation: { status: 'revoked', tokenId: 'grant-id' },
+          localCleanup: 'removed',
+        },
       },
     });
-    expect((await service.list()).machines.map((m) => m.state)).toEqual([
-      'unpaired',
-      'unpaired',
-      'offline',
-    ]);
-    expect(options.map((o) => o.token)).toEqual([
-      undefined,
-      undefined,
-      'valid-token',
-    ]);
-    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(
-      'never-log-me',
-    );
-    expect(logger.error).toHaveBeenCalledTimes(2);
+    expect(h.storeProtected).toHaveBeenCalledTimes(1);
+    expect(h.store).not.toHaveBeenCalled();
+    expect(conn.revoke).toHaveBeenCalledTimes(1);
+    expect(conn.hasToken()).toBe(false);
+    expect(conn.connectMock).not.toHaveBeenCalled();
+    expect((await h.security.read('local'))?.credential).toBeUndefined();
   });
-  it('accepts a valid alias absent from the SSH suggestion list', async () => {
-    let machines: { machineId: string; alias: string }[] = [];
-    const service = new MachinesService({
-      registry: {
-        read: async () => ({ machines }),
-        write: async (data: { machines: typeof machines }) => {
-          machines = data.machines;
-        },
-      } as unknown as MachineRegistry,
-      tokens: { get: async () => undefined } as unknown as MachineTokenStore,
-      webviewManager: { broadcastMessage: async () => undefined },
-      ptahVersion: '1',
-      sshAliases: async () => [],
-    });
-    expect((await service.add('included-host')).machine.alias).toBe(
-      'included-host',
-    );
-  });
-});
 
-describe('pairing review regressions', () => {
-  function fixture(workerMachineId?: string) {
-    const revoke = jest.fn(async () => undefined);
-    const connection = {
-      machineId: 'local',
-      alias: 'host',
-      state: 'unpaired' as string,
-      nextRetryAt: undefined as number | undefined,
-      exchange: jest.fn(
-        async (
-          _code: string,
-          validate: (
-            result: {
-              token: string;
-              workerMachineId: string;
-              grant: { machineId: string; workspaceIds: string[] };
-            },
-            revoke: () => Promise<void>,
-          ) => Promise<void>,
-        ) => {
-          const result = {
-            token: 'new-token',
-            workerMachineId: 'worker-a',
-            grant: { machineId: 'worker-a', workspaceIds: [] },
-          };
-          await validate(result, revoke);
-          return result;
-        },
-      ),
-      setToken: jest.fn(),
-      setWorkerMachineId: jest.fn(),
-      connect: jest.fn(async () => {
-        connection.state = 'offline';
-        connection.nextRetryAt = 100;
-        throw new Error('offline');
-      }),
-      dispose: jest.fn(),
-    };
-    const registry = {
-      read: jest.fn(async () => ({
-        machines: [
-          {
-            machineId: 'local',
-            alias: 'host',
-            ...(workerMachineId ? { workerMachineId } : {}),
-          },
-        ],
-      })),
-      write: jest.fn(async () => undefined),
-    };
-    const tokens = {
-      get: jest.fn(async () => undefined),
-      set: jest.fn(async () => undefined),
-    };
-    const service = new MachinesService({
-      registry: registry as unknown as MachineRegistry,
-      tokens: tokens as unknown as MachineTokenStore,
-      webviewManager: { broadcastMessage: async () => undefined },
-      ptahVersion: '1',
-      createConnection: () => connection as unknown as MachineConnection,
-    });
-    return { service, connection, registry, tokens, revoke };
-  }
-  it('revokes the newly issued token on the pairing connection after worker mismatch', async () => {
-    const h = fixture('worker-b');
-    await h.service.list();
-    await expect(h.service.pair('local', 'code')).rejects.toThrow(
-      'different worker',
-    );
-    expect(h.revoke).toHaveBeenCalledTimes(1);
-    expect(h.tokens.set).not.toHaveBeenCalled();
-    expect(h.registry.write).not.toHaveBeenCalled();
-    expect(h.connection.setToken).not.toHaveBeenCalled();
-  });
-  it('returns an offline summary after a saved pairing has a retryable connection failure', async () => {
-    const h = fixture();
-    await h.service.list();
-    const result = await h.service.pair('local', 'code');
-    expect(result.machine.state).toBe('offline');
-    expect(result.machine.nextRetryAt).toBe(100);
-    expect(h.tokens.set).toHaveBeenCalledWith('local', 'new-token');
-    expect(h.registry.write).toHaveBeenCalledTimes(1);
-  });
-  it('checks pairing preconditions before running the SSH command', async () => {
-    const h = fixture();
-    h.connection.state = 'connected';
-    const sshCommand = jest.fn(async () => ({
-      code: 'code',
-      expiresAt: new Date().toISOString(),
-    }));
-    const service = new MachinesService({
-      registry: h.registry as unknown as MachineRegistry,
-      tokens: h.tokens as unknown as MachineTokenStore,
-      webviewManager: { broadcastMessage: async () => undefined },
-      ptahVersion: '1',
-      createConnection: () => h.connection as unknown as MachineConnection,
-      sshCommand: sshCommand as unknown as typeof runSshWorkerCommand,
-    });
-    await service.list();
-    await expect(service.pairViaSsh('local')).rejects.toThrow(
+  it('L9 rejects manual and assisted pairing on a connected machine and preserves its link', async () => {
+    const h = await fixture({ oldToken: true });
+    const conn = h.connection();
+    conn.state = 'connected';
+    const dispose = jest.spyOn(conn, 'dispose');
+    const clearToken = jest.spyOn(conn, 'clearToken');
+    await expect(h.service.pair('local', code, pairOptions)).rejects.toThrow(
       'Disconnect before pairing',
     );
-    expect(sshCommand).not.toHaveBeenCalled();
+    await expect(h.service.pairViaSsh('local', pairOptions)).rejects.toThrow(
+      'Disconnect before pairing',
+    );
+    expect(h.operator).not.toHaveBeenCalled();
+    expect(conn.exchangeMock).not.toHaveBeenCalled();
+    expect(clearToken).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(conn.state).toBe('connected');
+    expect(conn.hasToken()).toBe(true);
   });
-  it('rejects a concurrent SSH pairing before it can issue a second code', async () => {
-    const h = fixture();
-    let release: ((value: unknown) => void) | undefined;
-    const gate = new Promise<unknown>((resolve) => {
-      release = resolve;
+
+  it('rejects a concurrent assisted pair after the first has requested a code', async () => {
+    const h = await fixture();
+    const started = latch();
+    const release = latch();
+    h.operator.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { code, expiresAt: 10, workspaces: [] };
     });
-    const sshCommand = jest.fn(async () => gate);
-    const service = new MachinesService({
-      registry: h.registry as unknown as MachineRegistry,
-      tokens: h.tokens as unknown as MachineTokenStore,
-      webviewManager: { broadcastMessage: async () => undefined },
-      ptahVersion: '1',
-      createConnection: () => h.connection as unknown as MachineConnection,
-      sshCommand: sshCommand as unknown as typeof runSshWorkerCommand,
-    });
-    await service.list();
-    const first = service.pairViaSsh('local');
-    await expect(service.pairViaSsh('local')).rejects.toThrow(
-      'Pairing already in progress',
-    );
-    expect(sshCommand).toHaveBeenCalledTimes(1);
-    release?.({ code: 'one', expiresAt: Date.now() + 60_000, workspaces: [] });
+    const first = h.service.pairViaSsh('local', pairOptions);
+    await started.promise;
+    try {
+      await expect(h.service.pairViaSsh('local', pairOptions)).rejects.toThrow(
+        'already in progress',
+      );
+      expect(h.operator).toHaveBeenCalledTimes(1);
+      expect(h.connection().exchangeMock).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+    }
     await first;
-    expect(h.connection.exchange).toHaveBeenCalledWith(
-      'one',
-      expect.any(Function),
+    expect(h.connection().exchangeMock).toHaveBeenCalledTimes(1);
+    expect(h.operator).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an offline summary after a saved pairing has a retryable connection failure', async () => {
+    const h = await fixture();
+    const conn = h.connection();
+    conn.connectMock.mockImplementationOnce(async () => {
+      conn.state = 'offline';
+      conn.nextRetryAt = 100;
+      throw new Error('transient disconnect');
+    });
+    await expect(
+      h.service.pair('local', code, pairOptions),
+    ).resolves.toMatchObject({
+      machine: { state: 'offline', nextRetryAt: 100 },
+    });
+    expect(h.store).toHaveBeenCalledTimes(1);
+    expect(
+      (await h.security.read('local'))?.credential?.committedSlot,
+    ).toBeDefined();
+    expect((await h.registry.read()).machines[0]?.workerMachineId).toBe(
+      'worker-a',
     );
+    expect(conn.revoke).not.toHaveBeenCalled();
+  });
+
+  it('revokes before deleting the token, registry entry and transport', async () => {
+    const h = await fixture({ oldToken: true });
+    const conn = h.connection();
+    conn.state = 'connected';
+    const revoke = jest.spyOn(conn, 'call').mockResolvedValueOnce({});
+    const write = jest.spyOn(h.registry, 'write');
+    const dispose = jest.spyOn(conn, 'dispose');
+    await expect(h.service.remove('local')).resolves.toMatchObject({
+      removed: true,
+      revokedOnWorker: true,
+      revokeAttempted: true,
+      credentialExisted: true,
+    });
+    expect(revoke).toHaveBeenCalledWith('token.revokeSelf', {});
+    const order = [revoke, h.removeSecret, write, dispose].map(
+      (mock) => mock.mock.invocationCallOrder[0],
+    );
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect((await h.registry.read()).machines).toEqual([]);
+    expect(h.data.has('remote-machine:local:token')).toBe(false);
+  });
+
+  it('disposes the connection and keeps the registry entry when credential deletion fails', async () => {
+    const h = await fixture({ oldToken: true });
+    const dispose = jest.spyOn(h.connection(), 'dispose');
+    const write = jest.spyOn(h.registry, 'write');
+    h.removeSecret.mockRejectedValueOnce(new Error('provider failed'));
+    await expect(h.service.remove('local')).rejects.toMatchObject({
+      code: 'MACHINE_UNREACHABLE',
+    });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(dispose.mock.invocationCallOrder[0]).toBeGreaterThan(
+      h.removeSecret.mock.invocationCallOrder[0],
+    );
+    expect(write).not.toHaveBeenCalled();
+    expect((await h.registry.read()).machines).toEqual([
+      { machineId: 'local', alias: 'host' },
+    ]);
+    expect(h.data.has('remote-machine:local:token')).toBe(true);
+  });
+
+  it('leaves an unpaired entry if the registry write fails after token deletion', async () => {
+    const h = await fixture({ oldToken: true });
+    const conn = h.connection();
+    const dispose = jest.spyOn(conn, 'dispose');
+    jest
+      .spyOn(h.registry, 'write')
+      .mockRejectedValueOnce(new Error('disk failed'));
+    await expect(h.service.remove('local')).rejects.toMatchObject({
+      code: 'MACHINE_UNREACHABLE',
+    });
+    expect(h.data.has('remote-machine:local:token')).toBe(false);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect((await h.registry.read()).machines).toHaveLength(1);
+    await expect(h.service.list()).resolves.toMatchObject({
+      machines: [{ machineId: 'local', state: 'unpaired' }],
+    });
+    expect(h.connection()).not.toBe(conn);
+  });
+
+  it('serializes add and offline removal while deleting local credentials', async () => {
+    const h = await fixture({ oldToken: true });
+    const started = latch();
+    const release = latch();
+    h.removeSecret.mockImplementationOnce(async (key) => {
+      started.resolve();
+      await release.promise;
+      h.data.delete(key);
+    });
+    const removal = h.service.remove('local');
+    await started.promise;
+    const add = h.service.add('other');
+    release.resolve();
+    await expect(removal).resolves.toMatchObject({
+      removed: true,
+      credentialExisted: true,
+      revokeAttempted: false,
+      revokedOnWorker: false,
+    });
+    const { machine } = await add;
+    expect((await h.registry.read()).machines).toEqual([
+      { machineId: machine.machineId, alias: 'other' },
+    ]);
+    expect(h.data.has('remote-machine:local:token')).toBe(false);
+  });
+
+  it('finishes plain local removal after a five-second worker revoke timeout', async () => {
+    const h = await fixture({ oldToken: true });
+    const conn = h.connection();
+    conn.state = 'connected';
+    const started = latch();
+    const release = latch();
+    const revoke = jest.spyOn(conn, 'call').mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return {};
+    });
+    const dispose = jest.spyOn(conn, 'dispose');
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    try {
+      const removal = h.service.remove('local');
+      await started.promise;
+      await jest.advanceTimersByTimeAsync(4_999);
+      expect(h.removeSecret).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(removal).resolves.toMatchObject({
+        removed: true,
+        credentialExisted: true,
+        revokeAttempted: true,
+        revokedOnWorker: false,
+        cleanup: { status: 'not-needed' },
+      });
+      expect(revoke).toHaveBeenCalledWith('token.revokeSelf', {});
+      expect(h.removeSecret).toHaveBeenCalledWith('remote-machine:local:token');
+      expect(dispose).toHaveBeenCalledTimes(1);
+      expect((await h.registry.read()).machines).toEqual([]);
+      expect(h.cleanup).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      jest.useRealTimers();
+    }
   });
 });
