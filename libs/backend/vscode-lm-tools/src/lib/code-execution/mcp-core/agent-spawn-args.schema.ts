@@ -150,4 +150,15 @@ export const AgentSpawnArgsSchema = z
         message: refusal,
       });
     }
+    // Plan mode refuses writes, so a lane spawned with it can never produce a
+    // declared deliverable. Refusing the combination up front avoids a lane
+    // that always ends BLOCKED with a MISSING-verdict completion envelope.
+    if (args.permission === 'plan' && (args.deliverables?.length ?? 0) > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['deliverables'],
+        message:
+          'permission "plan" refuses writes, so declared deliverables can never be produced. Omit deliverables, or spawn with a permission that allows writing them.',
+      });
+    }
   });
