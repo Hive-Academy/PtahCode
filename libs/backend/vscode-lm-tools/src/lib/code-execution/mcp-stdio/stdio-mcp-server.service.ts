@@ -396,8 +396,8 @@ export class StdioMcpServerService {
 
   /**
    * Handle MCP `notifications/cancelled` from the peer. A wrapper-tool call
-   * with that `requestId` is aborted (`run_check` kills its Nx tree,
-   * `agent_wait` stops waiting). The session-submit handler tracks its own
+   * with that `requestId` is aborted (`run_check` kills its Nx tree). The
+   * session-submit handler tracks its own
    * composite calls by the same id.
    */
   async handleCancelled(params: unknown): Promise<void> {

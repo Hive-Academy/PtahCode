@@ -89,7 +89,7 @@ export interface MCPRequest {
    * connection closed before the reply, or the stdio peer sent
    * `notifications/cancelled` for it or ended the stream. Transport-owned like
    * the `_caller*` fields — never read from a request body. Long-running
-   * tools (`run_check`, `agent_wait`) stop on it.
+   * tools (`run_check`) stop on it.
    */
   _abortSignal?: AbortSignal;
 }

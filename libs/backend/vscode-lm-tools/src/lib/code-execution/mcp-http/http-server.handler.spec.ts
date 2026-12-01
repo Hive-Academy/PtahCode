@@ -9,13 +9,12 @@ import 'reflect-metadata';
 
 import * as http from 'http';
 import type { AddressInfo } from 'net';
-import { EventEmitter, getEventListeners } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
-import type { AgentWaitResult } from '@ptah-extension/cli-agent-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   NX_ENTRY_CANDIDATES,
@@ -23,11 +22,7 @@ import {
   type CheckProcess,
   type SpawnCheckProcess,
 } from '../mcp-core/run-check.tool';
-import { runAgentWait } from '../mcp-core/agent-wait.tool';
-import {
-  AgentWaitArgsSchema,
-  RunCheckArgsSchema,
-} from '../mcp-core/wait-tools-args.schema';
+import { RunCheckArgsSchema } from '../mcp-core/wait-tools-args.schema';
 import type {
   IStateStorage,
   IWorkspaceProvider,
@@ -866,8 +861,8 @@ describe('HTTP request handling', () => {
 
 /**
  * Task 10.1 regression: a caller that drops the connection before the reply
- * aborts `request._abortSignal`, which stops `run_check` (tree kill) and
- * `agent_wait` (listener removed). A completed reply never aborts.
+ * aborts `request._abortSignal`, which stops `run_check` (tree kill). A
+ * completed reply never aborts.
  */
 describe('request abort on early close', () => {
   class FakeProcess extends EventEmitter {
@@ -968,52 +963,6 @@ describe('request abort on early close', () => {
     await until(() => verdict !== undefined);
     expect(killTree).toHaveBeenCalledWith(5150);
     expect(verdict).toBe('cancelled');
-  });
-
-  it('ends agent_wait and removes its abort listener when the connection closes', async () => {
-    let waiting!: () => void;
-    const waitingPromise = new Promise<void>((r) => (waiting = r));
-    let signalSeen: AbortSignal | undefined;
-    let text: string | undefined;
-
-    const port = await serve(async (request) => {
-      text = await runAgentWait(
-        AgentWaitArgsSchema.parse({ agentIds: ['a1'] }),
-        {
-          waitForAgents: (ids, mode, _timeoutMs, signal) =>
-            new Promise<AgentWaitResult>((resolve) => {
-              signalSeen = signal;
-              const onAbort = (): void => {
-                signal?.removeEventListener('abort', onAbort);
-                resolve({
-                  mode,
-                  timedOut: false,
-                  cancelled: true,
-                  waitedMs: 1,
-                  entries: ids.map((agentId) => ({
-                    agentId,
-                    state: 'running' as const,
-                    info: { agentId, status: 'running' } as never,
-                  })),
-                } as unknown as AgentWaitResult);
-              };
-              signal?.addEventListener('abort', onAbort, { once: true });
-              waiting();
-            }),
-          readOutput: async () => ({ stdout: '', stderr: '' }) as never,
-          signal: request._abortSignal,
-        },
-      );
-      return { jsonrpc: '2.0', id: request.id, result: {} };
-    });
-    postThenDrop(port, waitingPromise);
-
-    await until(() => text !== undefined);
-    expect(signalSeen?.aborted).toBe(true);
-    expect(getEventListeners(signalSeen as AbortSignal, 'abort')).toHaveLength(
-      0,
-    );
-    expect(text).toContain('WAIT CANCELLED');
   });
 
   it('does not abort a request whose reply was written', async () => {

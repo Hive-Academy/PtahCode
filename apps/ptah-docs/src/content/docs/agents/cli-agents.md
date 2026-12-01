@@ -45,7 +45,6 @@ The parent can continue to work, or spawn more lanes, while lanes run. The MCP t
 
 - `ptah_agent_list` — discover lane availability and messaging capabilities
 - `ptah_agent_spawn` — start a CLI lane with a `task`
-- `ptah_agent_wait` — block until lanes end
 - `ptah_agent_status` — a one-time status check, for example to get the CLI Session ID for resume
 - `ptah_agent_read` — fetch captured stdout/stderr, including output so far for a running lane; `tail` limits the returned lines
 - `ptah_agent_message` — send a follow-up instruction mid-run. It reports back which of four delivery modes

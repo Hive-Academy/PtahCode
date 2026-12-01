@@ -7,16 +7,11 @@ import { join } from 'node:path';
 import { AgentSpawnArgsSchema } from './agent-spawn-args.schema';
 import { buildAgentSpawnTool } from './tool-description.builder';
 import { getToolResultBudget } from './tool-result-budget';
-import {
-  AgentWaitArgsSchema,
-  RunCheckArgsSchema,
-} from './wait-tools-args.schema';
-import { buildAgentWaitTool } from './agent-wait.tool';
+import { RunCheckArgsSchema } from './wait-tools-args.schema';
 import { buildRunCheckTool } from './run-check.tool';
 import { buildRunCheckWaitTool } from './run-check-wait.tool';
 import {
   buildMcpAgentSpawnTool,
-  buildMcpAgentWaitTool,
   buildMcpMvpTools,
   buildMcpRunCheckTool,
 } from '../mcp-stdio/tool-builders';
@@ -116,9 +111,11 @@ describe('agent spawn surface parity', () => {
       ...http._meta,
       'anthropic/maxResultSizeChars': getToolResultBudget(http.name).chars,
     });
-    expect(http.description).toContain('ptah_agent_wait');
+    expect(http.description).toContain('ptah_agent_status');
+    expect(http.description).not.toContain('ptah_agent_wait');
     expect(http.description).toContain('ptah_agent_read');
-    expect(stdio.description).toContain('agent_wait');
+    expect(stdio.description).toContain('agent_status');
+    expect(stdio.description).not.toContain('agent_wait');
     expect(stdio.description).toContain('agent_read');
     expect(stdio.description).not.toContain('ptah_agent_read');
   });
@@ -282,8 +279,8 @@ it('uses the same completion ID block on HTTP and stdio surfaces', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Blocking waits (TASK_2026_597, Batch 34): ptah_agent_wait / agent_wait and
-// ptah_run_check / run_check are served by both surfaces with one contract.
+// Blocking checks (TASK_2026_597, Batch 34): ptah_run_check / run_check are
+// served by both surfaces with one contract.
 // ---------------------------------------------------------------------------
 
 function textOf(response: MCPResponse | null): string {
@@ -342,93 +339,23 @@ async function callOverStdio(
   );
 }
 
-function waitApi(): {
-  agent: { waitForAgents: jest.Mock; read: jest.Mock };
-} {
-  return {
-    agent: {
-      waitForAgents: jest.fn().mockResolvedValue({
-        mode: 'all',
-        timedOut: false,
-        waitedMs: 4_000,
-        entries: [
-          {
-            agentId: 'a-1',
-            state: 'exited',
-            info: {
-              agentId: 'a-1',
-              cli: 'codex',
-              task: 't',
-              workingDirectory: '/ws',
-              status: 'completed',
-              exitCode: 0,
-              startedAt: '2026-10-03T00:00:00.000Z',
-              completedAt: '2026-10-03T00:01:00.000Z',
-            },
-          },
-          { agentId: 'ghost', state: 'not_found' },
-        ],
-      }),
-      read: jest.fn().mockResolvedValue({
-        agentId: 'a-1',
-        stdout: 'line one\nWROTE: review.md\n',
-        stderr: '',
-        lineCount: 2,
-        totalLines: 2,
-        truncated: false,
-      }),
-    },
-  };
-}
-
 describe('blocking wait surface parity', () => {
-  it.each([
-    [
-      'ptah_agent_wait',
-      'agent_wait',
-      buildAgentWaitTool,
-      buildMcpAgentWaitTool,
-    ],
-    ['ptah_run_check', 'run_check', buildRunCheckTool, buildMcpRunCheckTool],
-  ] as const)(
-    '%s and stdio %s serve the same definition under their own names',
-    (httpName, stdioName, buildHttp, buildStdio) => {
-      const http = buildHttp();
-      const stdio = buildStdio();
+  it('ptah_run_check and stdio run_check serve the same definition under their own names', () => {
+    const http = buildRunCheckTool();
+    const stdio = buildMcpRunCheckTool();
 
-      expect(http.name).toBe(httpName);
-      expect(stdio.name).toBe(stdioName);
-      if (httpName === 'ptah_agent_wait') {
-        expect(stdio.inputSchema).toMatchObject({
-          type: http.inputSchema.type,
-          required: http.inputSchema.required,
-        });
-        expect(stdio.inputSchema.properties['timeoutSec']).toMatchObject({
-          maximum: 900,
-        });
-      } else {
-        expect(stdio.inputSchema).toEqual(http.inputSchema);
-      }
-      expect(stdio._meta).toEqual({
-        ...http._meta,
-        'anthropic/maxResultSizeChars': getToolResultBudget(http.name).chars,
-      });
-      if (httpName === 'ptah_agent_wait') {
-        expect(http.description).toContain('HTTP calls wait at most 45 s');
-        expect(stdio.description).not.toContain('HTTP');
-      } else if (httpName === 'ptah_run_check') {
-        expect(http.description).toContain('HTTP calls block at most 45 s');
-        expect(stdio.description).not.toContain('HTTP');
-      } else {
-        expect(stdio.description).toBe(http.description);
-      }
-    },
-  );
+    expect(http.name).toBe('ptah_run_check');
+    expect(stdio.name).toBe('run_check');
+    expect(stdio.inputSchema).toEqual(http.inputSchema);
+    expect(stdio._meta).toEqual({
+      ...http._meta,
+      'anthropic/maxResultSizeChars': getToolResultBudget(http.name).chars,
+    });
+    expect(http.description).toContain('HTTP calls block at most 45 s');
+    expect(stdio.description).not.toContain('HTTP');
+  });
 
   it('advertises exactly the keys each shared schema accepts', () => {
-    expect(
-      Object.keys(buildAgentWaitTool().inputSchema.properties).sort(),
-    ).toEqual(Object.keys(AgentWaitArgsSchema.shape).sort());
     expect(
       Object.keys(buildRunCheckTool().inputSchema.properties).sort(),
     ).toEqual(Object.keys(RunCheckArgsSchema.shape).sort());
@@ -452,14 +379,14 @@ describe('blocking wait surface parity', () => {
 
     expect(httpNames).toEqual(
       expect.arrayContaining([
-        'ptah_agent_wait',
         'ptah_run_check',
         'ptah_run_check_wait',
       ]),
     );
-    expect(stdioNames).toEqual(
-      expect.arrayContaining(['agent_wait', 'run_check']),
-    );
+    expect(stdioNames).toEqual(expect.arrayContaining(['run_check']));
+    // The standalone blocking agent-wait tool was removed on both surfaces.
+    expect(httpNames).not.toContain('ptah_agent_wait');
+    expect(stdioNames).not.toContain('agent_wait');
   });
 
   it('drops both tools from HTTP tools/list when the agent namespace is off', async () => {
@@ -478,7 +405,6 @@ describe('blocking wait surface parity', () => {
       listed.result as { tools: Array<{ name: string }> }
     ).tools.map((t) => t.name);
 
-    expect(names).not.toContain('ptah_agent_wait');
     expect(names).not.toContain('ptah_run_check');
     expect(names).not.toContain('ptah_run_check_wait');
   });
@@ -489,151 +415,6 @@ describe('blocking wait surface parity', () => {
       'run_check_wait',
     );
   });
-
-  it('waits through the same PtahAPI call and returns the same reply on both surfaces', async () => {
-    const httpApi = waitApi();
-    const stdioApi = waitApi();
-    const args = { agentIds: ['a-1', 'ghost'], mode: 'all', timeoutSec: 30 };
-
-    const http = await callOverHttp('ptah_agent_wait', args, httpApi);
-    const stdio = await callOverStdio('agent_wait', args, stdioApi);
-
-    expect(isError(http)).toBe(false);
-    expect(isError(stdio)).toBe(false);
-    // The 4th argument is the request's abort signal. Both harnesses call
-    // the dispatchers without a transport, so neither carries one.
-    expect(httpApi.agent.waitForAgents).toHaveBeenCalledWith(
-      ['a-1', 'ghost'],
-      'all',
-      30_000,
-      undefined,
-    );
-    expect(stdioApi.agent.waitForAgents.mock.calls).toEqual(
-      httpApi.agent.waitForAgents.mock.calls,
-    );
-    expect(textOf(stdio)).toBe(textOf(http));
-    expect(textOf(http)).toContain('WROTE: review.md');
-    expect(textOf(http)).toContain('[ghost] not found');
-    expect(textOf(http).length).toBeLessThanOrEqual(4_000);
-    expect(
-      (stdio?.result as { structuredContent?: unknown }).structuredContent,
-    ).toEqual({
-      timedOut: false,
-      cancelled: false,
-      lanes: [
-        { agentId: 'a-1', state: 'exited', status: 'completed', exitCode: 0 },
-        { agentId: 'ghost', state: 'not_found' },
-      ],
-    });
-  });
-
-  it('caps only HTTP waits below its request timeout and reports the partial result', async () => {
-    const runningResult = {
-      mode: 'all' as const,
-      timedOut: true,
-      cancelled: false,
-      waitedMs: 45_000,
-      entries: [
-        {
-          agentId: 'a-1',
-          state: 'running' as const,
-          info: {
-            agentId: 'a-1',
-            cli: 'codex' as const,
-            task: 't',
-            workingDirectory: '/ws',
-            status: 'running' as const,
-            startedAt: '2026-10-03T00:00:00.000Z',
-          },
-        },
-      ],
-    };
-    const httpApi = waitApi();
-    httpApi.agent.waitForAgents.mockResolvedValue(runningResult);
-    const http = await callOverHttp(
-      'ptah_agent_wait',
-      { agentIds: ['a-1'], timeoutSec: 600 },
-      httpApi,
-    );
-
-    expect(httpApi.agent.waitForAgents).toHaveBeenCalledWith(
-      ['a-1'],
-      'all',
-      45_000,
-      undefined,
-    );
-    expect(textOf(http)).toContain(
-      'WAIT CAPPED at 45 s on the HTTP transport (requested 600 s): 0 of 1 known lane(s) ended, 1 still running. Partial result; call ptah_agent_wait again to keep waiting.',
-    );
-    expect(textOf(http).length).toBeLessThanOrEqual(4_000);
-
-    const shortHttpApi = waitApi();
-    await callOverHttp(
-      'ptah_agent_wait',
-      { agentIds: ['a-1'], timeoutSec: 20 },
-      shortHttpApi,
-    );
-    expect(shortHttpApi.agent.waitForAgents).toHaveBeenCalledWith(
-      ['a-1'],
-      'all',
-      20_000,
-      undefined,
-    );
-
-    const stdioApi = waitApi();
-    const stdio = await callOverStdio(
-      'agent_wait',
-      { agentIds: ['a-1'], timeoutSec: 600 },
-      stdioApi,
-    );
-    expect(stdioApi.agent.waitForAgents).toHaveBeenCalledWith(
-      ['a-1'],
-      'all',
-      600_000,
-      undefined,
-    );
-    expect(textOf(stdio)).not.toContain('WAIT CAPPED');
-    expect(textOf(stdio)).not.toContain('HTTP');
-  });
-
-  it('does not cap an HTTP zero-second wait', async () => {
-    const api = waitApi();
-    const reply = await callOverHttp(
-      'ptah_agent_wait',
-      { agentIds: ['a-1'], timeoutSec: 0 },
-      api,
-    );
-
-    expect(api.agent.waitForAgents).toHaveBeenCalledWith(
-      ['a-1'],
-      'all',
-      0,
-      undefined,
-    );
-    expect(textOf(reply)).not.toContain('WAIT CAPPED');
-  });
-
-  it.each([
-    ['no agentIds', {}],
-    ['an empty agentIds', { agentIds: [] }],
-    ['a timeout over 900 s', { agentIds: ['a'], timeoutSec: 901 }],
-    ['an unknown mode', { agentIds: ['a'], mode: 'first' }],
-    ['an unknown key', { agentIds: ['a'], pollInterval: 5 }],
-  ])(
-    'rejects agent_wait with %s on both surfaces without waiting',
-    async (_label, args) => {
-      const httpApi = waitApi();
-      const stdioApi = waitApi();
-
-      const http = await callOverHttp('ptah_agent_wait', args, httpApi);
-      const stdio = await callOverStdio('agent_wait', args, stdioApi);
-
-      expect(isError(http)).toBe(true);
-      expect(isError(stdio)).toBe(true);
-      expect(httpApi.agent.waitForAgents).not.toHaveBeenCalled();
-      expect(stdioApi.agent.waitForAgents).not.toHaveBeenCalled();
-    },
-  );
 
   it.each([
     [

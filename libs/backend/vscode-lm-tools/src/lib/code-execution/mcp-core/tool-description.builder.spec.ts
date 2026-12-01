@@ -43,7 +43,6 @@ import {
   type LanguageCapability,
 } from '@ptah-extension/workspace-intelligence';
 import type { MCPToolDefinition } from '../types';
-import { buildAgentWaitTool } from './agent-wait.tool';
 
 describe('task create request identity', () => {
   it('advertises an optional request ID for retry reconciliation', () => {
@@ -78,15 +77,20 @@ describe('clamped tool limits', () => {
 });
 
 describe('external completion wording', () => {
-  it('names the wait tool for each transport and directs readers to lane output', () => {
+  it('names the bounded status re-check for each transport and directs readers to lane output', () => {
     const http = buildAgentSpawnTool({ transport: 'http' }).description;
     const stdio = buildAgentSpawnTool({ transport: 'stdio' }).description;
-    expect(http).toContain('ptah_agent_wait');
-    expect(stdio).toContain('agent_wait');
+    expect(http).toContain(
+      're-check ptah_agent_status at most 5 times, each at least 60 s apart',
+    );
+    expect(stdio).toContain(
+      're-check agent_status at most 5 times, each at least 60 s apart',
+    );
+    expect(stdio).not.toContain('ptah_agent_status');
+    expect(http).not.toContain('agent_wait');
+    expect(stdio).not.toContain('agent_wait');
     expect(http).toContain('ptah_agent_read');
     expect(stdio).toContain('agent_read');
-    expect(buildAgentWaitTool({ transport: 'http' }).description).toContain('Full output: ptah_agent_read.');
-    expect(buildAgentWaitTool({ transport: 'stdio' }).description).toContain('Full output: agent_read.');
   });
 });
 

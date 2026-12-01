@@ -484,46 +484,6 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
       };
     },
   },
-  ptah_agent_wait: {
-    // Self-bounded (`WAIT_SUMMARY_MAX_CHARS`, 4,000 chars) before the budget
-    // layer sees it, so it is an OWN_WINDOWING tool: the driver floods the
-    // output tail and the reply must keep the newest line (the marker) and
-    // still fit without a trailer.
-    args: { agentIds: ['agent-1'] },
-    mock: (api, marker) => {
-      api.agent = {
-        waitForAgents: async () => ({
-          mode: 'all',
-          timedOut: false,
-          waitedMs: 1_000,
-          entries: [
-            {
-              agentId: 'agent-1',
-              state: 'exited',
-              info: {
-                agentId: 'agent-1',
-                cli: 'codex',
-                task: 't',
-                workingDirectory: '/fixture',
-                status: 'completed',
-                exitCode: 0,
-                startedAt: new Date(0).toISOString(),
-                completedAt: new Date(60_000).toISOString(),
-              },
-            },
-          ],
-        }),
-        read: async () => ({
-          agentId: 'agent-1',
-          stdout: `${bigStringArray(2000, filler(150, 'o')).join('\n')}\n${marker}\n`,
-          stderr: '',
-          lineCount: 2001,
-          totalLines: 2001,
-          truncated: false,
-        }),
-      };
-    },
-  },
   ptah_agent_list: {
     // Rendered as a Markdown TABLE (`formatAgentList`). The generic,
     // non-`ptah-cli` branch only ever shows `cli`/`messaging` in a cell, so
@@ -1596,9 +1556,6 @@ const OWN_WINDOWING_TOOLS = new Set<string>([
   'ptah_ast_analyze',
   'ptah_agent_read',
   'ptah_browser_evaluate',
-  // Bounded at WAIT_SUMMARY_MAX_CHARS; its size bound is asserted in
-  // agent-wait.tool.spec.ts.
-  'ptah_agent_wait',
   'ptah_run_check_wait',
 ]);
 
@@ -2146,14 +2103,14 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // Pinned at this HEAD (2026-09-27): update deliberately if the served
     // set legitimately changes. 62 in total: the five ptah_session_* tools
     // (TASK_2026_584) and ptah_session_link_task (TASK_2026_580); coding
-    // drops the 3 Apps-only tools (TASK_2026_595). +3: agent_wait,
-    // run_check and HTTP-only run_check_wait. +1: ptah_session_handoff,
+    // drops the 3 Apps-only tools (TASK_2026_595). +2: run_check and
+    // HTTP-only run_check_wait. +1: ptah_session_handoff,
     // always-on (TASK_2026_655). +1: ptah_agent_message_control
     // (TASK_2026_AGENT_MESSAGING P1-E). +1: ptah_agent_message_ack (P2-G).
     // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_* read
     // tools (issue #1400 Part 1); the 5 write tools need `cronWriteApproval`.
     // +2: ptah_read_symbol and ptah_grep (TASK_2026_2299).
-    expect(namesPerCaller[0]).toHaveLength(81);
+    expect(namesPerCaller[0]).toHaveLength(80);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
@@ -2183,7 +2140,7 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // ptah_agent_message_control; P2-G: +1, ptah_agent_message_ack;
     // TASK_2026_932: +1, ptah_session_clear_finished; TASK_2026_2299: +2,
     // ptah_read_symbol and ptah_grep).
-    expect(namesPerCaller[0]).toHaveLength(78);
+    expect(namesPerCaller[0]).toHaveLength(77);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2227,7 +2184,7 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_932: +1, ptah_session_clear_finished.
         // Issue #1400 Part 1: +4, the ptah_cron_* read tools. The 5 write tools
         // are hidden from a caller without `cronWriteApproval`.
-        expect(apps).toHaveLength(hasIDECapabilities ? 84 : 81);
+        expect(apps).toHaveLength(hasIDECapabilities ? 83 : 80);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
@@ -2264,7 +2221,7 @@ describe('coverage matrix — served tools across host, caller and transport (de
     },
   );
 
-  it('the stdio MCP server advertises exactly its 13 documented tool names', () => {
+  it('the stdio MCP server advertises exactly its 12 documented tool names', () => {
     expect([...MCP_MVP_TOOL_NAMES]).toEqual([
       'agent_spawn',
       'agent_status',
@@ -2274,16 +2231,15 @@ describe('coverage matrix — served tools across host, caller and transport (de
       'agent_report',
       'agent_stop',
       'agent_list',
-      'agent_wait',
       'run_check',
       'route_decide',
       'outcome_report',
       'session_submit',
     ]);
-    // `AgentToolDispatcher` owns 12 of the 13; `session_submit` is dispatched
+    // `AgentToolDispatcher` owns 11 of the 12; `session_submit` is dispatched
     // elsewhere (a composite harness trigger, not this contract's concern —
     // see the stdio describe block below).
-    expect(AgentToolDispatcher.TOOL_NAMES).toHaveLength(12);
+    expect(AgentToolDispatcher.TOOL_NAMES).toHaveLength(11);
     expect(AgentToolDispatcher.TOOL_NAMES).not.toContain('session_submit');
   });
 });
@@ -2740,8 +2696,7 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_cron_next_fire: 218,
       ptah_route_decide: 1_000,
       ptah_outcome_report: 1_000,
-      // TASK_2026_597 Batch 34, measured 2026-10-04: 498 and 491 chars.
-      ptah_agent_wait: 548,
+      // TASK_2026_597 Batch 34, measured 2026-10-04: 491 chars.
       ptah_run_check: 540,
       ptah_run_check_wait: 320,
     };
@@ -3351,7 +3306,7 @@ describe('stdio MCP server tools (TASK_2026_559 Batch 21 r2: real served-catalog
     };
   }
 
-  it('the real served catalog is exactly the 13 documented tool names', () => {
+  it('the real served catalog is exactly the 12 documented tool names', () => {
     const service = buildService({});
     const res = service.handleToolsList(callRequest('list'));
     const names = (res.result as { tools: Array<{ name: string }> }).tools.map(
@@ -3366,7 +3321,6 @@ describe('stdio MCP server tools (TASK_2026_559 Batch 21 r2: real served-catalog
       'agent_report',
       'agent_stop',
       'agent_list',
-      'agent_wait',
       'run_check',
       'route_decide',
       'outcome_report',
