@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join, resolve, posix as posixPath, win32 as win32Path } from 'path';
+import { join, resolve } from 'path';
 
 import { AgentId, parseLaneEnvelope, type AgentProcessInfo } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -35,7 +35,6 @@ import {
   buildSessionChildCompletionEnvelope,
   sessionChildVerdictOf,
   checkLaneDeliverable,
-  resolveDeliverablePathOn,
 } from './lane-completion-notifier.service';
 import type {
   SessionChildCompletionSubject,
@@ -1868,200 +1867,6 @@ describe('LaneCompletionNotifier review capture', () => {
     );
     await flushCapture();
     expect(h.captureReview).not.toHaveBeenCalled();
-  });
-});
-
-describe('LaneCompletionNotifier.retire', () => {
-  function withDrainerAndCoalescer(h: Harness) {
-    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
-    const adapter = {
-      isSessionActive: h.isSessionActive,
-      sendMessageToSession: h.sendMessageToSession,
-    } as never;
-    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
-    const coalescer = new AgentReportCoalescer();
-    const notifier = new LaneCompletionNotifier(
-      h.logger,
-      { exists: h.exists, stat: h.stat } as never,
-      adapter,
-      () => null,
-      drainer,
-      () => null,
-      coalescer,
-    );
-    return { store, drainer, coalescer, notifier };
-  }
-
-  it('cancels a queued completion and drops a held report', async () => {
-    const h = createHarness({ sessionActive: false });
-    const { store, drainer, coalescer, notifier } = withDrainerAndCoalescer(h);
-    await notifier.signal(createInfo());
-    const queued = store.list(PARENT).find((entry) => entry.kind === 'completion');
-    expect(queued).toBeDefined();
-    expect(queued?.state).not.toBe('cancelled');
-    const deliverStandalone = jest.fn().mockResolvedValue(undefined);
-    coalescer.hold(
-      AGENT_ID,
-      {
-        message: 'late',
-        envelopeBody: '<agent-report>late</agent-report>',
-        heldAt: Date.now(),
-        deliverStandalone,
-        markEnqueued: jest.fn(),
-      },
-      jest.fn(),
-    );
-    const cancel = jest.spyOn(drainer, 'cancel');
-    await notifier.retire(AGENT_ID);
-    expect(cancel).toHaveBeenCalledWith(queued?.id, 'lane retired');
-    // A cancelled completion whose dedupe key is durable is pruned from the
-    // index, so it is either gone or cancelled; it is never still live.
-    expect(
-      store.list(PARENT).filter((entry) => entry.id === queued?.id && entry.state !== 'cancelled'),
-    ).toEqual([]);
-    expect(coalescer.take(AGENT_ID)).toBeUndefined();
-    expect(deliverStandalone).not.toHaveBeenCalled();
-    expect(h.sendMessageToSession).not.toHaveBeenCalled();
-    drainer.dispose();
-  });
-
-  it('is a no-op for a lane with nothing queued', async () => {
-    const h = createHarness();
-    const { drainer, notifier } = withDrainerAndCoalescer(h);
-    await expect(notifier.retire('agent-nothing-queued')).resolves.toBeUndefined();
-    drainer.dispose();
-  });
-
-  it('refuses a later completion signal but still records the outcome', async () => {
-    const h = createHarness();
-    await h.notifier.retire(AGENT_ID);
-    const delivery = await h.notifier.signal(createInfo());
-    expect(delivery).toMatchObject({ delivered: false, reason: 'already-signalled' });
-    expect(h.sendMessageToSession).not.toHaveBeenCalled();
-    expect(h.recordLaneCompletion).toHaveBeenCalledTimes(1);
-  });
-
-  it('still delivers the completion of a lane that was not retired', async () => {
-    const h = createHarness();
-    await h.notifier.retire('agent-other');
-    const delivery = await h.notifier.signal(createInfo());
-    expect(delivery.delivered).toBe(true);
-    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('checkLaneDeliverable task folder prefix', () => {
-  const files = (present: string) => ({
-    exists: jest.fn(async (path: string) => path === present),
-    stat: jest.fn(async () => ({ size: 4, mtime: Date.parse(COMPLETED_AT) })),
-  });
-
-  // Backslash spelling is covered on its own, platform by platform, below
-  // (TASK_2026_2377 review R2): a backslash is not a separator on POSIX, so
-  // its resolved path there is not this `expected` forward-slash path.
-  it.each(['.ptah/specs/TASK_X/out.md', './.ptah/specs/TASK_X/out.md'])(
-    'resolves an entry already prefixed with the task folder once (%s)',
-    async (entry) => {
-      const expected = resolve('/ws', '.ptah/specs/TASK_X/out.md');
-      const check = await checkLaneDeliverable(
-        files(expected) as unknown as IFileSystemProvider,
-        { deliverables: [entry], taskFolder: '.ptah/specs/TASK_X', workingDirectory: '/ws', id: AGENT_ID },
-        entry,
-        Date.parse(STARTED_AT),
-        jest.fn(),
-      );
-      expect(check).toMatchObject({ path: expected, exists: true, bytes: 4 });
-    },
-  );
-
-  it('joins an unprefixed entry onto the task folder as before', async () => {
-    const expected = resolve('/ws', '.ptah/specs/TASK_X', 'out.md');
-    const check = await checkLaneDeliverable(
-      files(expected) as unknown as IFileSystemProvider,
-      { deliverables: ['out.md'], taskFolder: '.ptah/specs/TASK_X', workingDirectory: '/ws', id: AGENT_ID },
-      'out.md',
-      Date.parse(STARTED_AT),
-      jest.fn(),
-    );
-    expect(check).toMatchObject({ path: expected, exists: true });
-  });
-});
-
-/**
- * `resolveDeliverablePathOn` — platform-aware classification (TASK_2026_2377
- * review R2). Exercised directly with `path.posix` / `path.win32`, so these
- * hold regardless of which OS runs the suite. The spawn-time prompt
- * (`renderLaneCompletionContract`) never resolves a path at all — it only
- * echoes the caller's own string — so `resolveDeliverablePathOn` /
- * `resolveDeliverablePath` is the single function that decides what a
- * declared deliverable means on disk; there is no second resolver to drift
- * out of step with it.
- */
-describe('resolveDeliverablePathOn — platform-aware classification', () => {
-  const target = {
-    deliverables: [],
-    taskFolder: '.ptah/specs/TASK_X',
-    workingDirectory: '/ws',
-    id: AGENT_ID,
-  };
-
-  it('POSIX: a backslash-spelled entry already under the task folder is one literal filename, not nested directories', () => {
-    const entry = '.ptah\\specs\\TASK_X\\out.md';
-    const result = resolveDeliverablePathOn('posix', target, entry);
-    expect(result).toBe(posixPath.resolve('/ws', entry));
-    expect(result).not.toBe(posixPath.resolve('/ws', '.ptah/specs/TASK_X/out.md'));
-  });
-
-  it('POSIX: a leading-backslash relative entry never escapes workingDirectory', () => {
-    const entry = '\\task\\out.md';
-    expect(posixPath.isAbsolute(entry)).toBe(false);
-    const result = resolveDeliverablePathOn('posix', target, entry);
-    expect(result.startsWith('/ws')).toBe(true);
-  });
-
-  it('POSIX: a UNC-style entry is not treated as an absolute local path', () => {
-    const entry = '\\\\server\\share\\out.md';
-    expect(posixPath.isAbsolute(entry)).toBe(false);
-    const result = resolveDeliverablePathOn('posix', target, entry);
-    expect(result).toBe(posixPath.resolve('/ws', '.ptah/specs/TASK_X', entry));
-    expect(result.startsWith('/ws')).toBe(true);
-  });
-
-  it('POSIX: a Windows drive-absolute entry is not treated as absolute', () => {
-    const entry = 'C:\\task\\out.md';
-    expect(posixPath.isAbsolute(entry)).toBe(false);
-    const result = resolveDeliverablePathOn('posix', target, entry);
-    expect(result).toBe(posixPath.resolve('/ws', '.ptah/specs/TASK_X', entry));
-    expect(result.startsWith('/ws')).toBe(true);
-  });
-
-  it('win32: a UNC entry resolves as the UNC path itself, ignoring workingDirectory', () => {
-    const entry = '\\\\server\\share\\out.md';
-    expect(win32Path.isAbsolute(entry)).toBe(true);
-    expect(resolveDeliverablePathOn('win32', target, entry)).toBe(
-      win32Path.resolve(entry),
-    );
-  });
-
-  it('win32: a drive-absolute entry resolves as itself, ignoring workingDirectory', () => {
-    const entry = 'C:\\task\\out.md';
-    expect(win32Path.isAbsolute(entry)).toBe(true);
-    expect(resolveDeliverablePathOn('win32', target, entry)).toBe(
-      win32Path.resolve(entry),
-    );
-  });
-
-  it('win32: a backslash-spelled entry already under the task folder resolves once (no double join)', () => {
-    const entry = '.ptah\\specs\\TASK_X\\out.md';
-    expect(resolveDeliverablePathOn('win32', target, entry)).toBe(
-      win32Path.resolve('/ws', entry),
-    );
-  });
-
-  it('win32: an unprefixed entry still joins onto the task folder', () => {
-    expect(resolveDeliverablePathOn('win32', target, 'out.md')).toBe(
-      win32Path.resolve('/ws', '.ptah/specs/TASK_X', 'out.md'),
-    );
   });
 });
 

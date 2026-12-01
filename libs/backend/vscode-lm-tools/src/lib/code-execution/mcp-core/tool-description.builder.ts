@@ -1264,22 +1264,13 @@ export function buildAgentStopTool(): MCPToolDefinition {
     name: 'ptah_agent_stop',
     description:
       'Stop a running agent. Sends SIGTERM, waits 5 seconds, then SIGKILL. ' +
-      'If agent is already completed, returns its final status without error. ' +
-      'retire: true drops this lane\'s queued report and completion notice ' +
-      'instead of delivering them; use only when the coordinator abandoned the lane.',
+      'If agent is already completed, returns its final status without error.',
     inputSchema: {
       type: 'object',
       properties: {
         agentId: {
           type: 'string',
           description: 'Agent ID to stop',
-        },
-        retire: {
-          type: 'boolean',
-          description:
-            'Drop this lane\'s queued report and completion notice instead ' +
-            'of delivering them. Set only when the coordinator no longer ' +
-            'expects a result from this lane.',
         },
       },
       required: ['agentId'],

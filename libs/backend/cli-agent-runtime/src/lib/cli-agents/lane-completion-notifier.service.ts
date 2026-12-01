@@ -32,12 +32,7 @@
  * it. The per-agent burst limits in `AgentReportRouter` exist because a model
  * chooses when to call that tool; nothing chooses when a process exits.
  */
-import {
-  isAbsolute,
-  resolve,
-  posix as posixPath,
-  win32 as win32Path,
-} from 'path';
+import { isAbsolute, resolve } from 'path';
 import { inject, injectable } from 'tsyringe';
 import { SessionHandoffAckStore } from '../session-children/session-handoff-ack.store';
 import { deliveryTarget } from '../session-children/session-handoff-lineage';
@@ -175,92 +170,17 @@ export async function checkLaneDeliverable(
   }
 }
 
-/** The subset of `node:path` this resolver needs, so a test can supply `path.posix` or `path.win32` directly. */
-interface PlatformPath {
-  isAbsolute(path: string): boolean;
-  resolve(...paths: string[]): string;
-}
-
-/**
- * Resolves a declared deliverable to the path this host checks on disk.
- *
- * Contract for a foreign-platform spelling (exercised directly with
- * `path.posix` / `path.win32` in the spec, not only through the ambient,
- * platform-native `platformPath` default below):
- *
- *  - A path absolute in the FOREIGN platform's syntax only (a Windows
- *    drive-absolute or UNC path read on POSIX; there is no POSIX-only
- *    absolute syntax win32 fails to recognize, since it accepts `/` too) is
- *    NOT absolute here. It is one opaque, literal path segment — never
- *    split on the foreign separator — joined under the task folder like
- *    any other entry. This is deliberately the boring, safe case: it
- *    produces an odd-looking deliverable name instead of escaping to a
- *    local path the caller never named (TASK_2026_2377 review R2).
- *  - A path absolute in the CURRENT platform's own syntax resolves exactly
- *    as `platformPath.resolve` defines it — including a Windows
- *    drive-relative or root-relative spelling, which Node resolves against
- *    the current drive's working directory, not this function's
- *    `workingDirectory` argument.
- *
- * `startsWithFolder` below is intentionally separator-agnostic regardless
- * of platform: unlike absoluteness, "does this entry already name the task
- * folder" is a question about the entry's OWN written form, not about how
- * the current OS resolves paths, so treating `\` and `/` alike there does
- * not misclassify anything the way normalizing before the absoluteness
- * test did.
- */
-function resolveDeliverablePathFor(
-  platformPath: PlatformPath,
-  target: DeliverableTarget,
-  entry: string,
-): string {
-  if (platformPath.isAbsolute(entry)) return platformPath.resolve(entry);
-  const { taskFolder, workingDirectory } = target;
-  if (!taskFolder) return platformPath.resolve(workingDirectory, entry);
-  if (platformPath.isAbsolute(taskFolder))
-    return platformPath.resolve(taskFolder, entry);
-  // An entry already written relative to the working directory names the
-  // task folder itself; joining it onto the task folder again doubles it.
-  if (startsWithFolder(entry, taskFolder))
-    return platformPath.resolve(workingDirectory, entry);
-  return platformPath.resolve(workingDirectory, taskFolder, entry);
-}
-
-/** Exported for the spec to drive `resolveDeliverablePathFor` directly with `path.posix` / `path.win32`. */
-export function resolveDeliverablePathOn(
-  platform: 'posix' | 'win32',
-  target: DeliverableTarget,
-  entry: string,
-): string {
-  return resolveDeliverablePathFor(
-    platform === 'win32' ? win32Path : posixPath,
-    target,
-    entry,
-  );
-}
-
 function resolveDeliverablePath(
   target: DeliverableTarget,
   entry: string,
 ): string {
-  return resolveDeliverablePathFor(
-    process.platform === 'win32' ? win32Path : posixPath,
-    target,
-    entry,
-  );
-}
-
-/** True when relative `entry` begins with the relative `folder` as whole path segments. */
-function startsWithFolder(entry: string, folder: string): boolean {
-  const segments = (path: string): string[] =>
-    path.split(/[\\/]+/).filter((segment) => segment !== '' && segment !== '.');
-  const folderSegments = segments(folder);
-  const entrySegments = segments(entry);
-  return (
-    folderSegments.length > 0 &&
-    entrySegments.length > folderSegments.length &&
-    folderSegments.every((segment, index) => entrySegments[index] === segment)
-  );
+  if (isAbsolute(entry)) return resolve(entry);
+  const { taskFolder, workingDirectory } = target;
+  if (!taskFolder) return resolve(workingDirectory, entry);
+  const base = isAbsolute(taskFolder)
+    ? taskFolder
+    : resolve(workingDirectory, taskFolder);
+  return resolve(base, entry);
 }
 
 /** One rendered deliverable line: `- {path} — MISSING | EMPTY | N bytes [(NOT written by this run)]`. */
@@ -480,8 +400,6 @@ export class LaneCompletionNotifier {
   /** Keys whose first signal is still running, so its side effects run once. */
   private readonly inFlightKeys = new Set<string>();
   private readonly pendingReportMarks = new Map<string, HeldReport>();
-  /** Lanes whose parent retired them; their completions are never delivered. */
-  private readonly retiredAgents = new Set<string>();
   /** Completions with no durable record anywhere; retried on the drainer tick. */
   private readonly pendingReplays: PendingCompletionReplays;
   private checkpointMissingLogged = false;
@@ -579,52 +497,6 @@ export class LaneCompletionNotifier {
   }
 
   /**
-   * Retire a lane: its parent no longer wants its result. Drops the report the
-   * coalescer holds for it, cancels its undelivered outbox entries and
-   * unsaved replays, and refuses every later completion signal for it.
-   * Never throws; a lane with nothing queued is a no-op.
-   */
-  async retire(agentId: string): Promise<void> {
-    this.retiredAgents.add(agentId);
-    while (this.retiredAgents.size > SIGNALLED_HISTORY_SIZE) {
-      const oldest = this.retiredAgents.values().next().value;
-      if (oldest === undefined) break;
-      this.retiredAgents.delete(oldest);
-    }
-    this.coalescer?.take(agentId);
-    for (const entry of this.pendingReplays.values()) {
-      if (entry.agentId === agentId) this.pendingReplays.delete(entry.dedupeKey);
-    }
-    if (!this.parentDelivery) return;
-    const queued = this.parentDelivery
-      .list()
-      .filter(
-        (entry) =>
-          entry.agentId === agentId &&
-          entry.state !== 'delivered' &&
-          entry.state !== 'cancelled',
-      );
-    for (const entry of queued) {
-      try {
-        const cancelled = await this.parentDelivery.cancel(entry.id, 'lane retired');
-        if ('refused' in cancelled)
-          this.logger.warn('[LaneCompletionNotifier] Retired lane delivery not cancelled', {
-            agentId,
-            deliveryId: entry.id,
-            refused: cancelled.refused,
-          });
-      } catch (error: unknown) {
-        // Retiring is best effort per entry: one failed cancel must not keep
-        // the rest queued, and stop() must not fail because of it.
-        this.logger.error(
-          '[LaneCompletionNotifier] Retired lane delivery cancel failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-      }
-    }
-  }
-
-  /**
    * Build and deliver the completion signal for a lane that has just reached a
    * terminal status.
    *
@@ -706,28 +578,6 @@ export class LaneCompletionNotifier {
       this.agentAdapter?.isSessionActive(SessionId.from(parentSessionId))
         ? parentSessionId
         : null;
-    if (this.retiredAgents.has(info.agentId)) {
-      // Drop a report held after retirement too; the outcome is still recorded.
-      this.coalescer?.take(info.agentId);
-      if (firstSignal) {
-        enqueueLaneCompletionOutcome(
-          this.outcomeRecorder,
-          this.logger,
-          info,
-          key,
-          signal,
-          context.authMatched ?? false,
-          context.rateLimited ?? false,
-          activeParentSessionId,
-          context.usage,
-        );
-        this.remember(key);
-      }
-      // No dedicated 'retired' reason exists in LaneCompletionRefusalReason yet.
-      return this.refuse('already-signalled', signal, {
-        detail: 'the lane was retired by its parent',
-      });
-    }
     const held = this.coalescer?.take(info.agentId);
     const withReport = held
       ? { ...signal, reportsDelivered: signal.reportsDelivered + 1 }
@@ -839,16 +689,6 @@ export class LaneCompletionNotifier {
         this.logger.warn('[LaneCompletionNotifier] Completion read reconciliation deferred', error instanceof Error ? error : new Error('Completion reconciliation failed'));
       }
       const checkpoint = await this.checkpoint(entry);
-      // Re-check retirement: the top-of-function check above raced the
-      // reconciliation and checkpoint awaits just completed. `checkpoint`
-      // may already have written this entry durably, so dropping the
-      // in-memory signal is not enough — consume that entry too, the same
-      // way `replay()`'s own re-check does.
-      if (this.retiredAgents.has(info.agentId)) {
-        this.coalescer?.take(info.agentId);
-        await this.consumeRetiredCompletion(parentSessionId, key);
-        return { delivered: false, reason: 'already-signalled', signal };
-      }
       if (this.skipAcknowledged(key, info.agentId)) {
         await this.consumeAcknowledged(parentSessionId, key);
         return { delivered: false, reason: 'already-signalled', signal };
@@ -977,30 +817,6 @@ export class LaneCompletionNotifier {
   }
 
   /**
-   * Drops a retired lane's durable completion entry, not only the in-memory
-   * signal. An entry left in the durable outbox would reappear on the next
-   * `replayOutbox()` tick — after a restart, or once this process's
-   * in-memory {@link retiredAgents} set evicts the id at its 256-entry cap.
-   * A storage failure here is caught and logged, not escalated: the entry
-   * stays queued and the next replay tick retries the same consume.
-   */
-  private async consumeRetiredCompletion(
-    parentSessionId: string,
-    dedupeKey: string,
-  ): Promise<void> {
-    try {
-      await this.parentDelivery?.consumeCompletion(parentSessionId, dedupeKey);
-    } catch (error: unknown) {
-      this.logger.error(
-        "[LaneCompletionNotifier] Could not consume a retired lane's durable completion",
-        error instanceof Error
-          ? error
-          : new Error('Consume completion failed'),
-      );
-    }
-  }
-
-  /**
    * Re-enqueue a durable or pending completion without rebuilding its signal,
    * rerunning the outcome recorder or the review capture. A key already in the
    * parent index or key shard enqueues nothing.
@@ -1008,13 +824,6 @@ export class LaneCompletionNotifier {
   async replay(
     entry: ParentCompletionOutboxEntry,
   ): Promise<LaneCompletionResult> {
-    // A completion that was still unsaved, or lived only in durable
-    // storage, when `retire()` ran skipped that snapshot entirely. Refuse it
-    // here too, so retirement holds regardless of which path replays it.
-    if (this.retiredAgents.has(entry.agentId)) {
-      await this.consumeRetiredCompletion(entry.parentSessionId, entry.dedupeKey);
-      return { delivered: false, reason: 'already-signalled' };
-    }
     if (this.skipAcknowledged(entry.dedupeKey, entry.agentId)) {
       await this.consumeAcknowledged(entry.parentSessionId, entry.dedupeKey);
       return { delivered: false, reason: 'already-signalled' };
@@ -1055,14 +864,6 @@ export class LaneCompletionNotifier {
     }
     if (this.skipAcknowledged(entry.dedupeKey, entry.agentId)) {
       await this.consumeAcknowledged(entry.parentSessionId, entry.dedupeKey);
-      return { delivered: false, reason: 'already-signalled' };
-    }
-    // Re-check retirement: `isCompletionSatisfied` above awaited storage, and
-    // `retire()` (and the coordinator-facing stop it runs under) can land in
-    // that window. Without this, a retire that loses the earlier race at the
-    // top of this function would still reach enqueue below.
-    if (this.retiredAgents.has(entry.agentId)) {
-      await this.consumeRetiredCompletion(entry.parentSessionId, entry.dedupeKey);
       return { delivered: false, reason: 'already-signalled' };
     }
     const saved = await parentDelivery.enqueue(completionEnqueueInput(entry));

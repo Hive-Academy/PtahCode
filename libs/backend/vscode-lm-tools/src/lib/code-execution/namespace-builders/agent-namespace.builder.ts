@@ -969,8 +969,8 @@ export function buildAgentNamespace(
       return deliverAgentReport(input);
     },
 
-    stop: async (agentId, options) => {
-      return agentProcessManager.stop(agentId, undefined, options);
+    stop: async (agentId) => {
+      return agentProcessManager.stop(agentId);
     },
 
     list: async () => {

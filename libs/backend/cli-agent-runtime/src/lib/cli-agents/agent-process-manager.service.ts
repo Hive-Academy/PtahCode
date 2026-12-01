@@ -3727,15 +3727,8 @@ export class AgentProcessManager {
    * is deliberately left alone: the run really did complete, and rewriting it to
    * `stopped` would relabel a successful task as a cancelled one. Only the
    * process goes (TASK_2026_323 B11).
-   *
-   * `options.retire` also drops every completion signal and held report
-   * still queued for this lane and refuses later ones.
    */
-  async stop(
-    agentId: string,
-    reason?: 'deadline',
-    options: { retire?: boolean } = {},
-  ): Promise<AgentProcessInfo> {
+  async stop(agentId: string, reason?: 'deadline'): Promise<AgentProcessInfo> {
     const tracked = this.agents.get(agentId);
     if (!tracked) {
       throw new Error(`Agent not found: ${agentId}`);
@@ -3750,10 +3743,6 @@ export class AgentProcessManager {
         ),
       );
     }
-
-    // A retired lane's parent no longer wants its result: drop what is queued
-    // before any branch below can signal a completion.
-    if (options.retire) await this.laneCompletion.retire(agentId);
 
     const status = reason === 'deadline' ? 'timeout' : 'stopped';
     if (tracked.info.status === 'starting') {

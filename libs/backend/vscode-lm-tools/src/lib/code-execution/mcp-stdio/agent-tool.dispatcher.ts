@@ -120,9 +120,7 @@ const AgentReportSchema = z
   })
   .strict();
 
-const AgentStopSchema = z
-  .object({ agentId: z.string().min(1), retire: z.boolean().optional() })
-  .strict();
+const AgentStopSchema = z.object({ agentId: z.string().min(1) }).strict();
 
 const AgentListSchema = z.object({}).strict();
 
@@ -980,9 +978,7 @@ export class AgentToolDispatcher {
       );
     }
     try {
-      const result = await this.ptahAPI.agent.stop(parsed.data.agentId, {
-        retire: parsed.data.retire,
-      });
+      const result = await this.ptahAPI.agent.stop(parsed.data.agentId);
       return await this.toolSuccess(
         request,
         'agent_stop',
