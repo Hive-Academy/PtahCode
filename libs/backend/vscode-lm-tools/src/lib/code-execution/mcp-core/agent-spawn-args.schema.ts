@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   OUTCOME_TASK_KINDS,
   SYSTEM_CLI_TYPES,
+  laneDeliverablesPlanRefusal,
   type ProviderAccountSelection,
   type SystemCliType,
 } from '@ptah-extension/shared';
@@ -55,31 +56,6 @@ export function agentSpawnAccountRefusal(
     return 'a resumed lane keeps the account stored with its session; omit accountSelection when resuming.';
   }
   // Ambient, omitted, or named on a fresh claude spawn: the runtime admits it.
-  return undefined;
-}
-
-/** The spawn fields a plan-permission-with-deliverables refusal depends on. */
-export interface AgentSpawnPlanDeliverablesInput {
-  readonly permission?: string;
-  readonly deliverables?: readonly string[];
-}
-
-/**
- * Refuse `permission: 'plan'` combined with declared `deliverables`, before
- * anything runs. Plan mode refuses writes, so a lane spawned with it can
- * never produce a declared deliverable; without this, such a lane always
- * ends BLOCKED with a MISSING-verdict completion envelope. Returns the
- * reason, or `undefined` when the spawn may proceed. Shared by the MCP
- * spawn schema and the `execute_code` `ptah.agent.spawn` boundary
- * (`agent-namespace.builder.ts`'s `assertPlanDeliverables`), so both
- * surfaces refuse the same combination with the same message.
- */
-export function agentSpawnPlanDeliverablesRefusal(
-  input: AgentSpawnPlanDeliverablesInput,
-): string | undefined {
-  if (input.permission === 'plan' && (input.deliverables?.length ?? 0) > 0) {
-    return 'permission "plan" refuses writes, so declared deliverables can never be produced. Omit deliverables, or spawn with a permission that allows writing them.';
-  }
   return undefined;
 }
 
@@ -175,7 +151,7 @@ export const AgentSpawnArgsSchema = z
         message: refusal,
       });
     }
-    const planDeliverablesRefusal = agentSpawnPlanDeliverablesRefusal({
+    const planDeliverablesRefusal = laneDeliverablesPlanRefusal({
       permission: args.permission,
       deliverables: args.deliverables,
     });

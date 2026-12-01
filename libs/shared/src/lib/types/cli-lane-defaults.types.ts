@@ -77,3 +77,32 @@ export const PTAH_CLI_PERMISSION_CAPABILITIES: Pick<CliAdapterManifest, 'permiss
   },
   networkModes: { allow: { state: 'supported' }, deny: { state: 'unsupported', reason: 'The Claude SDK has no verified general network sandbox.' } },
 };
+
+/** The fields a plan-permission-with-deliverables refusal depends on. */
+export interface LaneDeliverablesPlanRefusalInput {
+  readonly permission?: string;
+  readonly deliverables?: readonly string[];
+}
+
+/**
+ * Refuse `permission: 'plan'` combined with declared `deliverables`, before
+ * anything runs. Plan mode refuses writes, so a lane spawned with it can
+ * never produce a declared deliverable; without this, such a lane always
+ * ends BLOCKED with a MISSING-verdict completion envelope. Returns the
+ * reason, or `undefined` when the spawn may proceed.
+ *
+ * `permission` is either the raw spawn request (an early, fast-fail check at
+ * the MCP schema and `execute_code` boundaries) or the lane's resolved
+ * EFFECTIVE permission after parent ceiling, saved lane defaults, or the
+ * legacy Codex sandbox setting apply (the authoritative check right after
+ * `resolveCliLanePolicy`, before any adapter process or SDK handle starts).
+ * Both checks share this one function so they refuse identically.
+ */
+export function laneDeliverablesPlanRefusal(
+  input: LaneDeliverablesPlanRefusalInput,
+): string | undefined {
+  if (input.permission === 'plan' && (input.deliverables?.length ?? 0) > 0) {
+    return 'permission "plan" refuses writes, so declared deliverables can never be produced. Omit deliverables, or spawn with a permission that allows writing them.';
+  }
+  return undefined;
+}

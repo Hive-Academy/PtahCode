@@ -42,6 +42,7 @@ import {
   formatAgentActionNotice,
   formatLaneToolGateUnavailable,
   isLiveAgentStatus,
+  laneDeliverablesPlanRefusal,
   type AgentActionNotice,
 } from '@ptah-extension/shared';
 import type {
@@ -954,6 +955,20 @@ export class AgentProcessManager {
       adapter,
       request,
     );
+    // The resolved EFFECTIVE permission, not just the raw request: a parent
+    // ceiling, a saved lane default, or the legacy Codex sandbox setting can
+    // resolve to 'plan' even when the request itself never said so. The MCP
+    // schema and execute_code boundaries already refuse an explicit
+    // `permission: 'plan'` request with deliverables; this is the
+    // authoritative check that also catches a plan resolved indirectly,
+    // before any adapter process or SDK handle starts.
+    const effectiveDeliverablesRefusal = laneDeliverablesPlanRefusal({
+      permission: effectivePolicy.requested?.permission,
+      deliverables: request.deliverables,
+    });
+    if (effectiveDeliverablesRefusal !== undefined) {
+      throw new Error(effectiveDeliverablesRefusal);
+    }
 
     this.logger.info('[AgentProcessManager] Adapter resolved', {
       cli,

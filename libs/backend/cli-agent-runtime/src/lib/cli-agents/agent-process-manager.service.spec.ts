@@ -2543,6 +2543,33 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       },
     );
 
+    it('refuses deliverables when a saved default resolves the effective permission to plan', async () => {
+      // The spawn request itself never says `permission: 'plan'` — only a
+      // saved lane default does. The MCP schema and execute_code refusals
+      // only see the raw request, so this is the one place that catches it.
+      useAdapter('codex');
+      setupVscodeConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+      await expect(manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        deliverables: ['report.md'],
+      })).rejects.toThrow(/permission "plan" refuses writes/);
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+    });
+
+    it('allows deliverables when the effective permission resolves to something other than plan', async () => {
+      useAdapter('codex');
+      setupVscodeConfig({ cliLaneDefaults: { codex: { permission: 'auto-edit', network: 'deny' } } });
+      await expect(manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        deliverables: ['report.md'],
+      })).resolves.toBeDefined();
+      expect(sdkAdapter.runSdk).toHaveBeenCalled();
+    });
+
     it('resolves the lane manifest with the spawn permission (M1)', async () => {
       useAdapter('claude');
       await manager.spawn({
@@ -4260,6 +4287,19 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it('carries the declared deliverables onto the record', async () => {
+      // The default fixture manifest supports only 'plan', which refuses
+      // writes; give it a writable mode too so a declared deliverable can
+      // resolve to something other than 'plan' by default.
+      const base = sdkAdapter.capabilities();
+      Object.assign(sdkAdapter, {
+        capabilities: jest.fn().mockReturnValue({
+          ...base,
+          permissionModes: {
+            ...base.permissionModes,
+            'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow'] },
+          },
+        }),
+      });
       await manager.spawn({
         task: 'Task',
         cli: 'codex',

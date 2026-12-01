@@ -23,7 +23,6 @@ import {
   AgentSpawnArgsSchema,
   MAX_EFFORT_LENGTH,
   agentSpawnAccountRefusal,
-  agentSpawnPlanDeliverablesRefusal,
 } from '../mcp-core/agent-spawn-args.schema';
 import { spawnRouteContext } from '../mcp-core/spawn-route-resolver';
 import { readProviderAccountSelectionField } from '@ptah-extension/shared/schemas';
@@ -75,6 +74,7 @@ import {
   OUTCOME_ROUTING_SOURCES,
   OUTCOME_TASK_KINDS,
   classifyLaneState,
+  laneDeliverablesPlanRefusal,
   laneFamilyOf,
 } from '@ptah-extension/shared';
 
@@ -364,11 +364,14 @@ function assertEffort(effort: unknown): void {
 /**
  * `permission: 'plan'` combined with declared `deliverables` at the
  * `execute_code` boundary: the same refusal and message the MCP spawn
- * schema applies (`agentSpawnPlanDeliverablesRefusal`), so both surfaces
- * refuse the same combination identically.
+ * schema applies (`laneDeliverablesPlanRefusal`), so both surfaces refuse
+ * the same combination identically. This only sees the raw spawn request;
+ * a lane whose EFFECTIVE permission resolves to `plan` through a saved
+ * default or a parent ceiling is caught later, once resolved, by the same
+ * shared function in `AgentProcessManager`'s spawn pipeline.
  */
 function assertPlanDeliverables(request: UntypedSpawnRequest): void {
-  const refusal = agentSpawnPlanDeliverablesRefusal({
+  const refusal = laneDeliverablesPlanRefusal({
     permission: request.permission,
     deliverables: request.deliverables,
   });
