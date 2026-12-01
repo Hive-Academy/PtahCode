@@ -16,6 +16,7 @@ import {
     <ptah-native-drawer
       [isOpen]="isOpen()"
       [side]="side()"
+      [widthClass]="widthClass()"
       [ariaLabel]="'Skill details'"
       [showCloseButton]="showCloseButton()"
       [closeOnEscape]="closeOnEscape()"
@@ -34,6 +35,7 @@ import {
 class HostComponent {
   isOpen = signal(false);
   side = signal<NativeDrawerSide>('right');
+  widthClass = signal('w-full max-w-2xl');
   showCloseButton = signal(true);
   closeOnEscape = signal(true);
   closeOnBackdrop = signal(true);
@@ -86,10 +88,26 @@ describe('NativeDrawerComponent', () => {
 
   it('mounts the panel in the overlay container and removes it on destroy', async () => {
     await open();
-    expect(panel().closest('.cdk-overlay-pane')).not.toBeNull();
+    const pane = panel().closest('.cdk-overlay-pane');
+    expect(pane?.classList).toContain('h-full');
+    expect(pane?.classList).toContain('self-stretch');
     expect(fixture.nativeElement.contains(panel())).toBe(false);
     fixture.destroy();
     expect(q('[data-testid="native-drawer-panel"]')).toBeNull();
+  });
+
+  it('applies width classes to the visible drawer and updates them while open', async () => {
+    await open();
+    const pane = panel().closest<HTMLElement>('.cdk-overlay-pane');
+    expect(pane?.style.maxWidth).toBe('');
+    expect(pane?.classList).toContain('w-full');
+    expect(panel().classList).toContain('w-full');
+    expect(panel().classList).toContain('max-w-2xl');
+
+    host.widthClass.set('w-full max-w-lg');
+    fixture.detectChanges();
+    expect(panel().classList).toContain('max-w-lg');
+    expect(panel().classList).not.toContain('max-w-2xl');
   });
 
   it('projects header, body and footer slots', async () => {
