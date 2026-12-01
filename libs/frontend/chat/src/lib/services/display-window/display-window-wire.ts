@@ -271,13 +271,22 @@ const SurfaceWireSchema = z.strictObject({
 });
 
 const FileWireSchema = z.strictObject({
-  kind: z.enum(['markdown-file', 'image-file', 'pdf-file']),
+  kind: z.enum([
+    'markdown-file',
+    'image-file',
+    'pdf-file',
+    'html-file',
+    'video-file',
+    'audio-file',
+    'text-file',
+  ]),
   key: z.string().startsWith('file:'),
   path: z.string().min(1),
   workspaceRoot: z.string().min(1).optional(),
   documentPath: z.string().optional(),
   title: z.string(),
   readStatus: z.literal('unread'),
+  line: z.number().int().positive().optional(),
 });
 
 const ThemeWireSchema = z.strictObject({

@@ -14,6 +14,7 @@ import {
 } from '@ptah-extension/core';
 import { PTAH_CLOCK } from '@ptah-extension/ui';
 import { DisplayWindowStateHandler } from '@ptah-extension/chat';
+import { OPEN_IN_REMEMBERS_TARGET } from '@ptah-extension/git-ui/open-in';
 import { useZoneChangeDetectionFallback } from '../zone-change-detection';
 
 // The bootstrap component, re-exported so `main.ts` lazy-imports one module.
@@ -63,6 +64,9 @@ export const displayWindowConfig: ApplicationConfig = {
     { provide: ErrorHandler, useClass: DisplayWindowErrorHandler },
     provideVSCodeService(),
     provideMessageRouter(),
+    // `settings:get` / `settings:set` are not in this window's IPC allowlist,
+    // so the file viewer's "Open in" button does not remember the editor here.
+    { provide: OPEN_IN_REMEMBERS_TARGET, useValue: false },
     { provide: MESSAGE_HANDLERS, useExisting: ClaudeRpcService, multi: true },
     {
       provide: MESSAGE_HANDLERS,

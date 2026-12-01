@@ -84,8 +84,9 @@ interface DialogCopy {
  * - Reads through `FileViewReaderService` (`file:viewContent`), saves through
  *   `file:saveContent` with the read's `sha256` as `expectedSha256`.
  * - Opens read-only unless the host passes `startEditable` (the canvas "Edit"
- *   action); chat links open read-only by default and the header's Edit
- *   button switches to editing.
+ *   action); a change-set card's file link opens read-only and the header's
+ *   Edit button switches to editing. A chat or tool-call link never reaches
+ *   this component — those open in the display dock instead (issue #1524).
  * - UTF-16 files, hosts without `file:saveContent`, and a file of the
  *   read-only worktree scope (`readOnly`) stay read-only.
  * - CodeMirror is loaded with a dynamic `import()` of `codemirror-setup`, so

@@ -4,8 +4,10 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  FILE_VIEW_BINARY_AUDIO_MAX_BYTES,
   FILE_VIEW_BINARY_IMAGE_MAX_BYTES,
   FILE_VIEW_BINARY_PDF_MAX_BYTES,
+  FILE_VIEW_BINARY_VIDEO_MAX_BYTES,
 } from '@ptah-extension/shared';
 
 import { FileLinkRootPolicy } from './file-link-root-policy';
@@ -28,7 +30,7 @@ interface SuccessResult {
   workspaceRoot: string;
   relativePath: string;
   mime: string;
-  kind: 'image' | 'pdf';
+  kind: 'image' | 'pdf' | 'video' | 'audio';
   sizeBytes: number;
   dataBase64: string;
 }
@@ -63,6 +65,17 @@ const BMP = Buffer.alloc(14);
 BMP[0] = 0x42;
 BMP[1] = 0x4d;
 const PDF = Buffer.from('%PDF-1.7\n', 'ascii');
+const WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00]);
+const MP4 = Buffer.from([
+  0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d,
+]);
+const OGG = Buffer.from('OggS', 'ascii');
+const WAV = Buffer.concat([
+  Buffer.from('RIFF', 'ascii'),
+  Buffer.from([0, 0, 0, 0]),
+  Buffer.from('WAVE', 'ascii'),
+]);
+const MP3 = Buffer.from([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0]); // "ID3"
 
 describe('FileViewRpcHandlers — file:viewBinary', () => {
   let base: string;
@@ -107,6 +120,11 @@ describe('FileViewRpcHandlers — file:viewBinary', () => {
     await fs.writeFile(path.join(workspace, 'img', 'a.webp'), WEBP);
     await fs.writeFile(path.join(workspace, 'img', 'a.bmp'), BMP);
     await fs.writeFile(path.join(workspace, 'img', 'a.pdf'), PDF);
+    await fs.writeFile(path.join(workspace, 'img', 'a.webm'), WEBM);
+    await fs.writeFile(path.join(workspace, 'img', 'a.mp4'), MP4);
+    await fs.writeFile(path.join(workspace, 'img', 'a.ogg'), OGG);
+    await fs.writeFile(path.join(workspace, 'img', 'a.wav'), WAV);
+    await fs.writeFile(path.join(workspace, 'img', 'a.mp3'), MP3);
     await fs.writeFile(
       path.join(workspace, 'img', 'photo.png'),
       Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8'),
@@ -133,6 +151,11 @@ describe('FileViewRpcHandlers — file:viewBinary', () => {
     ['img/a.webp', 'image/webp', 'image', WEBP],
     ['img/a.bmp', 'image/bmp', 'image', BMP],
     ['img/a.pdf', 'application/pdf', 'pdf', PDF],
+    ['img/a.webm', 'video/webm', 'video', WEBM],
+    ['img/a.mp4', 'video/mp4', 'video', MP4],
+    ['img/a.ogg', 'audio/ogg', 'audio', OGG],
+    ['img/a.wav', 'audio/wav', 'audio', WAV],
+    ['img/a.mp3', 'audio/mpeg', 'audio', MP3],
   ] as const)(
     'returns base64 for %s from magic bytes',
     async (relative, mime, kind, raw) => {
@@ -227,9 +250,10 @@ describe('FileViewRpcHandlers — file:viewBinary', () => {
     expect(result.error).toBe('That path is not a file.');
   });
 
-  it('refuses a file over the PDF ceiling from stat, without echoing the path in the error', async () => {
+  it('refuses a PDF over its own ceiling once sniffed, without echoing the path in the error', async () => {
     const huge = path.join(workspace, 'huge.pdf');
-    const handle = await fs.open(huge, 'w');
+    await fs.writeFile(huge, PDF);
+    const handle = await fs.open(huge, 'r+');
     try {
       await handle.truncate(FILE_VIEW_BINARY_PDF_MAX_BYTES + 1);
     } finally {
@@ -247,6 +271,29 @@ describe('FileViewRpcHandlers — file:viewBinary', () => {
       sizeBytes: FILE_VIEW_BINARY_PDF_MAX_BYTES + 1,
     });
     expect(result.error).not.toContain('huge.pdf');
+    await fs.rm(huge, { force: true });
+  });
+
+  it('refuses any file over the global (video) ceiling from stat, before it is opened', async () => {
+    const huge = path.join(workspace, 'huge-global.bin');
+    const handle = await fs.open(huge, 'w');
+    try {
+      await handle.truncate(FILE_VIEW_BINARY_VIDEO_MAX_BYTES + 1);
+    } finally {
+      await handle.close();
+    }
+
+    const result = (await viewBinary()({
+      path: 'huge-global.bin',
+      workspaceRoot: workspace,
+    })) as FailureResult;
+    expect(result).toMatchObject({
+      success: false,
+      reason: 'too-large',
+      error: 'This file is too large to preview.',
+      sizeBytes: FILE_VIEW_BINARY_VIDEO_MAX_BYTES + 1,
+    });
+    expect(result.error).not.toContain('huge-global.bin');
     await fs.rm(huge, { force: true });
   });
 
@@ -330,12 +377,12 @@ describe('FileViewRpcHandlers — file:viewBinary image ceiling', () => {
     jest.clearAllMocks();
   });
 
-  it('asks the policy for the 25 MiB PDF ceiling', async () => {
+  it('asks the policy for the 50 MiB video ceiling, the largest of the four', async () => {
     resolveForView.mockResolvedValue({ kind: 'rejected', reason: 'not-found' });
     await viewBinary()({ path: 'small.png', workspaceRoot: workspace });
     expect(resolveForView).toHaveBeenCalledWith(
       { path: 'small.png', workspaceRoot: workspace },
-      { maxBytes: FILE_VIEW_BINARY_PDF_MAX_BYTES },
+      { maxBytes: FILE_VIEW_BINARY_VIDEO_MAX_BYTES },
     );
   });
 

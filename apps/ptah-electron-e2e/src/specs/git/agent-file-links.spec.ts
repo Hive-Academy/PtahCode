@@ -1,18 +1,14 @@
 import { randomUUID } from 'crypto';
 import { test, expect } from '../../support/fixtures';
-import {
-  spotEditor,
-  spotEditorContent,
-  spotEditorCursor,
-} from '../../support/spot-editor';
 
 /**
- * Agent markdown file links, end to end (TASK_2026_413 Batch 8c, AC 19-22, 27).
+ * Agent markdown file links, end to end (TASK_2026_413 Batch 8c, AC 19-22, 27;
+ * updated for issue #1524).
  *
  * Every unit spec in this task proves one hop: the marked extension emits the
  * data attribute, the document listener intercepts the click, the router picks
- * a workspace, `ReviewNavigationService` opens the file. None of them can prove
- * the chain holds inside the real Electron renderer, where the dock is a LAZY
+ * a workspace, the display dock opens the file. None of them can prove the
+ * chain holds inside the real Electron renderer, where the dock is a LAZY
  * chunk, the transcript is re-rendered on every streaming delta, and a missed
  * `preventDefault()` would navigate the window away from the app — the one
  * failure a unit spec structurally cannot see.
@@ -21,9 +17,18 @@ import {
  * same `chat:chunk` seam `empty-assistant-envelope.spec.ts` uses, and asserts
  * on the observed RPC calls plus the window's own URL.
  *
- * Code files open the review shell's read-only spot editor. Markdown files
- * open in the separate Display window. The window is asserted, never resized:
- * the default (1200x800) is the geometry the feature is designed at.
+ * Every chat file link — code, markdown, or a file outside the workspace —
+ * opens the SAME display dock; none of them ever reaches the Git panel's
+ * review shell (issue #1524). A code or other non-binary extension is a
+ * `text-file`: the dock reads it through `file:viewContent` and shows it
+ * read-only, the same backend call a markdown link already used. A read that
+ * fails (outside every open workspace, binary, too large, ...) falls back to
+ * the backend's own message, with an "Open in editor" button whenever the
+ * backend allows it — covered at the component level
+ * (`display-file-viewer.component.spec.ts`), since the button and its
+ * outside-workspace confirm step render inside the detached Display window,
+ * which this spec does not open. The window is asserted, never resized: the
+ * default (1200x800) is the geometry the feature is designed at.
  */
 
 const WORKSPACE = 'C:\\ptah-e2e-ws';
@@ -94,8 +99,8 @@ function assistantText(sessionId: string, text: string) {
 
 /**
  * `file:viewContent` stands in for the backend policy. It answers by path so
- * one mock covers the text file, the markdown preview and the outside-roots
- * refusal that offers an external open.
+ * one mock covers the markdown preview, the in-workspace text-file read, and
+ * the outside-roots refusal.
  */
 const FILE_VIEW_CONTENT = `(params) => {
   if (params.path.includes('outside')) return {
@@ -121,8 +126,8 @@ const FILE_VIEW_CONTENT = `(params) => {
     absolutePath: 'C:\\\\ptah-e2e-ws\\\\src\\\\a.ts',
     workspaceRoot: 'C:\\\\ptah-e2e-ws',
     relativePath: 'src/a.ts',
-    content: 'const one = 1;\\nconst two = 2;\\nconst three = 3;\\nconst four = 4;\\nconst five = 5;\\nconst six = 6;\\nconst seven = 7;\\nconst eight = 8;\\nconst nine = 9;\\nconst ten = 10;\\nconst eleven = 11;\\nconst twelve = 12;\\nconst thirteen = 13;',
-    sizeBytes: 200,
+    content: 'const one = 1;\\nconst two = 2;\\nconst three = 3;',
+    sizeBytes: 50,
     encoding: 'utf-8',
     sha256: 'b'.repeat(64),
     bom: false
@@ -130,7 +135,7 @@ const FILE_VIEW_CONTENT = `(params) => {
 }`;
 
 test.describe('agent file links', () => {
-  test('agent code and markdown links open their respective docks without navigating the window', async ({
+  test('agent code and markdown links both open the display dock without navigating the window', async ({
     electronApp,
     mainWindow,
     ui,
@@ -197,55 +202,51 @@ test.describe('agent file links', () => {
     await expect(bubble.getByText('src/inline.ts:4')).toBeVisible();
 
     // ---------------------------------------------------------------------
-    // 2. The dock is hidden; clicking `a` opens it with the file at 12:3.
+    // 2. The Git panel never opens; clicking `a` (a code file, a `text-file`
+    //    display kind) opens the display dock instead. The dock reads it
+    //    read-only through `file:viewContent`, the backend call every chat
+    //    link has always used for text (#1524) — rendering it, the
+    //    highlighted line, and the "Open in editor" button are proven at the
+    //    component level (`display-file-viewer.component.spec.ts`), since
+    //    they render inside the detached Display window this spec never
+    //    opens.
     // ---------------------------------------------------------------------
     await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
     await bubble.getByRole('link', { name: 'a', exact: true }).click();
 
-    // The dock reveals, loads the shell lazily and mounts the editor read-only.
-    const editor = spotEditor(mainWindow);
-    await expect(mainWindow.locator('ptah-review-shell')).toBeVisible();
-    // The Workspaces panel starts closed, so the chat transcript keeps its
-    // width next to the dock.
-    await expect(
-      mainWindow.getByRole('button', { name: 'Toggle Workspaces panel' }),
-    ).toHaveAttribute('aria-expanded', 'false');
-    await expect(editor.locator('[data-testid="spot-editor-path"]')).toHaveText(
-      'src/a.ts',
-    );
-    await expect(
-      editor.locator('[data-testid="spot-editor-ro"]'),
-    ).toBeVisible();
-    await expect(spotEditorContent(mainWindow)).toHaveAttribute(
-      'contenteditable',
-      'false',
-    );
-
-    // The router resolved the chat tab's workspace, not a guess.
-    //
-    // `line`/`column` are deliberately NOT in this payload:
-    // `FileViewContentParams` (rpc-misc.types.ts) carries only `path`,
-    // `workspaceRoot` and `documentPath`, because the backend reads bytes and
-    // the reveal is applied renderer-side. The Monaco cursor assertion below is
-    // what proves 12:3 survived the whole trip.
     await expect
-      .poll(async () => ui.getObservedCalls('file:viewContent'))
-      .toEqual([
-        expect.objectContaining({
-          params: expect.objectContaining({
-            path: 'src/a.ts',
-            workspaceRoot: WORKSPACE,
-          }),
-        }),
-      ]);
+      .poll(async () => (await ui.getObservedCalls('displayWindow:open')).length)
+      .toBeGreaterThan(0);
     await expect
-      .poll(() => spotEditorCursor(mainWindow))
-      .toEqual({ line: 12, column: 3 });
-    await expect(editor.locator('.cm-activeLineGutter')).toHaveText('12');
+      .poll(async () => {
+        const published = JSON.stringify(
+          await ui.getObservedCalls('displayWindow:publishState'),
+        );
+        return published.includes('a.ts') && published.includes('text-file');
+      })
+      .toBe(true);
+    // The router resolved the chat tab's workspace, not a guess. The read
+    // itself (`file:viewContent`) runs in the display file viewer, which
+    // renders only inside the detached Display window this fixture never
+    // opens, so the published state is what this window can observe.
+    // The display state stores paths with forward slashes, and it keeps the
+    // link's line (12) for the viewer's highlight.
+    const published = JSON.stringify(
+      await ui.getObservedCalls('displayWindow:publishState'),
+    );
+    expect(published).toContain(
+      `"workspaceRoot":"${WORKSPACE.replace(/\\/g, '/')}"`,
+    );
+    expect(published).toContain('"line":12');
+    expect(await ui.getObservedCalls('file:viewBinary')).toHaveLength(0);
+    // The fix for #1524: the link never reaches the Git panel's review shell.
+    await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
+    await expect(mainWindow.locator('ptah-display-panel')).toHaveCount(0);
     expect(mainWindow.url()).toBe(urlBefore);
 
     // ---------------------------------------------------------------------
-    // 3. `b` is markdown: it opens as the selected display-panel file.
+    // 3. `b` is markdown: it opens as the selected display-panel file, in the
+    //    same dock `a` just opened.
     // ---------------------------------------------------------------------
     // The fake RPC listener of this fixture answers every renderer call, so no
     // native Display window opens here. The assertions are on the open request
@@ -300,7 +301,19 @@ test.describe('agent file links', () => {
     expect(mainWindow.url()).toBe(urlBefore);
   });
 
-  test('an outside-root link blocks, and Open In needs the confirm step (R1, AC 25)', async ({
+  // Issue #1524: a link outside the open workspaces never reaches the Git
+  // panel's own "outside the open workspaces" block-and-confirm flow any
+  // more — that flow belonged to `ReviewNavigationService`, which chat links
+  // no longer call. The file is still a `text-file` display kind, so the
+  // dock attempts the SAME `file:viewContent` read as any other text file;
+  // the backend refuses it on path, not on content, so the dock shows the
+  // backend's own "outside the open workspaces" message. The "Open in
+  // editor" button this failure allows, and its own outside-workspace
+  // confirm step (the same `editor:openFile` / `scope: 'external-link'`
+  // mechanism the Git panel's spot editor already used), render inside the
+  // detached Display window and are proven at the component level
+  // (`display-file-viewer.component.spec.ts`), not here.
+  test('an outside-root link opens the display dock, not the Git panel (R1, AC 25)', async ({
     mainWindow,
     ui,
   }) => {
@@ -323,6 +336,8 @@ test.describe('agent file links', () => {
       },
       'editor:openFile': { success: true },
       'file:viewContent': FILE_VIEW_CONTENT,
+      'displayWindow:open': { ok: true },
+      'displayWindow:publishState': { delivered: true },
     });
     await ui.goto('chat');
 
@@ -335,34 +350,38 @@ test.describe('agent file links', () => {
     }
 
     const bubble = mainWindow.locator(ASSISTANT_BUBBLE).first();
+    await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
     await bubble.getByRole('link', { name: 'blocked', exact: true }).click();
 
-    await expect(
-      spotEditor(mainWindow).locator('[data-testid="spot-editor-blocked"]'),
-    ).toContainText('This file is outside the open workspaces.');
-
-    await spotEditor(mainWindow)
-      .locator('[data-testid="open-in-primary"]')
-      .click();
-    const confirm = mainWindow.getByRole('alertdialog');
-    await expect(confirm).toContainText('C:\\outside\\blocked.ts');
-    expect(await ui.getObservedCalls('editor:openFile')).toHaveLength(0);
-
-    await confirm.getByRole('button', { name: 'Open', exact: true }).click();
     await expect
-      .poll(async () => ui.getObservedCalls('editor:openFile'))
-      .toEqual([
-        expect.objectContaining({
-          params: expect.objectContaining({ scope: 'external-link' }),
-        }),
-      ]);
+      .poll(async () => (await ui.getObservedCalls('displayWindow:open')).length)
+      .toBeGreaterThan(0);
+    await expect
+      .poll(async () => {
+        const published = JSON.stringify(
+          await ui.getObservedCalls('displayWindow:publishState'),
+        );
+        return (
+          published.includes('blocked.ts') && published.includes('text-file')
+        );
+      })
+      .toBe(true);
+    // The read and the backend's on-path refusal happen in the detached
+    // Display window's viewer (component-level coverage); nothing in this
+    // window reads the file.
+
+    // Never the Git panel, and nothing opened externally without a click on
+    // the (unopened, detached-window) "Open in editor" button.
+    await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
+    expect(await ui.getObservedCalls('editor:openFile')).toHaveLength(0);
   });
 
-  // Named for what it proves. It clicks a markdown link (not a
-  // `FilePathLinkComponent` tool-call chip — that path has unit coverage only),
-  // and it asserts that a renderer reload returns to the same URL, NOT that the
-  // dock is restored. See the comment on the reload below (L-12).
-  test('a link opens the spot editor, and a renderer reload returns to the same URL (A6/A7, D10)', async ({
+  // Named for what it proves. It clicks a link rendered from agent markdown
+  // (not a `FilePathLinkComponent` tool-call chip — that path has unit
+  // coverage only), and it asserts that a renderer reload returns to the
+  // same URL, NOT that the dock is restored. See the comment on the reload
+  // below (L-12).
+  test('a link opens the display dock, and a renderer reload returns to the same URL (A6/A7, D10)', async ({
     mainWindow,
     ui,
   }) => {
@@ -381,6 +400,8 @@ test.describe('agent file links', () => {
       'git:lastCommit': { success: false },
       'editor:detectTargets': { success: true, targets: [] },
       'file:viewContent': FILE_VIEW_CONTENT,
+      'displayWindow:open': { ok: true },
+      'displayWindow:publishState': { delivered: true },
     });
     await ui.goto('chat');
 
@@ -389,10 +410,13 @@ test.describe('agent file links', () => {
       await ui.pushEvent(event);
     }
     const bubble = mainWindow.locator(ASSISTANT_BUBBLE).first();
+    await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
     await bubble.getByRole('link', { name: 'a', exact: true }).click();
-    await expect(
-      spotEditor(mainWindow).locator('[data-testid="spot-editor-path"]'),
-    ).toHaveText('src/a.ts');
+    await expect
+      .poll(async () => (await ui.getObservedCalls('displayWindow:open')).length)
+      .toBeGreaterThan(0);
+    // Never the Git panel's review shell (issue #1524).
+    await expect(mainWindow.locator('ptah-review-shell')).toBeHidden();
 
     // A6/A7 + D10: a renderer reload of the app's own document must COMPLETE
     // and land back on the same URL. That is the property the navigation policy

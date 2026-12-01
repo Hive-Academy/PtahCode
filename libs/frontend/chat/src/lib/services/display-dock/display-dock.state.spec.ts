@@ -58,6 +58,39 @@ describe('DisplayDockState', () => {
     dock.forgetTab(TAB_A);
     expect(dock.tab(TAB_A).files).toEqual([]);
   });
+
+  it('updates the line of an already-open text-file on a second click (issue #1524)', () => {
+    const dock = new DisplayDockState();
+    const file = {
+      kind: 'text-file' as const,
+      path: 'src/a.ts',
+      workspaceRoot: '/workspace',
+      title: 'a.ts',
+      line: 12,
+    };
+    dock.openFile(TAB_A, file);
+    const first = dock.tab(TAB_A).files[0];
+    expect(first.line).toBe(12);
+
+    dock.openFile(TAB_A, { ...file, line: 45 });
+    expect(dock.tab(TAB_A).files).toHaveLength(1);
+    expect(dock.tab(TAB_A).files[0].key).toBe(first.key);
+    expect(dock.tab(TAB_A).files[0].line).toBe(45);
+  });
+
+  it('clears the previous line when the same file is re-opened without one', () => {
+    const dock = new DisplayDockState();
+    const file = {
+      kind: 'text-file' as const,
+      path: 'src/a.ts',
+      workspaceRoot: '/workspace',
+      title: 'a.ts',
+    };
+    dock.openFile(TAB_A, { ...file, line: 12 });
+    dock.openFile(TAB_A, file);
+    expect(dock.tab(TAB_A).files).toHaveLength(1);
+    expect(dock.tab(TAB_A).files[0].line).toBeUndefined();
+  });
   let store: DisplayDockState;
 
   beforeEach(() => {
