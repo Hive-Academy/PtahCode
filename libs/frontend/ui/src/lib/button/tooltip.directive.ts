@@ -1,6 +1,7 @@
 import { Overlay, OverlayRef } from '@angular/cdk/overlay';
 import { ComponentPortal } from '@angular/cdk/portal';
 import { ComponentRef, DestroyRef, Directive, effect, ElementRef, inject, input } from '@angular/core';
+import { positionOverlayBeforeFirstPaint } from '../overlays/shared/overlay-first-paint';
 import { PtahTooltipPanelComponent } from './tooltip-panel.component';
 
 const SHOW_DELAY_MS = 250;
@@ -94,6 +95,13 @@ export class PtahTooltipDirective {
     this.panel.setInput('id', this.id);
     this.panel.setInput('text', value);
     this.panel.changeDetectorRef.detectChanges();
+    // After that first change detection, never before it: this is a component
+    // portal, so the pane is empty until here. Positioning an empty pane would
+    // let the CDK size guards record the empty box and clamp the deferred apply
+    // to it. `show` runs from a timer or a focus handler, outside change
+    // detection, so without this call the browser paints the pane at the
+    // viewport top-left before the CDK's own `afterNextRender` apply.
+    positionOverlayBeforeFirstPaint(ref);
     ref.overlayElement.addEventListener('pointerenter', this.panelEnter);
     ref.overlayElement.addEventListener('pointerleave', this.panelLeave);
     ref.keydownEvents().subscribe((event) => {

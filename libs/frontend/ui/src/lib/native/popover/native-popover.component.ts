@@ -24,6 +24,7 @@ import {
   watchAncestorScroll,
   type OwnedOverlayRegistration,
 } from '../../overlays/shared/connected-overlay-watch';
+import { PtahOverlayFirstPaintDirective } from '../../overlays/shared/overlay-first-paint';
 import {
   claimOverlayDismissal,
   connectedPopoverPositions,
@@ -37,7 +38,7 @@ import { restorePopoverFocus } from '../../overlays/shared/restore-popover-focus
 @Component({
   selector: 'ptah-native-popover',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CdkConnectedOverlay, CdkScrollable, CdkTrapFocus],
+  imports: [CdkConnectedOverlay, CdkScrollable, CdkTrapFocus, PtahOverlayFirstPaintDirective],
   template: `
     <div #trigger class="popover-trigger inline-block">
       <ng-content select="[trigger]" />

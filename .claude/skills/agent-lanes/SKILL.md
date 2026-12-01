@@ -139,7 +139,10 @@ When the work calls for a role, pass it as the `role` parameter — never paste 
 Advanced spawn controls: `accountSelection` routes fresh Claude CLI lanes; `route` forwards IDs from
 `ptah_route_decide`; `idempotencyKey` replays an identical in-flight spawn for up to 120 seconds,
 while `force` overrides a reported limit only when it is known to be wrong and always starts a new lane. Permission, network and timeout overrides are
-CLI-specific and unsupported permission or network choices are refused. For HTTP, each wait is
+CLI-specific and unsupported permission or network choices are refused. Omit `permission` to
+inherit your own session's level, including full auto (yolo); while you run full auto, a spawn or
+resume that asks for `ask` is refused, since nobody is watching for the prompt it would raise.
+`plan` stays allowed for read-only work regardless of your level. For HTTP, each wait is
 capped at 45 seconds; repeat while active. If a completion signal is unavailable, recover with
 `ptah_agent_status` and `ptah_agent_read`.
 
@@ -359,10 +362,14 @@ the parent.
   are not live is refused and counted, not queued.
 - **Permissions.** There is no permission, path or parent argument. The child starts at your
   session's autopilot level as it is at `ptah_session_start`. In full autopilot (YOLO) it runs
-  without prompts. At any other level, file edits inside the worktree and allowlisted Bash
-  commands run without asking; anything else waits in the child's tab for the user, then is
-  denied (`ptah_session_status` shows `awaiting-permission` with the denial time). Plan mode is
-  not inherited: a planning parent's child starts at Ask.
+  without prompts, except `AskUserQuestion`, which still routes to you (below). At any other
+  level, file edits inside the worktree and allowlisted Bash commands run without asking;
+  anything else waits in the child's tab for the user, then is denied (`ptah_session_status`
+  shows `awaiting-permission` with the denial time). Plan mode is not inherited: a planning
+  parent's child starts at Ask. A child CAN call `AskUserQuestion` and enter plan mode: the
+  question, or its plan's `ExitPlanMode` approval, is shown in *your* tab, named with the child,
+  and your answer there returns to the child. With you not live, `AskUserQuestion` is refused
+  (the child decides itself and reports) while `ExitPlanMode` is allowed.
 - **Limits.** No live-child limit by default; `agentSessions.maxConcurrent` sets a host-wide limit. Depth 1 (a child cannot start sessions).
   An idle child still holds its slot until `ptah_session_stop`. A refusal is returned as text with a
   code (`cap-reached`, `depth-exceeded`, `branch-exists`, …); act on it, do not retry blindly.

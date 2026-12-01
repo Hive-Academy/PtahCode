@@ -32,6 +32,7 @@ import {
   SessionStatsReaderService,
   SdkPermissionHandler,
   type SdkCliAgentOwnerLookup,
+  type SdkSessionLivenessLookup,
 } from '@ptah-extension/agent-sdk';
 import {
   registerUsageAnalytics,
@@ -81,7 +82,10 @@ import {
   AgentProcessManager,
   registerCliAgentRuntimeServices,
 } from '@ptah-extension/cli-agent-runtime';
-import { registerElectronSdkLaneOwnerLookup } from './phase-2-libraries';
+import {
+  registerElectronSdkLaneOwnerLookup,
+  registerElectronSdkSessionLivenessLookup,
+} from './phase-2-libraries';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
 import {
   SESSION_ORGANIZATION_TOKENS,
@@ -1444,6 +1448,7 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       });
       registerCliAgentRuntimeServices(c, logger);
       if (realPermissionOwner) registerElectronSdkLaneOwnerLookup(c);
+    if (realPermissionOwner) registerElectronSdkSessionLivenessLookup(c);
       if (realPermissionOwner) {
         c.register(TOKENS.SUBAGENT_REGISTRY_SERVICE, { useValue: {} });
         c.register(TOKENS.WEBVIEW_MANAGER, { useValue: {} });
@@ -1630,6 +1635,12 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       status: 'stopped',
     }], '/workspace/root', parentSessionId);
     expect(owner.findAgentInfo('lane-1')).toMatchObject({ parentSessionId, status: 'stopped' });
+  });
+
+  it('binds the production SDK session-liveness port, fail-closed for an unknown session', () => {
+    const { c } = composePhase2(true, false, false, { platform: 'linux', arch: 'x64' }, true);
+    const liveness = c.resolve<SdkSessionLivenessLookup>(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP);
+    expect(liveness.isSessionLive('11111111-2222-4333-8444-555555555555')).toBe(false);
   });
 
   it('registers the lane message services once in phase 2', () => {

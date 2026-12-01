@@ -34,7 +34,8 @@ export type NativeDrawerSide = 'right' | 'left';
     <ng-template #dialog>
       <div
         #panel
-        class="ptah-drawer-panel relative flex h-full w-full flex-col border-base-300 bg-base-100 shadow-2xl"
+        class="ptah-drawer-panel relative flex h-full flex-col border-base-300 bg-base-100 shadow-2xl"
+        [class]="widthClass()"
         [class.ptah-drawer-panel-left]="side() === 'left'"
         [class.border-r]="side() === 'left'"
         [class.border-l]="side() === 'right'"
@@ -88,11 +89,14 @@ export type NativeDrawerSide = 'right' | 'left';
 
     .ptah-drawer-panel {
       min-height: 0;
+      margin-left: auto;
+      pointer-events: auto;
       animation: ptah-drawer-slide-in-right 180ms ease-out;
     }
 
     .ptah-drawer-panel-left {
       animation-name: ptah-drawer-slide-in-left;
+      margin-left: 0;
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -122,7 +126,6 @@ export class NativeDrawerComponent implements OnDestroy {
   private readonly viewContainerRef = inject(ViewContainerRef);
   private readonly template = viewChild.required<TemplateRef<unknown>>('dialog');
   private readonly position = createGlobalPositionStrategy(this.injector).top();
-  private widthClasses: string[] = [];
   private ref?: DialogRef;
 
   constructor() {
@@ -138,13 +141,9 @@ export class NativeDrawerComponent implements OnDestroy {
     effect(() => {
       const side = this.side();
       const label = this.ariaLabel();
-      const widthClasses = this.widthClass().split(/\s+/).filter(Boolean);
       if (!this.ref) return;
       updatePtahDialogName(this.ref, label);
       this.position[side]();
-      this.ref.overlayRef.removePanelClass(this.widthClasses);
-      this.ref.overlayRef.addPanelClass(widthClasses);
-      this.widthClasses = widthClasses;
       this.ref.overlayRef.updatePosition();
     });
   }
@@ -155,15 +154,13 @@ export class NativeDrawerComponent implements OnDestroy {
 
   private open(template: TemplateRef<unknown>): void {
     this.position[this.side()]();
-    this.widthClasses = this.widthClass().split(/\s+/).filter(Boolean);
     this.ref = openPtahDialog(this.dialog, template, {
       viewContainerRef: this.viewContainerRef,
       ariaLabel: this.ariaLabel(),
       height: '100%',
       positionStrategy: this.position,
-      // `self-stretch` gives the pane the overlay wrapper's height. Without a
-      // definite height the flex body collapses and its tabs cannot be clicked.
-      panelClass: [...this.widthClasses, 'h-full', 'self-stretch'],
+      // Keep a definite pane height for the panel's scrolling flex body.
+      panelClass: ['ptah-drawer-pane', 'w-full', 'h-full', 'self-stretch'],
       backdropClass: ['cdk-overlay-dark-backdrop', 'ptah-drawer-backdrop'],
     }, () => this.closed.emit(), this.closeOnEscape, this.closeOnBackdrop);
 

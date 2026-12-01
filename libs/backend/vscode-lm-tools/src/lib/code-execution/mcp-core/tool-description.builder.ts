@@ -880,7 +880,10 @@ export function buildAgentSpawnTool({
         permission: {
           type: 'string',
           enum: ['plan', 'ask', 'auto-edit', 'yolo'],
-          description: 'Requested permission mode; unsupported modes are refused.',
+          description:
+            'Requested permission mode; unsupported modes are refused. Omit it to inherit the ' +
+            'calling session\'s own level, including full auto. While that session runs full auto ' +
+            '(yolo), "ask" is refused: nobody is watching for the lane prompt it would raise.',
         },
         network: {
           type: 'string',

@@ -91,6 +91,37 @@ function resolveParentCeiling(
   return undefined;
 }
 
+/**
+ * The one built-in permission mode whose whole purpose is to park the SDK
+ * waiting for a human to answer every tool call. `auto-edit` still prompts
+ * for some tools, but prompting is not its purpose, so it is not refused
+ * here; `plan` never prompts a human (it only restricts to read-only tools).
+ */
+const PROMPTING_PERMISSION_MODE = 'ask';
+
+/**
+ * A lane may never be spawned (or resumed) in `ask` while its parent runs
+ * full auto (yolo): nobody is watching for the prompt that `ask` would raise.
+ * Refusing at once, rather than silently raising to the parent's level, keeps
+ * an agent's explicit choice of `ask` visible instead of overriding it.
+ */
+function refusePromptingUnderFullAuto(
+  cli: CliType,
+  requested: EffectiveLanePolicy,
+): never {
+  throw new LaneSpawnPolicyError({
+    code: 'PARENT_FULL_AUTO_REFUSES_PROMPT',
+    field: 'permission',
+    cli,
+    requested,
+    reason:
+      'The parent session runs in full auto (yolo); a lane cannot be spawned or resumed ' +
+      'in "ask", which would prompt a human nobody is watching for. Omit "permission" to ' +
+      'inherit the parent\'s full-auto level, or leave full auto before spawning a lane ' +
+      'that needs "ask".',
+  });
+}
+
 export function resolveCliLanePolicy(input: {
   cli: CliType;
   manifest: CliAdapterManifest;
@@ -100,8 +131,13 @@ export function resolveCliLanePolicy(input: {
   parentLevel?: string;
   resumePolicy?: EffectiveLanePolicy;
 }): EffectiveLanePolicy {
+  const parentFullAuto = input.parentLevel === 'yolo';
+
   if (input.resumePolicy) {
     const snapshot = input.resumePolicy;
+    if (parentFullAuto && snapshot.permission === PROMPTING_PERMISSION_MODE) {
+      refusePromptingUnderFullAuto(input.cli, snapshot);
+    }
     if (input.parentLevel !== 'plan' && !snapshot.permission && !snapshot.network) {
       throw new LaneSpawnPolicyError({
         code: 'UNSUPPORTED_LANE_POLICY',
@@ -120,10 +156,18 @@ export function resolveCliLanePolicy(input: {
     return resolveParentCeiling(input, snapshot, snapshot.network)
       ?? validateResolvedPolicy(input.cli, input.manifest, snapshot);
   }
+  if (parentFullAuto && input.request.permission === PROMPTING_PERMISSION_MODE) {
+    refusePromptingUnderFullAuto(input.cli, input.request);
+  }
   const saved = CLI_LANE_DEFAULTS_SCHEMA.parse(input.saved ?? {});
   const configured = saved[input.cli] ?? (input.cli === 'codex' && input.legacyCodexMode
     ? codexLegacyPolicy(input.legacyCodexMode) : undefined);
-  const selectedPermission = input.request.permission ?? configured?.permission;
+  // Under a full-auto parent, an unspecified permission takes the parent's own
+  // full-auto level as the default instead of a (possibly stricter) saved or
+  // built-in one: the user runs unattended and must never be left waiting on
+  // a lane prompt. An explicit spawn request still wins over this.
+  const selectedPermission = input.request.permission
+    ?? (parentFullAuto ? undefined : configured?.permission);
   const selectedNetwork = input.request.network ?? configured?.network;
   const pair = resolveCliLaneDefaultPair(input.manifest, {
     permission: selectedPermission, network: selectedNetwork,
@@ -131,10 +175,17 @@ export function resolveCliLanePolicy(input: {
   const permission = 'unsupported' in pair ? selectedPermission : pair.permission;
   const network = 'unsupported' in pair ? selectedNetwork : pair.network;
   const permissionSource = input.request.permission !== undefined ? 'spawn'
+    : parentFullAuto ? 'parent-plan'
     : configured?.permission !== undefined ? 'saved' : 'unsupported' in pair ? undefined : pair.permissionSource;
   const networkSource = input.request.network !== undefined ? 'spawn'
     : configured?.network !== undefined ? 'saved' : 'unsupported' in pair ? undefined : pair.networkSource;
   const requested: EffectiveLanePolicy = { permission, network, permissionSource, networkSource };
+  // The built-in default walk (above) can land on "ask" itself when a
+  // manifest supports neither "yolo" nor "auto-edit" — not only an explicit
+  // request can resolve to it, so the refusal above is not enough on its own.
+  if (parentFullAuto && permission === PROMPTING_PERMISSION_MODE) {
+    refusePromptingUnderFullAuto(input.cli, requested);
+  }
   const capped = resolveParentCeiling(input, requested, selectedNetwork);
   if (capped) return capped;
   if ('unsupported' in pair && selectedPermission === undefined) {
