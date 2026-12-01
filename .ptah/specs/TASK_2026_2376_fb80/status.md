@@ -26,3 +26,4 @@ was running; read `gh pr checks 1590`. Steps 2 and 3 are not created yet.
 - B19 Docker sshd fixture: `/usr/sbin/sshd -D -e`, default `/etc/ssh/sshd_config` (no -f/-o/-p), early global
   `Include /etc/ssh/sshd_config.d/*.conf`, default `/run/sshd.pid`, `UsePAM yes`, plus an unrelated local account.
   PID fallback must verify a real listener re-exec, not only signal delivery.
+- B15 MUST migrate MachinesService.pairViaSsh (and status calls) to the pinned invocation; until then they reject with pin-required at runtime (tests mock the runner, so they do not show it). Remove the D23 test-only casts in machines-service.spec.ts. (B08, 2026-12-01)
