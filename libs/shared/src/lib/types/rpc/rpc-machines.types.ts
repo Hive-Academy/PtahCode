@@ -69,6 +69,17 @@ export const MACHINES_RPC_METHOD_NAMES = [
   'machines:session.continue',
   'machines:session.stop',
   'machines:permission.respond',
+  'machines:draft.create',
+  'machines:draft.update',
+  'machines:draft.cancel',
+  'machines:draft.save',
+  'machines:hostKey.observe',
+  'machines:hostKey.confirm',
+  'machines:tunnel.install',
+  'machines:tunnel.cleanup',
+  'machines:inventory',
+  'machines:storage.preflight',
+  'machines:profile.apply',
 ] as const satisfies readonly (keyof MachinesRpcMethodRegistry)[];
 
 export type MachinesRpcMethodName = (typeof MACHINES_RPC_METHOD_NAMES)[number];
@@ -131,6 +142,7 @@ export interface MachineSummary {
   readonly versions?: MachineVersions;
   /** Epoch ms of the last frame received from the worker. */
   readonly lastSeenAt?: number;
+  readonly security?: MachineSecurityState;
 }
 
 /** Which process drives a remote session now. */
@@ -197,18 +209,13 @@ const MachineSessionParamsSchema = z.strictObject({
 export const MachinesListParamsSchema = EmptyParamsSchema;
 export const MachinesSshAliasesParamsSchema = EmptyParamsSchema;
 
-export const MachinesAddParamsSchema = z.strictObject({
-  alias: z.string().regex(MACHINE_SSH_ALIAS_PATTERN),
-});
+const SshAliasSchema = z.string().regex(MACHINE_SSH_ALIAS_PATTERN);
+// A malformed code still follows the same path as an incorrect code.
+const PairingCodeSchema = z
+  .string()
+  .min(1)
+  .max(MACHINE_PAIRING_CODE_INPUT_MAX_LENGTH);
 
-export const MachinesPairParamsSchema = z.strictObject({
-  machineId: IdSchema,
-  // No format check: a malformed code takes the same path as a wrong one.
-  code: z.string().min(1).max(MACHINE_PAIRING_CODE_INPUT_MAX_LENGTH),
-});
-
-export const MachinesPairViaSshParamsSchema = MachineParamsSchema;
-export const MachinesRemoveParamsSchema = MachineParamsSchema;
 export const MachinesRetryParamsSchema = MachineParamsSchema;
 export const MachinesReadinessParamsSchema = MachineParamsSchema;
 export const MachinesWorkspacesParamsSchema = MachineParamsSchema;
@@ -294,27 +301,6 @@ export type MachinesPermissionRespondParams = z.infer<
   typeof MachinesPermissionRespondParamsSchema
 >;
 
-/** Params schema per method, for the Electron handler's first-line parse. */
-export const MACHINES_RPC_PARAMS_SCHEMAS = {
-  'machines:list': MachinesListParamsSchema,
-  'machines:sshAliases': MachinesSshAliasesParamsSchema,
-  'machines:add': MachinesAddParamsSchema,
-  'machines:pair': MachinesPairParamsSchema,
-  'machines:pairViaSsh': MachinesPairViaSshParamsSchema,
-  'machines:remove': MachinesRemoveParamsSchema,
-  'machines:retry': MachinesRetryParamsSchema,
-  'machines:readiness': MachinesReadinessParamsSchema,
-  'machines:workspaces': MachinesWorkspacesParamsSchema,
-  'machines:sessions': MachinesSessionsParamsSchema,
-  'machines:session.attach': MachinesSessionAttachParamsSchema,
-  'machines:session.detach': MachinesSessionDetachParamsSchema,
-  'machines:session.replay': MachinesSessionReplayParamsSchema,
-  'machines:session.start': MachinesSessionStartParamsSchema,
-  'machines:session.continue': MachinesSessionContinueParamsSchema,
-  'machines:session.stop': MachinesSessionStopParamsSchema,
-  'machines:permission.respond': MachinesPermissionRespondParamsSchema,
-} as const satisfies Record<MachinesRpcMethodName, z.ZodType>;
-
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
@@ -328,16 +314,12 @@ export interface MachinesSshAliasesResult {
   readonly aliases: readonly string[];
 }
 
-/** `machines:add`, `machines:pair`, `machines:pairViaSsh`, `machines:retry`. */
+/** Result shared by alias registration and Retry. */
 export interface MachineResult {
   readonly machine: MachineSummary;
 }
 
-export interface MachinesRemoveResult {
-  readonly removed: true;
-  /** Whether the worker confirmed `token.revokeSelf` before the local delete. */
-  readonly revokedOnWorker: boolean;
-}
+export type MachinesRemoveResult = MachinesProfileRemoveResult;
 
 export interface MachinesReadinessResult {
   readonly machineId: string;
@@ -412,10 +394,13 @@ export interface MachinesRpcMethodRegistry {
     result: MachinesSshAliasesResult;
   };
   'machines:add': { params: MachinesAddParams; result: MachineResult };
-  'machines:pair': { params: MachinesPairParams; result: MachineResult };
+  'machines:pair': {
+    params: MachinesPairParams;
+    result: MachinesProfilePairResult;
+  };
   'machines:pairViaSsh': {
     params: MachinesPairViaSshParams;
-    result: MachineResult;
+    result: MachinesProfilePairResult;
   };
   'machines:remove': {
     params: MachinesRemoveParams;
@@ -461,6 +446,50 @@ export interface MachinesRpcMethodRegistry {
   'machines:permission.respond': {
     params: MachinesPermissionRespondParams;
     result: MachinesPermissionRespondResult;
+  };
+  'machines:draft.create': {
+    params: z.infer<typeof MachinesDraftCreateParamsSchema>;
+    result: MachineDraft;
+  };
+  'machines:draft.update': {
+    params: z.infer<typeof MachinesDraftUpdateParamsSchema>;
+    result: MachineDraft;
+  };
+  'machines:draft.cancel': {
+    params: z.infer<typeof MachinesDraftCancelParamsSchema>;
+    result: MachinesDraftCancelResult;
+  };
+  'machines:draft.save': {
+    params: z.infer<typeof MachinesDraftSaveParamsSchema>;
+    result: MachinesDraftSaveResult;
+  };
+  'machines:hostKey.observe': {
+    params: z.infer<typeof MachinesHostKeyObserveParamsSchema>;
+    result: MachinesHostKeyObserveResult;
+  };
+  'machines:hostKey.confirm': {
+    params: z.infer<typeof MachinesHostKeyConfirmParamsSchema>;
+    result: MachinesHostKeyConfirmResult;
+  };
+  'machines:tunnel.install': {
+    params: z.infer<typeof MachinesTunnelInstallParamsSchema>;
+    result: MachinesTunnelInstallResult;
+  };
+  'machines:tunnel.cleanup': {
+    params: z.infer<typeof MachinesTunnelCleanupParamsSchema>;
+    result: MachinesTunnelCleanupResult;
+  };
+  'machines:inventory': {
+    params: z.infer<typeof MachinesInventoryParamsSchema>;
+    result: MachinesInventoryResult;
+  };
+  'machines:storage.preflight': {
+    params: z.infer<typeof MachinesStoragePreflightParamsSchema>;
+    result: MachinesStoragePreflightResult;
+  };
+  'machines:profile.apply': {
+    params: z.infer<typeof MachinesProfileApplyParamsSchema>;
+    result: MachinesProfileApplyResult;
   };
 }
 
@@ -523,25 +552,11 @@ export const MACHINE_STATE_REASONS = [
 ] as const;
 export type MachineStateReason = (typeof MACHINE_STATE_REASONS)[number];
 
-/** Payload of `machines:state`: one machine's connection state changed. */
-export interface MachinesStatePayload {
-  readonly machineId: string;
-  readonly state: MachineConnectionState;
-  readonly nextRetryAt?: number;
-  readonly versions?: MachineVersions;
-  readonly lastSeenAt?: number;
-  /** Set only for a cause listed in `MACHINE_STATE_REASONS`. */
-  readonly reason?: MachineStateReason;
-}
-
-// Security-profile contracts for the RPC activation slice.
-
 export const MachineSecurityRevisionSchema = z.int().nonnegative();
 export type MachineSecurityRevision = z.infer<
   typeof MachineSecurityRevisionSchema
 >;
 
-const SshAliasSchema = MachinesAddParamsSchema.shape.alias;
 const FingerprintSchema = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
 const WorkspaceIdSchema = z.string().regex(/^ws_[0-9a-f]{12}$/);
 const WorkspaceIdsSchema = z
@@ -577,6 +592,7 @@ export const MachinesDraftUpdateParamsSchema = MachineDraftRefSchema.extend({
   profile: MachineSecurityProfileSchema,
 });
 export const MachinesDraftCancelParamsSchema = MachineDraftRefSchema;
+export const MachinesDraftSaveParamsSchema = MachineDraftRefSchema;
 
 const MachineRevisionParamsSchema = MachineParamsSchema.extend({
   revision: MachineSecurityRevisionSchema,
@@ -605,6 +621,11 @@ export const MachineHostKeyFailureSchema = z.enum([
   'host-key-changed',
   'ssh-unreachable',
   'unsupported-probe',
+  'confirmation-required',
+  'verification-failed',
+  'invalid-route',
+  'openssh-too-old',
+  'storage-failed',
 ]);
 export const MachinesHostKeyObserveResultSchema = z.discriminatedUnion(
   'status',
@@ -630,9 +651,14 @@ export const MachinesHostKeyConfirmResultSchema = z.discriminatedUnion(
   ],
 );
 
-export const MachinesTunnelInstallParamsSchema = MachineDraftRefSchema;
+export const MachinesTunnelInstallParamsSchema = MachineDraftRefSchema.extend({
+  operationId: IdSchema.optional(),
+});
 export const MachinesTunnelCleanupParamsSchema = z.strictObject({
-  target: MachineSecurityTargetSchema,
+  target: z.union([
+    MachineSecurityTargetSchema,
+    z.strictObject({ machineId: IdSchema, orphaned: z.literal(true) }),
+  ]),
   operationId: IdSchema,
 });
 
@@ -642,7 +668,6 @@ const TunnelVerificationSchema = z.strictObject({
   commandDenied: z.boolean(),
   subsystemDenied: z.boolean(),
   reverseForwardDenied: z.boolean(),
-  streamLocalForwardDenied: z.boolean(),
   otherDestinationDenied: z.boolean(),
 });
 const TunnelFailureSchema = z.enum([
@@ -653,13 +678,28 @@ const TunnelFailureSchema = z.enum([
   'sudo-password-required',
   'sudo-denied',
   'verification-failed',
+  'cleanup-pending',
+  'storage-blocked',
   'stale',
+  'helper-missing',
+  'helper-untrusted',
+  'helper-version-mismatch',
+  'helper-failed',
+  'rollback-failed',
+  'local-key-failed',
+  'journal-failed',
+  'cleanup-required',
 ]);
+const PendingTunnelCleanupSchema = z.strictObject({
+  status: z.literal('pending'),
+  operationId: IdSchema,
+  terminalCommand: z.string().optional(),
+});
 export const MachineTunnelCleanupOutcomeSchema = z.discriminatedUnion(
   'status',
   [
     z.strictObject({ status: z.enum(['not-needed', 'removed']) }),
-    z.strictObject({ status: z.literal('pending'), operationId: IdSchema }),
+    PendingTunnelCleanupSchema,
   ],
 );
 export const MachinesTunnelInstallResultSchema = z.discriminatedUnion(
@@ -676,6 +716,7 @@ export const MachinesTunnelInstallResultSchema = z.discriminatedUnion(
       status: z.literal('failed'),
       reason: TunnelFailureSchema,
       checks: TunnelVerificationSchema.optional(),
+      terminalCommand: z.string().optional(),
       cleanup: MachineTunnelCleanupOutcomeSchema,
     }),
   ],
@@ -757,7 +798,8 @@ export const MachinesProfileApplyParamsSchema =
     observationId: IdSchema.optional(),
   });
 
-export const MachinesProfileAddParamsSchema = MachinesAddParamsSchema.extend({
+export const MachinesProfileAddParamsSchema = z.strictObject({
+  alias: SshAliasSchema,
   draft: MachineDraftRefSchema.optional(),
 });
 export const MachinesProfilePairViaSshParamsSchema =
@@ -768,12 +810,18 @@ export const MachinesProfilePairViaSshParamsSchema =
   });
 export const MachinesProfilePairParamsSchema =
   MachinesProfilePairViaSshParamsSchema.extend({
-    code: MachinesPairParamsSchema.shape.code,
+    code: PairingCodeSchema,
   });
 export const MachinesProfileRemoveParamsSchema =
   MachineRevisionParamsSchema.extend({
     mode: z.enum(['standard', 'local-only']),
   });
+
+export const MachinesAddParamsSchema = MachinesProfileAddParamsSchema;
+export const MachinesPairParamsSchema = MachinesProfilePairParamsSchema;
+export const MachinesPairViaSshParamsSchema =
+  MachinesProfilePairViaSshParamsSchema;
+export const MachinesRemoveParamsSchema = MachinesProfileRemoveParamsSchema;
 
 const MachineProtocolRangeSchema = z
   .strictObject({
@@ -803,6 +851,7 @@ export const MachineSecurityStateSchema = z
       'changed',
     ]),
     fingerprint: FingerprintSchema.optional(),
+    cleanupOperationId: IdSchema.optional(),
     tunnel: z.enum(['normal', 'not-hardened', 'verified', 'cleanup-pending']),
     keyring: MachineKeyringStateSchema,
     credentialStorage: MachineCredentialStorageSchema,
@@ -813,22 +862,29 @@ export const MachineSecurityStateSchema = z
     { path: ['profile'], message: 'A configured machine must have a profile' },
   );
 
-export const MachinesSecurityStatePayloadSchema = z.strictObject({
+export const MachinesStatePayloadSchema = z.strictObject({
   machineId: IdSchema,
   state: z.enum(MACHINE_CONNECTION_STATES),
   nextRetryAt: z.int().nonnegative().optional(),
   versions: MachineVersionsSchema.optional(),
   lastSeenAt: z.int().nonnegative().optional(),
   reason: z.enum(MACHINE_STATE_REASONS).optional(),
-  security: MachineSecurityStateSchema,
+  security: MachineSecurityStateSchema.optional(),
 });
+export type MachinesStatePayload = z.infer<typeof MachinesStatePayloadSchema>;
 
-const MachineProfileSummarySchema = MachinesSecurityStatePayloadSchema.omit({
-  reason: true,
-}).extend({
-  alias: SshAliasSchema,
-  displayName: z.string(),
-});
+export const MachinesSecurityStatePayloadSchema =
+  MachinesStatePayloadSchema.extend({
+    security: MachineSecurityStateSchema,
+  });
+
+export const MachineProfileSummarySchema =
+  MachinesSecurityStatePayloadSchema.omit({
+    reason: true,
+  }).extend({
+    alias: SshAliasSchema,
+    displayName: z.string(),
+  });
 export const MachinesProfileApplyResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('applied'),
@@ -854,28 +910,40 @@ export const MachinesProfilePairResultSchema = z.discriminatedUnion('status', [
   }),
   z.strictObject({
     status: z.literal('rejected-grant'),
+    reason: z.enum(['worker-mismatch', 'workspace-mismatch']),
     expectedWorkspaceIds: NonEmptyWorkspaceIdsSchema,
     grantedWorkspaceIds: WorkspaceIdsSchema,
     compensation: PairingCompensationSchema,
   }),
   z.strictObject({
     status: z.literal('inventory-changed'),
-    compensation: PairingCompensationSchema,
+    compensation: PairingCompensationSchema.optional(),
   }),
   z.strictObject({
     status: z.literal('commit-failed'),
     compensation: PairingCompensationSchema,
   }),
   z.strictObject({
+    status: z.literal('stale'),
+    compensation: PairingCompensationSchema.optional(),
+  }),
+  z.strictObject({
+    status: z.literal('exchange-unknown'),
+    compensation: PairingCompensationSchema,
+  }),
+  z.strictObject({
     status: z.enum([
-      'stale',
       'trust-required',
       'cleanup-pending',
       'storage-blocked',
+      'tunnel-required',
       'code-rejected',
       'operator-unavailable',
       'worker-unreachable',
       'incompatible-worker',
+      'acknowledgement-required',
+      'busy',
+      'invalid-selection',
     ]),
   }),
 ]);
@@ -886,6 +954,8 @@ export const MachinesProfileRemoveResultSchema = z.discriminatedUnion(
     z.strictObject({
       status: z.literal('removed'),
       hadCredential: z.boolean(),
+      revokedOnWorker: z.boolean(),
+      revokeAttempted: z.boolean(),
       remoteRevocation: z.enum([
         'not-attempted',
         'revoked',
@@ -896,10 +966,7 @@ export const MachinesProfileRemoveResultSchema = z.discriminatedUnion(
     }),
     z.strictObject({
       status: z.literal('cleanup-pending'),
-      cleanup: z.strictObject({
-        status: z.literal('pending'),
-        operationId: IdSchema,
-      }),
+      cleanup: PendingTunnelCleanupSchema,
     }),
     z.strictObject({
       status: z.enum(['stale', 'trust-required', 'local-delete-failed']),
@@ -980,3 +1047,39 @@ export type MachineSecurityState = z.infer<typeof MachineSecurityStateSchema>;
 export type MachinesSecurityStatePayload = z.infer<
   typeof MachinesSecurityStatePayloadSchema
 >;
+
+/** Params schema per method, for the Electron handler's first-line parse. */
+export const MACHINES_RPC_PARAMS_SCHEMAS = {
+  'machines:list': MachinesListParamsSchema,
+  'machines:sshAliases': MachinesSshAliasesParamsSchema,
+  'machines:add': MachinesAddParamsSchema,
+  'machines:pair': MachinesPairParamsSchema,
+  'machines:pairViaSsh': MachinesPairViaSshParamsSchema,
+  'machines:remove': MachinesRemoveParamsSchema,
+  'machines:retry': MachinesRetryParamsSchema,
+  'machines:readiness': MachinesReadinessParamsSchema,
+  'machines:workspaces': MachinesWorkspacesParamsSchema,
+  'machines:sessions': MachinesSessionsParamsSchema,
+  'machines:session.attach': MachinesSessionAttachParamsSchema,
+  'machines:session.detach': MachinesSessionDetachParamsSchema,
+  'machines:session.replay': MachinesSessionReplayParamsSchema,
+  'machines:session.start': MachinesSessionStartParamsSchema,
+  'machines:session.continue': MachinesSessionContinueParamsSchema,
+  'machines:session.stop': MachinesSessionStopParamsSchema,
+  'machines:permission.respond': MachinesPermissionRespondParamsSchema,
+  'machines:draft.create': MachinesDraftCreateParamsSchema,
+  'machines:draft.update': MachinesDraftUpdateParamsSchema,
+  'machines:draft.cancel': MachinesDraftCancelParamsSchema,
+  'machines:draft.save': MachinesDraftSaveParamsSchema,
+  'machines:hostKey.observe': MachinesHostKeyObserveParamsSchema,
+  'machines:hostKey.confirm': MachinesHostKeyConfirmParamsSchema,
+  'machines:tunnel.install': MachinesTunnelInstallParamsSchema,
+  'machines:tunnel.cleanup': MachinesTunnelCleanupParamsSchema,
+  'machines:inventory': MachinesInventoryParamsSchema,
+  'machines:storage.preflight': MachinesStoragePreflightParamsSchema,
+  'machines:profile.apply': MachinesProfileApplyParamsSchema,
+} as const satisfies {
+  [Method in MachinesRpcMethodName]: z.ZodType<
+    MachinesRpcMethodRegistry[Method]['params']
+  >;
+};

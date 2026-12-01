@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MESSAGE_TYPES,
+  MachinesSecurityStatePayloadSchema,
   type MachinePairingSelection,
   type MachineSecurityProfile,
 } from '@ptah-extension/shared';
@@ -164,6 +165,7 @@ async function fixture({
   oldToken = false,
   autoList = true,
   protectedStorage = false,
+  inspectStorage = false,
 }: {
   entries?: MachineRegistryData['machines'];
   record?: MachineSecurityRecord;
@@ -171,6 +173,7 @@ async function fixture({
   oldToken?: boolean;
   autoList?: boolean;
   protectedStorage?: boolean;
+  inspectStorage?: boolean;
 } = {}) {
   const registry = new MachineRegistry(join(root, 'machines.json'));
   await registry.write({ machines: entries });
@@ -197,6 +200,14 @@ async function fixture({
     ...(protectedStorage && {
       getStorageBackend: () => 'protected' as const,
       storeProtected,
+    }),
+    ...(inspectStorage && {
+      getValueProtection: (key: string) =>
+        !data.has(key)
+          ? 'missing'
+          : protectedStorage
+            ? 'protected'
+            : 'plaintext',
     }),
     onDidChange: () => ({
       dispose() {
@@ -892,7 +903,11 @@ describe('MachinesService parity regressions', () => {
 
   it('L13 handles rejecting event and state broadcasts', async () => {
     const h = await fixture();
-    h.broadcastMessage.mockRejectedValue(new Error('broadcast failed'));
+    const stateBroadcast = latch();
+    h.broadcastMessage.mockImplementation(async (type) => {
+      if (type === MESSAGE_TYPES.MACHINES_STATE) stateBroadcast.resolve();
+      throw new Error('broadcast failed');
+    });
     const { onEvent, onState } = h.connection().init;
     const event = {
       machineId: 'local',
@@ -905,11 +920,22 @@ describe('MachinesService parity regressions', () => {
     const state = { machineId: 'local', state: 'unpaired' as const };
     onEvent?.(event);
     onState?.(state);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await stateBroadcast.promise;
     expect(h.broadcastMessage.mock.calls).toEqual([
       [MESSAGE_TYPES.MACHINES_EVENT, event],
-      [MESSAGE_TYPES.MACHINES_STATE, state],
+      [
+        MESSAGE_TYPES.MACHINES_STATE,
+        expect.objectContaining({
+          ...state,
+          security: expect.objectContaining({ revision: 0 }),
+        }),
+      ],
     ]);
+    expect(
+      MachinesSecurityStatePayloadSchema.safeParse(
+        h.broadcastMessage.mock.calls[1][1],
+      ).success,
+    ).toBe(true);
     await expect(h.service.list()).resolves.toMatchObject({
       machines: [{ machineId: 'local' }],
     });
@@ -1187,5 +1213,188 @@ describe('MachinesService parity regressions', () => {
       release.resolve();
       jest.useRealTimers();
     }
+  });
+});
+
+describe('profile RPC service contracts', () => {
+  it('checks ownership and the revision before issuing remote cleanup', async () => {
+    const h = await fixture({ record: { profile: lan, pin, tunnelKey } });
+    await expect(
+      h.service.tunnelCleanup(
+        { machineId: 'local', revision: 1 },
+        tunnelKey.operationId,
+      ),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+    await expect(
+      h.service.tunnelCleanup({ machineId: 'local', revision: 0 }, 'foreign'),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+    expect(h.cleanup).not.toHaveBeenCalled();
+    await expect(
+      h.service.tunnelCleanup(
+        { machineId: 'local', revision: 0 },
+        tunnelKey.operationId,
+      ),
+    ).resolves.toEqual({ status: 'removed' });
+    expect(h.cleanup).toHaveBeenCalledWith({
+      machineId: 'local',
+      operationId: tunnelKey.operationId,
+      invocation,
+    });
+  });
+
+  it('binds staged cleanup to its draft and rejects the same operation on a sibling', async () => {
+    const h = await fixture();
+    const draft = await h.service.draftCreate({
+      alias: 'host',
+      machineId: 'local',
+      profile: remote,
+    });
+    const sibling = await h.service.draftCreate({
+      alias: 'host',
+      machineId: 'local',
+      profile: remote,
+    });
+    const ref = { draftId: draft.draftId, revision: draft.revision };
+    await h.service.tunnelInstall(ref);
+    const { revision } = await h.service.securitySettings('local');
+    await expect(
+      h.service.tunnelCleanup(
+        { machineId: 'local', revision },
+        tunnelKey.operationId,
+      ),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+    await expect(
+      h.service.tunnelCleanup(
+        {
+          draftId: sibling.draftId,
+          revision: sibling.revision,
+        },
+        tunnelKey.operationId,
+      ),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+    expect(h.cleanup).not.toHaveBeenCalled();
+    await expect(
+      h.service.tunnelCleanup(ref, tunnelKey.operationId),
+    ).resolves.toEqual({ status: 'removed' });
+  });
+
+  it('permits orphan cleanup only for the exact retained operation after local removal', async () => {
+    const h = await fixture({ record: { profile: lan, pin, tunnelKey } });
+    const target = { machineId: 'local', orphaned: true } as const;
+    await expect(
+      h.service.tunnelCleanup(target, tunnelKey.operationId),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+    await h.service.remove('local', 'local-only', 0);
+    expect(h.cleanup).not.toHaveBeenCalled();
+    await expect(
+      h.service.tunnelCleanup(target, 'foreign'),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+    expect(h.cleanup).not.toHaveBeenCalled();
+    await expect(
+      h.service.tunnelCleanup(target, tunnelKey.operationId),
+    ).resolves.toEqual({ status: 'removed' });
+  });
+
+  it('preflights the current draft profile and never reads the credential', async () => {
+    const h = await fixture({ oldToken: true, inspectStorage: true });
+    const draft = await h.service.draftCreate({
+      machineId: 'local',
+      alias: 'host',
+      profile: { preset: 'strict', overrides: {} },
+    });
+    const readCount = h.get.mock.calls.length;
+    await expect(
+      h.service.storagePreflight({
+        draftId: draft.draftId,
+        revision: draft.revision,
+      }),
+    ).resolves.toEqual({
+      keyring: 'unknown',
+      credentialStorage: 'plaintext',
+      decision: 'blocked',
+    });
+    await expect(
+      h.service.storagePreflight({ machineId: 'local', revision: 0 }),
+    ).resolves.toEqual({
+      keyring: 'unknown',
+      credentialStorage: 'plaintext',
+      decision: 'acknowledgement-required',
+    });
+    expect(h.get).toHaveBeenCalledTimes(readCount);
+    await expect(
+      h.service.storagePreflight({ draftId: draft.draftId, revision: 1 }),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
+  });
+
+  it('publishes revisioned, validated security pushes with provider protection only', async () => {
+    const h = await fixture({
+      oldToken: true,
+      inspectStorage: true,
+      protectedStorage: true,
+    });
+    const stateBroadcast = latch();
+    h.broadcastMessage.mockImplementation(async (type, payload) => {
+      if (
+        type === MESSAGE_TYPES.MACHINES_STATE &&
+        MachinesSecurityStatePayloadSchema.safeParse(payload).data?.security
+          .revision === 1
+      )
+        stateBroadcast.resolve();
+    });
+    const result = await h.service.saveProfile('local', 0, remote);
+    await stateBroadcast.promise;
+    const pushes = h.broadcastMessage.mock.calls.filter(
+      ([type]) => type === MESSAGE_TYPES.MACHINES_STATE,
+    );
+    expect(pushes.length).toBeGreaterThan(0);
+    for (const [, payload] of pushes)
+      expect(
+        MachinesSecurityStatePayloadSchema.safeParse(payload).success,
+      ).toBe(true);
+    expect(result.machine.security).toMatchObject({
+      revision: 1,
+      keyring: 'available',
+      credentialStorage: 'keyring',
+    });
+    expect(JSON.stringify(pushes)).not.toMatch(
+      /prior-secret|privateKey|stderr|test-pin/,
+    );
+  });
+
+  it('reports typed cleanup and deletion failures without remote credential operations', async () => {
+    const h = await fixture({
+      record: { profile: lan, pin, pendingCleanup: tunnelKey },
+    });
+    await expect(
+      h.service.pairViaSsh('local', pairOptions),
+    ).rejects.toMatchObject({ failure: { reason: 'cleanup-pending' } });
+    expect(h.operator).not.toHaveBeenCalled();
+    h.cleanup.mockResolvedValueOnce({
+      status: 'pending',
+      reason: 'ssh-unreachable',
+      operationId: tunnelKey.operationId,
+    });
+    await expect(
+      h.service.remove('local', 'standard', 0),
+    ).rejects.toMatchObject({
+      failure: {
+        reason: 'tunnel-cleanup-pending',
+        cleanup: { status: 'pending', operationId: tunnelKey.operationId },
+      },
+    });
+    h.removeSecret.mockRejectedValueOnce(new Error('raw provider error'));
+    const { revision } = await h.service.securitySettings('local');
+    await expect(
+      h.service.remove('local', 'local-only', revision),
+    ).rejects.toMatchObject({
+      failure: { reason: 'local-delete-failed' },
+    });
+    await h.service.list();
+    expect(
+      (await h.service.securitySettings('local')).revision,
+    ).toBeGreaterThan(revision);
+    await expect(
+      h.service.remove('local', 'local-only', revision),
+    ).rejects.toMatchObject({ failure: { reason: 'stale' } });
   });
 });

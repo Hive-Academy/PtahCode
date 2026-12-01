@@ -1,3 +1,4 @@
+import { RPC_METHOD_NAMES } from '../rpc.types';
 import { MESSAGE_TYPES } from '../messages/message-constants';
 import type { MessagePayloadMap } from '../messages/payload-map';
 import type { RpcUserErrorCode } from './rpc-error-codes.types';
@@ -21,6 +22,7 @@ import {
   MachinesProfilePairViaSshParamsSchema,
   MachinesProfileRemoveResultSchema,
   MachinesSecurityStatePayloadSchema,
+  MachinesStatePayloadSchema,
   MachinesStoragePreflightResultSchema,
   MachinesTunnelInstallResultSchema,
   MachinesListParamsSchema,
@@ -37,6 +39,9 @@ import {
 
 describe('machines:* renderer contract', () => {
   it('lists each method once, under the machines: prefix', () => {
+    expect(
+      RPC_METHOD_NAMES.filter((method) => method.startsWith('machines:')),
+    ).toEqual(MACHINES_RPC_METHOD_NAMES);
     const inSync: MachinesRpcRegistryInSync = true;
     expect(inSync).toBe(true);
     expect(new Set(MACHINES_RPC_METHOD_NAMES).size).toBe(
@@ -83,15 +88,20 @@ describe('machines:* renderer contract', () => {
     });
   });
 
-  it('accepts any bounded pairing code, so a malformed code is not told apart', () => {
+  it('accepts any bounded pairing code with an explicit selection', () => {
+    const params = {
+      machineId: 'm1',
+      revision: 0,
+      selection: { mode: 'selected', workspaceIds: ['ws_0123456789ab'] },
+    };
     expect(
       MachinesPairParamsSchema.safeParse({
-        machineId: 'm1',
+        ...params,
         code: 'not a code',
       }).success,
     ).toBe(true);
     expect(
-      MachinesPairParamsSchema.safeParse({ machineId: 'm1', code: '' }).success,
+      MachinesPairParamsSchema.safeParse({ ...params, code: '' }).success,
     ).toBe(false);
     expect(
       MachinesPairParamsSchema.safeParse({
@@ -258,6 +268,58 @@ describe('prepared machine security contracts', () => {
     ).toEqual({ ...machine, profile });
   });
 
+  it('uses the profile-aware schemas on the active request surface', () => {
+    const assisted = {
+      ...machine,
+      draft,
+      selection,
+      acknowledgePlaintext: true,
+    };
+    const requests = {
+      'machines:add': { alias: 'server', draft },
+      'machines:pair': { ...assisted, code: '123456' },
+      'machines:pairViaSsh': assisted,
+      'machines:remove': { ...machine, mode: 'local-only' },
+      'machines:draft.create': { alias: 'server', profile },
+      'machines:draft.update': { ...draft, alias: 'server', profile },
+      'machines:draft.cancel': draft,
+      'machines:draft.save': draft,
+      'machines:hostKey.observe': machine,
+      'machines:hostKey.confirm': { target: draft, observationId: 'check' },
+      'machines:tunnel.install': { ...draft, operationId: 'op' },
+      'machines:tunnel.cleanup': {
+        target: { machineId: 'm1', orphaned: true },
+        operationId: 'op',
+      },
+      'machines:inventory': draft,
+      'machines:storage.preflight': draft,
+      'machines:profile.apply': { ...machine, profile },
+    } as const;
+    for (const method of Object.keys(requests) as (keyof typeof requests)[]) {
+      const schema = MACHINES_RPC_PARAMS_SCHEMAS[method];
+      expect(schema.parse(requests[method])).toEqual(requests[method]);
+      expect(
+        schema.safeParse({ ...requests[method], token: 'secret' }).success,
+      ).toBe(false);
+    }
+    expect(
+      MACHINES_RPC_PARAMS_SCHEMAS['machines:pair'].safeParse({
+        ...machine,
+        code: '123456',
+      }).success,
+    ).toBe(false);
+    expect(
+      MACHINES_RPC_PARAMS_SCHEMAS['machines:pairViaSsh'].safeParse(machine)
+        .success,
+    ).toBe(false);
+    expect(
+      MACHINES_RPC_PARAMS_SCHEMAS['machines:tunnel.cleanup'].safeParse({
+        operationId: 'op',
+        target: { ...machine, orphaned: true },
+      }).success,
+    ).toBe(false);
+  });
+
   it('rejects malformed drafts, revisions and profiles', () => {
     for (const revision of [
       -1,
@@ -361,6 +423,7 @@ describe('prepared machine security contracts', () => {
 
     const rejected = {
       status: 'rejected-grant',
+      reason: 'workspace-mismatch',
       expectedWorkspaceIds: workspaceIds,
       grantedWorkspaceIds: [...workspaceIds, 'ws_1123456789ab'],
       compensation: {
@@ -382,6 +445,8 @@ describe('prepared machine security contracts', () => {
     const removed = {
       status: 'removed',
       hadCredential: true,
+      revokeAttempted: false,
+      revokedOnWorker: false,
       remoteRevocation: 'not-attempted',
       tunnelCleanup: cleanup,
     };
@@ -408,6 +473,15 @@ describe('prepared machine security contracts', () => {
       credentialStorage: 'keyring',
     };
     const push = { machineId: 'm1', state: 'offline', security };
+    expect(MachinesStatePayloadSchema.parse(push)).toEqual(push);
+    expect(
+      MachinesStatePayloadSchema.safeParse({
+        ...push,
+        versions: {
+          local: { ptahVersion: '2.0.0', protocol: { min: 3, max: 2 } },
+        },
+      }).success,
+    ).toBe(false);
     expect(MachinesSecurityStatePayloadSchema.parse(push)).toEqual(push);
     for (const extra of [
       { token: 'secret' },

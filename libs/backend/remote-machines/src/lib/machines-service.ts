@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import {
   MachineDraftSchema,
+  MachineProfileSummarySchema,
+  MachinesSecurityStatePayloadSchema,
   MachineSecurityProfileSchema,
   MESSAGE_TYPES,
   resolveMachineSecurityProfile,
@@ -10,9 +12,13 @@ import {
   type MachineDraftRef,
   type MachinePairingSelection,
   type MachineSecurityProfile,
+  type MachineSecurityState,
   type MachineSummary,
   type MachinesReadinessResult,
   type MachinesSessionAttachResult,
+  type MachinesStatePayload,
+  type MachinesStoragePreflightResult,
+  type MachinesTunnelCleanupParams,
 } from '@ptah-extension/shared';
 import { KernelSessionDriverLock } from '@ptah-extension/platform-core';
 import {
@@ -72,6 +78,21 @@ type PairOptions = {
 };
 type SecurityTarget = MachineDraftRef | { machineId: string; revision: number };
 type PairResult = { machine: MachineSummary };
+type ServiceFailure =
+  | {
+      reason:
+        | 'stale'
+        | 'busy'
+        | 'invalid-selection'
+        | 'cleanup-pending'
+        | 'storage-blocked'
+        | 'tunnel-required'
+        | 'local-delete-failed';
+    }
+  | {
+      reason: 'tunnel-cleanup-pending';
+      cleanup: Extract<TunnelKeyCleanup, { status: 'pending' }>;
+    };
 type Runtime = {
   token?: string;
   exchanging?: boolean;
@@ -80,6 +101,9 @@ type Runtime = {
   connection: MachineConnection;
   revision: number;
   signal: AbortController;
+  stateUpdate: number;
+  reason?: MachinesStatePayload['reason'];
+  hostKeyChanged?: boolean;
 };
 type DraftState = {
   draft: MachineDraft;
@@ -129,13 +153,22 @@ export class MachineServiceError extends Error {
       | 'MACHINE_UNREACHABLE',
     message: string,
     readonly enrollment?: MachineEnrollmentOutcome,
+    readonly failure?: ServiceFailure,
   ) {
     super(message);
   }
 }
 
-function blocked(message: string): MachineServiceError {
-  return new MachineServiceError('MACHINE_UNREACHABLE', message);
+function blocked(
+  message: string,
+  failure?: ServiceFailure,
+): MachineServiceError {
+  return new MachineServiceError(
+    'MACHINE_UNREACHABLE',
+    message,
+    undefined,
+    failure,
+  );
 }
 
 function sameEndpoint(
@@ -236,6 +269,7 @@ async function within<T>(work: Promise<T>, fallback: T): Promise<T> {
 
 export class MachinesService {
   private readonly machines = new Map<string, Runtime>();
+  private readonly retiredRevisions = new Map<string, number>();
   private readonly drafts = new Map<string, DraftState>();
   private readonly pairing = new Set<string>();
   private readonly removing = new Set<string>();
@@ -258,7 +292,7 @@ export class MachinesService {
           this.serialize(() => {
             this.active();
             if (!this.committing.get(id)?.())
-              throw blocked('Machine pairing is stale');
+              throw blocked('Machine pairing is stale', { reason: 'stale' });
             return options.security.commitCredential(id, slot);
           }),
       },
@@ -279,7 +313,7 @@ export class MachinesService {
   private machine(machineId: string): Runtime {
     this.active();
     if (this.removing.has(machineId))
-      throw blocked('Machine removal is in progress');
+      throw blocked('Machine removal is in progress', { reason: 'busy' });
     const machine = this.machines.get(machineId);
     if (!machine)
       throw new MachineServiceError(
@@ -321,7 +355,7 @@ export class MachinesService {
     ).effective;
     const repairing = action === 'cleanup' || action === 'remove';
     if (!repairing && this.machines.get(entry.machineId)?.installing)
-      throw blocked('Machine tunnel setup is in progress');
+      throw blocked('Machine tunnel setup is in progress', { reason: 'busy' });
     const staged =
       action === 'operator' &&
       record?.pendingCleanup?.operationId === verifiedDraftOperation
@@ -332,29 +366,42 @@ export class MachinesService {
       !repairing &&
       action !== 'install'
     )
-      throw blocked('Machine cleanup is pending');
+      throw blocked('Machine cleanup is pending', {
+        reason: 'cleanup-pending',
+      });
     if (
       effective.tokenStorage === 'keyring-required' &&
       !repairing &&
       this.options.tokens.preflight(effective.tokenStorage).backend !==
         'protected'
     )
-      throw blocked('Protected machine credential storage is unavailable');
+      throw blocked('Protected machine credential storage is unavailable', {
+        reason: 'storage-blocked',
+      });
     if (action === 'worker') {
       const token = this.machines.get(entry.machineId)?.token;
       if (!token || token !== (await this.readToken(entry.machineId, record)))
         throw blocked('No usable machine credential');
     }
     const pin = record?.pin;
+    const machine = this.machines.get(entry.machineId);
     const invocation =
       candidate ??
       (pin &&
-        (await this.options.trust.pinned(
-          entry.alias,
-          effective.hostKey,
-          pin,
-          signal,
-        )));
+        (await this.options.trust
+          .pinned(entry.alias, effective.hostKey, pin, signal)
+          .catch((error: unknown) => {
+            if (
+              machine &&
+              !signal.aborted &&
+              error instanceof SshHostTrustError &&
+              error.reason === 'host-key-changed'
+            ) {
+              machine.hostKeyChanged = true;
+              void this.broadcastState(machine).catch(() => undefined);
+            }
+            throw error;
+          })));
     if (!invocation) throw new SshHostTrustError('confirmation-required');
     const key = staged ?? record?.tunnelKey;
     const verifiedKey =
@@ -365,7 +412,9 @@ export class MachinesService {
       !repairing &&
       action !== 'install'
     )
-      throw blocked('A verified tunnel key is required');
+      throw blocked('A verified tunnel key is required', {
+        reason: 'tunnel-required',
+      });
     if (signal.aborted) throw new SshHostTrustError('stale');
     return {
       invocation,
@@ -539,6 +588,7 @@ export class MachinesService {
       machine.connection.setRequirements(this.requirements(machine)),
       'Could not reconnect machine.',
     );
+    void this.broadcastState(machine).catch(() => undefined);
   }
 
   private async create(entry: Entry): Promise<Runtime> {
@@ -555,7 +605,13 @@ export class MachinesService {
     }
     this.active();
     // Assign the transport after constructing its requirements. The callbacks run on use.
-    const state = { entry, token, revision: 0, signal: new AbortController() };
+    const state = {
+      entry,
+      token,
+      revision: this.retiredRevisions.get(entry.machineId) ?? 0,
+      signal: new AbortController(),
+      stateUpdate: 0,
+    };
     const machine: Runtime = {
       ...state,
       get connection() {
@@ -580,13 +636,12 @@ export class MachinesService {
             .catch(() => undefined);
       },
       onState: (state) => {
-        if (!this.disposed && this.machines.get(entry.machineId) === machine)
-          void this.options.webviewManager
-            .broadcastMessage(MESSAGE_TYPES.MACHINES_STATE, state)
-            .catch(() => undefined);
+        machine.reason = state.reason;
+        void this.broadcastState(machine, state).catch(() => undefined);
       },
     });
     this.machines.set(entry.machineId, machine);
+    this.retiredRevisions.delete(entry.machineId);
     if (token)
       this.background(connection.connect(), 'Could not connect machine.');
     return machine;
@@ -603,6 +658,136 @@ export class MachinesService {
       versions: connection.versions,
       lastSeenAt: connection.lastSeenAt,
     };
+  }
+
+  private storageState(
+    profile: MachineSecurityProfile,
+    machineId?: string,
+    record?: MachineSecurityRecord,
+  ): MachinesStoragePreflightResult {
+    const { tokenStorage } = resolveMachineSecurityProfile(profile).effective;
+    const { backend, status } = this.options.tokens.preflight(tokenStorage);
+    const protection = machineId
+      ? this.options.tokens.inspect(
+          machineId,
+          record?.credential?.committedSlot,
+        ).protection
+      : 'missing';
+    return {
+      keyring:
+        status === 'protected'
+          ? 'available'
+          : backend === 'unknown'
+            ? 'unknown'
+            : 'unavailable',
+      credentialStorage:
+        protection === 'protected'
+          ? 'keyring'
+          : protection === 'missing'
+            ? 'none'
+            : protection,
+      decision:
+        status === 'protected'
+          ? 'allowed'
+          : status === 'blocked'
+            ? 'blocked'
+            : 'acknowledgement-required',
+    };
+  }
+
+  private async securityState(machine: Runtime): Promise<MachineSecurityState> {
+    const { entry, revision } = machine;
+    const record = await this.options.security.read(entry.machineId);
+    const { keyring, credentialStorage } = this.storageState(
+      record?.profile ?? LEGACY_PROFILE,
+      entry.machineId,
+      record,
+    );
+    const hasCredential = Boolean(
+      machine.token ||
+      record?.credential?.committedSlot ||
+      credentialStorage === 'keyring' ||
+      credentialStorage === 'plaintext',
+    );
+    const rePair =
+      machine.reason === 're-pair-required' ||
+      machine.reason === 'worker-identity-changed';
+    const cleanupPending = Boolean(
+      record?.pendingCleanup || record?.credential?.pending,
+    );
+    return {
+      revision,
+      profile: record?.profile,
+      profileState: record?.profile ? 'configured' : 'legacy',
+      pairing: rePair
+        ? 're-pair-required'
+        : hasCredential && entry.workerMachineId
+          ? 'paired'
+          : 'unpaired',
+      trust: machine.hostKeyChanged
+        ? 'changed'
+        : record?.pin
+          ? 'verified'
+          : 'unverified',
+      fingerprint: record?.pin?.fingerprint,
+      cleanupOperationId: record?.pendingCleanup?.operationId,
+      tunnel: cleanupPending
+        ? 'cleanup-pending'
+        : record?.tunnelKey
+          ? 'verified'
+          : resolveMachineSecurityProfile(record?.profile ?? LEGACY_PROFILE)
+                .effective.tunnelKey === 'optional'
+            ? 'normal'
+            : 'not-hardened',
+      keyring,
+      credentialStorage,
+    };
+  }
+
+  private async profileSummary(machine: Runtime) {
+    const security = await this.securityState(machine);
+    if (machine.signal.signal.aborted || machine.revision !== security.revision)
+      throw blocked('Machine security settings are stale', { reason: 'stale' });
+    return MachineProfileSummarySchema.parse({
+      ...this.summary(machine),
+      security,
+    });
+  }
+
+  private async broadcastState(
+    machine: Runtime,
+    state?: MachinesStatePayload,
+  ): Promise<void> {
+    if (this.disposed || this.machines.get(machine.entry.machineId) !== machine)
+      return;
+    const update = ++machine.stateUpdate;
+    const security = await this.securityState(machine);
+    if (
+      this.disposed ||
+      this.machines.get(machine.entry.machineId) !== machine ||
+      update !== machine.stateUpdate ||
+      security.revision !== machine.revision
+    )
+      return;
+    const {
+      state: current,
+      nextRetryAt,
+      versions,
+      lastSeenAt,
+    } = state ?? this.summary(machine);
+    const payload = MachinesSecurityStatePayloadSchema.parse({
+      machineId: machine.entry.machineId,
+      state: current,
+      nextRetryAt,
+      versions,
+      lastSeenAt,
+      reason: machine.reason,
+      security,
+    });
+    await this.options.webviewManager.broadcastMessage(
+      MESSAGE_TYPES.MACHINES_STATE,
+      payload,
+    );
   }
 
   async list(): Promise<{ machines: MachineSummary[] }> {
@@ -626,7 +811,9 @@ export class MachinesService {
       for (const entry of machines) {
         const machine =
           this.machines.get(entry.machineId) ?? (await this.create(entry));
-        summaries.push(this.summary(machine));
+        summaries.push(
+          await this.profileSummary(machine).catch(() => this.summary(machine)),
+        );
       }
       return { machines: summaries };
     });
@@ -664,12 +851,18 @@ export class MachinesService {
         throw blocked('Machine draft does not match the alias');
       const result = await this.draftSave(input);
       if (result.status !== 'saved' || !result.draft.machineId)
-        throw blocked('Machine cleanup is pending');
-      return { machine: this.summary(this.machine(result.draft.machineId)) };
+        throw blocked('Machine cleanup is pending', {
+          reason: 'cleanup-pending',
+        });
+      return {
+        machine: await this.profileSummary(
+          this.machine(result.draft.machineId),
+        ),
+      };
     }
     const parsed = MachineSecurityProfileSchema.parse(input);
     return this.serialize(async () => ({
-      machine: this.summary(await this.register(alias, parsed)),
+      machine: await this.profileSummary(await this.register(alias, parsed)),
     }));
   }
 
@@ -677,14 +870,14 @@ export class MachinesService {
     this.active();
     const state = this.drafts.get(ref.draftId);
     if (state?.draft.revision !== ref.revision)
-      throw blocked('Machine draft is stale');
+      throw blocked('Machine draft is stale', { reason: 'stale' });
     const id = state.draft.machineId;
     if (
       checkMachine &&
       id &&
       state.machineRevision !== this.machine(id).revision
     )
-      throw blocked('Machine security settings are stale');
+      throw blocked('Machine security settings are stale', { reason: 'stale' });
     return state;
   }
 
@@ -850,18 +1043,44 @@ export class MachinesService {
     machineId: string,
     revision: number,
     profile: MachineSecurityProfile,
-  ): Promise<PairResult> {
+    observationId?: string,
+  ) {
     const parsed = MachineSecurityProfileSchema.parse(profile);
     return this.serialize(async () => {
       const machine = this.machine(machineId);
       if (machine.revision !== revision)
-        throw blocked('Machine security settings are stale');
+        throw blocked('Machine security settings are stale', {
+          reason: 'stale',
+        });
+      const saved = await this.options.security.read(machineId);
+      if (saved?.pendingCleanup || saved?.credential?.pending)
+        throw blocked('Machine cleanup is pending', {
+          reason: 'cleanup-pending',
+        });
+      const request = this.trustRequest(machine.entry, revision, parsed);
+      const policy = resolveMachineSecurityProfile(
+        saved?.profile ?? LEGACY_PROFILE,
+      ).effective.hostKey;
+      const pin = observationId
+        ? await this.confirmHostKey(machine, request, observationId)
+        : saved?.pin;
+      if (!observationId && request.policy !== policy) {
+        if (!pin) throw new SshHostTrustError('confirmation-required');
+        await this.options.trust.pinned(
+          machine.entry.alias,
+          request.policy,
+          pin,
+          machine.signal.signal,
+        );
+      }
       await this.options.security.update(machineId, (record) => ({
         ...record,
         profile: parsed,
+        pin,
       }));
+      if (observationId) machine.hostKeyChanged = false;
       this.publish(machine);
-      return { machine: this.summary(machine) };
+      return { machine: await this.profileSummary(machine) };
     });
   }
 
@@ -881,7 +1100,7 @@ export class MachinesService {
     }
     const machine = this.machine(target.machineId);
     if (machine.revision !== target.revision)
-      throw blocked('Machine security settings are stale');
+      throw blocked('Machine security settings are stale', { reason: 'stale' });
     const record = await this.options.security.read(target.machineId);
     return {
       request: this.trustRequest(
@@ -909,49 +1128,65 @@ export class MachinesService {
       const { request, machine, state } = await this.trustTarget(target);
       const owner = machine ?? (state && (await this.draftMachine(state)));
       if (!owner) throw blocked('Machine does not exist');
-      const id = owner.entry.machineId;
-      const record = await this.options.security.read(id);
-      const approval = expectedFingerprint
-        ? { kind: 'paste' as const, expectedFingerprint, replace: true }
-        : request.policy === 'auto-pin' && !record?.pin
-          ? { kind: 'auto-pin' as const }
-          : { kind: 'confirm' as const, replace: true };
-      await this.options.trust.confirm(request, observationId, approval);
-      const { pin } = await this.options.trust.useApproved(
+      const pin = await this.confirmHostKey(
+        owner,
         request,
         observationId,
-        async (invocation, signal) => {
-          const ownedKey = record?.pendingCleanup ?? record?.tunnelKey;
-          if (ownedKey && !sameEndpoint(invocation, ownedKey.endpoint))
-            return { status: 'failed', reason: 'host-key-changed' };
-          try {
-            const key = record?.tunnelKey;
-            const identityFile =
-              key && sameEndpoint(invocation, key.endpoint)
-                ? this.options.tunnel.identityFile(id, key.operationId)
-                : '';
-            await (this.options.verifyWorkerHost ?? verifyWorkerHost)(
-              { invocation, identityFile },
-              this.options.ptahVersion,
-              signal,
-            );
-            return signal.aborted
-              ? { status: 'failed', reason: 'ssh-unreachable' }
-              : { status: 'verified', value: undefined };
-          } catch {
-            return { status: 'failed', reason: 'verification-failed' };
-          }
-        },
+        expectedFingerprint,
       );
-      this.active();
-      await this.options.security.update(id, (latest) => ({
+      await this.options.security.update(owner.entry.machineId, (latest) => ({
         ...(latest ?? { profile: LEGACY_PROFILE }),
         pin,
       }));
+      owner.hostKeyChanged = false;
       this.publish(owner);
       if (state) state.machineRevision = owner.revision;
       return { status: 'verified' as const, fingerprint: pin.fingerprint };
     });
+  }
+
+  private async confirmHostKey(
+    owner: Runtime,
+    request: ReturnType<MachinesService['trustRequest']>,
+    observationId: string,
+    expectedFingerprint?: string,
+  ) {
+    const id = owner.entry.machineId;
+    const record = await this.options.security.read(id);
+    const approval = expectedFingerprint
+      ? { kind: 'paste' as const, expectedFingerprint, replace: true }
+      : request.policy === 'auto-pin' && !record?.pin
+        ? { kind: 'auto-pin' as const }
+        : { kind: 'confirm' as const, replace: true };
+    await this.options.trust.confirm(request, observationId, approval);
+    const { pin } = await this.options.trust.useApproved(
+      request,
+      observationId,
+      async (invocation, signal) => {
+        const ownedKey = record?.pendingCleanup ?? record?.tunnelKey;
+        if (ownedKey && !sameEndpoint(invocation, ownedKey.endpoint))
+          return { status: 'failed', reason: 'host-key-changed' };
+        try {
+          const key = record?.tunnelKey;
+          const identityFile =
+            key && sameEndpoint(invocation, key.endpoint)
+              ? this.options.tunnel.identityFile(id, key.operationId)
+              : '';
+          await (this.options.verifyWorkerHost ?? verifyWorkerHost)(
+            { invocation, identityFile },
+            this.options.ptahVersion,
+            signal,
+          );
+          return signal.aborted
+            ? { status: 'failed', reason: 'ssh-unreachable' }
+            : { status: 'verified', value: undefined };
+        } catch {
+          return { status: 'failed', reason: 'verification-failed' };
+        }
+      },
+    );
+    this.active();
+    return pin;
   }
 
   async securitySettings(machineId: string) {
@@ -976,6 +1211,35 @@ export class MachinesService {
     return this.options.tokens.preflight(
       resolveMachineSecurityProfile(profile).effective.tokenStorage,
     );
+  }
+
+  async storagePreflight(
+    target: SecurityTarget,
+  ): Promise<MachinesStoragePreflightResult> {
+    return this.serialize(async () => {
+      if ('draftId' in target) {
+        const { draft } = this.draft(target);
+        const record =
+          draft.machineId &&
+          (await this.options.security.read(draft.machineId));
+        return this.storageState(
+          draft.profile,
+          draft.machineId,
+          record || undefined,
+        );
+      }
+      const machine = this.machine(target.machineId);
+      if (target.revision !== machine.revision)
+        throw blocked('Machine security settings are stale', {
+          reason: 'stale',
+        });
+      const record = await this.options.security.read(target.machineId);
+      return this.storageState(
+        record?.profile ?? LEGACY_PROFILE,
+        target.machineId,
+        record,
+      );
+    });
   }
 
   async sshStatus(machineId: string) {
@@ -1042,7 +1306,9 @@ export class MachinesService {
       )
         throw blocked('Machine already has a verified tunnel key');
       if (operationId && operationId !== state.ownedOperation)
-        throw blocked('Tunnel key operation does not belong to this draft');
+        throw blocked('Tunnel key operation does not belong to this draft', {
+          reason: 'stale',
+        });
       const options = {
         machineId: machine.entry.machineId,
         profile: state.draft.profile,
@@ -1115,27 +1381,68 @@ export class MachinesService {
   }
 
   async tunnelCleanup(
-    machineId: string,
+    target: MachinesTunnelCleanupParams['target'],
     operationId: string,
   ): Promise<TunnelKeyCleanup> {
     return this.serialize(async () => {
       this.active();
-      return this.cleanup(machineId, operationId);
+      if ('orphaned' in target) {
+        const { machineId } = target;
+        const { machines } = await this.options.registry.read();
+        const record = await this.options.security.read(machineId);
+        if (
+          machines.some((entry) => entry.machineId === machineId) ||
+          record?.pendingCleanup?.operationId !== operationId
+        )
+          throw blocked('Tunnel cleanup does not match a retained operation', {
+            reason: 'stale',
+          });
+        return this.cleanup(machineId, operationId);
+      }
+      const draft = 'draftId' in target ? this.draft(target) : undefined;
+      const machineId =
+        'machineId' in target ? target.machineId : draft?.draft.machineId;
+      const machine = machineId && this.machines.get(machineId);
+      if (
+        !machine ||
+        !machineId ||
+        ('machineId' in target && machine.revision !== target.revision) ||
+        (draft && draft.ownedOperation !== operationId) ||
+        (!draft &&
+          [...this.drafts.values()].some(
+            (state) =>
+              state.draft.machineId === machineId &&
+              state.ownedOperation === operationId,
+          ))
+      )
+        throw blocked('Tunnel cleanup does not match its current owner', {
+          reason: 'stale',
+        });
+      if (this.pairing.has(machineId))
+        throw blocked('Pairing is in progress', { reason: 'busy' });
+      const record = await this.options.security.read(machineId);
+      const intent = record?.pendingCleanup ?? record?.tunnelKey;
+      if (intent?.operationId !== operationId)
+        throw blocked('Tunnel cleanup does not match its current operation', {
+          reason: 'stale',
+        });
+      const result = await this.cleanup(machineId, operationId);
+      if (draft) {
+        draft.machineRevision = machine.revision;
+        if (result.status !== 'pending') {
+          draft.ownedOperation = undefined;
+          draft.verifiedOperation = undefined;
+        }
+      }
+      return result;
     });
   }
 
-  async pair(
-    machineId: string,
-    code: string,
-    options: PairOptions = {},
-  ): Promise<PairResult> {
+  async pair(machineId: string, code: string, options: PairOptions = {}) {
     return this.pairWith(machineId, { kind: 'manual', code }, options);
   }
 
-  async pairViaSsh(
-    machineId: string,
-    options: PairOptions = {},
-  ): Promise<PairResult> {
+  async pairViaSsh(machineId: string, options: PairOptions = {}) {
     return this.pairWith(machineId, { kind: 'ssh' }, options);
   }
 
@@ -1148,23 +1455,29 @@ export class MachinesService {
       draft,
       revision: expectedRevision,
     }: PairOptions,
-  ): Promise<PairResult> {
+  ) {
     if (this.pairing.has(machineId))
       throw new MachineServiceError(
         'MACHINE_PAIRING_REJECTED',
         'Pairing already in progress',
+        undefined,
+        { reason: 'busy' },
       );
     if (!selection)
       throw new MachineServiceError(
         'MACHINE_PAIRING_REJECTED',
         'Select at least one workspace',
+        undefined,
+        { reason: 'invalid-selection' },
       );
     this.pairing.add(machineId);
     try {
       const machine = this.machine(machineId);
       const { connection, signal: generation, revision } = machine;
       if (expectedRevision !== undefined && revision !== expectedRevision)
-        throw blocked('Machine security settings are stale');
+        throw blocked('Machine security settings are stale', {
+          reason: 'stale',
+        });
       const state = draft && this.draft(draft);
       const inventory = state?.inventory;
       if (
@@ -1179,6 +1492,8 @@ export class MachinesService {
         throw new MachineServiceError(
           'MACHINE_PAIRING_REJECTED',
           'Machine pairing selection is stale',
+          undefined,
+          { reason: 'invalid-selection' },
         );
       if (
         connection.state === 'connected' ||
@@ -1219,7 +1534,8 @@ export class MachinesService {
         },
         writeWorkerIdentity: (id) =>
           this.serialize(async () => {
-            if (!isCurrent()) throw blocked('Machine pairing is stale');
+            if (!isCurrent())
+              throw blocked('Machine pairing is stale', { reason: 'stale' });
             const previous = machine.entry.workerMachineId;
             await this.writeIdentity(machine, id);
             return () =>
@@ -1234,8 +1550,8 @@ export class MachinesService {
             : 'Machine pairing did not complete',
           outcome,
         );
-      await this.serialize(async () => {
-        if (this.disposed) return;
+      return await this.serialize(async () => {
+        this.active();
         connection.setWorkerMachineId(outcome.workerMachineId);
         try {
           machine.token = await this.readToken(
@@ -1248,8 +1564,8 @@ export class MachinesService {
         if (machine.token) connection.setToken(machine.token);
         else connection.clearToken();
         this.publish(machine);
+        return { machine: await this.profileSummary(machine) };
       });
-      return { machine: this.summary(machine) };
     } finally {
       this.committing.delete(machineId);
       this.pairing.delete(machineId);
@@ -1262,9 +1578,10 @@ export class MachinesService {
     revision?: number,
   ) {
     this.active();
-    if (this.pairing.has(machineId)) throw blocked('Pairing is in progress');
+    if (this.pairing.has(machineId))
+      throw blocked('Pairing is in progress', { reason: 'busy' });
     if (this.removing.has(machineId))
-      throw blocked('Machine removal is in progress');
+      throw blocked('Machine removal is in progress', { reason: 'busy' });
     this.removing.add(machineId);
     try {
       return await this.serialize(async () => {
@@ -1280,7 +1597,9 @@ export class MachinesService {
           );
         const machine = this.machines.get(machineId);
         if (revision !== undefined && machine?.revision !== revision)
-          throw blocked('Machine security settings are stale');
+          throw blocked('Machine security settings are stale', {
+            reason: 'stale',
+          });
         const record = await this.options.security.read(machineId);
         const intent = record?.pendingCleanup ?? record?.tunnelKey;
         const canRevoke =
@@ -1320,7 +1639,10 @@ export class MachinesService {
                   },
                 );
                 if (cleanup.status === 'pending')
-                  throw blocked('Tunnel key cleanup is pending');
+                  throw blocked('Tunnel key cleanup is pending', {
+                    reason: 'tunnel-cleanup-pending',
+                    cleanup,
+                  });
               }
               if (canRevoke && machine?.connection.state === 'connected') {
                 revokeAttempted = true;
@@ -1357,6 +1679,7 @@ export class MachinesService {
           } catch {
             throw blocked(
               'Could not delete the machine credential. Retry removal.',
+              { reason: 'local-delete-failed' },
             );
           }
           try {
@@ -1366,13 +1689,18 @@ export class MachinesService {
           } catch {
             throw blocked(
               'Could not update the machine registry. Retry removal.',
+              { reason: 'local-delete-failed' },
             );
           }
         } finally {
-          machine?.signal.abort();
-          machine?.connection.dispose();
+          if (machine) {
+            this.retiredRevisions.set(machineId, machine.revision + 1);
+            machine.signal.abort();
+            machine.connection.dispose();
+          }
           this.machines.delete(machineId);
         }
+        this.retiredRevisions.delete(machineId);
         try {
           await this.options.security.update(machineId, (latest) =>
             latest?.pendingCleanup
@@ -1407,14 +1735,15 @@ export class MachinesService {
   async retry(machineId: string): Promise<PairResult> {
     const machine = this.machine(machineId);
     const { connection } = machine;
-    if (this.pairing.has(machineId)) return { machine: this.summary(machine) };
+    if (this.pairing.has(machineId))
+      return { machine: await this.profileSummary(machine) };
     const revision = machine.revision;
     const token = await this.readToken(
       machineId,
       await this.options.security.read(machineId),
     );
     if (machine.revision !== revision || machine.signal.signal.aborted)
-      throw blocked('Machine security settings changed');
+      throw blocked('Machine security settings changed', { reason: 'stale' });
     if (token) {
       if (machine.token !== token || !connection.hasToken()) {
         machine.token = token;
@@ -1425,7 +1754,7 @@ export class MachinesService {
       machine.token = undefined;
       connection.clearToken();
     }
-    return { machine: this.summary(machine) };
+    return { machine: await this.profileSummary(machine) };
   }
 
   async readiness(machineId: string): Promise<MachinesReadinessResult> {
