@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
@@ -292,6 +292,29 @@ describe('createKimiCliExecutor', () => {
     expect(JSON.parse(output)).toMatchObject({ kind: 'usage', status: 200 });
   });
 
+  it('resolves the usage answer without waiting for a slow shutdown to settle', async () => {
+    let resolveShutdown!: (response: MockResponse) => void;
+    const shutdownResponse = new Promise<MockResponse>((resolve) => { resolveShutdown = resolve; });
+    const { fetchFn, calls: fetchCalls } = fakeFetch((call) =>
+      call.url.endsWith('/api/v1/shutdown') ? shutdownResponse : { status: 200, body: ALL_WINDOWS_BODY });
+    const spawnProcess = jest.fn(() => {
+      const child = fakeChild(5151);
+      readyThenClose(child);
+      return child;
+    });
+    const executor = createKimiCliExecutor({
+      env: {}, fetchFn, spawnProcess: spawnProcess as unknown as KimiSpawn,
+    });
+    const output = await executor.start('kimi', [...kimiCliArgs(51234)], 'cwd').result;
+    // The usage answer resolved above even though the shutdown call below is
+    // still pending: a stalling shutdown must never discard a valid read.
+    expect(JSON.parse(output)).toMatchObject({ kind: 'usage', status: 200 });
+    expect(fetchCalls.map((call) => call.url)).toEqual([
+      `${ORIGIN}/api/v1/oauth/usage`, `${ORIGIN}/api/v1/shutdown`,
+    ]);
+    resolveShutdown({ status: 200, body: SHUTDOWN_BODY });
+  });
+
   it('aborts an in-flight usage fetch on kill without issuing shutdown', async () => {
     const h = harness([readyThenClose], ({ init }) => new Promise((_resolve, reject) => {
       init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
@@ -538,6 +561,21 @@ describe('kimi process inputs', () => {
     const h = harness([notFound, readyThenClose]);
     expect(await readKimiCliUsage(undefined, h.options({ executables }))).toMatchObject({ status: 'available' });
     expect(h.calls.map(({ executable }) => executable)).toEqual(['kimi', installed]);
+  });
+
+  it('POSIX: resolves a relative PATH entry against the host cwd, not a later runner cwd', () => {
+    const resolved = posix.join('/host/cwd', 'shims', 'kimi');
+    expect(kimiCliCandidates({ PATH: 'shims' }, 'linux', (path) => path === resolved, '/host/cwd'))
+      .toEqual([resolved]);
+    // An absolute PATH entry is used as-is; the host cwd is irrelevant to it.
+    expect(kimiCliCandidates({ PATH: '/abs/shims' }, 'linux', (path) => path === '/abs/shims/kimi', '/host/cwd'))
+      .toEqual(['/abs/shims/kimi']);
+  });
+
+  it('Windows: resolves a relative PATH entry against the host cwd, not a later runner cwd', () => {
+    const resolved = win32.join('C:\\host\\cwd', 'shims', 'kimi.exe');
+    expect(kimiCliCandidates({ PATH: 'shims', USERPROFILE: 'C:\\Users\\dev' }, 'win32',
+      (path) => path === resolved, 'C:\\host\\cwd')).toEqual([resolved]);
   });
 
   it('forwards only the allow-listed environment, without provider keys', () => {

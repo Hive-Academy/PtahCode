@@ -30,7 +30,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { z } from 'zod';
 import { killProcessTree } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -92,25 +92,35 @@ export function kimiCliEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Process
 }
 
 /**
- * Executables to try. POSIX: `kimi` on PATH, then the installer binary.
- * Windows: the first `kimi.exe`
- * on PATH, then `%USERPROFILE%\.kimi-code\bin\kimi.exe` (the install
- * location). A `.cmd`/`.bat` shim is skipped: it needs a shell.
+ * Executables to try. POSIX: the first `kimi` on PATH (resolved to an
+ * absolute path so a relative PATH entry survives the runner's later `cwd`
+ * change), then bare `kimi` as an OS-resolved fallback, then the installer
+ * binary. Windows: the same for `kimi.exe` on PATH, then
+ * `%USERPROFILE%\.kimi-code\bin\kimi.exe` (the install location). A
+ * `.cmd`/`.bat` shim is skipped: it needs a shell.
  */
 export function kimiCliCandidates(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   exists: (path: string) => boolean = existsSync,
+  cwd: string = process.cwd(),
 ): readonly string[] {
-  if (platform !== 'win32') {
-    const installed = join(homedir(), '.kimi-code', 'bin', 'kimi');
-    return exists(installed) ? ['kimi', installed] : ['kimi'];
-  }
   const variable = (name: string) =>
     Object.entries(env).find(([key]) => key.toLowerCase() === name)?.[1]?.trim() ?? '';
+  if (platform !== 'win32') {
+    const onPath = variable('path').split(':').map((dir) => dir.trim()).filter(Boolean)
+      .map((dir) => posix.join(posix.isAbsolute(dir) ? dir : posix.resolve(cwd, dir), 'kimi'))
+      .find((path) => exists(path));
+    const installed = join(homedir(), '.kimi-code', 'bin', 'kimi');
+    const candidates = [onPath ?? 'kimi'];
+    if (installed !== onPath && exists(installed)) candidates.push(installed);
+    return candidates;
+  }
   const candidates: string[] = [];
   const onPath = variable('path').split(';').map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
-    .filter(Boolean).map((dir) => win32.join(dir, 'kimi.exe')).find((path) => exists(path));
+    .filter(Boolean)
+    .map((dir) => win32.join(win32.isAbsolute(dir) ? dir : win32.resolve(cwd, dir), 'kimi.exe'))
+    .find((path) => exists(path));
   if (onPath) candidates.push(onPath);
   const profile = variable('userprofile') || homedir();
   if (profile) {
@@ -317,10 +327,32 @@ async function readUsageBody(response: Response): Promise<string> {
 }
 
 /**
- * The usage read and the shutdown, both with the bearer token. The shutdown
- * is best effort: a failure still resolves the usage answer, and the
- * runner's `stopRun()` kill is the backstop for a server that stays up. The
- * resolved string is the response envelope only — never the token.
+ * The shutdown request, fired after the usage answer is already in hand. It
+ * must never hold back that answer: the runner's own deadline races the
+ * whole run as one unit, so a shutdown that takes too long would otherwise
+ * make a successful read look like a `cli-timeout` and discard it. Best
+ * effort only — the runner's `stopRun()` kill, issued as soon as the usage
+ * result settles, is the backstop for a server that stays up, and aborts
+ * this request's `signal` at that point too.
+ */
+function requestShutdown(
+  ready: { readonly origin: string; readonly token: string },
+  fetchFn: FetchLike,
+  signal: AbortSignal,
+): void {
+  const headers = { authorization: `Bearer ${ready.token}` };
+  // degradation-audit: optional-capability - shutdown is best effort; stopRun kills what stays up.
+  void fetchFn(`${ready.origin}/api/v1/shutdown`, {
+    method: 'POST', headers, redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(KIMI_CLI_SHUTDOWN_HTTP_TIMEOUT_MS)]),
+  }).then((shutdown) => shutdown.body?.cancel())
+    .catch(() => undefined);
+}
+
+/**
+ * The usage read, with the bearer token. The resolved string is the response
+ * envelope only — never the token. Shutdown is requested afterward without
+ * being awaited (see `requestShutdown`).
  */
 async function readUsageAndShutdown(
   ready: { readonly origin: string; readonly token: string },
@@ -334,15 +366,7 @@ async function readUsageAndShutdown(
   });
   const body = await readUsageBody(response);
   signal.throwIfAborted();
-  try {
-    const shutdown = await fetchFn(`${ready.origin}/api/v1/shutdown`, {
-      method: 'POST', headers, redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(KIMI_CLI_SHUTDOWN_HTTP_TIMEOUT_MS)]),
-    });
-    await shutdown.body?.cancel();
-  } catch {
-    // degradation-audit: optional-capability - shutdown is best effort; stopRun kills what stays up.
-  }
+  requestShutdown(ready, fetchFn, signal);
   return JSON.stringify({ kind: 'usage', status: response.status, body });
 }
 
