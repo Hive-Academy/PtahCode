@@ -906,6 +906,8 @@ describe('SdkQueryRunner', () => {
 
       await expect(h.runner.runOneShot(input)).rejects.toThrow(codexError);
 
+      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
       expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
     });
 
@@ -916,6 +918,8 @@ describe('SdkQueryRunner', () => {
         'Claude CLI installation not found',
       );
 
+      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
       expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
     });
 

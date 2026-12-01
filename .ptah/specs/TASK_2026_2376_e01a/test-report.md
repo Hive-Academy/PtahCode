@@ -10,3 +10,11 @@ Node24.15.0, daemon disabled, repository memory lock, one lint/typecheck task at
 Independent code review and PR CI remain pending. Packaged native/WASM/ONNX checks and real Electron regression follow the authorized rebuild. No claim of completed live analysis yet.
 
 Corresponding initial commit hook checks completed with exit0 after enabling the missing generated Husky entrypoints: exact-path home-path privacy scan, Nx formatting and project graph, ESLint on both source files, commitlint on the committed message. No behavior edits followed the passing related tests and six lint/typecheck tasks; formatter-only assertion wrapping is included in the follow-up commit. Real generated hooks apply to subsequent operations.
+
+## Revision verification
+
+- Author: new configured/bundled CLI regressions and admission-before-probe assertions failed on the pre-revision source (4 failed, 236 passed). After correction both focused suites passed all240 tests.
+- Coordinator related check initially failed one obsolete assertion in `legacy-runtime-auth.spec.ts:84` (1 failed, 573 passed across15 suites). The assertion required discovery to be skipped on auth failure, contrary to the intentional independent CLI initialization. Author updated only that expectation; focused legacy suite passed3 tests.
+- After exact-path source formatting, coordinator `npm run verify -- --related -p @ptah-extension/agent-sdk` passed, exit0, 0/1 cache hits. Log `.ptah/tmp/setup-auth-fix/revision-related-final.log`.
+- Coordinator `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,ptah-electron,ptah-extension-webview` with `PTAH_VERIFY_LINT_PARALLEL=1` passed, exit0, all6 tasks succeeded (2 cache hits). Log `.ptah/tmp/setup-auth-fix/revision-lint-typecheck.log`.
+- Node24.15.0, daemon disabled, verify lock. No workspace-wide gate. `git diff --check` passed. Independent final recheck, PR CI and actual packaged Electron regression remain pending.

@@ -435,6 +435,9 @@ export class SdkQueryRunner {
       ...rawInput,
       cwd: this.resolveSafeCwd(rawInput.cwd),
     };
+
+    this.verifyHealth(input.auth);
+
     const cliJsPath =
       this.runtimeState.getCliJsPath() ??
       (await this.moduleLoader.getCliJsPath());
@@ -448,8 +451,6 @@ export class SdkQueryRunner {
       hasSystemPromptAppend: !!input.systemPromptAppend,
       cliJsPath: cliJsPath ?? 'NOT_RESOLVED',
     });
-
-    this.verifyHealth(input.auth);
 
     const queryFn = await this.moduleLoader.getQueryFunction();
     const abortController = input.abortController ?? new AbortController();
