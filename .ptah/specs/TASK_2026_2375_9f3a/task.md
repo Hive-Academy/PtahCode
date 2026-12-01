@@ -1,15 +1,15 @@
 ---
 id: TASK_2026_2375_9f3a
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Route child questions/plan to parent tab; lanes respect parent full-auto level
 depends_on: []
 created: '2026-12-01T00:00:00.000Z'
-updated: '2026-12-01T00:00:00.000Z'
+updated: '2026-12-01T18:53:23.499Z'
 description: >-
-  Route a child session's AskUserQuestion and plan approval to the parent
-  (main) session tab, and make CLI lanes inherit the parent's full-auto
-  permission level instead of treating it only as a ceiling.
+  Route a child session's AskUserQuestion and plan approval to the parent (main)
+  session tab, and make CLI lanes inherit the parent's full-auto permission
+  level instead of treating it only as a ceiling.
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
