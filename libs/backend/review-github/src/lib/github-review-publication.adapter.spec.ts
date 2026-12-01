@@ -104,6 +104,31 @@ function setup() {
 }
 
 describe('GithubReviewPublicationAdapter', () => {
+  it('preserves a mutation network cause without retrying', async () => {
+    const env = setup();
+    const cause = new Error('private-token');
+    env.fetcher.mockRejectedValue(cause);
+    await expect(env.adapter.updateProgress(target, 'progress')).rejects.toMatchObject({
+      code: 'http', message: 'GitHub mutation failed', cause });
+    expect(env.fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a mutation timeout cause without retrying', async () => {
+    jest.useFakeTimers();
+    try {
+      const env = setup();
+      const cause = new Error('aborted');
+      env.fetcher.mockImplementation((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(cause));
+      }));
+      const pending = env.adapter.updateProgress(target, 'progress');
+      const assertion = expect(pending).rejects.toMatchObject({ code: 'timeout', message: 'GitHub mutation timed out', cause });
+      await jest.advanceTimersByTimeAsync(15_000);
+      await assertion;
+      expect(env.fetcher).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+
   it('updates the live progress in the same walkthrough comment', async () => {
     const env = setup();
     const first = await env.adapter.updateProgress(target, 'Reviewing... 1/4 lenses');

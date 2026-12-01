@@ -3,8 +3,9 @@ import { z } from 'zod';
 import type { IReviewStatusPort, ReviewStatusReceipt, ReviewStatusTarget, ReviewStatusUpdate } from '@ptah-extension/review-contracts';
 import { ReviewStatusTargetSchema, ReviewStatusUpdateSchema } from '@ptah-extension/review-contracts';
 import { PLATFORM_TOKENS, type ISecretStorage } from '@ptah-extension/platform-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_GITHUB_TOKEN_KEY, REVIEW_GITHUB_TOKENS } from '../di/tokens';
-import { GitHubReviewError } from './github-review.error';
+import { describeNetworkCause, GitHubReviewError } from './github-review.error';
 import { GithubReviewPublicationAdapter } from './github-review-publication.adapter';
 
 const API = 'https://api.github.com';
@@ -19,6 +20,7 @@ export class GithubReviewStatusAdapter implements IReviewStatusPort {
     @inject(PLATFORM_TOKENS.SECRET_STORAGE) private readonly secrets: ISecretStorage,
     @inject(REVIEW_GITHUB_TOKENS.FETCH) private readonly fetcher: typeof fetch,
     @inject(GithubReviewPublicationAdapter) private readonly publication?: GithubReviewPublicationAdapter,
+    @inject(TOKENS.LOGGER) private readonly logger?: Logger,
   ) {}
 
   async updateProgressComment(target: ReviewStatusTarget, summary: string): Promise<void> {
@@ -34,6 +36,7 @@ export class GithubReviewStatusAdapter implements IReviewStatusPort {
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
     const { owner, name } = target.repo;
+    const started = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
@@ -59,9 +62,10 @@ export class GithubReviewStatusAdapter implements IReviewStatusPort {
       if (text.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
       return new Response(text, { status: response.status, headers: response.headers });
     } catch (error) {
-      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub status request timed out');
       if (error instanceof GitHubReviewError) throw error;
-      throw new GitHubReviewError('http', 'GitHub status request failed');
+      this.logger?.warn(`[review-github] attempt=1 path=/repos/${owner}/${name}/statuses/${target.headSha} elapsedMs=${Date.now() - started} timedOut=${controller.signal.aborted} cause=${describeNetworkCause(error)}`);
+      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub status request timed out', undefined, undefined, [], error);
+      throw new GitHubReviewError('http', 'GitHub status request failed', undefined, undefined, [], error);
     } finally { clearTimeout(timer); }
   }
 
