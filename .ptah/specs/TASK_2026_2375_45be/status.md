@@ -12,7 +12,15 @@ Nothing committed yet.
 
 Failed lanes (antigravity a564a6e9, 856ebc54): toolbox build error, see decisions.md D6.
 
-## Remaining work
+## Update 2026-12-01 ~15:15Z
+- Committed cd4fc6f99e, pushed, PR #1590 open, task.md set to in_review (that edit is uncommitted).
+- Review: Claude REVISE → Codex fix round → APPROVED. Related tests: 2 serve.spec.ts startup tests timed
+  out under machine load; same file alone 5/5 pass in 10 s.
+- CI final (~15:20Z): 16 pass, 4 skipping, 1 FAIL `git-real-git (macos-latest)`. Log not read (GitHub API i/o timeout). Likely unrelated (no git code changed) — confirm with `gh run view <id> --log-failed`; if flaky, `gh run rerun <id> --failed`. Review: REVIEW_REQUIRED, merge BLOCKED.
+- After merge: rebuild local-production .deb, install on gatsby (re-apply sqlite patch) + horus, add
+  Gatsby token grants for marketing + ptah-videos.
+
+## Remaining work (original list)
 1. DONE (14:36Z): lane 1d9f68d5 delivered. Coordinator read implement-report.md and the diff
    (5 files, +6/-76): guard + start/per-turn calls removed, `--auto-approve` refusal kept, serve.spec
    startup test now uses yolo settings, worker.md updated. Lane focused checks passed (jest 11+5,
@@ -41,3 +49,6 @@ Failed lanes (antigravity a564a6e9, 856ebc54): toolbox build error, see decision
 - horus: new .deb installed, no patch needed (glibc 2.39). Worker blocked by autopilot yolo.
 - chappie: new .deb installed (was removed before). Autopilot off; worker listens on 41873.
 - After merge: rebuild local-production .deb, reinstall on gatsby (re-apply sqlite patch) and horus.
+- 16:20Z: `git-real-git (macos-latest)` is CANCELLED (not a test failure) on both attempts, ~15 min, no failed step.
+  Same job was cancelled on 3 other recent branches (provider-settings-overlay-glass, chat-links-display-popup,
+  pricing-dashboard-v2) and passed on others: known macOS runner flake, unrelated to this diff. 3rd attempt started.

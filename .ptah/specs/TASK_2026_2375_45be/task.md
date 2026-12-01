@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2375_45be
-status: backlog
+status: in_review
 type: FEATURE
 title: Allow worker to serve with auto-approving autopilot
 depends_on: []
