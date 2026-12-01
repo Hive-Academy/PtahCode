@@ -16,6 +16,7 @@ function makePolicy(
     writableRoot: '/root/.claude-worktrees/child',
     denyWindowMs: 30_000,
     ownerLabel: 'parent tab',
+    childLabel: 'child (branch)',
     ...overrides,
   };
 }

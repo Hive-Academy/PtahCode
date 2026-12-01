@@ -30,6 +30,17 @@ export interface SdkCliAgentOwnerLookup {
   } | undefined;
 }
 
+/**
+ * Host-bound liveness check for a routing id (tab id or SDK session id).
+ * `SdkPermissionHandler` uses it to decide whether a child session's
+ * `AskUserQuestion`/`ExitPlanMode` can be routed to its parent's tab, or must
+ * fall back to the child's own bounded unattended prompt. Omitted by hosts
+ * without a session-children composition; such a host always falls back.
+ */
+export interface SdkSessionLivenessLookup {
+  isSessionLive(routingId: string): boolean;
+}
+
 export const SDK_TOKENS = {
   SESSION_APPROVAL_ROUTER: Symbol.for('SessionApprovalRouter'),
   SESSION_RUNTIME_ROUTER: Symbol.for('SessionRuntimeRouter'),
@@ -105,6 +116,8 @@ export const SDK_TOKENS = {
   SDK_PERMISSION_HANDLER: Symbol.for('SdkPermissionHandler'),
   /** Host-bound lane-owner lookup; its manager is captured at composition. */
   SDK_CLI_AGENT_OWNER_LOOKUP: Symbol.for('SdkCliAgentOwnerLookup'),
+  /** Host-bound session-liveness lookup; see {@link SdkSessionLivenessLookup}. */
+  SDK_SESSION_LIVENESS_LOOKUP: Symbol.for('SdkSessionLivenessLookup'),
   SDK_MESSAGE_TRANSFORMER: Symbol.for('SdkMessageTransformer'),
   SDK_SESSION_LIFECYCLE_MANAGER: Symbol.for('SdkSessionLifecycleManager'),
   SDK_CONFIG_WATCHER: Symbol.for('SdkConfigWatcher'),

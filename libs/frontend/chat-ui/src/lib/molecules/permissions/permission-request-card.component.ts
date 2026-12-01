@@ -86,6 +86,19 @@ import {
         </span>
         }
 
+        <!-- Child-session label (plan approval routed from a child session) -->
+        @if (childLabelText(); as childLabel) {
+        <span
+          ptahBadge size="xs" tone="accent" appearance="outline"
+          class="px-1.5 max-w-[12rem] flex-shrink-0"
+          data-testid="child-label"
+          [attr.title]="'From child session: ' + childLabel"
+        >
+          <span class="sr-only">From child session: </span>
+          <span class="ptah-badge-text">{{ childLabel }}</span>
+        </span>
+        }
+
         <!-- Tool badge with icon -->
         <span
           ptahBadge size="xs" [tone]="getToolBadgeTone()"
@@ -171,6 +184,15 @@ export class PermissionRequestCardComponent {
    */
   readonly laneLabel = input<string | null | undefined>(undefined);
   protected readonly laneLabelText = computed(() => this.laneLabel()?.trim() || null);
+  /**
+   * Display label of the child session that asked, when this plan-approval
+   * request was routed to its parent's tab. Read from the request itself
+   * (set by the backend), not an external input: the card always names its
+   * own asker.
+   */
+  protected readonly childLabelText = computed(
+    () => this.request().childLabel?.trim() || null,
+  );
   readonly responded = output<PermissionResponse>();
   protected readonly ShieldAlertIcon = ShieldAlert;
   protected readonly FileIcon = File;

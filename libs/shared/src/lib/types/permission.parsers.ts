@@ -109,6 +109,13 @@ export function parsePermissionRequest(
   ) {
     return null;
   }
+  if (
+    !readOptional(payload, 'childLabel', isWireString, (v) => {
+      out['childLabel'] = v;
+    })
+  ) {
+    return null;
+  }
 
   return out as unknown as PermissionRequest;
 }
@@ -172,6 +179,13 @@ export function parseAskUserQuestionRequest(
   if (
     !readOptional(payload, 'agentId', isWireString, (v) => {
       out['agentId'] = v;
+    })
+  ) {
+    return null;
+  }
+  if (
+    !readOptional(payload, 'childLabel', isWireString, (v) => {
+      out['childLabel'] = v;
     })
   ) {
     return null;

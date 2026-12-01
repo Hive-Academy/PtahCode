@@ -36,6 +36,8 @@ export const PermissionRequestSchema = z.object({
     .optional(),
   canAlwaysAllow: z.boolean().optional(),
   surfaceMode: z.boolean().optional(),
+  /** Label of the child session that asked, when routed to its parent's tab. */
+  childLabel: z.string().optional(),
 });
 
 /**
@@ -89,4 +91,6 @@ export const AskUserQuestionRequestSchema = z.object({
   surfaceMode: z.boolean().optional(),
   /** CLI lane that asked; absent for a main chat question. */
   agentId: z.string().optional(),
+  /** Label of the child session that asked, when routed to its parent's tab. */
+  childLabel: z.string().optional(),
 });

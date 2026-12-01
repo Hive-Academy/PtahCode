@@ -92,10 +92,12 @@ import {
   registerSdkServices,
   SDK_TOKENS,
   type SdkCliAgentOwnerLookup,
+  type SdkSessionLivenessLookup,
   wireAgentAdapterAliases,
   HARNESS_PREFLIGHT_TOKEN,
   type PluginLoaderService,
 } from '@ptah-extension/agent-sdk';
+import { SessionId, type IAgentAdapter } from '@ptah-extension/shared';
 import {
   registerHarnessSyncServices,
   createPluginConfigSourceResolver,
@@ -896,6 +898,20 @@ export class CliDIContainer {
     container.afterResolution(TOKENS.AGENT_PROCESS_MANAGER, (_token, resolved) => {
       if (resolved instanceof AgentProcessManager) permissionOwnerManager = resolved;
     });
+    const sessionLiveness: SdkSessionLivenessLookup = {
+      isSessionLive: (routingId: string): boolean => {
+        try {
+          const adapter = container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER);
+          return adapter.isSessionActive(SessionId.from(routingId));
+        } catch {
+          // degradation-audit: optional-capability - the adapter is bound later in
+          // composition; resolving before then means no live session, the only
+          // truthful default for a child's parent-routing check.
+          return false;
+        }
+      },
+    };
+    container.registerInstance(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, sessionLiveness);
 
     wireAgentAdapterAliases(container);
 

@@ -226,6 +226,7 @@ describe('SdkPermissionHandler — cron write tools', () => {
             writableRoot: path.resolve('/root/.claude-worktrees/child'),
             denyWindowMs: 30_000,
             ownerLabel: 'the parent tab',
+            childLabel: 'child (branch)',
           });
 
           const result = await invoke(h.callbackFor(level), toolName, {
@@ -269,6 +270,7 @@ describe('SdkPermissionHandler — cron write tools', () => {
       writableRoot: path.resolve('/root/.claude-worktrees/child'),
       denyWindowMs: 30_000,
       ownerLabel: 'the parent tab',
+      childLabel: 'child (branch)',
     });
     const unattended = await invoke(h.callbackFor('ask'), LIST_TOOL, {});
     expect(unattended).toMatchObject({ behavior: 'allow' });
