@@ -2721,6 +2721,22 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
     expect(violations).toEqual([]);
   });
 
+  it('no tool name, description or schema on tools/list still names the removed agent-wait tool', async () => {
+    const res = await handleMCPRequest(
+      makeRequest({ id: 'sweep-agent-wait', method: 'tools/list' }),
+      buildDeps({}),
+    );
+    const tools =
+      (res.result as { tools: unknown[] } | undefined)?.tools ?? [];
+    expect(tools.length).toBeGreaterThan(0);
+    // 'agent_wait' also catches 'ptah_agent_wait' as a substring, so this
+    // one check covers both transports' removed names at once.
+    const offenders = tools
+      .filter((tool) => JSON.stringify(tool).includes('agent_wait'))
+      .map((tool) => (tool as { name: string }).name);
+    expect(offenders).toEqual([]);
+  });
+
   it('ptah_browser_navigate describes workspace file:// URLs', () => {
     const tool = buildBrowserNavigateTool();
     expect(tool.description).toContain(

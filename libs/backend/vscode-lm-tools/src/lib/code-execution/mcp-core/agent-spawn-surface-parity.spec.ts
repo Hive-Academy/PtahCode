@@ -112,7 +112,8 @@ describe('agent spawn surface parity', () => {
       'anthropic/maxResultSizeChars': getToolResultBudget(http.name).chars,
     });
     expect(http.description).toContain('ptah_agent_status');
-    expect(http.description).not.toContain('ptah_agent_wait');
+    // 'agent_wait' also catches 'ptah_agent_wait' as a substring.
+    expect(http.description).not.toContain('agent_wait');
     expect(http.description).toContain('ptah_agent_read');
     expect(stdio.description).toContain('agent_status');
     expect(stdio.description).not.toContain('agent_wait');
@@ -387,6 +388,21 @@ describe('blocking wait surface parity', () => {
     // The standalone blocking agent-wait tool was removed on both surfaces.
     expect(httpNames).not.toContain('ptah_agent_wait');
     expect(stdioNames).not.toContain('agent_wait');
+
+    // Guard: no surviving tool's name, description or schema (on either
+    // transport) still names the removed tool — not only its own entry.
+    // `agent_wait` also matches `ptah_agent_wait` as a substring.
+    const httpTools = (listed.result as { tools: unknown[] }).tools;
+    const stdioTools = buildMcpMvpTools();
+    for (const [surface, tools] of [
+      ['http', httpTools],
+      ['stdio', stdioTools],
+    ] as const) {
+      const offenders = tools
+        .filter((tool) => JSON.stringify(tool).includes('agent_wait'))
+        .map((tool) => (tool as { name: string }).name);
+      expect({ surface, offenders }).toEqual({ surface, offenders: [] });
+    }
   });
 
   it('drops both tools from HTTP tools/list when the agent namespace is off', async () => {

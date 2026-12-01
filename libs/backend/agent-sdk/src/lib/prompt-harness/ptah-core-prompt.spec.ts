@@ -42,7 +42,8 @@ describe('PTAH_CORE_SYSTEM_PROMPT', () => {
   });
 
   it('teaches the push signal instead of a polling loop', () => {
-    expect(PTAH_CORE_SYSTEM_PROMPT).not.toContain('ptah_agent_wait');
+    // `agent_wait` also catches `ptah_agent_wait` as a substring.
+    expect(PTAH_CORE_SYSTEM_PROMPT).not.toContain('agent_wait');
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain('never use shell sleep/poll loops');
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain('<agent-lane-completed>');
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain('status is `starting`');
