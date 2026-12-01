@@ -4,7 +4,7 @@ import { isProviderSessionProviderId, type ConnectionCheckRecord } from '@ptah-e
 import { NativeDrawerComponent, NativeTabGroupComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import type { UsedBy } from './connection-usage';
 import {
-  connectionDrawerTabs, connectionKind, type ConnectionDrawerTabId, type ConnectionKind,
+  cliLoginName, connectionDrawerTabs, connectionKind, type ConnectionDrawerTabId, type ConnectionKind,
 } from './connection-drawer/connection-kind';
 import { OverviewTabComponent, type OverviewConnectionStatus } from './connection-drawer/overview-tab.component';
 import {
@@ -238,13 +238,13 @@ export class ConnectionDetailDrawerComponent {
         return current?.accountLabel ? `Provider sign-in · ${current.accountLabel}` : 'Provider sign-in';
       case 'local': return current?.hasKey ? 'Local server · Key stored locally'
         : current?.keyUnreadable ? 'Local server · Stored key unreadable' : 'Local server';
-      default: return 'CLI subscription · Claude CLI login';
+      default: return `CLI subscription · ${current ? cliLoginName(current) : 'Claude CLI'} login`;
     }
   });
   protected readonly credentialLabel = computed(() => {
     const current = this.connection();
     switch (this.kind()) {
-      case 'claude-cli': return 'Claude CLI login session';
+      case 'claude-cli': return `${current ? cliLoginName(current) : 'Claude CLI'} login session`;
       case 'oauth':
         return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'Provider sign-in session';
       case 'local': return current?.hasKey ? 'Optional key stored on this machine'

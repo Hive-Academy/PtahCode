@@ -24,6 +24,7 @@ import {
 } from '@ptah-extension/core';
 import {
   getAnthropicProvider,
+  unknownSetupProviderDetail,
   type SetupPairState,
 } from '@ptah-extension/shared';
 import {
@@ -139,7 +140,7 @@ function describeSetupIssue(
     state.cause === 'provider-missing'
       ? 'has no provider selected'
       : state.cause === 'provider-unknown'
-        ? `uses ${providerName}, a provider that is no longer offered`
+        ? unknownSetupProviderDetail(state.provider, providerName)
         : `uses ${providerName}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     ...base,

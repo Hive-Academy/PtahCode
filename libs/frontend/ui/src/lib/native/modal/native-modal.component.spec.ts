@@ -117,6 +117,7 @@ describe('NativeModalComponent', () => {
 
   it('requests closing without changing caller-owned visibility on Escape and backdrop clicks', async () => {
     await openModal();
+    expect(backdrop().classList).toContain('ptah-modal-backdrop');
     escape(box());
     backdrop().click();
     expect(host.closeRequests).toBe(2);

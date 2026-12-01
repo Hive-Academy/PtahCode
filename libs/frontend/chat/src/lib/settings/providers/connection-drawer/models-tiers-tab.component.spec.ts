@@ -113,9 +113,17 @@ describe('ModelsTiersTabComponent', () => {
 
   it('native Claude auth shows a note and reads no tiers', () => {
     render(connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false }));
-    expect(query('models-native-note')).not.toBeNull();
+    expect(query('models-native-note')?.textContent).toContain("uses Claude's own model defaults");
     expect(element.querySelector('ptah-provider-model-picker')).toBeNull();
     expect(state.refreshTiers).not.toHaveBeenCalled();
+  });
+
+  it('a provider-session CLI (Kimi Code) names its own CLI, not Claude (#1587)', () => {
+    render(connection({ id: 'kimi-cli', name: 'Kimi Code', authMode: 'cli', hasKey: false }));
+    const note = query('models-native-note')?.textContent ?? '';
+    expect(note).toContain('Kimi Code uses the model selected in the Kimi Code CLI');
+    expect(note).not.toContain('Claude');
+    expect(element.querySelector('ptah-provider-model-picker')).toBeNull();
   });
 
   describe('save on selection with Undo (D2)', () => {

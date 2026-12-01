@@ -76,12 +76,18 @@ export function mainAgentProviderOptions(
         entry.id === driverId ||
         (entry.configured && ACTIVATABLE.has(statuses.get(entry.id) ?? '')),
     )
-    .map((entry) => ({
-      id: entry.id,
-      label: `${entry.name} \u00b7 ${MODALITY[entry.authMode] ?? entry.authMode}`,
-      name: entry.name,
-      uncheckable:
-        statuses.get(entry.id) === 'unknown' ||
-        statuses.get(entry.id) === 'skipped',
-    }));
+    .map((entry) => {
+      const status = statuses.get(entry.id);
+      const modality = MODALITY[entry.authMode] ?? entry.authMode;
+      const installation =
+        entry.authMode === 'cli' && status === 'not-installed'
+          ? ' \u00b7 Not installed'
+          : '';
+      return {
+        id: entry.id,
+        label: `${entry.name} \u00b7 ${modality}${installation}`,
+        name: entry.name,
+        uncheckable: status === 'unknown' || status === 'skipped',
+      };
+    });
 }
