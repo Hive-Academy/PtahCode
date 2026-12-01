@@ -177,10 +177,25 @@ function resolveDeliverablePath(
   if (isAbsolute(entry)) return resolve(entry);
   const { taskFolder, workingDirectory } = target;
   if (!taskFolder) return resolve(workingDirectory, entry);
-  const base = isAbsolute(taskFolder)
-    ? taskFolder
-    : resolve(workingDirectory, taskFolder);
-  return resolve(base, entry);
+  if (isAbsolute(taskFolder)) return resolve(taskFolder, entry);
+  // An entry already written relative to the working directory names the
+  // task folder itself; joining it onto the task folder again doubles it.
+  if (startsWithFolder(entry, taskFolder))
+    return resolve(workingDirectory, entry);
+  return resolve(workingDirectory, taskFolder, entry);
+}
+
+/** True when relative `entry` begins with the relative `folder` as whole path segments. */
+function startsWithFolder(entry: string, folder: string): boolean {
+  const segments = (path: string): string[] =>
+    path.split(/[\\/]+/).filter((segment) => segment !== '' && segment !== '.');
+  const folderSegments = segments(folder);
+  const entrySegments = segments(entry);
+  return (
+    folderSegments.length > 0 &&
+    entrySegments.length > folderSegments.length &&
+    folderSegments.every((segment, index) => entrySegments[index] === segment)
+  );
 }
 
 /** One rendered deliverable line: `- {path} — MISSING | EMPTY | N bytes [(NOT written by this run)]`. */
@@ -400,6 +415,8 @@ export class LaneCompletionNotifier {
   /** Keys whose first signal is still running, so its side effects run once. */
   private readonly inFlightKeys = new Set<string>();
   private readonly pendingReportMarks = new Map<string, HeldReport>();
+  /** Lanes whose parent retired them; their completions are never delivered. */
+  private readonly retiredAgents = new Set<string>();
   /** Completions with no durable record anywhere; retried on the drainer tick. */
   private readonly pendingReplays: PendingCompletionReplays;
   private checkpointMissingLogged = false;
@@ -497,6 +514,52 @@ export class LaneCompletionNotifier {
   }
 
   /**
+   * Retire a lane: its parent no longer wants its result. Drops the report the
+   * coalescer holds for it, cancels its undelivered outbox entries and
+   * unsaved replays, and refuses every later completion signal for it.
+   * Never throws; a lane with nothing queued is a no-op.
+   */
+  async retire(agentId: string): Promise<void> {
+    this.retiredAgents.add(agentId);
+    while (this.retiredAgents.size > SIGNALLED_HISTORY_SIZE) {
+      const oldest = this.retiredAgents.values().next().value;
+      if (oldest === undefined) break;
+      this.retiredAgents.delete(oldest);
+    }
+    this.coalescer?.take(agentId);
+    for (const entry of this.pendingReplays.values()) {
+      if (entry.agentId === agentId) this.pendingReplays.delete(entry.dedupeKey);
+    }
+    if (!this.parentDelivery) return;
+    const queued = this.parentDelivery
+      .list()
+      .filter(
+        (entry) =>
+          entry.agentId === agentId &&
+          entry.state !== 'delivered' &&
+          entry.state !== 'cancelled',
+      );
+    for (const entry of queued) {
+      try {
+        const cancelled = await this.parentDelivery.cancel(entry.id, 'lane retired');
+        if ('refused' in cancelled)
+          this.logger.warn('[LaneCompletionNotifier] Retired lane delivery not cancelled', {
+            agentId,
+            deliveryId: entry.id,
+            refused: cancelled.refused,
+          });
+      } catch (error: unknown) {
+        // Retiring is best effort per entry: one failed cancel must not keep
+        // the rest queued, and stop() must not fail because of it.
+        this.logger.error(
+          '[LaneCompletionNotifier] Retired lane delivery cancel failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+  }
+
+  /**
    * Build and deliver the completion signal for a lane that has just reached a
    * terminal status.
    *
@@ -578,6 +641,28 @@ export class LaneCompletionNotifier {
       this.agentAdapter?.isSessionActive(SessionId.from(parentSessionId))
         ? parentSessionId
         : null;
+    if (this.retiredAgents.has(info.agentId)) {
+      // Drop a report held after retirement too; the outcome is still recorded.
+      this.coalescer?.take(info.agentId);
+      if (firstSignal) {
+        enqueueLaneCompletionOutcome(
+          this.outcomeRecorder,
+          this.logger,
+          info,
+          key,
+          signal,
+          context.authMatched ?? false,
+          context.rateLimited ?? false,
+          activeParentSessionId,
+          context.usage,
+        );
+        this.remember(key);
+      }
+      // No dedicated 'retired' reason exists in LaneCompletionRefusalReason yet.
+      return this.refuse('already-signalled', signal, {
+        detail: 'the lane was retired by its parent',
+      });
+    }
     const held = this.coalescer?.take(info.agentId);
     const withReport = held
       ? { ...signal, reportsDelivered: signal.reportsDelivered + 1 }

@@ -1870,6 +1870,119 @@ describe('LaneCompletionNotifier review capture', () => {
   });
 });
 
+describe('LaneCompletionNotifier.retire', () => {
+  function withDrainerAndCoalescer(h: Harness) {
+    const store = new ParentEnvelopeStoreService(h.logger, new FakeStateStorage());
+    const adapter = {
+      isSessionActive: h.isSessionActive,
+      sendMessageToSession: h.sendMessageToSession,
+    } as never;
+    const drainer = new ParentDeliveryDrainerService(h.logger, store, adapter, null, null);
+    const coalescer = new AgentReportCoalescer();
+    const notifier = new LaneCompletionNotifier(
+      h.logger,
+      { exists: h.exists, stat: h.stat } as never,
+      adapter,
+      () => null,
+      drainer,
+      () => null,
+      coalescer,
+    );
+    return { store, drainer, coalescer, notifier };
+  }
+
+  it('cancels a queued completion and drops a held report', async () => {
+    const h = createHarness({ sessionActive: false });
+    const { store, drainer, coalescer, notifier } = withDrainerAndCoalescer(h);
+    await notifier.signal(createInfo());
+    const queued = store.list(PARENT).find((entry) => entry.kind === 'completion');
+    expect(queued).toBeDefined();
+    expect(queued?.state).not.toBe('cancelled');
+    const deliverStandalone = jest.fn().mockResolvedValue(undefined);
+    coalescer.hold(
+      AGENT_ID,
+      {
+        message: 'late',
+        envelopeBody: '<agent-report>late</agent-report>',
+        heldAt: Date.now(),
+        deliverStandalone,
+        markEnqueued: jest.fn(),
+      },
+      jest.fn(),
+    );
+    const cancel = jest.spyOn(drainer, 'cancel');
+    await notifier.retire(AGENT_ID);
+    expect(cancel).toHaveBeenCalledWith(queued?.id, 'lane retired');
+    // A cancelled completion whose dedupe key is durable is pruned from the
+    // index, so it is either gone or cancelled; it is never still live.
+    expect(
+      store.list(PARENT).filter((entry) => entry.id === queued?.id && entry.state !== 'cancelled'),
+    ).toEqual([]);
+    expect(coalescer.take(AGENT_ID)).toBeUndefined();
+    expect(deliverStandalone).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+    drainer.dispose();
+  });
+
+  it('is a no-op for a lane with nothing queued', async () => {
+    const h = createHarness();
+    const { drainer, notifier } = withDrainerAndCoalescer(h);
+    await expect(notifier.retire('agent-nothing-queued')).resolves.toBeUndefined();
+    drainer.dispose();
+  });
+
+  it('refuses a later completion signal but still records the outcome', async () => {
+    const h = createHarness();
+    await h.notifier.retire(AGENT_ID);
+    const delivery = await h.notifier.signal(createInfo());
+    expect(delivery).toMatchObject({ delivered: false, reason: 'already-signalled' });
+    expect(h.sendMessageToSession).not.toHaveBeenCalled();
+    expect(h.recordLaneCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it('still delivers the completion of a lane that was not retired', async () => {
+    const h = createHarness();
+    await h.notifier.retire('agent-other');
+    const delivery = await h.notifier.signal(createInfo());
+    expect(delivery.delivered).toBe(true);
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('checkLaneDeliverable task folder prefix', () => {
+  const files = (present: string) => ({
+    exists: jest.fn(async (path: string) => path === present),
+    stat: jest.fn(async () => ({ size: 4, mtime: Date.parse(COMPLETED_AT) })),
+  });
+
+  it.each(['.ptah/specs/TASK_X/out.md', '.ptah\\specs\\TASK_X\\out.md', './.ptah/specs/TASK_X/out.md'])(
+    'resolves an entry already prefixed with the task folder once (%s)',
+    async (entry) => {
+      const expected = resolve('/ws', '.ptah/specs/TASK_X/out.md');
+      const check = await checkLaneDeliverable(
+        files(expected) as unknown as IFileSystemProvider,
+        { deliverables: [entry], taskFolder: '.ptah/specs/TASK_X', workingDirectory: '/ws', id: AGENT_ID },
+        entry,
+        Date.parse(STARTED_AT),
+        jest.fn(),
+      );
+      expect(check).toMatchObject({ path: expected, exists: true, bytes: 4 });
+    },
+  );
+
+  it('joins an unprefixed entry onto the task folder as before', async () => {
+    const expected = resolve('/ws', '.ptah/specs/TASK_X', 'out.md');
+    const check = await checkLaneDeliverable(
+      files(expected) as unknown as IFileSystemProvider,
+      { deliverables: ['out.md'], taskFolder: '.ptah/specs/TASK_X', workingDirectory: '/ws', id: AGENT_ID },
+      'out.md',
+      Date.parse(STARTED_AT),
+      jest.fn(),
+    );
+    expect(check).toMatchObject({ path: expected, exists: true });
+  });
+});
+
 describe('LaneCompletionNotifier.notifyActionNotice', () => {
   const PAUSE = {
     actor: 'ptah-budget',

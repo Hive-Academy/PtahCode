@@ -127,6 +127,7 @@ import {
   countNewlines,
 } from './agent-process-manager-helpers';
 import { CliDetectionService } from './cli-detection.service';
+import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
 import { AgentMessageRouter } from './agent-message-router.service';
 import { createLaneBudget } from './lane-budget-deadline';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
@@ -457,7 +458,7 @@ interface ManagerHarness {
   manager: AgentProcessManager;
   outputBuffer: AgentOutputBuffer;
   /** The stubbed lane completion notifier (TASK_2026_515). */
-  laneCompletion: { signal: jest.Mock; notifyActionNotice: jest.Mock };
+  laneCompletion: { signal: jest.Mock; notifyActionNotice: jest.Mock; retire: jest.Mock };
   /** The stubbed resume gate (TASK_2026_597, R9.1); resumes by default. */
   resumeGate: { evaluate: jest.Mock };
   laneOwners: LaneOwnersStub;
@@ -498,6 +499,7 @@ function createManager(deps: {
     })),
     replayOutbox: jest.fn(async () => undefined),
     notifyActionNotice: jest.fn().mockResolvedValue('queued'),
+    retire: jest.fn(async () => undefined),
   };
   const resumeGate = {
     evaluate: jest.fn(async () => ({
@@ -559,7 +561,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   let manager: AgentProcessManager;
   let onBudgetSettingsChanged: () => void;
   let outputBuffer: AgentOutputBuffer;
-  let laneCompletion: { signal: jest.Mock; notifyActionNotice: jest.Mock };
+  let laneCompletion: { signal: jest.Mock; notifyActionNotice: jest.Mock; retire: jest.Mock };
   let resumeGate: { evaluate: jest.Mock };
   let laneOwners: LaneOwnersStub;
   let planLimits: PlanLimitsStub;
@@ -1119,6 +1121,56 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(exited).toHaveBeenCalledTimes(1);
       expect(laneCompletion.signal).toHaveBeenCalledTimes(1);
       expect(() => manager.beginSpawn(request)).not.toThrow();
+    });
+
+    it.each([
+      ['directly', () => new CodexLaneResumeIdentityError()],
+      [
+        'through its cause chain',
+        () => new Error('spawn failed', { cause: new CodexLaneResumeIdentityError() }),
+      ],
+    ])(
+      'sends no completion for a resume identity refusal after the spawn replied (%s)',
+      async (_label, makeError) => {
+        const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+        const ticket = manager.beginSpawn(request);
+        const refusal = makeError();
+        sdkAdapter.runSdk.mockRejectedValueOnce(refusal);
+        manager.markSpawnReplied(ticket);
+        const exited = jest.fn();
+        manager.events.on('agent:exited', exited);
+        await expect(manager.executeSpawn(ticket, request)).rejects.toBe(refusal);
+        expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('failed');
+        expect(exited).toHaveBeenCalledTimes(1);
+        expect(laneCompletion.signal).not.toHaveBeenCalled();
+        expect(() => manager.beginSpawn(request)).not.toThrow();
+      },
+    );
+
+    it('retires a lane before stop can signal its completion', async () => {
+      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const ticket = manager.beginSpawn(request);
+      manager.markSpawnReplied(ticket);
+      const order: string[] = [];
+      laneCompletion.retire.mockImplementationOnce(async () => {
+        order.push('retire');
+      });
+      laneCompletion.signal.mockImplementationOnce(async () => {
+        order.push('signal');
+        return { delivered: false, reason: 'already-signalled' };
+      });
+      await manager.stop(ticket.agentId, undefined, { retire: true });
+      expect(laneCompletion.retire).toHaveBeenCalledWith(ticket.agentId);
+      expect(order[0]).toBe('retire');
+    });
+
+    it('does not retire a lane on a plain stop', async () => {
+      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const ticket = manager.beginSpawn(request);
+      manager.markSpawnReplied(ticket);
+      await manager.stop(ticket.agentId);
+      expect(laneCompletion.retire).not.toHaveBeenCalled();
+      expect(laneCompletion.signal).toHaveBeenCalledTimes(1);
     });
 
     it('stops a starting lane before the pipeline starts', async () => {

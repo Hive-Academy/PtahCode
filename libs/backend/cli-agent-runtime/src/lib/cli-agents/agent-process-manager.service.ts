@@ -201,7 +201,23 @@ import {
 import { matchesAuthFailure } from './limits/lane-auth-classifier';
 import { matchesApiRateLimit } from './limits/lane-rate-limit-classifier';
 import { laneRouteFingerprint } from './limits/lane-limit-lookup.service';
+import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
 const DEFAULT_AGENT_READ_TAIL_LINES = 200;
+/** How deep {@link isPreTurnRefusal} follows an error's `cause` chain. */
+const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
+/**
+ * True when a spawn failed on a refusal raised before the lane ran any turn,
+ * itself or through its `cause` chain.
+ */
+function isPreTurnRefusal(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < PRE_TURN_REFUSAL_CAUSE_DEPTH; depth++) {
+    if (current instanceof CodexLaneResumeIdentityError) return true;
+    if (!(current instanceof Error)) return false;
+    current = current.cause;
+  }
+  return false;
+}
 /** How much of a failed lane's output tail the limit classifier reads. */
 const LIMIT_CLASSIFIER_TAIL_CHARS = 16 * 1024;
 /** Error segments the classifier reads, newest first, and each one's cap. */
@@ -859,7 +875,17 @@ export class AgentProcessManager {
     tracked.info = { ...tracked.info, status: 'failed', completedAt, lastActivityAt: completedAt };
     tracked.stderrBuffer = error instanceof Error ? error.message : String(error);
     tracked.hasExited = true;
-    this.signalLaneCompletion(tracked);
+    // A pre-turn resume refusal never ran a turn, so a completion envelope
+    // would tell the parent a lane finished that never started. The record
+    // still turns terminal so status/read on this id stay coherent.
+    if (isPreTurnRefusal(error)) {
+      this.logger.warn(
+        '[AgentProcessManager] Spawn refused before its first turn; no completion signal',
+        { agentId: ticket.agentId, error: tracked.stderrBuffer },
+      );
+    } else {
+      this.signalLaneCompletion(tracked);
+    }
     this.events.emit('agent:exited', tracked.info);
     this.scheduleCleanup(ticket.agentId);
   }
@@ -3701,8 +3727,15 @@ export class AgentProcessManager {
    * is deliberately left alone: the run really did complete, and rewriting it to
    * `stopped` would relabel a successful task as a cancelled one. Only the
    * process goes (TASK_2026_323 B11).
+   *
+   * `options.retire` also drops every completion signal and held report
+   * still queued for this lane and refuses later ones.
    */
-  async stop(agentId: string, reason?: 'deadline'): Promise<AgentProcessInfo> {
+  async stop(
+    agentId: string,
+    reason?: 'deadline',
+    options: { retire?: boolean } = {},
+  ): Promise<AgentProcessInfo> {
     const tracked = this.agents.get(agentId);
     if (!tracked) {
       throw new Error(`Agent not found: ${agentId}`);
@@ -3717,6 +3750,10 @@ export class AgentProcessManager {
         ),
       );
     }
+
+    // A retired lane's parent no longer wants its result: drop what is queued
+    // before any branch below can signal a completion.
+    if (options.retire) await this.laneCompletion.retire(agentId);
 
     const status = reason === 'deadline' ? 'timeout' : 'stopped';
     if (tracked.info.status === 'starting') {
