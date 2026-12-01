@@ -153,4 +153,27 @@ describe(PermissionRequestCardComponent.name, () => {
 
     expect(fixture.nativeElement.querySelector('[data-testid="lane-label"]')).toBeNull();
   });
+
+  it('renders no child badge when the request carries no childLabel (attended session)', () => {
+    render(request(0));
+
+    expect(fixture.nativeElement.querySelector('[data-testid="child-label"]')).toBeNull();
+  });
+
+  it('renders the childLabel from the request as an outline accent badge', () => {
+    render({ ...request(0), childLabel: 'fix (branch)' });
+
+    const badge: HTMLElement | null = fixture.nativeElement.querySelector('[data-testid="child-label"]');
+    expect(badge).not.toBeNull();
+    expect(badge?.getAttribute('data-tone')).toBe('accent');
+    expect(badge?.getAttribute('data-appearance')).toBe('outline');
+    expect(badge?.getAttribute('title')).toBe('From child session: fix (branch)');
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe('From child session: fix (branch)');
+  });
+
+  it('treats a blank childLabel as absent', () => {
+    render({ ...request(0), childLabel: '   ' });
+
+    expect(fixture.nativeElement.querySelector('[data-testid="child-label"]')).toBeNull();
+  });
 });

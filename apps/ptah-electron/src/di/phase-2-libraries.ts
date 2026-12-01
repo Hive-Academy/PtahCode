@@ -62,6 +62,7 @@ import {
   wireAgentAdapterAliases,
   SDK_TOKENS,
   type SdkCliAgentOwnerLookup,
+  type SdkSessionLivenessLookup,
   HARNESS_PREFLIGHT_TOKEN,
   type PluginLoaderService,
   type CodexChatAdapter,
@@ -450,6 +451,7 @@ export function registerPhase2Libraries(
   });
   registerCliAgentRuntimeServices(container, logger);
   registerElectronSdkLaneOwnerLookup(container);
+  registerElectronSdkSessionLivenessLookup(container);
   container.register<IAgentSpawnTrustedRoots>(CLI_AGENT_RUNTIME_TOKENS.AGENT_SPAWN_TRUSTED_ROOTS, {
     useValue: { roots: () => [resolve(app.getPath('userData'), 'review', 'attempts')] },
   });
@@ -890,6 +892,32 @@ export function registerElectronSdkLaneOwnerLookup(container: DependencyContaine
   container.afterResolution(TOKENS.AGENT_PROCESS_MANAGER, (_token, resolved) => {
     if (resolved instanceof AgentProcessManager) permissionOwnerManager = resolved;
   });
+}
+
+/**
+ * Bind the SDK session-liveness port a child's `AskUserQuestion`/
+ * `ExitPlanMode` uses to decide whether its parent tab can still be asked.
+ * Resolved lazily, same as {@link ISessionActivityProbe} above: the agent
+ * adapter is bound later in composition, and a failed resolution means "no
+ * live session", the only truthful answer when no adapter exists yet.
+ */
+export function registerElectronSdkSessionLivenessLookup(
+  container: DependencyContainer,
+): void {
+  const sessionLiveness: SdkSessionLivenessLookup = {
+    isSessionLive: (routingId: string): boolean => {
+      try {
+        const adapter = container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER);
+        return adapter.isSessionActive(SessionId.from(routingId));
+      } catch {
+        return false;
+      }
+    },
+  };
+  container.registerInstance(
+    SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP,
+    sessionLiveness,
+  );
 }
 
 // Native ffmpeg cannot spawn from inside app.asar (the archive is a file).

@@ -50,6 +50,11 @@ export class AskUserQuestionService {
      * present, so a main chat question keeps its existing shape.
      */
     agentId?: string,
+    /**
+     * Display label of the child session that asked, when the question is
+     * routed to its parent's tab. Set on the request only when present.
+     */
+    childLabel?: string,
   ): Promise<PermissionResult> {
     if (!isAskUserQuestionToolInput(input)) {
       this.logger.warn('[SdkPermissionHandler] Invalid AskUserQuestion input', {
@@ -76,6 +81,7 @@ export class AskUserQuestionService {
       sessionId,
       tabId: resolvedTabId,
       ...(agentId ? { agentId } : {}),
+      ...(childLabel ? { childLabel } : {}),
     };
 
     if (!request.tabId) {
