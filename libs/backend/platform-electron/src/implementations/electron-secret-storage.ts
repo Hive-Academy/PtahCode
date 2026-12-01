@@ -27,10 +27,12 @@ import { createEvent } from '@ptah-extension/platform-core';
  * raw strings from base64-encoded encrypted buffers on read.
  */
 const PLAIN_MARKER = 'plain:';
+const PROTECTED_MARKER = 'protected:';
 
 /** Minimal safeStorage interface — matches Electron's safeStorage module */
 export interface SafeStorageApi {
   isEncryptionAvailable(): boolean;
+  getSelectedStorageBackend?(): string;
   encryptString(plainText: string): Buffer;
   decryptString(encrypted: Buffer): string;
 }
@@ -39,9 +41,46 @@ export class ElectronSecretStorage implements ISecretStorage {
   storageMode(): 'encrypted' | 'plaintext' {
     return this.safeStorage.isEncryptionAvailable() ? 'encrypted' : 'plaintext';
   }
+
+  getStorageBackend(): ReturnType<
+    NonNullable<ISecretStorage['getStorageBackend']>
+  > {
+    try {
+      if (!this.safeStorage.isEncryptionAvailable()) return 'unavailable';
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        return 'protected';
+      }
+      if (process.platform !== 'linux') return 'unknown';
+      switch (this.safeStorage.getSelectedStorageBackend?.()) {
+        case 'basic_text':
+          return 'basic_text';
+        case 'gnome_libsecret':
+        case 'kwallet':
+        case 'kwallet5':
+        case 'kwallet6':
+          return 'protected';
+        default:
+          return 'unknown';
+      }
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  getValueProtection(
+    key: string,
+  ): ReturnType<NonNullable<ISecretStorage['getValueProtection']>> {
+    if (!Object.hasOwn(this.secrets, key)) return 'missing';
+    const stored = this.secrets[key];
+    if (typeof stored !== 'string') return 'unknown';
+    if (stored.startsWith(PLAIN_MARKER)) return 'plaintext';
+    if (stored.startsWith(PROTECTED_MARKER)) return 'protected';
+    return 'unknown';
+  }
+
   public readonly onDidChange: IEvent<SecretChangeEvent>;
   private readonly fireChange: (data: SecretChangeEvent) => void;
-  private secrets: Record<string, string> = {}; // key -> base64-encoded encrypted buffer
+  private secrets: Record<string, string> = {};
   private readonly filePath: string;
   private writePromise: Promise<void> = Promise.resolve();
 
@@ -57,9 +96,9 @@ export class ElectronSecretStorage implements ISecretStorage {
   }
 
   async get(key: string): Promise<string | undefined> {
-    if (!(key in this.secrets)) return undefined;
+    if (!Object.hasOwn(this.secrets, key)) return undefined;
     const stored = this.secrets[key];
-    if (stored === undefined) return undefined;
+    if (typeof stored !== 'string') return undefined;
     if (stored.startsWith(PLAIN_MARKER)) {
       return stored.slice(PLAIN_MARKER.length);
     }
@@ -75,45 +114,70 @@ export class ElectronSecretStorage implements ISecretStorage {
     }
 
     try {
-      const buffer = Buffer.from(stored, 'base64');
+      const encoded = stored.startsWith(PROTECTED_MARKER)
+        ? stored.slice(PROTECTED_MARKER.length)
+        : stored;
+      const buffer = Buffer.from(encoded, 'base64');
       return this.safeStorage.decryptString(buffer);
-    } catch (error) {
-      console.error(
-        '[ElectronSecretStorage] Failed to decrypt secret:',
-        key,
-        error,
-      );
+    } catch {
+      console.error('[ElectronSecretStorage] Failed to decrypt secret');
       return undefined;
     }
   }
 
   async store(key: string, value: string): Promise<void> {
-    if (this.safeStorage.isEncryptionAvailable()) {
-      const encrypted = this.safeStorage.encryptString(value);
-      this.secrets[key] = encrypted.toString('base64');
-    } else {
-      console.warn(
-        '[ElectronSecretStorage] Encryption not available, storing with plain: marker',
-      );
-      this.secrets[key] = PLAIN_MARKER + value;
-    }
-    this.writePromise = this.writePromise.then(
-      () => this.persist(),
-      () => this.persist(),
-    );
-    await this.writePromise;
+    await this.enqueueWrite(async () => {
+      let stored: string;
+      if (this.safeStorage.isEncryptionAvailable()) {
+        stored = this.safeStorage.encryptString(value).toString('base64');
+      } else {
+        console.warn(
+          '[ElectronSecretStorage] Encryption not available, storing with plain: marker',
+        );
+        stored = PLAIN_MARKER + value;
+      }
+      this.secrets = { ...this.secrets, [key]: stored };
+      await this.persist(this.secrets);
+    });
+    this.fireChange({ key });
+  }
+
+  async storeProtected(key: string, value: string): Promise<void> {
+    await this.enqueueWrite(async () => {
+      if (this.getStorageBackend() !== 'protected') {
+        throw new Error('Protected secret storage is unavailable');
+      }
+      let encrypted: Buffer;
+      try {
+        encrypted = this.safeStorage.encryptString(value);
+      } catch {
+        throw new Error('Protected secret encryption failed');
+      }
+      if (this.getStorageBackend() !== 'protected') {
+        throw new Error('Protected secret storage is unavailable');
+      }
+      const next = {
+        ...this.secrets,
+        [key]: PROTECTED_MARKER + encrypted.toString('base64'),
+      };
+      await this.persist(next);
+      this.secrets = next;
+    });
     this.fireChange({ key });
   }
 
   async delete(key: string): Promise<void> {
-    if (!(key in this.secrets)) return;
-    delete this.secrets[key];
-    this.writePromise = this.writePromise.then(
-      () => this.persist(),
-      () => this.persist(),
-    );
-    await this.writePromise;
-    this.fireChange({ key });
+    await this.enqueueWrite(async () => {
+      if (!Object.hasOwn(this.secrets, key)) return;
+      delete this.secrets[key];
+      await this.persist(this.secrets);
+      this.fireChange({ key });
+    });
+  }
+
+  private enqueueWrite(write: () => Promise<void>): Promise<void> {
+    this.writePromise = this.writePromise.then(write, write);
+    return this.writePromise;
   }
 
   private loadSync(): void {
@@ -125,13 +189,13 @@ export class ElectronSecretStorage implements ISecretStorage {
     }
   }
 
-  private async persist(): Promise<void> {
+  private async persist(secrets: Record<string, string>): Promise<void> {
     const dir = path.dirname(this.filePath);
     await fsPromises.mkdir(dir, { recursive: true });
     const tmpPath = this.filePath + '.tmp';
     await fsPromises.writeFile(
       tmpPath,
-      JSON.stringify(this.secrets, null, 2),
+      JSON.stringify(secrets, null, 2),
       'utf-8',
     );
     await fsPromises.rename(tmpPath, this.filePath);

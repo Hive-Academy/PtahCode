@@ -18,7 +18,10 @@ import 'reflect-metadata';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { runSecretStorageContract } from '@ptah-extension/platform-core/testing';
+import {
+  createMockSecretStorage,
+  runSecretStorageContract,
+} from '@ptah-extension/platform-core/testing';
 import {
   ElectronSecretStorage,
   type SafeStorageApi,
@@ -28,6 +31,7 @@ import {
 function createEncryptingSafeStorage(): SafeStorageApi {
   return {
     isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
     // Reversible but non-identity encoding so we can detect round-trip
     // failures without pulling a real crypto dep into unit tests.
     encryptString: (plain: string) => Buffer.from(plain, 'utf-8'),
@@ -69,25 +73,29 @@ afterEach(async () => {
   }
 });
 
-// Known divergence exposed by the contract (tracked by this spec):
-//   "empty-string value is retrievable" fails for the encrypting branch
-//   because `ElectronSecretStorage.get` uses `if (!stored) return undefined`
-//   on a value that serializes to an empty base64 string. The VS Code impl
-//   treats `""` as a legitimate secret. A 1-line fix (check for strict
-//   `undefined` instead of truthiness) restores parity — intentionally left
-//   for the impl owner to address in a follow-up patch.
 runSecretStorageContract(
   'ElectronSecretStorage (encryption available)',
   async () => {
     const storage = await makeTempDir();
     return new ElectronSecretStorage(storage, createEncryptingSafeStorage());
   },
+  undefined,
+  'protected',
 );
 
-runSecretStorageContract('ElectronSecretStorage (plain fallback)', async () => {
-  const storage = await makeTempDir();
-  return new ElectronSecretStorage(storage, createPlainSafeStorage());
-});
+runSecretStorageContract(
+  'ElectronSecretStorage (plain fallback)',
+  async () => {
+    const storage = await makeTempDir();
+    return new ElectronSecretStorage(storage, createPlainSafeStorage());
+  },
+  undefined,
+  'unavailable',
+);
+
+runSecretStorageContract('provider without optional capabilities', () =>
+  createMockSecretStorage(),
+);
 
 describe('ElectronSecretStorage — Electron-specific behaviour', () => {
   let storage: string;
@@ -97,19 +105,42 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
   });
 
   it('reports whether the current adapter can encrypt secrets', () => {
-    expect(new ElectronSecretStorage(storage, createEncryptingSafeStorage()).storageMode()).toBe('encrypted');
-    expect(new ElectronSecretStorage(storage, createPlainSafeStorage()).storageMode()).toBe('plaintext');
+    expect(
+      new ElectronSecretStorage(
+        storage,
+        createEncryptingSafeStorage(),
+      ).storageMode(),
+    ).toBe('encrypted');
+    expect(
+      new ElectronSecretStorage(
+        storage,
+        createPlainSafeStorage(),
+      ).storageMode(),
+    ).toBe('plaintext');
   });
 
   it('persists the review bot credential across adapter restarts and removes it durably', async () => {
     const key = 'ptah.review.githubToken';
-    const first = new ElectronSecretStorage(storage, createEncryptingSafeStorage());
+    const first = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
     await first.store(key, 'github-token-value');
-    expect(await fs.readFile(path.join(storage, 'secrets.json'), 'utf8')).not.toContain('github-token-value');
-    const restarted = new ElectronSecretStorage(storage, createEncryptingSafeStorage());
+    expect(
+      await fs.readFile(path.join(storage, 'secrets.json'), 'utf8'),
+    ).not.toContain('github-token-value');
+    const restarted = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
     expect(await restarted.get(key)).toBe('github-token-value');
     await restarted.delete(key);
-    expect(await new ElectronSecretStorage(storage, createEncryptingSafeStorage()).get(key)).toBeUndefined();
+    expect(
+      await new ElectronSecretStorage(
+        storage,
+        createEncryptingSafeStorage(),
+      ).get(key),
+    ).toBeUndefined();
   });
 
   it('encrypts values via safeStorage.encryptString when encryption is available', async () => {
@@ -161,6 +192,102 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
       createEncryptingSafeStorage(),
     );
     expect(await reader.get('legacy')).toBe('marked-value');
+    expect(reader.getStorageBackend()).toBe('protected');
+    expect(reader.getValueProtection('legacy')).toBe('plaintext');
+  });
+
+  it('leaves legacy unmarked values readable with unknown protection', async () => {
+    const provider = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    await provider.store('legacy', 'old-value');
+    const restarted = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    expect(restarted.getValueProtection('legacy')).toBe('unknown');
+    expect(await restarted.get('legacy')).toBe('old-value');
+  });
+
+  it('retains protected representation across restart and backend loss', async () => {
+    const provider = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    await provider.storeProtected('credential', 'value');
+    const restarted = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    expect(await restarted.get('credential')).toBe('value');
+    const unavailable = new ElectronSecretStorage(
+      storage,
+      createPlainSafeStorage(),
+    );
+    expect(unavailable.getStorageBackend()).toBe('unavailable');
+    expect(unavailable.getValueProtection('credential')).toBe('protected');
+  });
+
+  describe('Linux backend selection', () => {
+    const platform = process.platform;
+
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+    });
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: platform });
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['basic_text', 'basic_text'],
+      ['unknown', 'unknown'],
+      ['unrecognized', 'unknown'],
+      [undefined, 'unknown'],
+    ])(
+      'rejects protected writes with backend %s',
+      async (selected, expected) => {
+        const safeStorage = createEncryptingSafeStorage();
+        safeStorage.getSelectedStorageBackend =
+          selected === undefined ? undefined : () => selected;
+        const encrypt = jest.spyOn(safeStorage, 'encryptString');
+        const provider = new ElectronSecretStorage(storage, safeStorage);
+        expect(provider.storageMode()).toBe('encrypted');
+        expect(provider.getStorageBackend()).toBe(expected);
+        await expect(
+          provider.storeProtected('credential', 'value'),
+        ).rejects.toThrow();
+        expect(encrypt).not.toHaveBeenCalled();
+        expect(provider.getValueProtection('credential')).toBe('missing');
+        await expect(fs.readdir(storage)).resolves.toEqual([]);
+      },
+    );
+
+    it('preserves the prior protected value when the backend changes after preflight', async () => {
+      const safeStorage = createEncryptingSafeStorage();
+      const provider = new ElectronSecretStorage(storage, safeStorage);
+      await provider.storeProtected('credential', 'prior-value');
+      const file = path.join(storage, 'secrets.json');
+      const before = await fs.readFile(file, 'utf8');
+      expect(provider.getStorageBackend()).toBe('protected');
+      const changed = jest.fn();
+      const sub = provider.onDidChange(changed);
+      try {
+        const write = provider.storeProtected(
+          'credential',
+          'replacement-value',
+        );
+        safeStorage.getSelectedStorageBackend = () => 'basic_text';
+        await expect(write).rejects.toThrow();
+        expect(changed).not.toHaveBeenCalled();
+        expect(await provider.get('credential')).toBe('prior-value');
+        expect(await fs.readFile(file, 'utf8')).toBe(before);
+      } finally {
+        sub.dispose();
+      }
+    });
   });
 
   it('delete removes the key from the on-disk file', async () => {
