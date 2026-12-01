@@ -1560,6 +1560,49 @@ describe('ptah_session_link_task', () => {
 });
 
 // ---------------------------------------------------------------------------
+// ptah_agent_stop — retire flag passthrough
+// ---------------------------------------------------------------------------
+
+describe('ptah_agent_stop dispatch', () => {
+  it('passes the retire flag through to ptahAPI.agent.stop', async () => {
+    const stop = jest.fn().mockResolvedValue({
+      agentId: 'lane-1',
+      cli: 'codex',
+      status: 'stopped',
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent: { stop } }) });
+    await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_stop',
+          arguments: { agentId: 'lane-1', retire: true },
+        },
+      }),
+      deps,
+    );
+    expect(stop).toHaveBeenCalledWith('lane-1', { retire: true });
+  });
+
+  it('calls ptahAPI.agent.stop with retire undefined when the argument is omitted', async () => {
+    const stop = jest.fn().mockResolvedValue({
+      agentId: 'lane-2',
+      cli: 'codex',
+      status: 'stopped',
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent: { stop } }) });
+    await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        params: { name: 'ptah_agent_stop', arguments: { agentId: 'lane-2' } },
+      }),
+      deps,
+    );
+    expect(stop).toHaveBeenCalledWith('lane-2', { retire: undefined });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // tools/list — eager (_meta alwaysLoad) marking
 // ---------------------------------------------------------------------------
 

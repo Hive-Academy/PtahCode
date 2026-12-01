@@ -174,15 +174,22 @@ function resolveDeliverablePath(
   target: DeliverableTarget,
   entry: string,
 ): string {
-  if (isAbsolute(entry)) return resolve(entry);
+  // `startsWithFolder` treats `\` and `/` as the same separator on every
+  // platform, so the path handed to node's `resolve`/`isAbsolute` must agree:
+  // on POSIX a literal `\` is a filename character, not a separator, which
+  // would silently defeat the matcher below for a backslash-written entry.
+  const normalizedEntry = entry.replace(/\\/g, '/');
+  if (isAbsolute(normalizedEntry)) return resolve(normalizedEntry);
   const { taskFolder, workingDirectory } = target;
-  if (!taskFolder) return resolve(workingDirectory, entry);
-  if (isAbsolute(taskFolder)) return resolve(taskFolder, entry);
+  if (!taskFolder) return resolve(workingDirectory, normalizedEntry);
+  const normalizedFolder = taskFolder.replace(/\\/g, '/');
+  if (isAbsolute(normalizedFolder))
+    return resolve(normalizedFolder, normalizedEntry);
   // An entry already written relative to the working directory names the
   // task folder itself; joining it onto the task folder again doubles it.
-  if (startsWithFolder(entry, taskFolder))
-    return resolve(workingDirectory, entry);
-  return resolve(workingDirectory, taskFolder, entry);
+  if (startsWithFolder(normalizedEntry, normalizedFolder))
+    return resolve(workingDirectory, normalizedEntry);
+  return resolve(workingDirectory, normalizedFolder, normalizedEntry);
 }
 
 /** True when relative `entry` begins with the relative `folder` as whole path segments. */
@@ -909,6 +916,12 @@ export class LaneCompletionNotifier {
   async replay(
     entry: ParentCompletionOutboxEntry,
   ): Promise<LaneCompletionResult> {
+    // A completion that was still unsaved, or lived only in durable
+    // storage, when `retire()` ran skipped that snapshot entirely. Refuse it
+    // here too, so retirement holds regardless of which path replays it.
+    if (this.retiredAgents.has(entry.agentId)) {
+      return { delivered: false, reason: 'already-signalled' };
+    }
     if (this.skipAcknowledged(entry.dedupeKey, entry.agentId)) {
       await this.consumeAcknowledged(entry.parentSessionId, entry.dedupeKey);
       return { delivered: false, reason: 'already-signalled' };

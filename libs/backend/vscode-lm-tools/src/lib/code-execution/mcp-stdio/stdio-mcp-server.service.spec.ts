@@ -537,7 +537,7 @@ describe('StdioMcpServerService', () => {
           params: { name: 'agent_stop', arguments: { agentId: 'a-1' } },
         }),
       );
-      expect(api.stop).toHaveBeenCalledWith('a-1');
+      expect(api.stop).toHaveBeenCalledWith('a-1', { retire: undefined });
       const result = resp.result as {
         structuredContent: { agentId: string; status: string };
       };

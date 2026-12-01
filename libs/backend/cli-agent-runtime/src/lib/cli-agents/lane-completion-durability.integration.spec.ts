@@ -320,4 +320,26 @@ describe('lane completion durability (integration)', () => {
     expect(order).toEqual(['outbox-durable', 'enqueue-after-outbox']);
     expect(h.send).toHaveBeenCalledTimes(1);
   });
+
+  it('retiring a lane whose completion is durable but not yet indexed still refuses it on replay', async () => {
+    const storage = new FakeStateStorage();
+    const h = await host(storage);
+    const enqueue = jest.spyOn(h.drainer, 'enqueue')
+      .mockReturnValue(new Promise<ParentEnqueueResult>(() => undefined));
+    void h.notifier.signal(info);
+    await flushUntil(() => enqueue.mock.calls.length > 0);
+    // The completion reached durable storage but enqueue (and so the index
+    // write) never resolved: retire() has no indexed envelope to cancel.
+    expect(outboxEntries(storage)).toHaveLength(1);
+    expect(h.store.list(PARENT)).toHaveLength(0);
+
+    await h.notifier.retire(AGENT);
+    const [entry] = await h.store.listCompletionOutbox(PARENT);
+    expect(entry).toBeDefined();
+
+    const result = await h.notifier.replay(entry);
+
+    expect(result).toMatchObject({ delivered: false, reason: 'already-signalled' });
+    expect(h.send).not.toHaveBeenCalled();
+  });
 });

@@ -1949,8 +1949,11 @@ async function handleIndividualTool(
       }
 
       case 'ptah_agent_stop': {
-        const { agentId } = args as { agentId: string };
-        const result = await ptahAPI.agent.stop(agentId);
+        const { agentId, retire } = args as {
+          agentId: string;
+          retire?: boolean;
+        };
+        const result = await ptahAPI.agent.stop(agentId, { retire });
         return await createToolSuccessResponse(
           request,
           formatAgentStop(result),

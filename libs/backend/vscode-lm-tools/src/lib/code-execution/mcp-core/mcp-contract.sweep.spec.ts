@@ -2662,7 +2662,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_browser_record_stop: 174,
       ptah_browser_type: 172,
       ptah_browser_close: 166,
-      ptah_agent_stop: 162,
+      // retire flag added for lane-noise cleanup. Measured 283 chars;
+      // ceil(283 * 1.1) + 10.
+      ptah_agent_stop: 322,
       ptah_git_worktree_list: 156,
       ptah_git_worktree_remove: 144,
       // TASK_2026_584 / TASK_2026_932: session tools description budgets.

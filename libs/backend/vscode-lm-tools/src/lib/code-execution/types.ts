@@ -467,11 +467,16 @@ export interface AgentNamespace {
   report: (input: AgentReportInput) => Promise<AgentReportDelivery>;
 
   /**
-   * Stop a running agent
+   * Stop a running agent.
    * @param agentId - Agent ID
+   * @param options.retire - The coordinator abandoned this lane: drop its
+   * queued report and completion envelope instead of delivering them.
    * @returns Final agent status
    */
-  stop: (agentId: string) => Promise<AgentProcessInfo>;
+  stop: (
+    agentId: string,
+    options?: { retire?: boolean },
+  ) => Promise<AgentProcessInfo>;
 
   /**
    * List available CLI agents with installation status

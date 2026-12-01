@@ -1024,6 +1024,37 @@ describe('AgentToolDispatcher — result budget', () => {
     expect(textOf(response)).toBe(`agent_stop failed: ${detail}`);
     expect(spoolFiles()).toHaveLength(0);
   });
+
+  it('passes a true retire flag through to ptahAPI.agent.stop', async () => {
+    const stopped = {
+      agentId: 'a1',
+      cli: 'claude',
+      status: 'stopped',
+    } as unknown as StopResult;
+    const stop = jest.fn().mockResolvedValue(stopped);
+    const dispatcher = createStopHarness(stop);
+
+    await dispatcher.dispatch('agent_stop', request, {
+      agentId: 'a1',
+      retire: true,
+    });
+
+    expect(stop).toHaveBeenCalledWith('a1', { retire: true });
+  });
+
+  it('calls ptahAPI.agent.stop with retire undefined when the argument is omitted', async () => {
+    const stopped = {
+      agentId: 'a1',
+      cli: 'claude',
+      status: 'stopped',
+    } as unknown as StopResult;
+    const stop = jest.fn().mockResolvedValue(stopped);
+    const dispatcher = createStopHarness(stop);
+
+    await dispatcher.dispatch('agent_stop', request, { agentId: 'a1' });
+
+    expect(stop).toHaveBeenCalledWith('a1', { retire: undefined });
+  });
 });
 
 describe('AgentToolDispatcher — oversized replies (review r3: R3-01, R3-05)', () => {
