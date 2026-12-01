@@ -639,11 +639,15 @@ export function antigravityCliStoreOwnerKey(): string {
   return cliStoreOwnerKey('antigravity', cliStorePath('antigravity'));
 }
 
+export function kimiCliStoreOwnerKey(): string {
+  return cliStoreOwnerKey('kimi', cliStorePath('kimi'));
+}
+
 function cliStorePath(cli: CliStoreOwner): string {
   if (cli === 'grok') {
     return process.env['GROK_HOME']?.trim() || join(homedir(), '.grok');
   }
-  if (cli === 'kimi') return join(homedir(), '.kimi-code');
+  if (cli === 'kimi') return process.env['KIMI_CODE_HOME']?.trim() || join(homedir(), '.kimi-code');
   if (cli === 'opencode') return openCodeDataDir();
   return join(homedir(), '.gemini');
 }
