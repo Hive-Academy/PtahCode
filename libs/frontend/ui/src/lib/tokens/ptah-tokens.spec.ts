@@ -7,8 +7,20 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+// Use the CommonJS entry in Jest, as in series-tokens.contrast.spec.ts.
+const { wcagContrast } = require('culori/require') as {
+  wcagContrast: (a: string, b: string) => number;
+};
+
 const LIB_SRC = resolve(__dirname, '..');
 const CSS = readFileSync(join(__dirname, 'ptah-tokens.css'), 'utf8');
+const THEME_CONFIG = readFileSync(
+  resolve(
+    __dirname,
+    '../../../../../../apps/ptah-extension-webview/tailwind.config.js',
+  ),
+  'utf8',
+);
 
 /**
  * Folders (relative to `libs/frontend/ui/src/lib`) that may use tokens only.
@@ -196,6 +208,35 @@ describe('ptah design tokens', () => {
 
   it.each(Object.entries(TOKEN_VALUES))('%s is %s', (name, value) => {
     expect(CSS).toContain(`--ptah-${name}: ${value};`);
+  });
+
+  describe('focus ring color', () => {
+    const lightRing =
+      /:root\[data-theme='anubis-light'\]:not\(\[data-glass='on'\]\)\s*\{\s*--ptah-focus-ring-color:\s*([^;]+);/.exec(
+        CSS,
+      )?.[1];
+    const lightPalette = /'anubis-light':\s*\{([^}]+)\}/.exec(THEME_CONFIG)?.[1];
+
+    it('keeps the shared glass and primary fallback with one non-glass light override', () => {
+      expect(CSS.match(/--ptah-focus-ring-color:\s*[^;]+;/g)).toEqual([
+        '--ptah-focus-ring-color: var(--glass-focus, oklch(var(--p)));',
+        '--ptah-focus-ring-color: oklch(48% 0.11 181);',
+      ]);
+      expect(lightRing).toBe('oklch(48% 0.11 181)');
+    });
+
+    it.each(['base-100', 'base-200', 'base-300'])(
+      'clears 3:1 on the Anubis light %s surface',
+      (surface) => {
+        const base = new RegExp(`'${surface}':\\s*'([^']+)'`).exec(
+          lightPalette ?? '',
+        )?.[1];
+        if (!lightRing || !base) {
+          throw new Error(`Missing Anubis light focus ring or ${surface} color`);
+        }
+        expect(wcagContrast(lightRing, base)).toBeGreaterThanOrEqual(3);
+      },
+    );
   });
 
   it('has no @layer, @apply or @tailwind', () => {
