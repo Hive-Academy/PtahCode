@@ -58,6 +58,31 @@ export function agentSpawnAccountRefusal(
   return undefined;
 }
 
+/** The spawn fields a plan-permission-with-deliverables refusal depends on. */
+export interface AgentSpawnPlanDeliverablesInput {
+  readonly permission?: string;
+  readonly deliverables?: readonly string[];
+}
+
+/**
+ * Refuse `permission: 'plan'` combined with declared `deliverables`, before
+ * anything runs. Plan mode refuses writes, so a lane spawned with it can
+ * never produce a declared deliverable; without this, such a lane always
+ * ends BLOCKED with a MISSING-verdict completion envelope. Returns the
+ * reason, or `undefined` when the spawn may proceed. Shared by the MCP
+ * spawn schema and the `execute_code` `ptah.agent.spawn` boundary
+ * (`agent-namespace.builder.ts`'s `assertPlanDeliverables`), so both
+ * surfaces refuse the same combination with the same message.
+ */
+export function agentSpawnPlanDeliverablesRefusal(
+  input: AgentSpawnPlanDeliverablesInput,
+): string | undefined {
+  if (input.permission === 'plan' && (input.deliverables?.length ?? 0) > 0) {
+    return 'permission "plan" refuses writes, so declared deliverables can never be produced. Omit deliverables, or spawn with a permission that allows writing them.';
+  }
+  return undefined;
+}
+
 /**
  * Deliverable paths one spawn may declare (TASK_2026_515).
  *
@@ -150,15 +175,15 @@ export const AgentSpawnArgsSchema = z
         message: refusal,
       });
     }
-    // Plan mode refuses writes, so a lane spawned with it can never produce a
-    // declared deliverable. Refusing the combination up front avoids a lane
-    // that always ends BLOCKED with a MISSING-verdict completion envelope.
-    if (args.permission === 'plan' && (args.deliverables?.length ?? 0) > 0) {
+    const planDeliverablesRefusal = agentSpawnPlanDeliverablesRefusal({
+      permission: args.permission,
+      deliverables: args.deliverables,
+    });
+    if (planDeliverablesRefusal !== undefined) {
       ctx.addIssue({
         code: 'custom',
         path: ['deliverables'],
-        message:
-          'permission "plan" refuses writes, so declared deliverables can never be produced. Omit deliverables, or spawn with a permission that allows writing them.',
+        message: planDeliverablesRefusal,
       });
     }
   });

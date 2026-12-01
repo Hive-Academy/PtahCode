@@ -1925,6 +1925,37 @@ describe('buildAgentNamespace — spawn boundary', () => {
     expect(mocks.processManager.spawn).not.toHaveBeenCalled();
   });
 
+  it('refuses plan permission combined with declared deliverables, same message as the MCP schema', async () => {
+    const { deps, mocks } = makeDeps();
+
+    await expect(
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        permission: 'plan',
+        deliverables: ['report.md'],
+      } as unknown as SpawnAgentRequest),
+    ).rejects.toThrow(
+      /permission "plan" refuses writes, so declared deliverables can never be produced/,
+    );
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+  });
+
+  it('allows plan permission alone, and deliverables under another permission, without refusing', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'spawned-1' } as SpawnAgentResult);
+
+    await buildAgentNamespace(deps).spawn({
+      task: 't',
+      permission: 'plan',
+    } as unknown as SpawnAgentRequest);
+    await buildAgentNamespace(deps).spawn({
+      task: 't',
+      permission: 'yolo',
+      deliverables: ['report.md'],
+    } as unknown as SpawnAgentRequest);
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(2);
+  });
+
   it('passes a valid effort through to a system-CLI lane', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.spawn.mockResolvedValue({

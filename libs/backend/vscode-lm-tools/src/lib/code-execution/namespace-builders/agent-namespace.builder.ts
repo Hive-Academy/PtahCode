@@ -23,6 +23,7 @@ import {
   AgentSpawnArgsSchema,
   MAX_EFFORT_LENGTH,
   agentSpawnAccountRefusal,
+  agentSpawnPlanDeliverablesRefusal,
 } from '../mcp-core/agent-spawn-args.schema';
 import { spawnRouteContext } from '../mcp-core/spawn-route-resolver';
 import { readProviderAccountSelectionField } from '@ptah-extension/shared/schemas';
@@ -360,6 +361,22 @@ function assertEffort(effort: unknown): void {
   }
 }
 
+/**
+ * `permission: 'plan'` combined with declared `deliverables` at the
+ * `execute_code` boundary: the same refusal and message the MCP spawn
+ * schema applies (`agentSpawnPlanDeliverablesRefusal`), so both surfaces
+ * refuse the same combination identically.
+ */
+function assertPlanDeliverables(request: UntypedSpawnRequest): void {
+  const refusal = agentSpawnPlanDeliverablesRefusal({
+    permission: request.permission,
+    deliverables: request.deliverables,
+  });
+  if (refusal !== undefined) {
+    throw new Error(`ptah.agent.spawn: ${refusal} The agent was not spawned.`);
+  }
+}
+
 function assertOutcomeField(
   field: 'taskKind' | 'routingSource',
   value: unknown,
@@ -444,6 +461,7 @@ export function buildAgentNamespace(
       try {
         if (request.phase) parsePhaseDispatch(request.phase);
         assertEffort(request.effort);
+        assertPlanDeliverables(request);
         assertOutcomeField('taskKind', request.taskKind, OUTCOME_TASK_KINDS);
         assertOutcomeField(
           'routingSource',
