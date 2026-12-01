@@ -18,3 +18,11 @@ All subagent handoff records for the design are consumed/resolved.
 ## Program
 Step 0 = TASK_2026_2375_45be, PR #1590 (worktree .claude-worktrees/worker-allow-autopilot) — CI watcher
 was running; read `gh pr checks 1590`. Steps 2 and 3 are not created yet.
+
+## Handoff notes for later batch briefs (from B10 lane interim report, 2026-12-01)
+- Helper protocol: `--version` prints `1\n`; `install`/`remove` silent on success; stdin is
+  `JSON.stringify({operationId,tag,publicKey}) + '\n'`.
+- B11: stage executable `ptah-tunnel-key` AND `tunnel-key-core.cjs` together under `/opt/Ptah/resources/bin/`.
+- B19 Docker sshd fixture: `/usr/sbin/sshd -D -e`, default `/etc/ssh/sshd_config` (no -f/-o/-p), early global
+  `Include /etc/ssh/sshd_config.d/*.conf`, default `/run/sshd.pid`, `UsePAM yes`, plus an unrelated local account.
+  PID fallback must verify a real listener re-exec, not only signal delivery.
