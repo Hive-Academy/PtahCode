@@ -3,6 +3,7 @@ import {
   ConfigurableFocusTrapFactory,
 } from '@angular/cdk/a11y';
 import { Dialog, type DialogConfig, type DialogRef } from '@angular/cdk/dialog';
+import { GlobalPositionStrategy } from '@angular/cdk/overlay';
 import { CdkScrollable } from '@angular/cdk/scrolling';
 import {
   afterRenderEffect,
@@ -20,6 +21,7 @@ import {
   viewChild,
   ViewContainerRef,
 } from '@angular/core';
+import { positionOverlayBeforeFirstPaint } from '../../overlays/shared/overlay-first-paint';
 import { claimOverlayDismissal, detachConnectedChildren } from '../../overlays/shared/overlay-positions';
 
 /** Modal width preset, mapped to a `modal-box` max-width class. */
@@ -84,6 +86,15 @@ export function openPtahDialog(
     disableClose: true,
     closeOnNavigation: false,
   });
+  // The CDK defers the first global-position apply to `afterNextRender`, so the
+  // wrapper keeps its default `flex-start`/`stretch` alignment until then and the
+  // dialog paints top-left and stretched for one frame. Only global strategies
+  // are advanced: this factory takes a caller-supplied `DialogConfig`, and a
+  // custom strategy that expects its first render to have completed could throw
+  // here, after the dialog is registered but before the caller holds its ref.
+  if (ref.overlayRef.getConfig().positionStrategy instanceof GlobalPositionStrategy) {
+    positionOverlayBeforeFirstPaint(ref.overlayRef);
+  }
   ref.keydownEvents.subscribe((event) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();

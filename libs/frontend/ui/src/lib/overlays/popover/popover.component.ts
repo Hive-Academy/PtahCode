@@ -17,6 +17,7 @@ import {
   CONNECTED_OVERLAY_POLICY,
   POPOVER_POSITION_MAP,
 } from '../shared/overlay-positions';
+import { PtahOverlayFirstPaintDirective } from '../shared/overlay-first-paint';
 import { restorePopoverFocus } from '../shared/restore-popover-focus';
 
 /**
@@ -54,7 +55,7 @@ import { restorePopoverFocus } from '../shared/restore-popover-focus';
   selector: 'ptah-popover',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [OverlayModule, A11yModule],
+  imports: [OverlayModule, A11yModule, PtahOverlayFirstPaintDirective],
   template: `
     <div cdkOverlayOrigin #trigger="cdkOverlayOrigin">
       <ng-content select="[trigger]" />
