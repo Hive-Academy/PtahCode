@@ -4,6 +4,7 @@ import { ProviderModelPickerComponent, type ProviderModelSelection, PtahButtonDi
 import type { ProviderModelTier } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { SettingsToastComponent } from '../../feedback/settings-toast.component';
+import { nativeModelsNote } from './connection-kind';
 
 interface TierRow {
   readonly tier: ProviderModelTier;
@@ -44,8 +45,7 @@ export function tiersApply(connection: Pick<ProvidersConnection, 'id' | 'authMod
     <div class="space-y-4 text-sm" data-testid="connection-models">
       @if (!applies()) {
         <p class="rounded border border-base-300 bg-base-200 p-3 text-xs text-base-content" data-testid="models-native-note">
-          {{ connection().name }} uses Claude's own model defaults, so there are no tiers to map here. Choose the main agent's
-          model on the Main agent card.
+          {{ nativeNote() }}
         </p>
       } @else {
         <div class="flex items-center justify-between gap-3">
@@ -104,6 +104,7 @@ export class ModelsTiersTabComponent {
 
   protected readonly rows = TIER_ROWS;
   protected readonly applies = computed(() => tiersApply(this.connection()));
+  protected readonly nativeNote = computed(() => nativeModelsNote(this.connection()));
   protected readonly tiers = this.state.tiers;
   /** A save runs (D3), or the settings sources a save is reviewed against are not loaded yet. */
   protected readonly busy = computed(() => this.feedback.saving() || this.state.reviewContext() === null);

@@ -153,6 +153,9 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('CLI subscription');
     expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Claude CLI login session');
     expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Claude CLI login');
+    render({ connection: connection({ id: 'kimi-cli', name: 'Kimi Code', authMode: 'cli', hasKey: false }) });
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Kimi Code CLI login session');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Kimi Code CLI login');
     render({ connection: SOVEREIGNEG });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('API key (custom endpoint)');
     expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Stored on this machine');

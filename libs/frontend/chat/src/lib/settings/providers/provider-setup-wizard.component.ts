@@ -1201,7 +1201,12 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-models">
               @if (!tiersApply()) {
                 <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-native">
-                  Claude chooses its own default models for this connection. No model mapping is needed.
+                  @if (selectedEntry()?.providerSession) {
+                    {{ selectedEntry()?.name }} uses the model selected in the {{ selectedEntry()?.name }} CLI.
+                    Ptah cannot map model tiers for this connection yet.
+                  } @else {
+                    Claude chooses its own default models for this connection. No model mapping is needed.
+                  }
                 </p>
               } @else {
               <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-copy">
