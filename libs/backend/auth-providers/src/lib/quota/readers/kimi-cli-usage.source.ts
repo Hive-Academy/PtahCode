@@ -151,6 +151,8 @@ export function parseKimiReadyLine(
   try {
     value = JSON.parse(line);
   } catch {
+    // degradation-audit: reported - an unparseable candidate line is skipped; a server that
+    // never prints a valid ready line is reported as bad-ready-line once the stream closes.
     return undefined;
   }
   const parsed = ReadyLineSchema.safeParse(value);
@@ -159,6 +161,8 @@ export function parseKimiReadyLine(
   try {
     url = new URL(parsed.data.origin);
   } catch {
+    // degradation-audit: reported - an unparseable origin is skipped; a server that never
+    // prints a valid ready line is reported as bad-ready-line once the stream closes.
     return undefined;
   }
   if (url.protocol !== 'http:' || !LOOPBACK_HOSTS.has(url.hostname) || url.port !== String(port) ||
@@ -241,6 +245,8 @@ export function parseKimiUsageOutput(output: string, observedAt: number): KimiUs
   try {
     envelopeJson = JSON.parse(output);
   } catch {
+    // degradation-audit: reported - the caller maps an undefined parse result to
+    // cli-parse-failed and returns it as the reading's status.
     return undefined;
   }
   const envelope = EnvelopeSchema.safeParse(envelopeJson);
@@ -298,6 +304,8 @@ async function readUsageBody(response: Response): Promise<string> {
       if (done) return body + decoder.decode();
       size += value.byteLength;
       if (size > KIMI_CLI_MAX_HTTP_BYTES) {
+        // degradation-audit: optional-capability - a failed stream cancel still lets the
+        // byte-limit error below propagate and the runner's own timeout/kill clean up.
         await reader.cancel().catch(() => undefined);
         throw new Error('usage response exceeds byte limit');
       }
