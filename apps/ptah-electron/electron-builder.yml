@@ -108,6 +108,9 @@ asarUnpack:
 extraResources:
   - from: 'renderer'
     to: 'renderer'
+  # OpenSSH runs this local reporter with the desktop executable in Node mode.
+  - from: '../../../apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs'
+    to: 'ssh-host-key-candidate.cjs'
   # kokoro-js voice style vectors (54 `<voice>.bin` files, ~28 MB). kokoro-js
   # loads these with `fs.readFile(path.resolve(<moduleDir>, '../voices/<name>.
   # bin'))` and IGNORES the transformers `env.cacheDir`, so — unlike the model
