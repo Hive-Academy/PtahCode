@@ -321,7 +321,7 @@ describe('lane completion durability (integration)', () => {
     expect(h.send).toHaveBeenCalledTimes(1);
   });
 
-  it('retiring a lane whose completion is durable but not yet indexed still refuses it on replay', async () => {
+  it('retiring a lane whose completion is durable but not yet indexed still refuses it on replay, and consumes it so it cannot reappear after restart', async () => {
     const storage = new FakeStateStorage();
     const h = await host(storage);
     const enqueue = jest.spyOn(h.drainer, 'enqueue')
@@ -341,5 +341,84 @@ describe('lane completion durability (integration)', () => {
 
     expect(result).toMatchObject({ delivered: false, reason: 'already-signalled' });
     expect(h.send).not.toHaveBeenCalled();
+    // The refusal must consume the durable entry, not just refuse in memory:
+    // retiredAgents is process-local, so an entry left behind would reappear
+    // on the next replayOutbox() tick after a restart or a 256-entry eviction.
+    expect(outboxEntries(storage)).toHaveLength(0);
+
+    // A fresh notifier over the SAME storage (a restart) has an empty
+    // retiredAgents set of its own, so this proves the entry is gone from
+    // disk, not merely refused by the original process's in-memory guard.
+    const restarted = await host(storage);
+    await restarted.notifier.replayOutbox(PARENT);
+    expect(restarted.send).not.toHaveBeenCalled();
+    expect(outboxEntries(storage)).toHaveLength(0);
+  });
+
+  it('a retire that lands between isCompletionSatisfied and enqueue still drops the completion on replay', async () => {
+    const storage = new FakeStateStorage();
+    const h = await host(storage);
+    const enqueue = jest.spyOn(h.drainer, 'enqueue')
+      .mockReturnValue(new Promise<ParentEnqueueResult>(() => undefined));
+    void h.notifier.signal(info);
+    await flushUntil(() => enqueue.mock.calls.length > 0);
+    expect(enqueue.mock.calls).toHaveLength(1);
+    const [entry] = await h.store.listCompletionOutbox(PARENT);
+    expect(entry).toBeDefined();
+
+    // Pause replay() right after its own isCompletionSatisfied check (still
+    // false: nothing was ever indexed) and before its enqueue call — the
+    // exact gap the re-check closes.
+    let releaseSatisfied: (() => void) | undefined;
+    const isCompletionSatisfied = h.drainer.isCompletionSatisfied.bind(h.drainer);
+    jest.spyOn(h.drainer, 'isCompletionSatisfied').mockImplementation(
+      async (parentSessionId: string, dedupeKey: string) => {
+        const value = await isCompletionSatisfied(parentSessionId, dedupeKey);
+        await new Promise<void>((resolve) => { releaseSatisfied = resolve; });
+        return value;
+      },
+    );
+
+    const pending = h.notifier.replay(entry);
+    await flushUntil(() => releaseSatisfied !== undefined);
+    // Retire lands in the paused gap, after replay's own top-of-function
+    // retirement check already ran (and found nothing retired yet).
+    await h.notifier.retire(AGENT);
+    releaseSatisfied?.();
+
+    const result = await pending;
+
+    expect(result).toMatchObject({ delivered: false, reason: 'already-signalled' });
+    expect(h.send).not.toHaveBeenCalled();
+    // replay()'s own enqueue call never ran; only the original signal()'s did.
+    expect(enqueue.mock.calls).toHaveLength(1);
+    expect(outboxEntries(storage)).toHaveLength(0);
+  });
+
+  it('retiring during the paused checkpoint drops the completion instead of delivering it', async () => {
+    const storage = new FakeStateStorage();
+    const h = await host(storage);
+    let releaseOutbox: (() => void) | undefined;
+    const update = storage.update.bind(storage);
+    jest.spyOn(storage, 'update').mockImplementation(async (key, value) => {
+      if (key === OUTBOX_KEY && JSON.stringify(value ?? null).includes(KEY) && !releaseOutbox) {
+        await new Promise<void>((resolve) => { releaseOutbox = resolve; });
+        return update(key, value);
+      }
+      return update(key, value);
+    });
+
+    const pending = h.notifier.signal(info);
+    await flushUntil(() => releaseOutbox !== undefined);
+    // Retire lands between the checkpoint's durable write (paused here,
+    // about to resolve) and signal()'s own enqueue call.
+    await h.notifier.retire(AGENT);
+    releaseOutbox?.();
+
+    const result = await pending;
+
+    expect(result).toMatchObject({ delivered: false, reason: 'already-signalled' });
+    expect(h.send).not.toHaveBeenCalled();
+    expect(outboxEntries(storage)).toHaveLength(0);
   });
 });

@@ -1600,6 +1600,63 @@ describe('ptah_agent_stop dispatch', () => {
     );
     expect(stop).toHaveBeenCalledWith('lane-2', { retire: undefined });
   });
+
+  it('refuses a non-boolean retire and never calls stop (string "false" is truthy)', async () => {
+    const stop = jest.fn().mockResolvedValue({
+      agentId: 'lane-3',
+      cli: 'codex',
+      status: 'stopped',
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent: { stop } }) });
+    const res = await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_stop',
+          arguments: { agentId: 'lane-3', retire: 'false' },
+        },
+      }),
+      deps,
+    );
+    const { isError } = agentToolResult(res);
+    expect(isError).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])('refuses a numeric retire (%d) and never calls stop', async (retire) => {
+    const stop = jest.fn().mockResolvedValue({
+      agentId: 'lane-4',
+      cli: 'codex',
+      status: 'stopped',
+    });
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent: { stop } }) });
+    const res = await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        params: {
+          name: 'ptah_agent_stop',
+          arguments: { agentId: 'lane-4', retire },
+        },
+      }),
+      deps,
+    );
+    expect(agentToolResult(res).isError).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing agentId', async () => {
+    const stop = jest.fn();
+    const deps = buildDeps({ ptahAPI: buildPtahAPIStub({ agent: { stop } }) });
+    const res = await handleMCPRequest(
+      makeRequest({
+        method: 'tools/call',
+        params: { name: 'ptah_agent_stop', arguments: { retire: true } },
+      }),
+      deps,
+    );
+    expect(agentToolResult(res).isError).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------

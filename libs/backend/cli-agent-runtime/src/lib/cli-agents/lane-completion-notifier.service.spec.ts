@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { join, resolve, posix as posixPath, win32 as win32Path } from 'path';
 
 import { AgentId, parseLaneEnvelope, type AgentProcessInfo } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -35,6 +35,7 @@ import {
   buildSessionChildCompletionEnvelope,
   sessionChildVerdictOf,
   checkLaneDeliverable,
+  resolveDeliverablePathOn,
 } from './lane-completion-notifier.service';
 import type {
   SessionChildCompletionSubject,
@@ -1955,7 +1956,10 @@ describe('checkLaneDeliverable task folder prefix', () => {
     stat: jest.fn(async () => ({ size: 4, mtime: Date.parse(COMPLETED_AT) })),
   });
 
-  it.each(['.ptah/specs/TASK_X/out.md', '.ptah\\specs\\TASK_X\\out.md', './.ptah/specs/TASK_X/out.md'])(
+  // Backslash spelling is covered on its own, platform by platform, below
+  // (TASK_2026_2377 review R2): a backslash is not a separator on POSIX, so
+  // its resolved path there is not this `expected` forward-slash path.
+  it.each(['.ptah/specs/TASK_X/out.md', './.ptah/specs/TASK_X/out.md'])(
     'resolves an entry already prefixed with the task folder once (%s)',
     async (entry) => {
       const expected = resolve('/ws', '.ptah/specs/TASK_X/out.md');
@@ -1980,6 +1984,84 @@ describe('checkLaneDeliverable task folder prefix', () => {
       jest.fn(),
     );
     expect(check).toMatchObject({ path: expected, exists: true });
+  });
+});
+
+/**
+ * `resolveDeliverablePathOn` — platform-aware classification (TASK_2026_2377
+ * review R2). Exercised directly with `path.posix` / `path.win32`, so these
+ * hold regardless of which OS runs the suite. The spawn-time prompt
+ * (`renderLaneCompletionContract`) never resolves a path at all — it only
+ * echoes the caller's own string — so `resolveDeliverablePathOn` /
+ * `resolveDeliverablePath` is the single function that decides what a
+ * declared deliverable means on disk; there is no second resolver to drift
+ * out of step with it.
+ */
+describe('resolveDeliverablePathOn — platform-aware classification', () => {
+  const target = {
+    deliverables: [],
+    taskFolder: '.ptah/specs/TASK_X',
+    workingDirectory: '/ws',
+    id: AGENT_ID,
+  };
+
+  it('POSIX: a backslash-spelled entry already under the task folder is one literal filename, not nested directories', () => {
+    const entry = '.ptah\\specs\\TASK_X\\out.md';
+    const result = resolveDeliverablePathOn('posix', target, entry);
+    expect(result).toBe(posixPath.resolve('/ws', entry));
+    expect(result).not.toBe(posixPath.resolve('/ws', '.ptah/specs/TASK_X/out.md'));
+  });
+
+  it('POSIX: a leading-backslash relative entry never escapes workingDirectory', () => {
+    const entry = '\\task\\out.md';
+    expect(posixPath.isAbsolute(entry)).toBe(false);
+    const result = resolveDeliverablePathOn('posix', target, entry);
+    expect(result.startsWith('/ws')).toBe(true);
+  });
+
+  it('POSIX: a UNC-style entry is not treated as an absolute local path', () => {
+    const entry = '\\\\server\\share\\out.md';
+    expect(posixPath.isAbsolute(entry)).toBe(false);
+    const result = resolveDeliverablePathOn('posix', target, entry);
+    expect(result).toBe(posixPath.resolve('/ws', '.ptah/specs/TASK_X', entry));
+    expect(result.startsWith('/ws')).toBe(true);
+  });
+
+  it('POSIX: a Windows drive-absolute entry is not treated as absolute', () => {
+    const entry = 'C:\\task\\out.md';
+    expect(posixPath.isAbsolute(entry)).toBe(false);
+    const result = resolveDeliverablePathOn('posix', target, entry);
+    expect(result).toBe(posixPath.resolve('/ws', '.ptah/specs/TASK_X', entry));
+    expect(result.startsWith('/ws')).toBe(true);
+  });
+
+  it('win32: a UNC entry resolves as the UNC path itself, ignoring workingDirectory', () => {
+    const entry = '\\\\server\\share\\out.md';
+    expect(win32Path.isAbsolute(entry)).toBe(true);
+    expect(resolveDeliverablePathOn('win32', target, entry)).toBe(
+      win32Path.resolve(entry),
+    );
+  });
+
+  it('win32: a drive-absolute entry resolves as itself, ignoring workingDirectory', () => {
+    const entry = 'C:\\task\\out.md';
+    expect(win32Path.isAbsolute(entry)).toBe(true);
+    expect(resolveDeliverablePathOn('win32', target, entry)).toBe(
+      win32Path.resolve(entry),
+    );
+  });
+
+  it('win32: a backslash-spelled entry already under the task folder resolves once (no double join)', () => {
+    const entry = '.ptah\\specs\\TASK_X\\out.md';
+    expect(resolveDeliverablePathOn('win32', target, entry)).toBe(
+      win32Path.resolve('/ws', entry),
+    );
+  });
+
+  it('win32: an unprefixed entry still joins onto the task folder', () => {
+    expect(resolveDeliverablePathOn('win32', target, 'out.md')).toBe(
+      win32Path.resolve('/ws', '.ptah/specs/TASK_X', 'out.md'),
+    );
   });
 });
 

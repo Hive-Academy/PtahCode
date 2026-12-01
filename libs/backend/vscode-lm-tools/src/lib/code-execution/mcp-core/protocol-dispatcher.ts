@@ -766,6 +766,18 @@ const AgentReadArgsSchema = z.object({
 });
 
 /**
+ * `ptah_agent_stop` arguments. `strict()` boolean, matching the stdio
+ * surface's schema: an unparsed cast let a raw HTTP caller send the STRING
+ * `"false"`, which is truthy, and retire a lane it meant to keep.
+ */
+const AgentStopArgsSchema = z
+  .object({
+    agentId: z.string().min(1),
+    retire: z.boolean().optional(),
+  })
+  .strict();
+
+/**
  * Stamp `_meta['anthropic/alwaysLoad'] = true` onto the runtime-aware eager
  * subset so the SDK loads them up front. Apps adds its three core tools.
  * Tools left untouched stay deferred.
@@ -1949,10 +1961,16 @@ async function handleIndividualTool(
       }
 
       case 'ptah_agent_stop': {
-        const { agentId, retire } = args as {
-          agentId: string;
-          retire?: boolean;
-        };
+        const parsedStop = AgentStopArgsSchema.safeParse(args);
+        if (!parsedStop.success) {
+          return toolErrorResponse(
+            request,
+            `Error: invalid ptah_agent_stop arguments — ${describeZodIssues(
+              parsedStop.error,
+            )}`,
+          );
+        }
+        const { agentId, retire } = parsedStop.data;
         const result = await ptahAPI.agent.stop(agentId, { retire });
         return await createToolSuccessResponse(
           request,
