@@ -1129,7 +1129,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         () => new Error('spawn failed', { cause: new CodexLaneResumeIdentityError() }),
       ],
     ])(
-      'sends no completion for a resume identity refusal after the spawn replied (%s)',
+      'sends a failed completion for a resume identity refusal after the spawn replied (%s)',
       async (_label, makeError) => {
         const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
         const ticket = manager.beginSpawn(request);
@@ -1141,10 +1141,33 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         await expect(manager.executeSpawn(ticket, request)).rejects.toBe(refusal);
         expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('failed');
         expect(exited).toHaveBeenCalledTimes(1);
-        expect(laneCompletion.signal).not.toHaveBeenCalled();
+        // The caller already got an acknowledgement (not the refusal itself),
+        // so a push-only parent needs this completion signal to learn the
+        // lane never ran a turn.
+        expect(laneCompletion.signal).toHaveBeenCalledTimes(1);
+        expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+          status: 'failed',
+          agentId: ticket.agentId,
+        });
         expect(() => manager.beginSpawn(request)).not.toThrow();
       },
     );
+
+    it('sends no completion for a resume identity refusal before the spawn replied', async () => {
+      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const ticket = manager.beginSpawn(request);
+      const refusal = new CodexLaneResumeIdentityError();
+      sdkAdapter.runSdk.mockRejectedValueOnce(refusal);
+      const exited = jest.fn();
+      manager.events.on('agent:exited', exited);
+      // No markSpawnReplied(ticket): the caller's ptah_agent_spawn call is
+      // still pending and will receive this rejection directly.
+      await expect(manager.executeSpawn(ticket, request)).rejects.toBe(refusal);
+      expect(manager.findAgentInfo(ticket.agentId)).toBeUndefined();
+      expect(exited).not.toHaveBeenCalled();
+      expect(laneCompletion.signal).not.toHaveBeenCalled();
+      expect(() => manager.beginSpawn(request)).not.toThrow();
+    });
 
     it('stops a starting lane before the pipeline starts', async () => {
       setupVscodeConfig({ maxConcurrentAgents: 1 });

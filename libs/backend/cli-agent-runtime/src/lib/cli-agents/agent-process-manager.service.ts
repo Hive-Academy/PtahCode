@@ -875,17 +875,17 @@ export class AgentProcessManager {
     tracked.info = { ...tracked.info, status: 'failed', completedAt, lastActivityAt: completedAt };
     tracked.stderrBuffer = error instanceof Error ? error.message : String(error);
     tracked.hasExited = true;
-    // A pre-turn resume refusal never ran a turn, so a completion envelope
-    // would tell the parent a lane finished that never started. The record
-    // still turns terminal so status/read on this id stay coherent.
+    // The spawn already replied with an acknowledgement (the caller's
+    // ptah_agent_spawn result carries no error), so a push-only parent has
+    // no other way to learn this lane never ran a turn. Signal the failed
+    // terminal completion through the normal path.
     if (isPreTurnRefusal(error)) {
       this.logger.warn(
-        '[AgentProcessManager] Spawn refused before its first turn; no completion signal',
+        '[AgentProcessManager] Spawn refused before its first turn; signaling a failed completion',
         { agentId: ticket.agentId, error: tracked.stderrBuffer },
       );
-    } else {
-      this.signalLaneCompletion(tracked);
     }
+    this.signalLaneCompletion(tracked);
     this.events.emit('agent:exited', tracked.info);
     this.scheduleCleanup(ticket.agentId);
   }
