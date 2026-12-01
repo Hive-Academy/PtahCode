@@ -50,5 +50,9 @@ export {
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
+export {
+  retiredProviderSuccessor,
+  unknownSetupProviderDetail,
+} from './retired-provider-ids';
 
 export { isChatBuiltinCommand } from './chat-builtin-commands';

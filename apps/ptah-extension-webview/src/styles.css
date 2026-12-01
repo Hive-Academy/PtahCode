@@ -1006,6 +1006,11 @@ html.ptah-vt-active .ptah-msg-enter {
   backdrop-filter: blur(2px);
 }
 
+/* The full-width pane leaves the drawer panel in charge of sizing and hit testing. */
+.cdk-overlay-pane.ptah-drawer-pane {
+  pointer-events: none;
+}
+
 [data-motion-clone='pending'] {
   animation-play-state: paused;
 }
@@ -3280,6 +3285,19 @@ END OF ANUBIS DESIGN SYSTEM
 :root[data-glass='on'] .modal:target,
 :root[data-glass='on'] .modal-toggle:checked + .modal {
   background-color: var(--glass-scrim);
+}
+
+:root[data-glass='on'] .cdk-overlay-backdrop:is(.ptah-modal-backdrop, .ptah-drawer-backdrop) {
+  background-color: var(--glass-scrim);
+  backdrop-filter: none;
+}
+
+:root[data-glass='on'] .ptah-cdk-modal-box {
+  position: relative;
+}
+
+:root[data-glass='on'] .ptah-cdk-modal-box .ptah-modal-scroll-shadow {
+  background: none;
 }
 
 /* The header bar isolates (surface role); lift it so its dropdowns (theme picker) paint above the panes below. */

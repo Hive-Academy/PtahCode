@@ -819,15 +819,40 @@ describe('ProviderModelPickerComponent', () => {
       );
     });
 
-    it('hides an excluded registry or supplied id that is not selected', async () => {
+    it('lists an excluded registry or supplied id that is not selected as disabled, with the reason', async () => {
       const fixture = await create({
         extraProviders: [{ id: 'cli-opencode', name: 'OpenCode CLI' }],
         excludedProviders: [first.id, 'cli-opencode'],
       });
-      const values = providerValues(fixture);
-      expect(values).not.toContain(first.id);
-      expect(values).not.toContain('cli-opencode');
-      expect(values).toContain(second.id);
+      const options = Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      );
+      for (const [id, name] of [
+        [first.id, first.name],
+        ['cli-opencode', 'OpenCode CLI'],
+      ]) {
+        const option = options.find((o) => o.value === id);
+        expect(option?.disabled).toBe(true);
+        expect(option?.textContent?.trim()).toBe(`${name} (not supported here)`);
+      }
+      const allowed = options.find((o) => o.value === second.id);
+      expect(allowed?.disabled).toBe(false);
+      expect(allowed?.textContent?.trim()).toBe(second.name);
+    });
+
+    it('lists an excluded connected provider as disabled when the host supplies connections', async () => {
+      const fixture = await create({
+        connectedProviders: [
+          { id: second.id, name: second.name },
+          { id: 'kimi-cli', name: 'Kimi Code (CLI)' },
+        ],
+        excludedProviders: ['kimi-cli'],
+      });
+      const kimi = Array.from(
+        select(fixture, 'provider-model-picker-provider').options,
+      ).find((o) => o.value === 'kimi-cli');
+      expect(kimi?.disabled).toBe(true);
+      expect(kimi?.textContent?.trim()).toBe('Kimi Code (CLI) (not supported here)');
     });
 
     it('keeps and labels an excluded id when it is the selected provider', async () => {
@@ -843,11 +868,29 @@ describe('ProviderModelPickerComponent', () => {
         `${first.name} (not supported here)`,
       );
       expect(providerSelect.value).toBe(first.id);
+      // The pinned excluded option stays shown as the value, but cannot be chosen again.
+      expect(option?.disabled).toBe(true);
       // Other options keep their plain names.
       const other = Array.from(providerSelect.options).find(
         (o) => o.value === second.id,
       );
       expect(other?.textContent?.trim()).toBe(second.name);
+    });
+
+    it('refuses a synthetic change to an excluded provider and restores the native value', async () => {
+      const fixture = await create({
+        provider: second.id,
+        excludedProviders: [first.id],
+      });
+      const emitted: unknown[] = [];
+      fixture.componentInstance.selectionChange.subscribe((value) => emitted.push(value));
+      const providerSelect = select(fixture, 'provider-model-picker-provider');
+      const excludedOption = Array.from(providerSelect.options).find((o) => o.value === first.id);
+      if (excludedOption) excludedOption.selected = true;
+      providerSelect.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(emitted).toEqual([]);
+      expect(providerSelect.value).toBe(second.id);
     });
   });
 

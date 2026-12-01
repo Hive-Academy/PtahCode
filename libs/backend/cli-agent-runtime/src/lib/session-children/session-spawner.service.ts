@@ -1182,7 +1182,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     const runtime: ChildRuntime = {
       lineageId: childTabId,
       worktree,
-      policy: this.policyFor(guard.settings, label, worktree.worktreePath),
+      policy: this.policyFor(
+        guard.settings,
+        label,
+        worktree.worktreePath,
+        guard.caller,
+        branch,
+      ),
       settings: guard.settings,
       permissionLevel: guard.permissionLevel,
       model: resolvedModel,
@@ -3201,12 +3207,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     settings: SessionChildSettings,
     label: string,
     worktreePath: string,
+    parentRoutingId: string,
+    branch: string,
   ): UnattendedSessionPolicy {
     return {
       bashAllowlist: settings.bashAllowlist,
       writableRoot: worktreePath,
       denyWindowMs: settings.permissionDenyWindowMs,
       ownerLabel: `child session ${label}`,
+      parentRoutingId,
+      childLabel: `${label} (${branch})`,
     };
   }
 
@@ -3554,7 +3564,13 @@ export class SessionSpawnerService implements ISessionSpawner {
       permissionLevel: runtime.permissionLevel,
       model: runtime.model,
       effort: runtime.effort,
-      policy: this.policyFor(settings, successor.label, successor.worktreePath),
+      policy: this.policyFor(
+        settings,
+        successor.label,
+        successor.worktreePath,
+        successor.parentSessionId,
+        successor.branch,
+      ),
       stopping: false,
       capReached: false,
       succeeding: false,

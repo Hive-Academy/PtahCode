@@ -387,6 +387,44 @@ describe('AskUserQuestionService - idle-timeout answer keying (Fix 6)', () => {
   });
 });
 
+describe('AskUserQuestionService - empty questions array never parks forever', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  it('settles a delivered request with an empty questions array once the idle timeout elapses', async () => {
+    const { service } = makeService();
+
+    const ac = new AbortController();
+    const pending = service.handleAskUserQuestion(
+      { questions: [] },
+      'tool-empty-questions',
+      asSessionId('aaaaaaaa-bbbb-4ccc-8ddd-sess66666666'),
+      ac.signal,
+      undefined,
+    );
+
+    await flushMicrotasks();
+
+    await jest.advanceTimersByTimeAsync(ASK_USER_QUESTION_IDLE_TIMEOUT_MS);
+
+    const result = await pending;
+
+    expect(result).not.toBeNull();
+    const permResult = result as unknown as {
+      behavior: string;
+      updatedInput?: { answers?: Record<string, string> };
+    };
+    expect(permResult.behavior).toBe('allow');
+    expect(permResult.updatedInput?.answers ?? {}).toEqual({});
+  });
+});
+
 describe('AskUserQuestionService - handleQuestionResponse', () => {
   afterEach(() => {
     jest.clearAllMocks();

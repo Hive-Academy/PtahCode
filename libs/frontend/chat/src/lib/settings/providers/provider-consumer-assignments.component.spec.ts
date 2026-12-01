@@ -542,8 +542,8 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const originalCalls = mockRpc.call.mock.calls.length;
     await openRow('setup');
     expect(button(fixture, 'setup-save')?.disabled).toBe(true);
-    expect(options(providerSelect('setup')).map((option) => option.value))
-      .not.toContain('openai-codex');
+    expect(options(providerSelect('setup')).find((option) => option.value === 'openai-codex')?.disabled)
+      .toBe(true);
     await choose(providerSelect('setup'), 'anthropic');
     expect(mockState.commitSetupPair).not.toHaveBeenCalled();
     expect(mockState.saveSettings).not.toHaveBeenCalled();
@@ -1005,9 +1005,12 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const optionValues = (id: BackgroundConsumerId) =>
       options(providerSelect(id)).map((o) => o.value);
 
-    it('does not offer Codex to the curator, but still to Enhancement', async () => {
+    it('lists Codex disabled for the curator (#1586), but enabled for Enhancement', async () => {
       await openRow('memory-curator');
-      expect(optionValues('memory-curator')).not.toContain('openai-codex');
+      expect(options(providerSelect('memory-curator')).find((o) => o.value === 'openai-codex')).toMatchObject({
+        label: 'OpenAI Codex (not supported here)',
+        disabled: true,
+      });
       expect(query(fixture, 'readiness-alert-memory-curator')).toBeNull();
       component['cancelEdit']();
       await settle();
@@ -1043,7 +1046,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       const alert = query(fixture, 'readiness-alert-memory-curator');
       expect(alert?.getAttribute('role')).toBe('alert');
       expect(query(fixture, 'readiness-message-memory-curator')?.textContent?.trim()).toBe(
-        'Memory curation cannot run on OpenAI Codex. Choose another provider. Not saved.',
+        'Memory curator cannot run on OpenAI Codex. Choose another provider. Not saved.',
       );
       expect(query(fixture, 'readiness-setup-memory-curator')).toBeNull();
     });

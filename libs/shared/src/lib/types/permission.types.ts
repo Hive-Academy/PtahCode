@@ -82,6 +82,14 @@ export interface PermissionRequest {
    * permission UI to its own chrome instead of the standard chat surface.
    */
   readonly surfaceMode?: boolean;
+
+  /**
+   * Display label of the child session that asked, when a child's
+   * `ExitPlanMode` (plan approval) request is routed to its parent's tab.
+   * Absent for every other permission request. The renderer uses it to name
+   * the child on the card.
+   */
+  readonly childLabel?: string;
 }
 
 /**
@@ -206,6 +214,13 @@ export interface AskUserQuestionRequest {
    * renderer uses it to label the card with the lane.
    */
   readonly agentId?: string;
+  /**
+   * Display label of the child session that asked, when a child's question
+   * is routed to its parent's tab. Absent for a main chat question or a CLI
+   * lane question (see `agentId`); the renderer uses it to name the child on
+   * the card.
+   */
+  readonly childLabel?: string;
 }
 
 /**

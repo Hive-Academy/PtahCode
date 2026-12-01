@@ -25,6 +25,18 @@ export interface UnattendedSessionPolicy {
   readonly denyWindowMs: number;
   /** Who started the session, named in deny messages (e.g. the parent tab). */
   readonly ownerLabel: string;
+  /**
+   * Routing id (tab id) of the parent session, when known. `AskUserQuestion`
+   * and `ExitPlanMode` (plan approval) are routed to this tab instead of
+   * being denied outright, as long as the parent is live; absent or dead,
+   * they fall back to the existing bounded unattended prompt.
+   */
+  readonly parentRoutingId?: string;
+  /**
+   * Display label for the child session (its label and branch), shown on a
+   * question or plan-approval card routed to the parent's tab.
+   */
+  readonly childLabel: string;
 }
 
 interface RegistryEntry {
@@ -60,6 +72,10 @@ export class UnattendedSessionPolicyRegistry {
         writableRoot: policy.writableRoot,
         denyWindowMs: clampDenyWindow(policy.denyWindowMs),
         ownerLabel: policy.ownerLabel,
+        ...(policy.parentRoutingId
+          ? { parentRoutingId: policy.parentRoutingId }
+          : {}),
+        childLabel: policy.childLabel,
       }),
     };
     this.entries.set(routingId, entry);

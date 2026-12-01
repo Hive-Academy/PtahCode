@@ -1,7 +1,10 @@
 import * as path from 'node:path';
 import { v4 as uuidv4, validate as isUuid } from 'uuid';
 import { injectable, inject } from 'tsyringe';
-import type { SdkCliAgentOwnerLookup } from './di/tokens';
+import type {
+  SdkCliAgentOwnerLookup,
+  SdkSessionLivenessLookup,
+} from './di/tokens';
 import {
   Logger,
   TOKENS,
@@ -46,6 +49,7 @@ import { PendingResponseRegistry } from './permission/pending-response-registry'
 import { ChangeNotifyingMap } from './permission/change-notifying-map';
 import {
   AskUserQuestionService,
+  ASK_USER_QUESTION_IDLE_TIMEOUT_MS,
   type AskUserQuestionResponse,
   type WebviewManagerLike,
 } from './permission/ask-user-question.service';
@@ -352,6 +356,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     // `ptah` server; without it every `mcp__ptah__*` tool is a host tool.
     @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
     private readonly mcpGateway?: Pick<IMcpGateway, 'isGatewayTool'>,
+    // Hosts without a session-children composition omit this port; a child's
+    // AskUserQuestion/ExitPlanMode then always falls back to its own bounded
+    // unattended prompt instead of routing to the parent's tab.
+    @inject(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, { isOptional: true })
+    private readonly sessionLiveness?: SdkSessionLivenessLookup,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
 
@@ -886,6 +895,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         unattendedPolicy &&
         toolName !== 'AskUserQuestion' &&
         toolName !== 'EnterPlanMode' &&
+        toolName !== 'ExitPlanMode' &&
         (levelResolver ? levelResolver() : this._permissionLevel) === 'yolo'
       ) {
         this.logger.info(
@@ -901,6 +911,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           options.signal,
           (denyWindowMs) =>
             requestBoundedPermission(toolName, input, options, denyWindowMs),
+          { toolUseId: options.toolUseID, sessionId: resolveSessionId() },
         );
       }
 
@@ -1156,6 +1167,24 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
    * gets a prompt in the child's own tab that is denied after
    * `policy.denyWindowMs`, or at once when that window is `0`. Anything the
    * policy cannot prove safe is prompted, never allowed.
+   *
+   * `AskUserQuestion` and `ExitPlanMode` (plan approval) are the two
+   * exceptions that park waiting for a human. When `policy.parentRoutingId`
+   * names a live parent tab, both are routed there instead, named with
+   * `policy.childLabel`; the user answers in the tab they actually work in.
+   * The routed `ExitPlanMode` card is bounded by
+   * `ASK_USER_QUESTION_IDLE_TIMEOUT_MS` (5 min, mirroring the question's own
+   * idle timeout) so a parent who never answers cannot strand the child
+   * forever; a timeout denies, same as any other unattended prompt. It also
+   * never broadcasts `PLAN_MODE_CHANGED`: that signal has no per-tab scoping,
+   * so broadcasting it for a child would wrongly flip the plan-mode
+   * indicator on whatever tab the user currently has open. With no live
+   * parent, both fall back to their original unattended behaviour: a bounded
+   * prompt in the child's own tab is nobody's tab either, so
+   * `AskUserQuestion` denies at once and `ExitPlanMode` allows (plan mode was
+   * never enforced for an unattended session). `EnterPlanMode` is always
+   * allowed: entering plan mode is a safe, instant toggle, and the task read
+   * it from there.
    */
   private async decideUnattendedToolCall(
     policy: UnattendedSessionPolicy,
@@ -1163,24 +1192,30 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     input: Record<string, unknown>,
     signal: AbortSignal,
     requestBounded: (denyWindowMs: number) => Promise<PermissionResult>,
+    context: { toolUseId: string; sessionId?: SessionId },
   ): Promise<PermissionResult> {
     const allow: PermissionResult = {
       behavior: 'allow' as const,
       updatedInput: input,
     };
 
-    if (toolName === 'EnterPlanMode') {
-      return {
-        behavior: 'deny' as const,
-        message: formatHostPermissionDenial(
-          toolName,
-          'plan mode is unavailable in an unattended agent session',
-          `Write your plan to a file inside ${policy.writableRoot}, then carry on with the task.`,
-        ),
-        interrupt: false,
-      };
-    }
     if (toolName === 'AskUserQuestion') {
+      const parentTabId = this.liveParentTabId(policy);
+      if (parentTabId) {
+        this.logger.info(
+          `[SdkPermissionHandler] Routing child AskUserQuestion to its live parent tab`,
+          { parentRoutingId: policy.parentRoutingId },
+        );
+        return await this.askUserQuestion.handleAskUserQuestion(
+          input,
+          context.toolUseId,
+          context.sessionId,
+          signal,
+          parentTabId,
+          undefined,
+          policy.childLabel,
+        );
+      }
       return {
         behavior: 'deny' as const,
         message: formatHostPermissionDenial(
@@ -1191,8 +1226,32 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         interrupt: false,
       };
     }
+    if (toolName === 'ExitPlanMode') {
+      const parentTabId = this.liveParentTabId(policy);
+      if (parentTabId) {
+        this.logger.info(
+          `[SdkPermissionHandler] Routing child plan approval to its live parent tab`,
+          { parentRoutingId: policy.parentRoutingId },
+        );
+        return await this.exitPlanMode.handleExitPlanMode(
+          input,
+          context.toolUseId,
+          context.sessionId,
+          signal,
+          parentTabId,
+          {
+            childLabel: policy.childLabel,
+            denyWindowMs: ASK_USER_QUESTION_IDLE_TIMEOUT_MS,
+            broadcastPlanModeChange: false,
+          },
+        );
+      }
+      this.logger.debug(
+        `[SdkPermissionHandler] Unattended policy allowed (no live parent to ask): ${toolName}`,
+      );
+      return allow;
+    }
     if (
-      toolName === 'ExitPlanMode' ||
       SAFE_TOOLS.includes(toolName) ||
       SUBAGENT_TOOLS.includes(toolName) ||
       (toolName.startsWith(PTAH_MCP_TOOL_PREFIX) &&
@@ -1263,6 +1322,29 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       message: `${policyDenyMessage}\n\nPrompt outcome: ${result.message}`,
       interrupt: false,
     };
+  }
+
+  /**
+   * The policy's parent tab id, only when it is set AND the liveness port
+   * reports it live right now. Fails closed (no routing) on a missing port,
+   * a non-tab-shaped id, or a liveness check that throws — any of those means
+   * a prompt sent there could hang forever with nobody to answer it.
+   */
+  private liveParentTabId(policy: UnattendedSessionPolicy): TabId | undefined {
+    if (!policy.parentRoutingId || !this.sessionLiveness) return undefined;
+    try {
+      if (!this.sessionLiveness.isSessionLive(policy.parentRoutingId))
+        return undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged here; the parent counts as not
+      // live, so the question falls back to the child's own tab.
+      this.logger.warn(
+        '[SdkPermissionHandler] Parent liveness check failed; treating the parent as not live',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return undefined;
+    }
+    return TabId.safeParse(policy.parentRoutingId) ?? undefined;
   }
 
   /**
@@ -1382,6 +1464,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
      * prompt can never have `timeoutAt = 0`. Clamped to at least 1 ms.
      */
     unattendedDenyWindowMs?: number,
+    /** Display label of the child session that asked, when routed to its parent's tab. */
+    childLabel?: string,
   ): Promise<PermissionResult> {
     const startTime = Date.now();
 
@@ -1462,6 +1546,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       sessionId,
       canAlwaysAllow: Boolean(sessionId),
       tabId,
+      childLabel,
     };
 
     this.pendingRequestContext.set(requestId, {

@@ -1,6 +1,7 @@
 import type { ProvidersSettingsSection } from '@ptah-extension/core';
 import {
   BACKGROUND_ROLE_IDS,
+  BACKGROUND_UNSUPPORTED_PROVIDER_IDS,
   CURATOR_UNSUPPORTED_PROVIDER_IDS,
   ENHANCEMENT_HELPER_COPY,
   PROVIDER_CONSUMER_IDS,
@@ -149,6 +150,14 @@ describe('provider consumer rows', () => {
       provider: 'openai-codex',
       message: expect.stringMatching(/Setup cannot run\. Choose Claude or another Anthropic-compatible provider\.$/),
     });
+    // #1586: a retired id names its replacement; other unknown ids keep the generic wording.
+    expect(setupModelIssue({ ...issue, cause: 'provider-unknown', provider: 'kimi-code', source: 'setup' })?.message).toBe(
+      'Setup uses kimi-code, a retired provider id. Its replacement, Kimi Code, runs only as a chat provider, ' +
+        'which Setup cannot use. Choose another provider.',
+    );
+    expect(setupModelIssue({ ...issue, cause: 'provider-unknown', provider: 'retired-vendor', source: 'setup' })?.message).toBe(
+      'Setup uses retired-vendor, a provider that is no longer offered.',
+    );
     const [row] = buildConsumerRows({
       ...sources(),
       setup: ready({ state: { ...issue, source: 'setup' }, committed: { provider: '', model: 'custom-model' }, commitSeq: 0 }),
@@ -182,15 +191,28 @@ describe('provider consumer rows', () => {
   it('blocks an unsupported provider even when it is connected, with no setup action', () => {
     const connected = [{ id: 'openai-codex', status: 'connected' }];
     expect(
-      providerReadiness('openai-codex', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS),
+      providerReadiness('openai-codex', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS, 'Memory curator'),
     ).toEqual({
-      message: 'Memory curation cannot run on OpenAI Codex. Choose another provider.',
+      message: 'Memory curator cannot run on OpenAI Codex. Choose another provider.',
       setupProviderId: null,
       providerDisplayName: 'OpenAI Codex',
       blocking: true,
     });
+    // #1586: each row names itself, so the Enhancement row does not talk about memory curation.
+    expect(
+      providerReadiness('kimi-cli', [{ id: 'kimi-cli', status: 'connected' }], true, BACKGROUND_UNSUPPORTED_PROVIDER_IDS, 'Enhancement')
+        ?.message,
+    ).toBe('Enhancement cannot run on Kimi Code. Choose another provider.');
     // Without the list (other roles) a connected Codex stays ready.
     expect(providerReadiness('openai-codex', connected, true)).toBeNull();
+    // #1586: a retired id names its replacement and offers no setup for the retired id.
+    expect(
+      providerReadiness('kimi-code', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS, 'Memory curator'),
+    ).toEqual(expect.objectContaining({
+      message: 'kimi-code is a retired provider id. Memory curator cannot run on its replacement, Kimi Code. Choose another provider.',
+      setupProviderId: null,
+      blocking: true,
+    }));
     // Following the main agent is not affected by the list.
     expect(providerReadiness('', [], true, CURATOR_UNSUPPORTED_PROVIDER_IDS)).toBeNull();
   });
