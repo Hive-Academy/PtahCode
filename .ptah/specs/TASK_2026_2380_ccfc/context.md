@@ -30,7 +30,7 @@ Owner resolution for Kimi (`ownerForCliStore('kimi')`, `cliStorePath('kimi')` = 
 `'kimi'` case. Only the *read* path was gated.
 
 ## Live verification (this session, 2026-12-01, `kimi` v2.8.1 installed at
-`C:\Users\abdal\.kimi-code\bin\kimi.exe`)
+`C:\Users\<user>\.kimi-code\bin\kimi.exe`)
 
 Ran `kimi web --json` once on a free port via a throwaway Node script (deleted after), confirmed
 against the docs with two corrections:
