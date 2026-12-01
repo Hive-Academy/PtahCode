@@ -7,7 +7,10 @@
 #     NSIS installer, no code-signing step and nothing Windows-related in the
 #     GitHub Release. Microsoft signs the package after certification.
 #   * macOS (.dmg/.zip) and Linux (.AppImage/.deb) keep publishing to the
-#     GitHub Release, unsigned (macOS signing needs an Apple Developer account).
+#     GitHub Release. macOS is signed with a Developer ID certificate and
+#     notarized when the five macOS signing secrets are set (see the
+#     "Prepare macOS signing and notarization" step); otherwise it is unsigned.
+#     Linux is unsigned.
 #
 # Workflow:
 #   1. Push to release/electron (release-only branch, fed by a single PR from
@@ -224,7 +227,8 @@ jobs:
   build:
     needs: prepare
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    # macOS gets extra time: notarization waits for Apple's queue.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 50 }}
     strategy:
       fail-fast: false
       matrix:
@@ -371,6 +375,58 @@ jobs:
       - name: Prune renderer-only deps from the packaged manifest (pre-pack)
         run: node apps/ptah-electron/scripts/prune-dist-deps.js
 
+      # macOS Developer ID signing + notarization (outside the Mac App Store).
+      # All five secrets set -> electron-builder signs the .app with the
+      # Developer ID Application certificate (hardened runtime, its default
+      # entitlements) and notarizes it with the App Store Connect API key.
+      # None set -> the build stays unsigned (forks, accounts without Apple
+      # membership). Some set -> fail: a signed but not notarized app is still
+      # blocked by Gatekeeper, so a half configuration must never ship.
+      - name: Prepare macOS signing and notarization
+        id: mac-sign
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          names=(MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER)
+          missing=()
+          for n in "${names[@]}"; do [ -z "${!n:-}" ] && missing+=("$n"); done
+          if [ "${#missing[@]}" -eq "${#names[@]}" ]; then
+            echo "::notice::macOS signing secrets are not set; the macOS build stays unsigned and is not notarized."
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::macOS signing is partly configured; missing: ${missing[*]}. Set all five secrets or none."
+            exit 1
+          fi
+          # These go to $GITHUB_ENV one line each; a newline would add entries.
+          for n in MACOS_CERTIFICATE_PASSWORD APPLE_API_KEY_ID APPLE_API_ISSUER; do
+            case "${!n}" in
+              *$'\n'* | *$'\r'*) echo "::error::Secret $n must be a single line."; exit 1 ;;
+            esac
+          done
+          cert="$RUNNER_TEMP/ptah-developer-id.p12"
+          key="$RUNNER_TEMP/ptah-notary-key.p8"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$cert"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          chmod 600 "$cert" "$key"
+          {
+            echo "CSC_LINK=$cert"
+            echo "CSC_KEY_PASSWORD=$MACOS_CERTIFICATE_PASSWORD"
+            echo "APPLE_API_KEY=$key"
+            echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
       # macOS / Linux: single-shot package (build app + distributable together).
       # Windows builds win-unpacked (--dir) below and packs the Store appx from it.
       - name: Package for platform
@@ -405,6 +461,29 @@ jobs:
       - name: Verify packed onnxruntime-node (macOS/Linux)
         if: runner.os != 'Windows'
         run: node apps/ptah-electron/scripts/verify-packed-onnx.js
+
+      # Prove the signed build passes Gatekeeper before it can be released:
+      # valid Developer ID signature, accepted by spctl, notarization ticket
+      # stapled to the .app.
+      - name: Verify macOS signature and notarization
+        if: runner.os == 'macOS' && steps.mac-sign.outputs.signed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apps=(dist/release/mac*/*.app)
+          if [ "${#apps[@]}" -ne 1 ] || [ ! -d "${apps[0]}" ]; then
+            echo "::error::Expected exactly one .app under dist/release/mac*/, found: ${apps[*]}"
+            exit 1
+          fi
+          app="${apps[0]}"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          xcrun stapler validate "$app"
+
+      - name: Remove macOS signing files
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/ptah-developer-id.p12" "$RUNNER_TEMP/ptah-notary-key.p8"
 
       # ---- Windows packaging (Store only) -----------------------------------
       # Build win-unpacked ONLY (--dir). No NSIS installer: the Store appx is
