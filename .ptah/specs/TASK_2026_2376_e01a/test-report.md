@@ -8,3 +8,5 @@ Node24.15.0, daemon disabled, repository memory lock, one lint/typecheck task at
 - `git diff --check` — passed.
 
 Independent code review and PR CI remain pending. Packaged native/WASM/ONNX checks and real Electron regression follow the authorized rebuild. No claim of completed live analysis yet.
+
+Corresponding initial commit hook checks completed with exit0 after enabling the missing generated Husky entrypoints: exact-path home-path privacy scan, Nx formatting and project graph, ESLint on both source files, commitlint on the committed message. No behavior edits followed the passing related tests and six lint/typecheck tasks; formatter-only assertion wrapping is included in the follow-up commit. Real generated hooks apply to subsequent operations.

@@ -1464,7 +1464,10 @@ describe('SdkQueryRunner — one-shot provider submission', () => {
     });
 
     expect(onProviderSubmit).toHaveBeenCalledTimes(1);
-    expect(onProviderSubmit).toHaveBeenCalledWith({ provider: providerId, model });
+    expect(onProviderSubmit).toHaveBeenCalledWith({
+      provider: providerId,
+      model,
+    });
     expect(h.queryFn).toHaveBeenCalledWith({
       prompt: input.prompt,
       options: expect.objectContaining({
