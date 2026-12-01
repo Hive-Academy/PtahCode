@@ -39,8 +39,12 @@ export function decodeBase64(
 export const HTML_PREVIEW_CSP =
   "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; media-src data: blob:; font-src data:";
 
-/** A leading doctype, after an optional BOM and whitespace. */
-const LEADING_DOCTYPE = /^\uFEFF?\s*<!doctype\b[^>]*>/i;
+/**
+ * A leading doctype, after an optional BOM and HTML whitespace only. `\s`
+ * would also accept characters such as NBSP that HTML treats as content: the
+ * CSP `<meta>` would then land outside `<head>` and be ignored.
+ */
+const LEADING_DOCTYPE = /^\uFEFF?[ \t\r\n\f]*<!doctype\b[^>]*>/i;
 
 /**
  * Put the preview CSP before any document content. A `<meta>` CSP applies to

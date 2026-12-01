@@ -14,6 +14,7 @@
 
 export { EditorLauncherService } from './lib/services/editor-launcher.service';
 export {
+  OPEN_IN_REMEMBERS_TARGET,
   OpenInButtonComponent,
   type OpenInButtonMode,
   type OpenInRequest,

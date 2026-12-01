@@ -48,6 +48,11 @@ describe('withHtmlPreviewCsp', () => {
     expect(withHtmlPreviewCsp(source)).toBe(`${doctype}${meta}${source.slice(doctype.length)}`);
   });
 
+  it('does not treat a doctype after non-HTML whitespace (NBSP) as leading', () => {
+    const html = withHtmlPreviewCsp(' <!doctype html><p>x</p>');
+    expect(html.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
+  });
+
   it('does not treat a doctype after other content as leading', () => {
     const html = withHtmlPreviewCsp('<p>a</p><!doctype html>');
     expect(html.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);

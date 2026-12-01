@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  InjectionToken,
   OnInit,
   computed,
   inject,
@@ -24,6 +25,17 @@ export interface OpenInRequest {
   line?: number;
   root?: string;
 }
+
+/**
+ * Whether the button loads and saves the last-used editor through the
+ * `settings:get` / `settings:set` RPCs. A window whose IPC allowlist refuses
+ * those methods (the detached Display window) provides `false`; the button
+ * then works without a remembered editor and sends no refused request.
+ */
+export const OPEN_IN_REMEMBERS_TARGET = new InjectionToken<boolean>(
+  'OPEN_IN_REMEMBERS_TARGET',
+  { providedIn: 'root', factory: () => true },
+);
 
 const LAST_EDITOR_SETTING_KEY = 'editorLauncher.lastTarget';
 const NO_EDITOR_TITLE = 'No supported editor found on this machine';
@@ -139,6 +151,7 @@ const NO_EDITOR_TITLE = 'No supported editor found on this machine';
 })
 export class OpenInButtonComponent implements OnInit {
   private readonly vscodeService = inject(VSCodeService, { optional: true });
+  private readonly remembersTarget = inject(OPEN_IN_REMEMBERS_TARGET);
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly caret = viewChild<ElementRef<HTMLButtonElement>>('caret');
 
@@ -259,7 +272,7 @@ export class OpenInButtonComponent implements OnInit {
   }
 
   private async loadRememberedTarget(): Promise<void> {
-    if (!this.vscodeService) return;
+    if (!this.vscodeService || !this.remembersTarget) return;
     const generation = this.choiceGeneration;
     try {
       const result = await rpcCall<{ value?: unknown }>(
@@ -281,7 +294,7 @@ export class OpenInButtonComponent implements OnInit {
   }
 
   private async persistTarget(target: EditorTargetId): Promise<void> {
-    if (!this.vscodeService) return;
+    if (!this.vscodeService || !this.remembersTarget) return;
     try {
       await rpcCall(this.vscodeService, 'settings:set', {
         key: LAST_EDITOR_SETTING_KEY,

@@ -63,7 +63,12 @@ const formatCount = (value: number): string => value.toLocaleString('en-US');
 /** A `text-file` read, either the lines to show or why none are shown. */
 type TextReadState =
   | { readonly status: 'ready'; readonly lines: readonly string[] }
-  | { readonly status: 'blocked'; readonly message: string };
+  | {
+      readonly status: 'blocked';
+      readonly message: string;
+      /** A transient read failure (`unreadable`), not a policy refusal: Retry is shown. */
+      readonly retryable: boolean;
+    };
 
 /** What "Open in editor" needs for the current file; `null` hides the button. */
 interface TextOpenInfo {
@@ -115,6 +120,9 @@ interface TextOpenInfo {
         @if (textStateBlocked(); as blocked) {
           <div role="alert" class="flex items-center gap-2 rounded-box border border-error/30 p-3 text-xs">
             <span>{{ blocked }}</span>
+            @if (textStateRetryable()) {
+              <button type="button" ptahButton variant="ghost" size="xs" (click)="retry()">Retry</button>
+            }
           </div>
         } @else {
           @if (file().line) {
@@ -216,6 +224,11 @@ export class DisplayFileViewerComponent {
   protected readonly textStateBlocked = computed(() => {
     const state = this.textState();
     return state?.status === 'blocked' ? state.message : null;
+  });
+
+  protected readonly textStateRetryable = computed(() => {
+    const state = this.textState();
+    return state?.status === 'blocked' && state.retryable;
   });
 
   protected readonly openInAvailable = computed(() => this.textOpenInfo() !== null);
@@ -335,6 +348,7 @@ export class DisplayFileViewerComponent {
           this.textState.set({
             status: 'blocked',
             message: data?.error ?? 'This file type cannot be previewed here.',
+            retryable: data?.reason === 'unreadable',
           });
           this.textOpenInfo.set(
             data?.externalOpenAllowed && data.absolutePath
