@@ -135,21 +135,21 @@ describe('LaneLimitLookupService', () => {
     expect(result.snapshot).toMatchObject({ owner: grok, status: 'no-usage-source' });
   });
 
-  it('lists the Kimi CLI-store owner before a run without calling a usage reader', async () => {
+  it('reads the Kimi CLI-store owner through the plan-usage reader before a run', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     h.rules.resolveOwnerForLane.mockResolvedValue(KIMI);
 
     const [result] = await h.service.lookup([{ cli: 'kimi' }]);
 
     expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('kimi', undefined);
-    expect(result).toMatchObject({
-      lookup: 'ok',
-      owner: KIMI,
-      snapshot: { owner: KIMI, status: 'no-usage-source', windows: [] },
-    });
+    expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+      { providerId: 'kimi', ownerRef: KIMI },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result).toMatchObject({ lookup: 'ok', owner: KIMI });
+    expect(result.snapshot?.status).toBe('available');
     expect(h.rules.ownerForPtahCliKey).not.toHaveBeenCalled();
     expect(h.rules.lastLaneOwner).not.toHaveBeenCalled();
-    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
   });
   afterEach(() => {
     jest.useRealTimers();

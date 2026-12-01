@@ -140,7 +140,7 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok', 'kimi']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok']);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
