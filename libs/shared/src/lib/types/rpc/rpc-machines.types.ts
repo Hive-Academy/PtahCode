@@ -25,6 +25,7 @@
 
 import { z } from 'zod';
 import type { FlatStreamEventUnion } from '../execution';
+import { MachineSecurityProfileSchema } from './machine-security-profile';
 
 // ---------------------------------------------------------------------------
 // Limits (kept equal to the worker's own bounds)
@@ -532,3 +533,450 @@ export interface MachinesStatePayload {
   /** Set only for a cause listed in `MACHINE_STATE_REASONS`. */
   readonly reason?: MachineStateReason;
 }
+
+// Security-profile contracts for the RPC activation slice.
+
+export const MachineSecurityRevisionSchema = z.int().nonnegative();
+export type MachineSecurityRevision = z.infer<
+  typeof MachineSecurityRevisionSchema
+>;
+
+const SshAliasSchema = MachinesAddParamsSchema.shape.alias;
+const FingerprintSchema = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
+const WorkspaceIdSchema = z.string().regex(/^ws_[0-9a-f]{12}$/);
+const WorkspaceIdsSchema = z
+  .array(WorkspaceIdSchema)
+  .refine(
+    (ids) => new Set(ids).size === ids.length,
+    'Workspace IDs must be unique',
+  );
+const NonEmptyWorkspaceIdsSchema = WorkspaceIdsSchema.refine(
+  (ids) => ids.length > 0,
+  'Select at least one workspace',
+);
+
+export const MachineDraftRefSchema = z.strictObject({
+  draftId: IdSchema,
+  revision: MachineSecurityRevisionSchema,
+});
+export const MachineDraftSchema = MachineDraftRefSchema.extend({
+  alias: SshAliasSchema,
+  machineId: IdSchema.optional(),
+  profile: MachineSecurityProfileSchema,
+});
+export type MachineDraftRef = z.infer<typeof MachineDraftRefSchema>;
+export type MachineDraft = z.infer<typeof MachineDraftSchema>;
+
+export const MachinesDraftCreateParamsSchema = z.strictObject({
+  alias: SshAliasSchema,
+  profile: MachineSecurityProfileSchema,
+  machineId: IdSchema.optional(),
+});
+export const MachinesDraftUpdateParamsSchema = MachineDraftRefSchema.extend({
+  alias: SshAliasSchema,
+  profile: MachineSecurityProfileSchema,
+});
+export const MachinesDraftCancelParamsSchema = MachineDraftRefSchema;
+
+const MachineRevisionParamsSchema = MachineParamsSchema.extend({
+  revision: MachineSecurityRevisionSchema,
+});
+const MachineSecurityTargetSchema = z.union([
+  MachineDraftRefSchema,
+  MachineRevisionParamsSchema,
+]);
+
+export const MachinesHostKeyObserveParamsSchema = MachineSecurityTargetSchema;
+export const MachinesHostKeyConfirmParamsSchema = z.strictObject({
+  target: MachineSecurityTargetSchema,
+  observationId: IdSchema,
+  expectedFingerprint: FingerprintSchema.optional(),
+});
+
+const HostKeyObservationSchema = z.strictObject({
+  observationId: IdSchema,
+  fingerprint: FingerprintSchema,
+  host: z.string().min(1).max(253),
+  port: z.int().min(1).max(65535),
+});
+export const MachineHostKeyFailureSchema = z.enum([
+  'stale',
+  'fingerprint-mismatch',
+  'host-key-changed',
+  'ssh-unreachable',
+  'unsupported-probe',
+]);
+export const MachinesHostKeyObserveResultSchema = z.discriminatedUnion(
+  'status',
+  [
+    HostKeyObservationSchema.extend({ status: z.literal('observed') }),
+    z.strictObject({
+      status: z.literal('failed'),
+      reason: MachineHostKeyFailureSchema,
+    }),
+  ],
+);
+export const MachinesHostKeyConfirmResultSchema = z.discriminatedUnion(
+  'status',
+  [
+    z.strictObject({
+      status: z.enum(['pending-first-connect', 'verified']),
+      fingerprint: FingerprintSchema,
+    }),
+    z.strictObject({
+      status: z.literal('failed'),
+      reason: MachineHostKeyFailureSchema,
+    }),
+  ],
+);
+
+export const MachinesTunnelInstallParamsSchema = MachineDraftRefSchema;
+export const MachinesTunnelCleanupParamsSchema = z.strictObject({
+  target: MachineSecurityTargetSchema,
+  operationId: IdSchema,
+});
+
+const TunnelVerificationSchema = z.strictObject({
+  workerForward: z.boolean(),
+  shellDenied: z.boolean(),
+  commandDenied: z.boolean(),
+  subsystemDenied: z.boolean(),
+  reverseForwardDenied: z.boolean(),
+  streamLocalForwardDenied: z.boolean(),
+  otherDestinationDenied: z.boolean(),
+});
+const TunnelFailureSchema = z.enum([
+  'trust-required',
+  'ssh-unreachable',
+  'unsupported-tunnel-port',
+  'unsupported-sshd-layout',
+  'sudo-password-required',
+  'sudo-denied',
+  'verification-failed',
+  'stale',
+]);
+export const MachineTunnelCleanupOutcomeSchema = z.discriminatedUnion(
+  'status',
+  [
+    z.strictObject({ status: z.enum(['not-needed', 'removed']) }),
+    z.strictObject({ status: z.literal('pending'), operationId: IdSchema }),
+  ],
+);
+export const MachinesTunnelInstallResultSchema = z.discriminatedUnion(
+  'status',
+  [
+    z.strictObject({
+      status: z.literal('verified'),
+      operationId: IdSchema,
+      checks: TunnelVerificationSchema.refine((checks) =>
+        Object.values(checks).every(Boolean),
+      ),
+    }),
+    z.strictObject({
+      status: z.literal('failed'),
+      reason: TunnelFailureSchema,
+      checks: TunnelVerificationSchema.optional(),
+      cleanup: MachineTunnelCleanupOutcomeSchema,
+    }),
+  ],
+);
+export const MachinesTunnelCleanupResultSchema =
+  MachineTunnelCleanupOutcomeSchema;
+export const MachinesDraftSaveResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('saved'), draft: MachineDraftSchema }),
+  z.strictObject({ status: z.enum(['stale', 'cleanup-pending']) }),
+]);
+export const MachinesDraftCancelResultSchema =
+  MachineTunnelCleanupOutcomeSchema;
+export type MachinesDraftSaveResult = z.infer<
+  typeof MachinesDraftSaveResultSchema
+>;
+export type MachinesDraftCancelResult = z.infer<
+  typeof MachinesDraftCancelResultSchema
+>;
+
+const MachineInventoryWorkspaceSchema = z.strictObject({
+  workspaceId: WorkspaceIdSchema,
+  name: z.string(),
+  path: z.string(),
+});
+export const MachinesInventoryParamsSchema = MachineDraftRefSchema;
+export const MachinesInventoryResultSchema = z.discriminatedUnion('status', [
+  MachineDraftRefSchema.extend({
+    status: z.literal('available'),
+    inventoryId: IdSchema,
+    workspaces: z
+      .array(MachineInventoryWorkspaceSchema)
+      .refine(
+        (rows) =>
+          new Set(rows.map(({ workspaceId }) => workspaceId)).size ===
+          rows.length,
+        'Workspace IDs must be unique',
+      ),
+  }),
+  MachineDraftRefSchema.extend({
+    status: z.enum(['unavailable', 'stale']),
+  }),
+]);
+export const MachinePairingSelectionSchema = z.discriminatedUnion('mode', [
+  z.strictObject({
+    mode: z.literal('selected'),
+    workspaceIds: NonEmptyWorkspaceIdsSchema,
+  }),
+  z.strictObject({
+    mode: z.literal('all'),
+    inventoryId: IdSchema,
+    workspaceIds: NonEmptyWorkspaceIdsSchema,
+  }),
+]);
+export type MachinePairingSelection = z.infer<
+  typeof MachinePairingSelectionSchema
+>;
+
+const MachineKeyringStateSchema = z.enum([
+  'available',
+  'unavailable',
+  'unknown',
+]);
+const MachineCredentialStorageSchema = z.enum([
+  'keyring',
+  'plaintext',
+  'unknown',
+  'none',
+]);
+export const MachinesStoragePreflightParamsSchema = MachineSecurityTargetSchema;
+export const MachinesStoragePreflightResultSchema = z.strictObject({
+  keyring: MachineKeyringStateSchema,
+  credentialStorage: MachineCredentialStorageSchema,
+  decision: z.enum(['allowed', 'acknowledgement-required', 'blocked']),
+});
+
+export const MachinesProfileApplyParamsSchema =
+  MachineRevisionParamsSchema.extend({
+    profile: MachineSecurityProfileSchema,
+    observationId: IdSchema.optional(),
+  });
+
+export const MachinesProfileAddParamsSchema = MachinesAddParamsSchema.extend({
+  draft: MachineDraftRefSchema.optional(),
+});
+export const MachinesProfilePairViaSshParamsSchema =
+  MachineRevisionParamsSchema.extend({
+    draft: MachineDraftRefSchema.optional(),
+    selection: MachinePairingSelectionSchema,
+    acknowledgePlaintext: z.boolean().optional(),
+  });
+export const MachinesProfilePairParamsSchema =
+  MachinesProfilePairViaSshParamsSchema.extend({
+    code: MachinesPairParamsSchema.shape.code,
+  });
+export const MachinesProfileRemoveParamsSchema =
+  MachineRevisionParamsSchema.extend({
+    mode: z.enum(['standard', 'local-only']),
+  });
+
+const MachineProtocolRangeSchema = z
+  .strictObject({
+    min: z.int().nonnegative(),
+    max: z.int().nonnegative(),
+  })
+  .refine(({ min, max }) => min <= max, 'Protocol range must be ordered');
+const MachineVersionInfoSchema = z.strictObject({
+  ptahVersion: z.string(),
+  protocol: MachineProtocolRangeSchema,
+});
+const MachineVersionsSchema = z.strictObject({
+  local: MachineVersionInfoSchema,
+  remote: MachineVersionInfoSchema.optional(),
+});
+
+export const MachineSecurityStateSchema = z
+  .strictObject({
+    revision: MachineSecurityRevisionSchema,
+    profile: MachineSecurityProfileSchema.optional(),
+    profileState: z.enum(['legacy', 'configured']),
+    pairing: z.enum(['unpaired', 'paired', 're-pair-required']),
+    trust: z.enum([
+      'unverified',
+      'pending-first-connect',
+      'verified',
+      'changed',
+    ]),
+    fingerprint: FingerprintSchema.optional(),
+    tunnel: z.enum(['normal', 'not-hardened', 'verified', 'cleanup-pending']),
+    keyring: MachineKeyringStateSchema,
+    credentialStorage: MachineCredentialStorageSchema,
+  })
+  .refine(
+    ({ profile, profileState }) =>
+      (profileState === 'configured') === (profile !== undefined),
+    { path: ['profile'], message: 'A configured machine must have a profile' },
+  );
+
+export const MachinesSecurityStatePayloadSchema = z.strictObject({
+  machineId: IdSchema,
+  state: z.enum(MACHINE_CONNECTION_STATES),
+  nextRetryAt: z.int().nonnegative().optional(),
+  versions: MachineVersionsSchema.optional(),
+  lastSeenAt: z.int().nonnegative().optional(),
+  reason: z.enum(MACHINE_STATE_REASONS).optional(),
+  security: MachineSecurityStateSchema,
+});
+
+const MachineProfileSummarySchema = MachinesSecurityStatePayloadSchema.omit({
+  reason: true,
+}).extend({
+  alias: SshAliasSchema,
+  displayName: z.string(),
+});
+export const MachinesProfileApplyResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('applied'),
+    machine: MachineProfileSummarySchema,
+  }),
+  z.strictObject({
+    status: z.enum(['stale', 'trust-required', 'cleanup-pending']),
+  }),
+]);
+
+const MachineRemoteRevocationSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.enum(['not-attempted', 'revoked', 'unknown']) }),
+  z.strictObject({ status: z.literal('failed'), tokenId: IdSchema }),
+]);
+const PairingCompensationSchema = z.strictObject({
+  remoteRevocation: MachineRemoteRevocationSchema,
+  localCleanup: z.enum(['not-needed', 'removed', 'failed']),
+});
+export const MachinesProfilePairResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('paired'),
+    machine: MachineProfileSummarySchema,
+  }),
+  z.strictObject({
+    status: z.literal('rejected-grant'),
+    expectedWorkspaceIds: NonEmptyWorkspaceIdsSchema,
+    grantedWorkspaceIds: WorkspaceIdsSchema,
+    compensation: PairingCompensationSchema,
+  }),
+  z.strictObject({
+    status: z.literal('inventory-changed'),
+    compensation: PairingCompensationSchema,
+  }),
+  z.strictObject({
+    status: z.literal('commit-failed'),
+    compensation: PairingCompensationSchema,
+  }),
+  z.strictObject({
+    status: z.enum([
+      'stale',
+      'trust-required',
+      'cleanup-pending',
+      'storage-blocked',
+      'code-rejected',
+      'operator-unavailable',
+      'worker-unreachable',
+      'incompatible-worker',
+    ]),
+  }),
+]);
+
+export const MachinesProfileRemoveResultSchema = z.discriminatedUnion(
+  'status',
+  [
+    z.strictObject({
+      status: z.literal('removed'),
+      hadCredential: z.boolean(),
+      remoteRevocation: z.enum([
+        'not-attempted',
+        'revoked',
+        'failed',
+        'unknown',
+      ]),
+      tunnelCleanup: MachineTunnelCleanupOutcomeSchema,
+    }),
+    z.strictObject({
+      status: z.literal('cleanup-pending'),
+      cleanup: z.strictObject({
+        status: z.literal('pending'),
+        operationId: IdSchema,
+      }),
+    }),
+    z.strictObject({
+      status: z.enum(['stale', 'trust-required', 'local-delete-failed']),
+    }),
+  ],
+);
+
+export type MachinesDraftCreateParams = z.infer<
+  typeof MachinesDraftCreateParamsSchema
+>;
+export type MachinesDraftUpdateParams = z.infer<
+  typeof MachinesDraftUpdateParamsSchema
+>;
+export type MachinesDraftCancelParams = z.infer<
+  typeof MachinesDraftCancelParamsSchema
+>;
+export type MachinesHostKeyObserveParams = z.infer<
+  typeof MachinesHostKeyObserveParamsSchema
+>;
+export type MachinesHostKeyObserveResult = z.infer<
+  typeof MachinesHostKeyObserveResultSchema
+>;
+export type MachinesHostKeyConfirmParams = z.infer<
+  typeof MachinesHostKeyConfirmParamsSchema
+>;
+export type MachinesHostKeyConfirmResult = z.infer<
+  typeof MachinesHostKeyConfirmResultSchema
+>;
+export type MachinesTunnelInstallParams = z.infer<
+  typeof MachinesTunnelInstallParamsSchema
+>;
+export type MachinesTunnelInstallResult = z.infer<
+  typeof MachinesTunnelInstallResultSchema
+>;
+export type MachinesTunnelCleanupParams = z.infer<
+  typeof MachinesTunnelCleanupParamsSchema
+>;
+export type MachinesTunnelCleanupResult = z.infer<
+  typeof MachinesTunnelCleanupResultSchema
+>;
+export type MachinesInventoryParams = z.infer<
+  typeof MachinesInventoryParamsSchema
+>;
+export type MachinesInventoryResult = z.infer<
+  typeof MachinesInventoryResultSchema
+>;
+export type MachinesStoragePreflightParams = z.infer<
+  typeof MachinesStoragePreflightParamsSchema
+>;
+export type MachinesStoragePreflightResult = z.infer<
+  typeof MachinesStoragePreflightResultSchema
+>;
+export type MachinesProfileApplyParams = z.infer<
+  typeof MachinesProfileApplyParamsSchema
+>;
+export type MachinesProfileApplyResult = z.infer<
+  typeof MachinesProfileApplyResultSchema
+>;
+export type MachinesProfileAddParams = z.infer<
+  typeof MachinesProfileAddParamsSchema
+>;
+export type MachinesProfilePairParams = z.infer<
+  typeof MachinesProfilePairParamsSchema
+>;
+export type MachinesProfilePairViaSshParams = z.infer<
+  typeof MachinesProfilePairViaSshParamsSchema
+>;
+export type MachinesProfilePairResult = z.infer<
+  typeof MachinesProfilePairResultSchema
+>;
+export type MachinesProfileRemoveParams = z.infer<
+  typeof MachinesProfileRemoveParamsSchema
+>;
+export type MachinesProfileRemoveResult = z.infer<
+  typeof MachinesProfileRemoveResultSchema
+>;
+export type MachineSecurityState = z.infer<typeof MachineSecurityStateSchema>;
+export type MachinesSecurityStatePayload = z.infer<
+  typeof MachinesSecurityStatePayloadSchema
+>;

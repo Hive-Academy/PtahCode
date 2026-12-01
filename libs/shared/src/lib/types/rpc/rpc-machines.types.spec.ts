@@ -9,6 +9,20 @@ import {
   MACHINES_RPC_METHOD_NAMES,
   MACHINES_RPC_PARAMS_SCHEMAS,
   MachinesAddParamsSchema,
+  MachineDraftSchema,
+  MachinePairingSelectionSchema,
+  MachinesDraftUpdateParamsSchema,
+  MachinesHostKeyConfirmParamsSchema,
+  MachinesInventoryResultSchema,
+  MachinesProfileAddParamsSchema,
+  MachinesProfileApplyParamsSchema,
+  MachinesProfilePairParamsSchema,
+  MachinesProfilePairResultSchema,
+  MachinesProfilePairViaSshParamsSchema,
+  MachinesProfileRemoveResultSchema,
+  MachinesSecurityStatePayloadSchema,
+  MachinesStoragePreflightResultSchema,
+  MachinesTunnelInstallResultSchema,
   MachinesListParamsSchema,
   MachinesPairParamsSchema,
   MachinesPermissionRespondParamsSchema,
@@ -199,5 +213,230 @@ describe('machines:* renderer contract', () => {
       'MACHINE_PAIRING_REJECTED',
     ];
     expect(new Set(codes).size).toBe(6);
+  });
+});
+
+describe('prepared machine security contracts', () => {
+  const workspaceIds = ['ws_0123456789ab'];
+  const profile = {
+    preset: 'strict',
+    overrides: { workspaceAccess: 'read-write' },
+  };
+  const draft = { draftId: 'draft-1', revision: 0 };
+  const machine = { machineId: 'm1', revision: 1 };
+  const selection = { mode: 'all', inventoryId: 'inventory-1', workspaceIds };
+
+  it('round-trips draft, add, pairing and profile apply requests', () => {
+    const draftUpdate = { ...draft, alias: 'server', profile };
+    expect(MachinesDraftUpdateParamsSchema.parse(draftUpdate)).toEqual(
+      draftUpdate,
+    );
+    expect(
+      MachineDraftSchema.parse({ ...draftUpdate, machineId: 'm1' }),
+    ).toEqual({
+      ...draftUpdate,
+      machineId: 'm1',
+    });
+    expect(MachinesProfileAddParamsSchema.parse({ alias: 'server' })).toEqual({
+      alias: 'server',
+    });
+    expect(
+      MachinesProfileAddParamsSchema.parse({ alias: 'server', draft }),
+    ).toEqual({ alias: 'server', draft });
+    const assisted = { ...machine, draft, selection };
+    expect(MachinesProfilePairViaSshParamsSchema.parse(assisted)).toEqual(
+      assisted,
+    );
+    expect(
+      MachinesProfilePairParamsSchema.parse({ ...assisted, code: '123456' }),
+    ).toEqual({
+      ...assisted,
+      code: '123456',
+    });
+    expect(
+      MachinesProfileApplyParamsSchema.parse({ ...machine, profile }),
+    ).toEqual({ ...machine, profile });
+  });
+
+  it('rejects malformed drafts, revisions and profiles', () => {
+    for (const revision of [
+      -1,
+      1.5,
+      '1',
+      Number.MAX_SAFE_INTEGER + 1,
+      undefined,
+    ]) {
+      expect(
+        MachinesDraftUpdateParamsSchema.safeParse({
+          ...draft,
+          revision,
+          alias: 'server',
+          profile,
+        }).success,
+      ).toBe(false);
+    }
+    for (const invalid of [
+      { preset: 'custom', overrides: {} },
+      { ...profile, overrides: { workspaceAccess: 'write-only' } },
+      { ...profile, overrides: { unexpected: true } },
+      { ...profile, unexpected: true },
+    ]) {
+      expect(
+        MachinesProfileApplyParamsSchema.safeParse({
+          ...machine,
+          profile: invalid,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      MachinesProfileAddParamsSchema.safeParse({
+        alias: 'server',
+        draft: { ...draft, alias: 'other' },
+      }).success,
+    ).toBe(false);
+    expect(
+      MachinesHostKeyConfirmParamsSchema.safeParse({
+        target: { ...draft, ...machine },
+        observationId: 'check-1',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('requires an explicit nonempty set of unique canonical workspace IDs', () => {
+    for (const invalid of [
+      undefined,
+      { mode: 'selected', workspaceIds: [] },
+      { mode: 'selected', workspaceIds: ['/home/user/project'] },
+      { mode: 'selected', workspaceIds: [...workspaceIds, ...workspaceIds] },
+      { mode: 'all', workspaceIds },
+      { ...selection, extra: true },
+    ]) {
+      expect(MachinePairingSelectionSchema.safeParse(invalid).success).toBe(
+        false,
+      );
+      expect(
+        MachinesProfilePairViaSshParamsSchema.safeParse({
+          ...machine,
+          selection: invalid,
+        }).success,
+      ).toBe(false);
+    }
+    expect(MachinePairingSelectionSchema.parse(selection)).toEqual(selection);
+    const workspace = {
+      workspaceId: workspaceIds[0],
+      path: '/workspace',
+      name: 'Project',
+    };
+    const inventory = {
+      ...draft,
+      status: 'available',
+      inventoryId: 'inventory-1',
+      workspaces: [workspace],
+    };
+    expect(MachinesInventoryResultSchema.parse(inventory)).toEqual(inventory);
+    expect(
+      MachinesInventoryResultSchema.safeParse({
+        ...inventory,
+        workspaces: [workspace, workspace],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('reports actual cleanup, revocation and storage outcomes without credentials', () => {
+    const cleanup = { status: 'pending', operationId: 'op-1' };
+    const tunnel = { status: 'failed', reason: 'verification-failed', cleanup };
+    expect(MachinesTunnelInstallResultSchema.parse(tunnel)).toEqual(tunnel);
+    expect(
+      MachinesTunnelInstallResultSchema.safeParse({
+        ...tunnel,
+        privateKey: 'secret',
+      }).success,
+    ).toBe(false);
+    expect(
+      MachinesTunnelInstallResultSchema.safeParse({
+        ...tunnel,
+        cleanup: { ...cleanup, stderr: 'raw' },
+      }).success,
+    ).toBe(false);
+
+    const rejected = {
+      status: 'rejected-grant',
+      expectedWorkspaceIds: workspaceIds,
+      grantedWorkspaceIds: [...workspaceIds, 'ws_1123456789ab'],
+      compensation: {
+        remoteRevocation: { status: 'failed', tokenId: 'public-id' },
+        localCleanup: 'removed',
+      },
+    };
+    expect(MachinesProfilePairResultSchema.parse(rejected)).toEqual(rejected);
+    for (const extra of [
+      { token: 'secret' },
+      { code: 'secret' },
+      { stderr: 'raw' },
+    ]) {
+      expect(
+        MachinesProfilePairResultSchema.safeParse({ ...rejected, ...extra })
+          .success,
+      ).toBe(false);
+    }
+    const removed = {
+      status: 'removed',
+      hadCredential: true,
+      remoteRevocation: 'not-attempted',
+      tunnelCleanup: cleanup,
+    };
+    expect(MachinesProfileRemoveResultSchema.parse(removed)).toEqual(removed);
+    const storage = {
+      keyring: 'available',
+      credentialStorage: 'plaintext',
+      decision: 'blocked',
+    };
+    expect(MachinesStoragePreflightResultSchema.parse(storage)).toEqual(
+      storage,
+    );
+  });
+
+  it('validates independent security states and rejects credential fields in pushes', () => {
+    const security = {
+      revision: 2,
+      profileState: 'configured',
+      profile,
+      pairing: 'paired',
+      trust: 'changed',
+      tunnel: 'verified',
+      keyring: 'unknown',
+      credentialStorage: 'keyring',
+    };
+    const push = { machineId: 'm1', state: 'offline', security };
+    expect(MachinesSecurityStatePayloadSchema.parse(push)).toEqual(push);
+    for (const extra of [
+      { token: 'secret' },
+      { code: 'secret' },
+      { privateKey: 'secret' },
+      { stderr: 'raw' },
+    ]) {
+      expect(
+        MachinesSecurityStatePayloadSchema.safeParse({ ...push, ...extra })
+          .success,
+      ).toBe(false);
+      expect(
+        MachinesSecurityStatePayloadSchema.safeParse({
+          ...push,
+          security: { ...security, ...extra },
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      MachinesSecurityStatePayloadSchema.safeParse({
+        ...push,
+        security: { ...security, revision: -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      MachinesSecurityStatePayloadSchema.safeParse({
+        ...push,
+        security: { ...security, profile: undefined },
+      }).success,
+    ).toBe(false);
   });
 });

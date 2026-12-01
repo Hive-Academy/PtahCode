@@ -1,0 +1,1029 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="anubis">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prototype - Machine security profiles (TASK_2026_2376, revision 1)</title>
+<link href="assets/app.css" rel="stylesheet" type="text/css" />
+<style>
+  /* Prototype chrome only (not product). Everything else uses project tokens via assets/app.css. */
+  body { margin: 0; }
+  .proto-bar { position: sticky; top: 0; z-index: 20; }
+  .frame { margin-inline: auto; transition: width 150ms; }
+  .fp { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  .sr-only-live { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+  .stepper li[aria-current="step"] .dot { background: oklch(var(--p)); color: oklch(var(--pc)); border-color: oklch(var(--p)); }
+  .stepper li.done .dot { border-color: var(--state-ink-done, oklch(var(--su))); color: var(--state-ink-done, oklch(var(--su))); }
+  .dot { display:inline-flex; width:1.5rem; height:1.5rem; align-items:center; justify-content:center; border:1px solid var(--surface-border-strong); border-radius:9999px; font-size:.75rem; flex:none; }
+  .spin { animation: spin 900ms linear infinite; display:inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } .frame { transition: none; } }
+  .opt:has(input:checked) { border-color: oklch(var(--p)); box-shadow: 0 0 0 1px oklch(var(--p)); }
+  :where(button, input, select, summary, [role=option], [role=tab], a):focus-visible { outline: 2px solid var(--ptah-focus-ring-color, oklch(var(--p))); outline-offset: 2px; }
+  .opt:has(input:focus-visible) { outline: 2px solid var(--ptah-focus-ring-color, oklch(var(--p))); outline-offset: 2px; }
+  [hidden] { display:none !important; }
+  .tag-later { white-space: nowrap; }
+  dialog-scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .55); display:flex; align-items:center; justify-content:center; padding:1rem; z-index:40; }
+</style>
+</head>
+<body class="bg-base-100 text-base-content">
+
+<!-- ===================== Prototype controls (not product UI) ===================== -->
+<form class="proto-bar flex flex-wrap items-center gap-3 border-b border-surface-border bg-base-200 px-4 py-2 text-xs" aria-label="Prototype controls" onsubmit="return false">
+  <strong class="text-sm">Prototype controls</strong>
+  <label class="flex items-center gap-1">Theme
+    <select id="ctl-theme" data-ptah-control class="select select-bordered select-xs">
+      <option value="anubis">Dark (anubis)</option><option value="anubis-light">Light (anubis-light)</option>
+    </select></label>
+  <label class="flex items-center gap-1">Screen
+    <select id="ctl-screen" data-ptah-control class="select select-bordered select-xs">
+      <option value="add">Add machine</option><option value="machines">Machines</option>
+    </select></label>
+  <label class="flex items-center gap-1" id="wrap-sim">Simulate (Add)
+    <select id="ctl-sim" data-ptah-control class="select select-bordered select-xs"></select></label>
+  <label class="flex items-center gap-1" id="wrap-simm">Simulate (Machines)
+    <select id="ctl-simm" data-ptah-control class="select select-bordered select-xs"></select></label>
+  <label class="flex items-center gap-1" id="wrap-list">List
+    <select id="ctl-list" data-ptah-control class="select select-bordered select-xs">
+      <option value="populated">Populated</option><option value="loading">Loading</option><option value="empty">Empty</option><option value="error">Load error</option>
+    </select></label>
+  <button type="button" id="ctl-reset" data-ptah-button class="btn btn-xs btn-ghost">Reset prototype</button>
+  <span class="text-base-content-muted">Resize the browser window for 760 / 400 widths (real media queries).</span>
+</form>
+
+<div class="frame" id="frame" style="width:100%">
+  <div id="app" class="p-4"></div>
+</div>
+<div id="live" class="sr-only-live" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+/* ============================== Data model ============================== */
+const PROFILES = {
+  trusted: { name: 'Trusted LAN', blurb: 'Machines on a network you control. Fast setup; pins the host key automatically.' },
+  remote:  { name: 'Remote / VPS', blurb: 'Reachable over the internet or a bastion. You confirm the host key; tunnel-only key offered.' },
+  strict:  { name: 'Strict', blurb: 'Highest assurance. You supply the expected fingerprint; tunnel-only key required; read-only by default.' },
+};
+/* Each setting: options ordered strongest -> weakest. */
+const SETTINGS = [
+  { id:'hostKey', label:'SSH host key', later:false, options:[
+    {v:'paste', t:'Paste expected fingerprint, then pin'},{v:'confirm', t:'Confirm fingerprint, then pin'},{v:'show', t:'Show fingerprint, pin on first connect'}]},
+  { id:'keyRole', label:'SSH key role', later:false, options:[
+    {v:'required', t:'Tunnel-only key, required'},{v:'offered', t:'Tunnel-only key, offered'},{v:'optional', t:'Normal key, tunnel key optional'}]},
+  { id:'scope', label:'Workspace access (future enrollment)', later:false, options:[
+    {v:'selected', t:'Selected folders'},{v:'all', t:'All workspaces (explicit list)'}]},
+  { id:'mode', label:'Access mode', later:true, options:[
+    {v:'ro', t:'Read-only'},{v:'rw', t:'Read-write'}]},
+  { id:'ceiling', label:'Remote permission ceiling', later:true, options:[
+    {v:'ask', t:'ask'},{v:'auto-edit', t:'auto-edit'},{v:'yolo', t:'yolo'}]},
+  { id:'lifetime', label:'Token lifetime', later:true, options:[
+    {v:'5m7d', t:'5-minute access, 7-day refresh'},{v:'5m30d', t:'5-minute access, 30-day refresh'},{v:'90d', t:'90 days'},{v:'none', t:'No expiry'}]},
+  { id:'storage', label:'Token storage', later:false, options:[
+    {v:'required', t:'OS keyring required'},{v:'warn', t:'OS keyring preferred, warn on plaintext fallback'}]},
+  { id:'audit', label:'Audit retention', later:true, options:[
+    {v:'90d', t:'90 days'},{v:'30d', t:'30 days'},{v:'off', t:'Off'}]},
+];
+const DEFAULTS = {
+  trusted:{hostKey:'show',  keyRole:'optional',scope:'selected',mode:'rw',ceiling:'yolo',     lifetime:'none', storage:'warn',    audit:'off'},
+  remote: {hostKey:'confirm',keyRole:'offered', scope:'selected',mode:'rw',ceiling:'auto-edit',lifetime:'5m30d',storage:'required',audit:'30d'},
+  strict: {hostKey:'paste',  keyRole:'required',scope:'selected',mode:'ro',ceiling:'ask',      lifetime:'5m7d', storage:'required',audit:'90d'},
+};
+/* One-line consequence shown when a setting is weaker than the preset. */
+const WEAK_NOTE = {
+  hostKey:'You will not compare the key yourself before it is pinned.',
+  keyRole:'Changes the gate: the machine can be added and used without a verified tunnel-only key. It shows "Not hardened" until you install one.',
+  scope:'A pairing can grant every folder the machine has registered at that moment.',
+  mode:'Remote sessions may write to the granted folders.',
+  ceiling:'Remote sessions may run with fewer approval prompts.',
+  lifetime:'Tokens stay valid for longer if they leak.',
+  storage:'The token may be written to a plain file if no OS keyring exists.',
+  audit:'Less history is kept for review.',
+};
+const S = id => SETTINGS.find(s => s.id === id);
+const optText = (id, v) => (S(id).options.find(o => o.v === v) || {t:v}).t;
+const rank = (id, v) => S(id).options.findIndex(o => o.v === v);
+const FP_REAL = 'SHA256:q4Zt7Wm0fXk1uYb3nVhE8cPd2LrJ9oGsA5iTe6xBwKM';
+const FP_OTHER = 'SHA256:L0cK3dRm8vQa1ZxN7pYe5uJh2WtB9sGfC4iOd6AkXyE';
+const FP_ROT = 'SHA256:Zr9Nf2Hs6QeTb1VjK0yXu7MgLw3PdCa8oEiA5tUxR4c';
+const INV = [
+  {id:'ws_7f3a', name:'ptah-extension', path:'~/code/ptah-extension'},
+  {id:'ws_21bc', name:'docs-site', path:'~/code/docs-site'},
+  {id:'ws_90de', name:'infra-scripts', path:'~/ops/infra-scripts'},
+  {id:'ws_4c18', name:'notes', path:'~/notes'},
+];
+const ROUTE = { 'vps-ams':{host:'203.0.113.20', jump:'bastion-gw'}, 'lab-strict':{host:'10.20.0.8', jump:'bastion-gw'} };
+const routeOf = a => ROUTE[a] || {host:'192.0.2.14', jump:null};
+const TK_STEPS = [
+  'Add the restricted key to authorized_keys through your alias identity',
+  'Forward to 127.0.0.1:41873 works with the new key',
+  'Shell, command and subsystem requests are refused',
+  'Remote listener (reverse forward) requests are refused',
+  'Effective session denial confirmed on the host',
+];
+const SIMS_ADD = [
+  ['ok','Happy path'],
+  ['suggest-fail','Alias suggestions fail to load'],
+  ['hk-unreachable','Host key unreadable (host unreachable)'],
+  ['hk-rotates','Host key differs on the second read'],
+  ['install-fail','Tunnel key install fails (rolled back)'],
+  ['install-fail-pending','Install fails, rollback cannot reach the host'],
+  ['no-admin','Alias identity unavailable (tunnel key only)'],
+  ['ws-empty','Workspace list: none registered'],
+  ['ws-unavailable','Workspace list: unavailable'],
+  ['ws-stale','Workspace list: stale (changed on the machine)'],
+  ['grant-broad','Grant broader than selected'],
+  ['grant-narrow','Grant narrower than selected'],
+  ['grant-broad-revoke-fails','Grant broader, self-revoke fails'],
+  ['keyring','OS keyring unavailable'],
+  ['keyring-basic','Only a basic-text secret backend'],
+  ['keyring-unlocks','Keyring unavailable, unlocks on check'],
+  ['ssh-down','SSH host unreachable at pairing'],
+  ['worker-down','Worker unreachable after SSH works'],
+  ['trust-refused','Host key changed before pairing (refused)'],
+  ['incompatible','Incompatible worker version'],
+  ['bad-code','Wrong pairing code'],
+];
+const SIMS_MACH = [
+  ['ok','Remediation succeeds'],['install-fail','Tunnel install fails (rolled back)'],['install-fail-pending','Install fails, cleanup pending'],
+  ['cleanup-retry-fails','Cleanup retry fails once'],['keyring-stays','Keyring stays unavailable'],['host-rejects','Host rejects the settings draft'],
+  ['remove-fails','Remove fails'],['tunnel-remove-fails','Tunnel line removal fails'],
+];
+
+/* ============================== State ============================== */
+let screen = 'add', sim = 'ok', simM = 'ok', listState = 'populated';
+let A; // add flow
+let opSeq = 0; // bumps whenever an async result must be discarded
+const newDraft = (profile=null, ov={}) => ({ profile, ov:{...ov}, adv:false, errs:{}, phase:'edit' });
+function freshAdd(repairId=null, prior=null) {
+  return { op:++opSeq, step:1, alias:'', aliasErr:'', repair:repairId, prior,
+    d:newDraft(),
+    hk:{ phase:'idle', observed:null, pasted:'', check:null, confirmed:null, scans:0 },
+    tk:{ phase:'idle', failAt:-1, n:0, tries:0, rowId:null, done:false },
+    ws:{ phase:'idle', inv:[], fetched:'', stale:false, choice:null, picked:[], manual:[], manualDraft:'', err:null },
+    pair:{ via:'ssh', phase:'idle', stage:0, code:Array(8).fill(''), err:null, plainAck:false, pf:null, copied:'', checks:0 },
+    done:null };
+}
+let M = { sel:'chappie', panel:null, mobile:false, cp:null, rv:null, rm:null, retryFor:null, sessView:null, ready:null, appr:{a1:true,a2:true} };
+const MACHINES = [
+  mk({id:'gatsby', profile:'trusted', conn:'connected', trust:'verified', by:'auto', fp:FP_REAL, tunnel:'normal', store:'keyring', grant:['ptah-extension','docs-site'], seen:'now', migrated:true, wid:'wk_31a9'}),
+  mk({id:'horus', profile:'trusted', conn:'reconnecting', trust:'pending', by:null, fp:null, tunnel:'normal', store:'keyring', grant:['ptah-extension','docs-site','infra-scripts','notes'], seen:'4 min ago', migrated:true, wid:null, attempt:3, next:12, sOv:{scope:'all'}}),
+  mk({id:'nova', profile:'trusted', conn:'unpaired', trust:'required', by:null, fp:null, tunnel:'normal', store:'none', grant:[], seen:'never', migrated:true, wid:null, reason:'This machine was added by alias only. Ptah has no saved credential for it.'}),
+  mk({id:'orion', profile:'remote', conn:'disconnected', trust:'required', by:null, fp:null, tunnel:'unhardened', store:'keyring', grant:['notes'], seen:'2 days ago', wid:'wk_77c2', reason:'The host key for this machine is not trusted on this computer yet.'}),
+  mk({id:'chappie', profile:'remote', conn:'disconnected', trust:'changed', by:'confirm', fp:FP_REAL, newfp:FP_OTHER, tunnel:'hardened', store:'keyring', grant:['ptah-extension','docs-site'], seen:'11 min ago', wid:'wk_5d40'}),
+  mk({id:'vps-ams', profile:'remote', ov:{scope:'all'}, conn:'connected', trust:'verified', by:'confirm', fp:FP_REAL, tunnel:'unhardened', store:'keyring', grant:['ptah-extension','docs-site','infra-scripts','notes'], seen:'now', wid:'wk_a204'}),
+  mk({id:'lab-strict', profile:'strict', conn:'unreachable', trust:'verified', by:'paste', fp:FP_REAL, tunnel:'hardened', store:'unavailable', grant:['infra-scripts'], seen:'3 h ago', wid:'wk_09ee', reachable:false}),
+  mk({id:'edge-01', profile:'trusted', conn:'version', trust:'verified', by:'auto', fp:FP_REAL, tunnel:'normal', store:'plaintext', grant:['docs-site'], seen:'1 h ago', wid:'wk_e101', ver:'0.8.2'}),
+];
+function mk(o) {
+  const m = Object.assign({ name:o.id, alias:o.id, ov:{}, sOv:null, cleanup:false, cleanupTries:0, fix:{phase:'idle', n:0, failAt:-1}, reachable:true, ver:'0.9.4', reason:'', busy:false, attempt:0, next:0 }, o);
+  if (m.sOv) Object.assign(m.ov, m.sOv);
+  return m;
+}
+const mById = id => MACHINES.find(m => m.id === id);
+const sOf = m => Object.assign({}, DEFAULTS[m.profile], m.ov);
+const weakerKeys = (profile, vals) => Object.keys(vals).filter(k => rank(k, vals[k]) > rank(k, DEFAULTS[profile][k]));
+const effD = d => Object.assign({}, DEFAULTS[d.profile], d.ov);
+const customOf = (profile, ov) => weakerKeys(profile, Object.assign({}, DEFAULTS[profile], ov));
+const labelOf = (profile, ov) => customOf(profile, ov).length ? `Custom (based on ${PROFILES[profile].name})` : PROFILES[profile].name;
+function pruneOv(d) { Object.keys(d.ov).forEach(k => { if (d.ov[k] === DEFAULTS[d.profile][k]) delete d.ov[k]; }); }
+
+/* ---- Requirements: four independent areas (host trust, tunnel key, credential storage, connectivity) ---- */
+function reqs(m, s) {
+  const r = [];
+  if (m.trust === 'changed') r.push({area:'host', kind:'block', t:'Host key changed. Connections, credentials and setup commands are blocked until you re-verify.'});
+  else if (m.trust === 'required') r.push({area:'host', kind:'block', t:'Host key is not trusted yet. Nothing is sent to the machine until you trust it.'});
+  else if (s.hostKey === 'paste' && m.by !== 'paste') r.push({area:'host', kind:'block', t:'This setting needs the pin to come from a fingerprint you typed. Re-verify the host key.'});
+  else if (s.hostKey === 'confirm' && m.by === 'auto') r.push({area:'host', kind:'warn', t:'The pin was set automatically. Confirm it once to match this setting.'});
+  if (m.cleanup) r.push({area:'tunnel', kind:'block', t:'A tunnel-key line may still be authorized on the machine. Finish the cleanup first.'});
+  if (s.keyRole === 'required' && m.tunnel !== 'hardened') r.push({area:'tunnel', kind:'block', t:'This setting requires a verified tunnel-only key.'});
+  else if (s.keyRole === 'offered' && m.tunnel !== 'hardened') r.push({area:'tunnel', kind:'warn', t:'Tunnel-only key is not installed. The machine shows Not hardened.'});
+  if (m.store === 'unavailable' && s.storage === 'required') r.push({area:'storage', kind:'block', t:'This setting requires an OS keyring and none is available.'});
+  if (m.store === 'plaintext') r.push({area:'storage', kind:s.storage === 'required' ? 'block' : 'warn', t:s.storage === 'required' ? 'The token is stored as plaintext but this setting requires an OS keyring.' : 'The token is stored as plaintext. Anyone with access to your account can use it.'});
+  return r;
+}
+const blockers = (m, s = sOf(m)) => reqs(m, s).filter(x => x.kind === 'block');
+function connStatus(m) {
+  if (m.conn === 'unpaired') return 'unpaired';
+  if (blockers(m).length) return 'blocked';
+  return m.conn;
+}
+const CONN = {
+  connected:['ok','●','Connected'], reconnecting:['info','◌','Reconnecting'], disconnected:['idle','○','Not connected'], unreachable:['err','✕','Worker unreachable'],
+  blocked:['err','✕','Blocked'], unpaired:['warn','○','Not paired'], version:['warn','⚠','Version mismatch'],
+};
+const keyGateNote = (profile, s) => rank('keyRole', s.keyRole) > rank('keyRole', DEFAULTS[profile].keyRole)
+  ? (profile === 'strict' ? 'Strict normally refuses to finish without a verified tunnel-only key. This override removes that requirement.' : 'This override removes the offer of a tunnel-only key.') : '';
+/* Async results never write to UI state of another operation or machine. */
+function reconnect(id) {
+  const m = mById(id); if (!m) return;
+  if (blockers(m).length) { m.conn = 'disconnected'; if (M.sel===id) render(); return; }
+  m.conn = 'reconnecting'; m.busy = true; m.step = 'Revalidating requirements, then reconnecting…'; render();
+  setTimeout(() => {
+    m.busy = false; m.step = '';
+    if (blockers(m).length) m.conn = 'disconnected';
+    else if (!m.reachable) m.conn = 'unreachable';
+    else if (m.ver < '0.9') m.conn = 'version';
+    else {
+      if (m.trust === 'pending') { m.trust = 'verified'; m.by = 'auto'; m.fp = FP_REAL; m.migratedNote = 'Pinned automatically on this reconnect.'; }
+      if (!m.wid) { m.wid = 'wk_9d21'; m.migratedNote = (m.migratedNote || '') + ' Worker ID wk_9d21 established with the existing credential.'; }
+      m.conn = 'connected'; m.seen = 'now';
+    }
+    render(); live(m.name + ': ' + CONN[connStatus(m)][2] + '.');
+  }, 900);
+}
+function afterChange(m) {
+  if (blockers(m).length) { if (m.conn === 'connected' || m.conn === 'reconnecting') m.conn = 'disconnected'; }
+  else if (m.conn !== 'unpaired' && m.conn !== 'connected') reconnect(m.id);
+}
+
+/* ============================== Helpers ============================== */
+const $ = (s, r=document) => r.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let liveT = null;
+const live = msg => { const l = $('#live'); clearTimeout(liveT); l.textContent = ''; liveT = setTimeout(()=> { l.textContent = msg; liveT = setTimeout(()=> { l.textContent = ''; }, 4000); }, 30); };
+let focusAfter = null;
+function render() {
+  const app = $('#app'), ae = document.activeElement;
+  let key = null, sel = null;
+  if (ae && app.contains(ae) && ae !== app) {
+    key = ae.id ? '#' + CSS.escape(ae.id) : (ae.dataset && ae.dataset.fk ? `[data-fk="${ae.dataset.fk}"]` : null);
+    try { sel = [ae.selectionStart, ae.selectionEnd]; } catch (e) {}
+  }
+  const prevScroll = document.scrollingElement.scrollTop;
+  app.innerHTML = screen === 'add' ? renderAdd() : renderMachines();
+  document.scrollingElement.scrollTop = prevScroll;
+  const target = focusAfter || key; focusAfter = null;
+  if (target) { const el = $(target); if (el) { el.focus(); if (!focusAfter && sel && sel[0] != null && el.setSelectionRange && el.type !== 'checkbox' && el.type !== 'radio') { try { el.setSelectionRange(sel[0], sel[1]); } catch (e) {} } } }
+}
+const badge = (kind, glyph, text, extra='') => {
+  const ink = {ok:'text-state-done', warn:'text-state-need', err:'text-state-err', info:'text-state-run', idle:'text-base-content-muted'}[kind];
+  return `<span data-ptah-badge class="badge badge-outline badge-sm gap-1 ${ink} ${extra}"><span aria-hidden="true">${glyph}</span><span>${text}</span></span>`;
+};
+const later = () => `<span data-ptah-badge class="badge badge-ghost badge-sm tag-later text-base-content-muted">Saved — enforced in a later update</span>`;
+const btn = (id, label, variant='outline', size='sm', attrs='', act=null) =>
+  `<button type="button" id="${id}" data-act="${act||id}" data-ptah-button class="btn btn-${size} btn-${variant}" ${attrs}>${label}</button>`;
+const off = (cond, why='') => cond ? `disabled aria-disabled="true" ${why?`title="${esc(why)}"`:''}` : '';
+const alertBox = (kind, title, body, testid='', extra='') => {
+  const ink = {err:'border-state-err', warn:'border-state-need', ok:'border-state-done', info:'border-surface-border'}[kind];
+  const tink = {err:'text-state-err', warn:'text-state-need', ok:'text-state-done', info:'text-base-content'}[kind];
+  const g = {err:'✕', warn:'⚠', ok:'✓', info:'ℹ'}[kind];
+  return `<div class="flex flex-col gap-1 rounded-box border ${ink} bg-base-100 px-4 py-3 text-sm" role="${kind==='err'?'alert':'status'}" data-testid="${testid}"><span class="font-bold ${tink}"><span aria-hidden="true">${g}</span> ${title}</span><span class="text-base-content">${body}</span>${extra}</div>`;
+};
+const fpBlock = (fp, label) => `<div class="rounded-box border border-surface-border bg-base-200 p-3"><div class="text-xs text-base-content-muted">${label}</div><div class="fp mt-1 text-sm">${esc(fp)}</div></div>`;
+const spin = (t) => `<p class="flex items-center gap-2 text-sm" role="status" aria-busy="true"><span class="spin" aria-hidden="true">◌</span> ${t}</p>`;
+const ago = t => t;
+
+/* ============================== SHARED SETTINGS EDITOR (Add step 2 and Machines Change profile) ============================== */
+const DR = ns => ns === 'a' ? A.d : M.cp;
+function editor(ns) {
+  const d = DR(ns), chosen = d.profile, saved = ns === 'm' ? M.cpBase : null;
+  const cards = Object.keys(PROFILES).map(k => `<label class="opt flex cursor-pointer gap-3 rounded-box border border-surface-border bg-base-200 p-3">
+      <input type="radio" name="prof-${ns}" value="${k}" data-ch="prof" data-ns="${ns}" class="radio radio-sm mt-1" ${chosen===k?'checked':''} ${d.phase==='validating'?'disabled':''}/>
+      <span class="flex flex-col gap-1"><span class="text-sm font-semibold">${PROFILES[k].name}</span><span class="text-xs text-base-content-muted">${PROFILES[k].blurb}</span></span></label>`).join('');
+  let h = `<fieldset class="flex flex-col gap-2"><legend class="sr-only">Security profile</legend>${cards}</fieldset>`;
+  if (!chosen) return h;
+  const e = effD(d), w = customOf(chosen, d.ov), kept = Object.keys(d.ov);
+  h += `<div class="flex flex-wrap items-center gap-2 text-sm"><span class="text-base-content-muted">${ns==='a'?'This machine will be saved as':'Draft label'}</span> <strong data-testid="profile-label">${labelOf(chosen, d.ov)}</strong>${saved?`<span class="text-base-content-muted">(saved: ${labelOf(saved.profile, saved.ov)})</span>`:''}</div>`;
+  if (kept.length) h += `<p class="text-xs text-base-content-muted" data-testid="kept-note">${kept.length} override${kept.length>1?'s':''} you set (${kept.map(k=>S(k).label.toLowerCase()).join(', ')}) stay${kept.length>1?'':'s'} when you change the preset. Reset an override to follow the preset.</p>`;
+  h += `<div class="rounded-box border border-surface-border bg-base-200 p-3"><h3 class="mb-2 text-sm font-semibold">${ns==='a'?'Settings for this machine':'Effective settings (draft)'}</h3><dl class="grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-[14rem_1fr]">` +
+    SETTINGS.map(s => { const isOv = d.ov[s.id] !== undefined, weak = weakerKeys(chosen, {[s.id]:e[s.id]}).length;
+      const changed = saved && Object.assign({}, DEFAULTS[saved.profile], saved.ov)[s.id] !== e[s.id];
+      return `<dt class="text-base-content-muted">${s.label}</dt><dd class="flex flex-wrap items-center gap-2">${saved&&changed?`<span class="text-base-content-muted line-through">${optText(s.id, Object.assign({}, DEFAULTS[saved.profile], saved.ov)[s.id])}</span><span aria-hidden="true">→</span><span class="sr-only">changes to</span>`:''}${optText(s.id, e[s.id])}${s.later?later():''}${isOv?badge(weak?'warn':'info', weak?'⚠':'●', weak?'Weaker than preset':'Overridden'):''}${changed?badge('info','●','Changes on apply'):''}</dd>`; }).join('') + `</dl></div>`;
+  h += `<details id="adv-${ns}" data-ns="${ns}" class="rounded-box border border-surface-border" ${d.adv?'open':''}><summary class="cursor-pointer px-3 py-2 text-sm font-semibold">Advanced: override settings</summary><div class="flex flex-col gap-3 p-3">` +
+    SETTINGS.map(s => { const cur = e[s.id], weaker = rank(s.id, cur) > rank(s.id, DEFAULTS[chosen][s.id]), err = d.errs[s.id];
+      return `<div class="flex flex-col gap-1"><label class="text-sm" for="ov-${ns}-${s.id}">${s.label}${s.later?' '+later():''}</label>
+        <div class="flex flex-wrap items-center gap-2"><select id="ov-${ns}-${s.id}" data-ch="ov" data-ns="${ns}" data-sid="${s.id}" data-ptah-control class="select select-bordered select-sm" ${d.phase==='validating'?'disabled':''} ${err?'aria-invalid="true"':''} ${weaker||err?`aria-describedby="${weaker?`w-${ns}-${s.id}`:''} ${err?`he-${ns}-${s.id}`:''}"`:''}>${s.options.map(o=>`<option value="${o.v}" ${o.v===cur?'selected':''}>${o.t}${o.v===DEFAULTS[chosen][s.id]?' (preset)':''}</option>`).join('')}</select>
+        ${d.ov[s.id]!==undefined?`<button type="button" data-act="ov-reset" data-ns="${ns}" data-sid="${s.id}" data-ptah-button class="btn btn-xs btn-ghost" aria-label="Reset ${s.label} to preset value">Reset to preset</button>`:''}</div>
+        ${weaker?`<span id="w-${ns}-${s.id}" class="text-xs text-state-need"><span aria-hidden="true">⚠</span> Weaker than the ${PROFILES[chosen].name} preset (${optText(s.id, DEFAULTS[chosen][s.id])}). ${WEAK_NOTE[s.id]}</span>`:''}
+        ${err?`<span id="he-${ns}-${s.id}" class="text-xs text-state-err" role="alert"><span aria-hidden="true">✕</span> Host validation: ${err}</span>`:''}</div>`; }).join('') +
+    (kept.length?`<div>${btn('ov-reset-all','Reset all overrides to preset','ghost','xs',`data-ns="${ns}"`)}</div>`:'') + `</div></details>`;
+  const gate = keyGateNote(chosen, e);
+  if (gate) h += alertBox('warn','Changed policy: tunnel key is no longer required', gate + ' Where it changes the gate, Ptah shows this notice again in the Tunnel key step, the summary and the Machines security card.', 'gate-note');
+  if (w.length) h += alertBox('warn','This machine will be labelled "Custom (based on '+PROFILES[chosen].name+')"', 'Weaker than the preset: ' + w.map(k=>S(k).label.toLowerCase()).join(', ') + '. Reset them to return to ' + PROFILES[chosen].name + '.', 'custom-warn');
+  if (d.phase === 'rejected') h += alertBox('err','The machine host rejected these settings','Nothing was saved. Your saved settings are unchanged. Fix the marked field or press Cancel.','host-reject');
+  return h;
+}
+function editorEvents(t, kind) {
+  const ns = t.dataset.ns, d = DR(ns);
+  if (kind === 'prof') { d.profile = t.value; pruneOv(d); d.errs = {}; d.phase = 'edit'; focusAfter = `input[name="prof-${ns}"]:checked`; render(); live(labelOf(d.profile, d.ov)); }
+  if (kind === 'ov') { const id = t.dataset.sid; if (t.value === DEFAULTS[d.profile][id]) delete d.ov[id]; else d.ov[id] = t.value; delete d.errs[id]; if (d.phase==='rejected') d.phase='edit'; d.adv = true; focusAfter = '#' + t.id; render(); live(labelOf(d.profile, d.ov)); }
+}
+
+/* ============================== ADD MACHINE ============================== */
+const STEPS = ['Machine','Profile','Host key','Tunnel key','Workspaces','Pairing','Summary'];
+const skipSet = () => {
+  const s = new Set(); if (!A.repair) return s;
+  const m = mById(A.repair), e = effD(A.d); s.add(1); s.add(2);
+  if (m.trust === 'verified' && !blockers(m).some(b => b.area==='host')) s.add(3);
+  if (e.keyRole !== 'required' || m.tunnel === 'hardened') s.add(4);
+  return s;
+};
+function stepper() {
+  const sk = skipSet();
+  return `<nav aria-label="Add machine progress"><ol class="stepper flex flex-wrap gap-x-4 gap-y-2 text-xs md:flex-col md:gap-3">` +
+    STEPS.map((n,i) => { const k=i+1, cur=A.step===k, skipped=sk.has(k), done=A.step>k && !skipped;
+      return `<li class="flex items-center gap-2 ${done?'done':''}" ${cur?'aria-current="step"':''}><span class="dot" aria-hidden="true">${done?'✓':skipped?'–':k}</span><span class="${cur?'font-semibold text-base-content':'text-base-content-muted'}">${n}<span class="sr-only">${skipped?' (already satisfied)':done?' (completed)':cur?' (current step)':''}</span></span></li>`; }).join('') + `</ol></nav>`;
+}
+function renderAdd() {
+  const rep = A.repair ? mById(A.repair) : null;
+  return `<div class="mx-auto flex max-w-4xl flex-col gap-4 md:flex-row md:gap-8">
+    <aside class="md:w-44 md:flex-none">${stepper()}</aside>
+    <section class="flex min-w-0 flex-1 flex-col gap-4" aria-labelledby="step-h">${rep?repairBanner(rep):''}${addStep()}</section></div>`;
+}
+function repairBanner(m) {
+  const sk = [...skipSet()].filter(n => n > 2).map(n => STEPS[n-1].toLowerCase());
+  return `<div class="flex flex-col gap-1 rounded-box border border-surface-border bg-base-200 px-4 py-3 text-sm" data-testid="repair-banner">
+    <span class="font-semibold">Re-pairing <span class="font-mono">${esc(m.alias)}</span> <span data-ptah-badge class="badge badge-ghost badge-sm text-base-content-muted">Alias locked</span></span>
+    <span><span class="text-base-content-muted">Reason:</span> ${esc(m.reason || 'The saved credential no longer works.')}</span>
+    <span class="text-xs text-base-content-muted">Ptah runs the prerequisites that are not satisfied before pairing${sk.length?` (already satisfied: ${sk.join(', ')})`:''}. No second row is created.</span></div>`;
+}
+const stepHead = (t, sub) => `<div class="flex flex-col gap-1"><h2 id="step-h" tabindex="-1" class="text-lg font-semibold">${t}</h2>${sub?`<p class="text-sm text-base-content-muted">${sub}</p>`:''}</div>`;
+const busyNow = () => A.pair.phase === 'busy' || A.tk.phase === 'running' || A.hk.phase === 'scanning';
+const nav = (backId, nextLabel, nextId, nextDisabled=false, extra='') => {
+  const bz = busyNow(), why = bz ? 'Wait for the running operation to finish.' : '';
+  return `<div class="flex flex-wrap items-center gap-2 pt-2">
+  ${nextId?btn(nextId, nextLabel, 'primary','sm', nextDisabled?'disabled aria-disabled="true"':''):''}
+  ${backId?btn(backId,'Back','ghost','sm', off(bz, why), 'a-back'):''}${btn('a-cancel','Cancel','ghost','sm', off(bz, why))}${extra}</div>${bz?`<p class="text-xs text-base-content-muted">Back and Cancel are off while a command runs on ${esc(A.alias)}, so it cannot be left half-finished.</p>`:''}`;
+};
+function addStep() {
+  switch (A.step) { case 1: return stepAlias(); case 2: return stepProfile(); case 3: return stepHostKey(); case 4: return stepTunnel(); case 5: return stepWorkspaces(); case 6: return stepPair(); case 7: return stepSummary(); }
+}
+/* ---- 1 alias ---- */
+function aliasNote() {
+  const ex = MACHINES.find(m => m.alias === A.alias.trim());
+  if (!ex) return '';
+  if (connStatus(ex) === 'connected') return '';
+  return `<span class="text-xs text-base-content" role="status" data-testid="alias-reuse"><span aria-hidden="true">ℹ</span> <span class="font-mono">${esc(ex.alias)}</span> is already in your list but is not connected. Continue re-pairs that row; no duplicate is created.</span>`;
+}
+function stepAlias() {
+  const sf = sim === 'suggest-fail';
+  return stepHead('Add machine','Pick a host from your ~/.ssh/config. Ptah connects through that alias and your own SSH identity.') +
+  `<form id="f-alias" data-form="alias" class="flex flex-col gap-3" novalidate>
+    <label class="flex flex-col gap-1 text-sm" for="alias">SSH alias
+      <input id="alias" ${sf?'':'list="aliases"'} data-in="alias" data-ptah-control class="input input-bordered input-sm font-mono" autocomplete="off" spellcheck="false" maxlength="64" value="${esc(A.alias)}" ${A.aliasErr?'aria-invalid="true" aria-describedby="alias-hint alias-err"':'aria-describedby="alias-hint"'} />
+    </label>
+    <datalist id="aliases"><option value="gatsby"><option value="horus"><option value="nova"><option value="orion"><option value="vps-ams"><option value="lab-strict"><option value="bastion-gw"></datalist>
+    <span id="alias-hint" class="text-xs ${sf?'text-state-need':'text-base-content-muted'}">${sf?'<span aria-hidden="true">⚠</span> Could not read suggestions from ~/.ssh/config. You can still type any alias.':'Hosts from your ~/.ssh/config. You can type any alias.'}</span>
+    ${A.aliasErr?`<span id="alias-err" class="text-xs text-state-err" role="alert"><span aria-hidden="true">✕</span> ${A.aliasErr}</span>`:''}
+    ${aliasNote()}
+    <div class="flex gap-2 pt-2"><button type="submit" id="alias-go" data-ptah-button class="btn btn-sm btn-primary">Continue</button>${btn('a-cancel','Cancel','ghost')}</div>
+  </form>`;
+}
+/* ---- 2 profile ---- */
+function stepProfile() {
+  return stepHead('Choose a security profile','The profile is a preset. You can override each setting for this machine.') + editor('a') +
+    nav('a-back','Continue','a-next', !A.d.profile);
+}
+/* ---- 3 host key ---- */
+function hostMode() { return effD(A.d).hostKey; }
+function hkValid() {
+  const hk = A.hk, mode = hostMode();
+  if (hk.phase !== 'ready') return false;
+  if (mode === 'show') return true;
+  if (mode === 'confirm') return !!hk.confirmed && hk.confirmed.alias === A.alias && hk.confirmed.observed === hk.observed;
+  const c = hk.check; return !!c && c.result === 'ok' && c.pasted === hk.pasted.trim() && c.alias === A.alias && c.observed === hk.observed;
+}
+function startScan() {
+  const hk = A.hk, op = A.op; hk.phase = 'scanning'; render(); live('Reading the host key.');
+  setTimeout(() => {
+    if (op !== A.op || A.step !== 3) return;
+    if (sim === 'hk-unreachable') { hk.phase = 'error'; render(); return; }
+    const prev = hk.observed; hk.scans++;
+    hk.observed = (sim === 'hk-rotates' && hk.scans > 1) ? FP_ROT : FP_REAL;
+    if (prev && prev !== hk.observed) { hk.check = null; hk.confirmed = null; live('The host key differs from the previous read. Earlier confirmation was cleared.'); }
+    hk.phase = 'ready'; focusAfter = '#step-h'; render();
+  }, 700);
+}
+function stepHostKey() {
+  const mode = hostMode(), hk = A.hk, r = routeOf(A.alias), ok = hkValid();
+  let h = stepHead(A.repair ? 'Trust the host key' : 'Verify host key', `Ptah checks the SSH host key of <span class="font-mono">${esc(A.alias)}</span> before it runs any setup command, sends a credential or pairs a worker.`);
+  if (hk.phase === 'idle' || hk.phase === 'scanning') return h + spin(`Reading host key from ${esc(A.alias)}…`) + nav('a-back','Continue','a-next',true);
+  if (hk.phase === 'error') return h + alertBox('err','SSH host unreachable: could not read the host key','Ptah could not reach '+esc(A.alias)+' over SSH (connection timed out). Nothing was trusted and no command was run. Check that the alias resolves and the host is up, then retry.','hk-unreachable') + nav('a-back','Retry','a-hk-rescan');
+  h += `<div class="flex flex-wrap items-center gap-2 text-sm">${badge('warn','○','Unknown host key — not trusted yet')}<span class="text-xs text-base-content-muted">ssh-ed25519 · alias ${esc(A.alias)}</span></div>` + fpBlock(hk.observed,'Observed fingerprint (SHA-256)');
+  h += `<p class="text-xs text-base-content-muted" data-testid="bind-note">Pinned for the final target <span class="font-mono">${esc(r.host)}</span> (the host ${esc(A.alias)} resolves to)${r.jump?`, reached through the bastion <span class="font-mono">${esc(r.jump)}</span>, whose trust stays with your own ~/.ssh/config`:''}. This candidate key is used for the first connection. If the key differs on first use, Ptah sends no credential and runs no setup.</p>`;
+  const rescan = btn('a-hk-rescan','Read the key again','ghost','xs');
+  if (mode === 'show') {
+    h += `<p class="text-sm">Pin on first connect: Ptah pins this key when the first connection succeeds. If it changes later, connections are blocked.</p>` + nav('a-back','Continue and pin on first connection','a-hk-ok',false, rescan);
+  } else if (mode === 'confirm') {
+    h += `<div class="text-xs text-base-content-muted">To compare on the machine, run: <code class="fp rounded bg-base-200 px-1">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code></div><p class="text-sm">Compare this fingerprint with a source you trust, such as the machine's console or your provider's dashboard. Pinning happens only after you confirm.</p>` +
+      (ok?`<p class="text-sm text-state-done" role="status"><span aria-hidden="true">✓</span> Confirmed for this host key.</p>`:'') +
+      `<div class="flex flex-wrap items-center gap-2 pt-2">${ok?btn('a-hk-ok','Continue','primary'):btn('a-hk-confirm','The fingerprint matches — pin it','primary')}${btn('a-hk-refuse','It does not match','outline')}${btn('a-back','Back','ghost','sm',off(false),'a-back')}${btn('a-cancel','Cancel','ghost')}${rescan}</div>`;
+  } else {
+    const c = hk.check, stale = c && !ok, bad = c && c.result==='bad' && !stale;
+    h += `<form id="f-paste" data-form="paste" class="flex flex-col gap-2" novalidate><label class="flex flex-col gap-1 text-sm" for="paste">Expected fingerprint (from a trusted source)
+      <input id="paste" data-in="paste" data-ptah-control class="input input-bordered input-sm font-mono" autocomplete="off" spellcheck="false" value="${esc(hk.pasted)}" ${bad?'aria-invalid="true" aria-describedby="paste-res"':(c?'aria-describedby="paste-res"':'')}/></label>
+      <div class="flex flex-wrap items-center gap-2"><button type="submit" id="paste-check" data-ptah-button class="btn btn-sm btn-outline">Check fingerprint</button>${btn('demo-good','Paste matching (demo)','ghost','xs')}${btn('demo-bad','Paste mismatching (demo)','ghost','xs')}${rescan}</div>
+      ${stale?`<span id="paste-res" class="text-xs text-state-need" role="status" data-testid="hk-stale"><span aria-hidden="true">⚠</span> The text, alias or observed key changed since the last check. Check again.</span>`:''}
+      ${bad?`<span id="paste-res" class="text-xs text-state-err" role="alert"><span aria-hidden="true">✕</span> Fingerprint does not match: the key stays untrusted and no SSH setup command or pairing will run.</span>`:''}
+      ${ok?`<span id="paste-res" class="text-xs text-state-done" role="status"><span aria-hidden="true">✓</span> Matches the observed key.</span>`:''}</form>` +
+      nav('a-back','Continue','a-hk-ok',!ok);
+    if (bad) h += alertBox('err','Connection blocked','The pasted fingerprint is different from the observed key. Nothing runs until they match. Choose another source, or cancel.','hk-mismatch');
+  }
+  return h;
+}
+/* ---- 4 tunnel ---- */
+const authLine = () => `restrict,port-forwarding,permitopen="127.0.0.1:41873",command="/bin/false" ssh-ed25519 AAAA…illustrative… ptah-tunnel:${esc(A.alias)}`;
+function stepTunnel() {
+  const e = effD(A.d), role = e.keyRole, tk = A.tk, gate = keyGateNote(A.d.profile, e);
+  let h = stepHead('Tunnel-only key','A dedicated key that can only open the worker connection (an SSH forward to 127.0.0.1:41873). It cannot run commands.');
+  if (gate) h += alertBox('warn','Changed policy: tunnel key is no longer required', gate, 'gate-note-tk');
+  h += `<div class="rounded-box border border-surface-border bg-base-200 p-3 text-sm"><div class="text-xs text-base-content-muted">Illustrative authorization line (actual options and key are generated at install time)</div><div class="fp mt-1 text-xs">${authLine()}</div></div>
+    <p class="text-xs text-base-content-muted">Setup and later removal run with your own SSH identity through <span class="font-mono">${esc(A.alias)}</span>. Ptah never stores that identity (D2). The dedicated key is used only for the worker forward.</p>`;
+  if (!hkValid() && !A.repair) h += alertBox('err','Host key is not verified','No setup command runs on a machine whose key is not verified. Go back to the Host key step.','tk-blocked');
+  const rows = (n, failAt) => `<ol class="flex flex-col gap-1 text-sm" aria-label="Installation progress">${TK_STEPS.map((t,i)=>{ const st = failAt===i?'fail':(i<n?'ok':(i===n&&failAt<0?'run':'wait')); const g={ok:'✓',fail:'✕',run:'<span class="spin">◌</span>',wait:'○'}[st]; const c={ok:'text-state-done',fail:'text-state-err',run:'text-state-run',wait:'text-base-content-muted'}[st];
+    return `<li class="flex gap-2 ${c}"><span aria-hidden="true">${g}</span><span class="text-base-content">${t}<span class="sr-only"> — ${st==='ok'?'done':st==='fail'?'failed':st==='run'?'in progress':'waiting'}</span></span></li>`; }).join('')}</ol>`;
+  const canInstall = hkValid() || !!A.repair;
+  if (tk.phase === 'idle') {
+    if (role==='required') h += alertBox('info','Strict needs this key','You cannot finish adding the machine until the key is installed and verified. Or go back and change the profile.');
+    if (role==='offered') h += alertBox('info','Recommended','If you skip, the machine is added but shows "Not hardened" in Machines, with a Fix action.');
+    return h + `<div class="flex flex-wrap items-center gap-2 pt-2">${btn('a-tk-install','Install tunnel-only key','primary','sm',off(!canInstall||sim==='no-admin'))}${role!=='required'?btn('a-tk-skip',role==='optional'?'Use my normal key':'Skip for now','outline'):''}${btn('a-back','Back','ghost')}${btn('a-cancel','Cancel','ghost')}</div>` + (sim==='no-admin'?`<p class="text-xs text-state-need"><span aria-hidden="true">⚠</span> Your own SSH identity is not available to Ptah on this computer, so it cannot add the key. Install it by hand (see the line above) and use Retry, or choose a profile that does not require it.</p>`:'');
+  }
+  if (tk.phase === 'running') return h + rows(tk.n, -1) + `<p class="text-xs text-base-content-muted">One setup connection. Please keep this window open.</p><div class="flex gap-2 pt-2">${btn('a-tk-wait','Installing…','primary','sm','disabled aria-disabled="true"')}</div>` + `<p class="text-xs text-base-content-muted">Back and Cancel are off while the install runs.</p>`;
+  if (tk.phase === 'done') return h + rows(5,-1) + alertBox('ok','Tunnel-only key verified','Forward works; shell, command and subsystem requests and remote listener requests are refused; the host reports the session is denied for anything but the worker forward. The key is used for the worker connection only.','tk-ok') + nav('a-back','Continue','a-next');
+  const fallback = role==='required' ? btn('a-back2','Change profile','outline') : btn('a-tk-skip','Continue without it (Not hardened)','outline');
+  if (tk.phase === 'failed') return h + rows(tk.failAt, tk.failAt) + alertBox('err','Key install failed','The check "'+TK_STEPS[tk.failAt]+'" did not pass. The new authorization was removed from '+esc(A.alias)+' through your alias identity and the generated key was deleted. Your SSH identity is unchanged and the new key was not activated.','tk-failed') +
+    `<div class="flex flex-wrap items-center gap-2 pt-2">${btn('a-tk-install','Retry install','primary')}${fallback}${btn('a-cancel','Cancel','ghost')}</div>` + (role==='required'?`<p class="text-xs text-base-content-muted">Strict cannot finish without a verified tunnel key.</p>`:'');
+  if (tk.phase === 'cleaning') return h + rows(tk.failAt, tk.failAt) + spin('Retrying cleanup on '+esc(A.alias)+'…') + `<p class="text-xs text-base-content-muted">Back and Cancel are off while cleanup runs.</p>`;
+  if (tk.phase === 'pending') return h + rows(tk.failAt, tk.failAt) + (tk.cleanupFailed?alertBox('err','Cleanup failed again','The host did not accept the removal. The line may still be authorized. Try again when it is reachable, or finish later in Machines.','tk-cleanup-failed'):'') + alertBox('err','Key install failed — remote cleanup pending','Ptah could not reach '+esc(A.alias)+' to remove the new authorization, and the key may still be authorized there. It stays inactive and was not used. Ptah saved '+esc(A.alias)+' as an unpaired machine so this cleanup stays tracked: Fix in Machines reopens it. To clean up by hand, remove the line ending "ptah-tunnel:'+esc(A.alias)+'" from ~/.ssh/authorized_keys on the machine.','tk-pending') +
+    `<div class="flex flex-wrap items-center gap-2 pt-2">${btn('a-tk-cleanup','Retry cleanup','primary')}${btn('a-tk-later','Finish later in Machines','outline')}${btn('a-cancel','Cancel (cleanup stays tracked)','ghost')}</div><p class="text-xs text-base-content-muted">Adding cannot continue while cleanup is pending.</p>`;
+}
+/* ---- 5 workspaces ---- */
+function fetchInv(op) {
+  const ws = A.ws; ws.phase = 'loading'; ws.err = null; render();
+  setTimeout(() => {
+    if (op !== A.op || A.step !== 5) return;
+    if (sim === 'ws-unavailable' || sim === 'no-admin') { ws.phase = 'unavailable'; }
+    else if (sim === 'ws-empty') { ws.phase = 'empty'; ws.inv = []; }
+    else { ws.phase = 'ready'; ws.inv = INV.filter(x => !(sim === 'ws-stale' && ws.refreshed && x.id === 'ws_4c18')).map(x => ({...x})); ws.fetched = (sim === 'ws-stale' && !ws.refreshed) ? '18 minutes ago' : 'just now'; ws.stale = sim === 'ws-stale' && !ws.refreshed; }
+    ws.picked = ws.picked.filter(id => ws.inv.some(x => x.id === id));
+    if (ws.choice === 'all' && !ws.inv.length) ws.choice = null;
+    render(); live('Workspace list: ' + ws.phase + '.');
+  }, 700);
+}
+function selection() { const ws = A.ws; return ws.phase === 'unavailable' ? ws.manual.slice() : ws.choice === 'all' ? ws.inv.map(x => x.id) : ws.picked.slice(); }
+const wsName = id => (INV.find(x => x.id === id) || {name:id}).name;
+function stepWorkspaces() {
+  const e = effD(A.d), ws = A.ws, allOk = e.scope === 'all', loading = ws.phase === 'idle' || ws.phase === 'loading';
+  const sel = selection(), canNext = sel.length > 0 && !loading && (ws.phase === 'unavailable' || ws.choice === 'selected' || (ws.choice === 'all' && allOk));
+  let h = stepHead('Workspace access','Choose which folders this machine may open. Nothing is selected for you. Ptah reads the machine\'s registered list through your alias identity.');
+  if (loading) return h + spin(`Reading registered workspaces from ${esc(A.alias)} (ptah-worker workspace list)…`) + nav('a-back','Continue','a-next',true);
+  if (ws.err) h += alertBox('warn','Selection needs attention', ws.err, 'ws-err');
+  if (ws.phase === 'empty') return h + alertBox('info','No workspaces registered on '+esc(A.alias),'The worker has nothing to share yet. Register a folder in the Ptah worker on that machine, then refresh. You cannot pair without a workspace.','ws-empty') + `<div class="flex flex-wrap items-center gap-2 pt-2">${btn('a-ws-refresh','Refresh list','primary')}${btn('a-back','Back','ghost')}${btn('a-cancel','Cancel','ghost')}</div>`;
+  if (ws.phase === 'unavailable') {
+    h += alertBox('warn','Workspace list unavailable','Ptah could not read the list through your alias identity ('+(sim==='no-admin'?'it is not available on this computer; only the tunnel-only key is':'the command failed or the worker is too old to list')+'). Type the paths or IDs you want, or copy them from the machine with <code class="fp">ptah-worker workspace list</code>. "All workspaces" needs the list, so it is not offered.','ws-unavail');
+    h += `<form id="f-man" data-form="man" class="flex flex-col gap-2" novalidate><label class="flex flex-col gap-1 text-sm" for="man">Workspace path or ID<input id="man" data-in="man" data-ptah-control class="input input-bordered input-sm font-mono" autocomplete="off" spellcheck="false" value="${esc(ws.manualDraft)}" placeholder="~/code/project or ws_7f3a"/></label><div>${btn('man-add','Add to selection','outline','xs','type="submit"')}</div></form>`;
+    h += ws.manual.length ? `<ul class="flex flex-col gap-1 text-sm" aria-label="Selected workspaces">${ws.manual.map((x,i)=>`<li class="flex items-center gap-2"><span class="fp">${esc(x)}</span><button type="button" data-act="man-del" data-i="${i}" data-ptah-button class="btn btn-xs btn-ghost" aria-label="Remove ${esc(x)}">Remove</button></li>`).join('')}</ul>` : `<p class="text-xs text-state-need" role="status"><span aria-hidden="true">⚠</span> Add at least one workspace to continue.</p>`;
+    return h + nav('a-back','Continue','a-next',!canNext, btn('a-ws-refresh','Try the list again','ghost','xs'));
+  }
+  h += `<div class="flex flex-wrap items-center gap-2 text-xs ${ws.stale?'text-state-need':'text-base-content-muted'}">${ws.stale?'<span aria-hidden="true">⚠</span>':''}<span data-testid="inv-age">List read ${ws.fetched} from ${esc(A.alias)}${ws.stale?'. It may have changed on the machine. Refresh before pairing.':'.'}</span>${btn('a-ws-refresh','Refresh list','ghost','xs')}</div>`;
+  h += `<fieldset class="flex flex-col gap-2"><legend class="sr-only">Workspace access</legend>
+   <label class="opt flex cursor-pointer gap-3 rounded-box border border-surface-border bg-base-200 p-3"><input type="radio" name="wsc" value="selected" data-ch="wsc" class="radio radio-sm mt-1" ${ws.choice==='selected'?'checked':''}/><span class="flex flex-col gap-1"><span class="text-sm font-semibold">Selected folders</span><span class="text-xs text-base-content-muted">Grant exactly the folders you tick.</span></span></label>`;
+  if (ws.choice==='selected') h += `<div class="ml-6 flex flex-col gap-1 text-sm" role="group" aria-label="Registered folders">${ws.inv.map(f=>`<label class="flex items-center gap-2"><input type="checkbox" data-ptah-control data-ch="folder" data-id="${f.id}" data-fk="f-${f.id}" class="checkbox checkbox-sm" ${ws.picked.includes(f.id)?'checked':''}/><span class="font-mono">${f.name}</span><span class="text-xs text-base-content-muted">${f.id}</span></label>`).join('')}${ws.picked.length===0?`<span class="text-xs text-state-need" role="status"><span aria-hidden="true">⚠</span> Tick at least one folder to continue.</span>`:''}</div>`;
+  h += `<label class="opt flex gap-3 rounded-box border border-surface-border bg-base-200 p-3 ${allOk?'cursor-pointer':'opacity-80'}"><input type="radio" name="wsc" value="all" data-ch="wsc" class="radio radio-sm mt-1" ${ws.choice==='all'?'checked':''} ${allOk?'':'disabled'} aria-describedby="all-note"/><span class="flex flex-col gap-1"><span class="text-sm font-semibold">All workspaces</span><span id="all-note" class="text-xs text-base-content-muted">${allOk?'Requests exactly the '+ws.inv.length+' workspaces registered right now ('+ws.inv.map(x=>x.id).join(', ')+'). Workspaces added later are not included. This is an explicit choice.':'Not available with these settings. To allow it, go back and override Workspace access in Advanced (the machine becomes "Custom").'}</span></span></label></fieldset>`;
+  h += `<div class="flex flex-wrap items-center gap-2 text-sm"><span class="text-base-content-muted">Access mode</span><strong>${optText('mode', e.mode)}</strong>${later()}</div>`;
+  return h + nav('a-back','Continue','a-next',!canNext);
+}
+/* ---- 6 pairing ---- */
+const TTL = '10m';
+function cmdText() { return 'ptah-worker pair ' + selection().map(x => '--workspace ' + (/\s/.test(x) ? `"${x}"` : x)).join(' ') + ' --ttl ' + TTL; }
+function storagePreflight() {
+  const e = effD(A.d), unavailable = sim === 'keyring' || sim === 'keyring-basic' || (sim === 'keyring-unlocks' && A.pair.checks === 0);
+  const basic = sim === 'keyring-basic';
+  if (!unavailable) return {kind:'ok'};
+  const src = A.d.ov.storage ? 'you set Token storage to "preferred" for this machine' : 'the '+PROFILES[A.d.profile].name+' preset allows it';
+  if (e.storage === 'required') return {kind:'block', t:'Protected storage unavailable: pairing not started', b:`These settings require an OS keyring (Token storage: OS keyring required). ${basic?'This computer only offers a basic-text secret backend, which is not protected storage.':'No keyring is available or unlocked.'} No grant was requested from ${esc(A.alias)}, so nothing needs cleaning up. Unlock or install a keyring (for example GNOME Keyring or KWallet), then check again.`};
+  return {kind:'ack', t:'No protected storage: plaintext fallback', b:`${basic?'Only a basic-text secret backend is available. ':'No OS keyring is available. '}Because ${src}, Ptah can store the token in a plain file readable by your user account. Anyone with access to your account can use it.`};
+}
+function stepPair() {
+  const p = A.pair, e = effD(A.d), noAdmin = sim === 'no-admin', via = noAdmin ? 'code' : p.via, bz = p.phase === 'busy';
+  const sel = selection(), pf = storagePreflight(), blockedStore = pf.kind === 'block' || (pf.kind === 'ack' && !p.plainAck);
+  let h = stepHead('Pair the worker','Pairing issues a token for this controller scoped to the workspaces you chose. Ptah checks the issued grant before it stores anything.');
+  h += `<div role="tablist" aria-label="Pairing method" class="flex gap-2">
+    <button type="button" role="tab" id="tab-ssh" data-act="tab" data-via="ssh" aria-selected="${via==='ssh'}" aria-controls="panel-pair" tabindex="${via==='ssh'?0:-1}" data-ptah-button class="btn btn-sm ${via==='ssh'?'btn-primary btn-outline':'btn-ghost'}" ${noAdmin||bz?'disabled aria-disabled="true"':''}>Pair via SSH</button>
+    <button type="button" role="tab" id="tab-code" data-act="tab" data-via="code" aria-selected="${via==='code'}" aria-controls="panel-pair" tabindex="${via==='code'?0:-1}" data-ptah-button class="btn btn-sm ${via==='code'?'btn-primary btn-outline':'btn-ghost'}" ${bz?'disabled aria-disabled="true"':''}>Enter code</button></div>`;
+  if (noAdmin) h += alertBox('info','SSH-assisted pairing is not available','Only the tunnel key is available to Ptah on this computer and it cannot run commands. Pair with a code, run on the machine by whoever operates it.','assist-unavail');
+  /* Grant intent (exactly what will be requested) */
+  h += `<div class="rounded-box border border-surface-border bg-base-200 p-3 text-sm" data-testid="intent"><div class="text-xs text-base-content-muted">Requested grant (${A.ws.choice==='all'?'explicit list of every workspace registered when you chose All':'your selection'})</div>
+    <ul class="mt-1 flex flex-wrap gap-x-4 gap-y-1">${sel.map(id=>`<li><span class="font-mono">${esc(wsName(id))}</span> <span class="text-xs text-base-content-muted">${esc(id)}</span></li>`).join('')}</ul></div>`;
+  /* Storage preflight */
+  if (pf.kind === 'ok') h += `<p class="text-xs text-state-done" role="status" data-testid="pf-ok"><span aria-hidden="true">✓</span> Token storage check: OS keyring available. The token will be kept there.</p>`;
+  if (pf.kind === 'block') h += alertBox('err', pf.t, pf.b, 'pair-keyring', `<div class="flex flex-wrap gap-2 pt-2">${btn('a-kr-check','Check keyring again','outline','xs')}${btn('a-back','Back','ghost','xs')}</div>`);
+  if (pf.kind === 'ack') h += alertBox('warn', pf.t, pf.b, 'pair-plain', `<label class="mt-2 flex items-center gap-2"><input type="checkbox" id="plain-ack" data-ch="ack" data-ptah-control class="checkbox checkbox-sm" ${p.plainAck?'checked':''}/> I understand and want to store the token as plaintext</label>`);
+  h += `<div id="panel-pair" role="tabpanel" aria-labelledby="tab-${via}" class="flex flex-col gap-3">`;
+  if (via === 'ssh') h += `<p class="text-sm">Ptah opens the pairing window over SSH with your own identity through <span class="font-mono">${esc(A.alias)}</span> and requests only the grant above (repeated <code class="fp">--workspace</code>, TTL ${TTL}).</p>`;
+  else h += `<p class="text-sm">On ${esc(A.alias)}, run this command. It prints a one-time code that expires <strong>10 minutes</strong> after you run it (<code class="fp">--ttl ${TTL}</code>). Enter the code below. Ptah rejects a code whose grant differs from the list above.</p>
+    <div class="flex items-center gap-2 rounded-box border border-surface-border bg-base-200 p-2"><code class="fp flex-1 text-xs" data-testid="cmd">${esc(cmdText())}</code>${btn('a-copy','Copy command','ghost','xs')}</div>${p.copied?`<p class="text-xs text-state-done" role="status" data-testid="copied"><span aria-hidden="true">✓</span> Copied: <span class="fp">${esc(p.copied)}</span></p>`:''}
+    <div role="group" aria-label="Pairing code, 8 characters" class="flex flex-wrap gap-1.5">${p.code.map((c,i)=>`<input data-fk="c${i}" data-cell="${i}" data-ptah-control class="input input-bordered input-sm h-9 w-8 px-0 text-center font-mono uppercase" maxlength="1" aria-label="Character ${i+1}" autocomplete="off" spellcheck="false" value="${esc(c)}" ${bz?'disabled':''} ${p.err&&p.err.kind==='code'?'aria-invalid="true"':''}/>`).join('')}</div>`;
+  h += `</div>`;
+  if (bz) h += `<ol class="flex flex-col gap-1 text-sm" aria-label="Pairing progress">${p.steps.map((t,i)=>`<li class="flex gap-2 ${i<p.stage?'text-state-done':i===p.stage?'text-state-run':'text-base-content-muted'}"><span aria-hidden="true">${i<p.stage?'✓':i===p.stage?'<span class="spin">◌</span>':'○'}</span><span class="text-base-content">${t}</span></li>`).join('')}</ol><p class="text-xs text-base-content-muted">Back, Cancel and method changes are off while pairing runs.</p>`;
+  if (p.err) h += pairError(p.err);
+  const retry = p.err && p.err.retry !== false;
+  return h + `<div class="flex flex-wrap items-center gap-2 pt-2">${btn('a-pair', bz?'Pairing…':retry?'Retry':(via==='ssh'?'Pair via SSH':'Pair and connect'),'primary','sm', bz||blockedStore||(via==='code'&&p.code.some(c=>!c))?'disabled aria-disabled="true"':'')}${btn('a-back','Back','ghost','sm',off(bz),'a-back')}${btn('a-cancel','Cancel','ghost','sm',off(bz))}</div>`;
+}
+function pairError(er) {
+  const a = esc(A.alias);
+  const rv = er.revoke === 'ok' ? 'Ptah revoked the grant it had been issued (self-revoke succeeded). Nothing was stored.' : er.revoke === 'failed' ? 'Ptah could not revoke the issued grant: <strong>cleanup failed</strong>. The grant may stay valid on '+a+' until it expires in about 10 minutes. Open the worker on '+a+' and revoke grant <span class="fp">g_41c2</span>, or wait. No credential was stored here.' : '';
+  const fix = er.recover ? `<div class="flex flex-wrap gap-2 pt-2">${er.recover}</div>` : '';
+  switch (er.kind) {
+    case 'grant': return alertBox('err','The issued grant does not match your selection', `${er.detail} Ptah compared the returned workspace IDs with the list you chose before storing a credential. ${rv}`, 'pair-grant', fix);
+    case 'stale': return alertBox('err','A selected workspace is no longer registered', `${esc(er.detail)} Nothing was stored. Refresh the list and choose again.`, 'pair-stale', fix);
+    case 'ssh-down': return alertBox('err','SSH host unreachable', `Ptah could not open an SSH connection to ${a}. Nothing was stored and no pairing window was opened.<br><span class="text-xs text-base-content-muted">Details (sanitized): ssh: connect to host ${esc(routeOf(A.alias).host)} port 22: Connection timed out</span>`, 'pair-ssh');
+    case 'worker-down': return alertBox('err','Worker unreachable', `SSH to ${a} works, but nothing is listening for the worker on 127.0.0.1:41873. Nothing was stored. Check that ptah-worker is running on the machine, then retry.`, 'pair-worker');
+    case 'trust': return alertBox('err','Host key not trusted: pairing refused', `The host key of ${a} no longer matches the key you approved. Ptah sent no credential and ran no command. Go back to the Host key step and verify it again.`, 'pair-trust', `<div class="flex gap-2 pt-2">${btn('a-to-hk','Go to Host key step','outline','xs')}</div>`);
+    case 'incompatible': return alertBox('err','Incompatible worker version', `The worker on ${a} is 0.8.2; this app needs 0.9 or newer. Update ptah-worker on the machine, then retry. Nothing was stored.`, 'pair-incompat');
+    case 'code': return alertBox('err','The code is incomplete or wrong', er.detail || 'Enter all 8 characters. Nothing was stored.', 'pair-code');
+  }
+  return '';
+}
+/* ---- 7 summary ---- */
+function stepSummary() {
+  const d = A.done, m = d && mById(d.id); if (!m) return '';
+  const s = sOf(m), rq = reqs(m, s);
+  let h = stepHead(`<span class="font-mono">${esc(m.alias)}</span> is ${connStatus(m)==='connected'?'connected':'saved'}`, `Saved as ${labelOf(m.profile, m.ov)}.`);
+  h += alertBox(connStatus(m)==='connected'&&!rq.length?'ok':'warn', connStatus(m)==='connected'?'Connected':'Saved, needs attention', connStatus(m)==='connected'?'The credential works and the worker answered. The machine now appears in Machines.':'The machine is saved in Machines. '+ (rq.map(x=>x.t).join(' ')), 'summary-status');
+  h += `<div class="rounded-box border border-surface-border bg-base-200 p-3"><h3 class="mb-2 text-sm font-semibold">Enrollment result</h3><dl class="grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-[14rem_1fr]">
+   <dt class="text-base-content-muted">Host key</dt><dd>${badge('ok','✓','Verified')} <span class="fp text-xs">${esc(m.fp)}</span></dd>
+   <dt class="text-base-content-muted">Tunnel key</dt><dd>${m.tunnel==='hardened'?badge('ok','✓','Hardened'):m.tunnel==='unhardened'?badge('warn','⚠','Not hardened'):badge('idle','○','Normal key')}</dd>
+   <dt class="text-base-content-muted">Token storage</dt><dd>${m.store==='keyring'?badge('ok','✓','OS keyring'):badge('warn','⚠','Plaintext fallback')}</dd>
+   <dt class="text-base-content-muted">Workspace grant</dt><dd>${m.grant.map(g=>`<span class="font-mono">${esc(g)}</span>`).join(', ')}</dd>` +
+   SETTINGS.filter(x=>x.later||x.id==='mode').map(x=>`<dt class="text-base-content-muted">${x.label}</dt><dd class="flex flex-wrap gap-2">${optText(x.id, s[x.id])}${x.later?later():''}</dd>`).join('') + `</dl></div>`;
+  const g = keyGateNote(m.profile, s); if (g) h += alertBox('warn','Changed policy: tunnel key not required', g, 'gate-note-sum');
+  return h + `<div class="flex gap-2 pt-2">${btn('a-open','Open in Machines','primary')}</div>`;
+}
+
+/* ============================== ADD: behaviour ============================== */
+function openAdd(repairId = null) {
+  const prior = { sel:M.sel, panel:M.panel, mobile:M.mobile };
+  A = freshAdd(repairId, prior); screen = 'add'; $('#ctl-screen').value = 'add';
+  if (repairId) {
+    const m = mById(repairId); A.alias = m.alias; A.d = newDraft(m.profile, m.ov); A.step = firstStep();
+    enterStep();
+  }
+  focusAfter = repairId ? '#step-h' : '#alias'; render();
+}
+function firstStep() { const sk = skipSet(); let n = 1; while (sk.has(n)) n++; return n; }
+function enterStep() {
+  if (A.step === 3 && (A.hk.phase === 'idle')) startScan();
+  if (A.step === 5 && A.ws.phase === 'idle') fetchInv(A.op);
+  if (A.step === 6) { A.pair.err = null; if (sim === 'no-admin') A.pair.via = 'code'; }
+}
+function go(n, dir = 1) {
+  const sk = skipSet(); while (sk.has(n) && n > 1 && n < 7) n += dir;
+  if (A.repair && n < firstStep()) { cancelAdd(); return; }
+  A.step = Math.max(1, Math.min(7, n)); focusAfter = '#step-h'; enterStep(); render(); live(`Step ${A.step} of 7: ${STEPS[A.step-1]}.`);
+}
+function cancelAdd() {
+  const pr = A.prior || { sel:M.sel, panel:null, mobile:false }, rid = A.tk.rowId, row = rid && mById(rid);
+  A.op = ++opSeq; // discard any in-flight async result of this flow
+  screen = 'machines'; $('#ctl-screen').value = 'machines';
+  if (row && row.cleanup) { M.sel = rid; M.panel = 'fix'; M.mobile = true; focusAfter = '#fx-h'; live('Add cancelled. The pending cleanup is tracked in Machines.'); }
+  else { if (row && !row.wid && row.conn === 'unpaired') MACHINES.splice(MACHINES.indexOf(row), 1); M.sel = mById(pr.sel) ? pr.sel : (MACHINES[0] || {}).id; M.panel = pr.panel; M.mobile = pr.mobile; focusAfter = '#hdr-add'; live('Add machine cancelled. Back to Machines.'); }
+  A = freshAdd(); render();
+}
+function registerPendingRow() {
+  if (A.tk.rowId) return;
+  const e = effD(A.d), ex = MACHINES.find(m => m.alias === A.alias);
+  const row = ex || mk({id:A.alias, profile:A.d.profile, ov:A.d.ov, conn:'unpaired', trust:'verified', by:A.hk.mode || hostMode(), fp:A.hk.observed, tunnel:'unhardened', store:'none', grant:[], seen:'never', reason:'Added, but the tunnel-key install could not be rolled back. Cleanup is pending.'});
+  row.cleanup = true; row.fix = {phase:'pending', n:0, failAt:3}; row.tunnel = 'unhardened';
+  if (!ex) MACHINES.push(row); A.tk.rowId = row.id;
+}
+function runInstall() {
+  const tk = A.tk, op = A.op; tk.phase = 'running'; tk.n = 0; tk.failAt = -1; focusAfter = '#step-h'; render();
+  const failAt = (sim === 'install-fail' || sim === 'install-fail-pending') ? 3 : -1;
+  const tick = () => {
+    if (op !== A.op) return;
+    if (tk.n === failAt) { tk.failAt = failAt; if (sim === 'install-fail-pending') { tk.phase = 'pending'; tk.tries = 0; registerPendingRow(); focusAfter = '#a-tk-cleanup'; } else { tk.phase = 'failed'; focusAfter = '#a-tk-install'; } render(); live('Key install failed.'); return; }
+    tk.n++;
+    if (tk.n >= 5) { tk.phase = 'done'; tk.done = true; render(); live('Tunnel-only key verified.'); return; }
+    render(); setTimeout(tick, 450);
+  };
+  setTimeout(tick, 450);
+}
+function runPair() {
+  const p = A.pair, op = A.op, via = sim === 'no-admin' ? 'code' : p.via, sel = selection();
+  p.err = null; p.phase = 'busy'; p.stage = 0;
+  p.steps = via === 'ssh' ? ['Check token storage','Open the pairing window over SSH (alias identity)','Exchange the code with the worker','Validate the returned grant','Store the credential and connect'] : ['Check token storage','Exchange the code with the worker','Validate the returned grant','Store the credential and connect'];
+  const exch = via === 'ssh' ? 2 : 1, val = exch + 1;
+  let failAt = -1, err = null;
+  const mism = (ret) => ({kind:'grant', retry:true, revoke: sim === 'grant-broad-revoke-fails' ? 'failed' : 'ok', recover: btn('a-to-ws','Choose workspaces again','outline','xs'),
+    detail: `You chose ${sel.length} workspace${sel.length>1?'s':''} (${sel.join(', ')}); the grant returned ${ret.length} (${ret.join(', ')}).`});
+  if (sim === 'trust-refused') { failAt = 0; err = {kind:'trust'}; }
+  else if (sim === 'ssh-down' && via === 'ssh') { failAt = 1; err = {kind:'ssh-down'}; }
+  else if (sim === 'worker-down') { failAt = exch; err = {kind:'worker-down'}; }
+  else if (sim === 'incompatible') { failAt = exch; err = {kind:'incompatible'}; }
+  else if (sim === 'bad-code' && via === 'code') { failAt = exch; err = {kind:'code', detail:'The worker did not accept this code (wrong or expired). Nothing was stored.'}; }
+  else if (sim === 'ws-stale' && !A.ws.refreshed && sel.includes('ws_4c18')) { failAt = exch; err = {kind:'stale', detail:'notes (ws_4c18) is no longer registered on ' + A.alias + '.', recover: btn('a-to-ws','Refresh and choose again','outline','xs')}; }
+  else if (sim === 'grant-broad' || sim === 'grant-broad-revoke-fails') { failAt = val; const extra = (INV.find(x => !sel.includes(x.id)) || {id:'ws_c0de'}).id; err = mism(sel.concat(extra)); }
+  else if (sim === 'grant-narrow') { failAt = val; err = mism(sel.slice(0, -1).length ? sel.slice(0, -1) : []); err.detail = `You chose ${sel.length} workspaces (${sel.join(', ')}); the grant returned only ${Math.max(0, sel.length-1)} (${sel.slice(0,-1).join(', ') || 'none'}).`; }
+  render(); live('Pairing started.');
+  const tick = () => {
+    if (op !== A.op || p.phase !== 'busy') return;
+    if (p.stage === failAt) { p.phase = 'idle'; p.err = err; render(); live('Pairing failed: ' + (err.kind) + '.'); return; }
+    p.stage++;
+    if (p.stage >= p.steps.length) { p.phase = 'idle'; finishEnroll(); return; }
+    render(); setTimeout(tick, 450);
+  };
+  setTimeout(tick, 450);
+}
+function finishEnroll() {
+  const e = effD(A.d), pf = storagePreflight(), mode = e.hostKey === 'show' ? 'auto' : e.hostKey;
+  const tunnel = A.tk.done ? 'hardened' : e.keyRole === 'optional' ? 'normal' : 'unhardened';
+  const ex = A.repair ? mById(A.repair) : mById(A.tk.rowId) || MACHINES.find(m => m.alias === A.alias);
+  const row = ex || mk({id:A.alias, profile:A.d.profile});
+  Object.assign(row, { profile:A.d.profile, ov:{...A.d.ov}, conn:'connected', trust:'verified', by: A.hk.observed ? mode : (row.by || mode), fp:A.hk.observed || row.fp, newfp:undefined, tunnel, store:pf.kind==='ack'?'plaintext':'keyring', grant:selection().map(wsName), seen:'now', wid:'wk_' + Math.random().toString(16).slice(2,6), reason:'', cleanup:false, reachable:true, ver:'0.9.4' });
+  if (!ex) MACHINES.push(row);
+  A.done = {id:row.id}; A.step = 7; focusAfter = '#step-h'; render(); live(row.alias + ' is connected.');
+}
+function checkHk() {
+  const hk = A.hk; hk.check = { pasted:hk.pasted.trim(), alias:A.alias, observed:hk.observed, result: hk.pasted.trim() === hk.observed ? 'ok' : 'bad' };
+  focusAfter = hk.check.result === 'bad' ? '#paste' : '#a-hk-ok'; render(); live(hk.check.result === 'ok' ? 'Fingerprint matches.' : 'Fingerprint does not match. Connection blocked.');
+}
+
+/* ============================== MACHINES ============================== */
+const issues = m => {
+  const s = sOf(m), r = [];
+  if (m.trust !== 'verified' || blockers(m).some(b => b.area === 'host')) r.push('host');
+  if (m.cleanup) r.push('cleanup');
+  else if (m.tunnel !== 'hardened' && (s.keyRole !== 'optional')) r.push('tunnel');
+  if (m.store === 'unavailable' || m.store === 'plaintext') r.push('storage');
+  return r;
+};
+const TRUST_B = { verified:['ok','✓','Verified'], pending:['info','◌','Pending first reconnect'], required:['warn','○','Initial trust required'], changed:['err','✕','Changed — blocked'] };
+function stateRow(label, badgeHtml, note) { return `<dt class="text-base-content-muted">${label}</dt><dd class="flex flex-col gap-1">${badgeHtml}${note?`<span class="text-xs text-base-content-muted">${note}</span>`:''}</dd>`; }
+function riskPhrases(m) {
+  const p = [], b = blockers(m);
+  if (m.trust === 'changed') p.push('host key changed'); else if (m.trust === 'required') p.push('host key not trusted');
+  if (m.cleanup) p.push('cleanup pending'); else if (m.tunnel === 'unhardened') p.push('not hardened');
+  if (m.store === 'unavailable') p.push('keyring unavailable');
+  if (m.conn === 'unpaired') p.push('not paired');
+  return p.map(x => `<span class="font-semibold text-base-content">${x}</span>`).join(' · ');
+}
+function listRow(m, i) {
+  const st = connStatus(m), [k, g, t] = CONN[st], sel = M.sel === m.id, ink = {ok:'text-state-done', warn:'text-state-need', err:'text-state-err', info:'text-state-run', idle:'text-base-content-muted'}[k];
+  return `<li role="option" id="opt-${m.id}" data-act="pick" data-id="${m.id}" aria-selected="${sel}" tabindex="${sel?0:-1}" class="flex cursor-pointer flex-col gap-0.5 rounded-box border px-3 py-2 text-sm ${sel?'border-primary bg-base-300':'border-surface-border bg-base-100'}">
+    <span class="font-semibold">${esc(m.name)}</span>
+    <span class="flex items-center gap-1 text-xs"><span class="${ink}" aria-hidden="true">${m.busy?'<span class="spin">◌</span>':g}</span><span class="text-base-content">${t}</span><span class="text-base-content-muted">· last seen ${m.seen}</span></span>
+    <span class="text-xs text-base-content-muted">${labelOf(m.profile, m.ov)}${riskPhrases(m)?' · '+riskPhrases(m):''}</span></li>`;
+}
+function renderMachines() {
+  const m = mById(M.sel);
+  let list = '';
+  if (listState === 'loading') list = `<ul class="flex flex-col gap-2" aria-busy="true" aria-label="Loading machines">${[1,2,3].map(()=>`<li class="h-16 animate-pulse rounded-box bg-base-200"></li>`).join('')}</ul>`;
+  else if (listState === 'error') list = alertBox('err','Could not load machines','The registry could not be read. Nothing was changed.','list-err',`<div class="pt-2">${btn('list-retry','Retry','outline','xs')}</div>`);
+  else if (listState === 'empty' || !MACHINES.length) list = `<div class="flex flex-col gap-2 rounded-box border border-surface-border bg-base-200 p-4 text-sm"><p>No machines yet. Add a computer to run work on it from here.</p>${btn('hdr-add2','Add machine','primary','sm','','hdr-add')}</div>`;
+  else {
+    const q = (M.q||'').toLowerCase(), rows = MACHINES.filter(x => !q || x.name.includes(q) || x.alias.includes(q));
+    list = `<div class="flex flex-col gap-2"><label class="flex flex-col gap-1 text-xs" for="search">Search<input id="search" data-in="search" type="search" data-ptah-control class="input input-bordered input-sm" value="${esc(M.q||'')}" placeholder="Name or alias"/></label>` +
+      (rows.length ? `<ul role="listbox" aria-label="Machines" class="flex flex-col gap-2">${rows.map(listRow).join('')}</ul>` : `<p class="rounded-box border border-surface-border bg-base-200 p-3 text-sm" role="status">No machines match “${esc(M.q)}”.</p>`) + `</div>`;
+  }
+  const none = listState !== 'populated' || !m;
+  return `<div class="mx-auto flex max-w-6xl flex-col gap-4">
+    <header class="flex flex-wrap items-center justify-between gap-2"><h1 class="text-xl font-semibold">Machines</h1>${btn('hdr-add','Add machine','primary')}</header>
+    ${M.toast?`<p class="rounded-box border border-surface-border bg-base-200 px-4 py-2 text-sm" role="status" data-testid="toast">${esc(M.toast)} ${btn('toast-x','Dismiss','ghost','xs')}</p>`:''}
+    ${approvals()}
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-[16rem_1fr]">
+      <div class="${M.mobile&&!none?'hidden md:block':''}" data-testid="list-col">${list}</div>
+      <div class="${!M.mobile?'hidden md:block':''} min-w-0" data-testid="detail-col">${none?(listState==='populated'?'':`<p class="text-sm text-base-content-muted">Select a machine to see its security.</p>`):detail(m)}</div>
+    </div>${M.rm?removeDialog(mById(M.rm.id)):''}</div>`;
+}
+function approvals() {
+  const a = M.appr; if (!a.a1 && !a.a2) return '';
+  return `<section aria-labelledby="ap-h" class="flex flex-col gap-2 rounded-box border border-surface-border bg-base-200 p-3 text-sm"><h2 id="ap-h" class="text-sm font-semibold">Approvals waiting</h2>
+    ${a.a1?`<div class="flex flex-wrap items-center gap-2"><span class="flex-1">gatsby · refactor-auth wants to run <code class="fp">npm test</code></span>${btn('ap-allow','Allow','outline','xs')}${btn('ap-deny','Deny','ghost','xs')}</div>`:''}
+    ${a.a2?`<div class="flex flex-wrap items-center gap-2"><span class="flex-1">vps-ams · docs sweep wants to edit 3 files</span>${badge('idle','○','Watch only')}<span class="text-xs text-base-content-muted">Answer it in the session that owns it.</span></div>`:''}</section>`;
+}
+function conBanner(m) {
+  const st = connStatus(m), bl = blockers(m);
+  let h = '';
+  if (st === 'blocked') h += alertBox('err','Connection blocked', 'Ptah does not connect while these are unmet:<ul class="ml-4 mt-1 list-disc">' + bl.map(b=>`<li>${b.t}</li>`).join('') + '</ul>', 'blocked-banner');
+  if (st === 'reconnecting') h += `<div class="flex flex-wrap items-center gap-2 text-sm" role="status"><span class="spin text-state-run" aria-hidden="true">◌</span><span>${m.busy?esc(m.step):`Reconnecting, attempt ${m.attempt||1}. Next try in <span data-countdown="${m.next||12}">${m.next||12}</span> s.`}</span>${m.busy?'':btn('m-retry','Retry now','ghost','xs')}</div>`;
+  if (st === 'disconnected') h += `<div class="flex flex-wrap items-center gap-2 text-sm"><span>Not connected.</span>${btn('m-retry','Retry now','ghost','xs')}</div>`;
+  if (st === 'unreachable') h += alertBox('err','Worker unreachable','SSH may answer, but the worker did not. Ptah retries with backoff.','unreach',`<div class="pt-2">${btn('m-retry','Retry now','ghost','xs')}</div>`);
+  if (st === 'version') h += alertBox('warn','Version mismatch',`The worker on ${esc(m.alias)} is ${m.ver}; this app needs 0.9 or newer. Update ptah-worker on the machine, then retry.`,'ver',`<div class="pt-2">${btn('m-retry','Retry now','ghost','xs')}</div>`);
+  if (st === 'unpaired') h += alertBox('warn','Not paired',esc(m.reason||'No credential is saved.')+' Re-pair runs the host-key and workspace steps first.','unpaired');
+  return h;
+}
+function detail(m) {
+  const s = sOf(m), st = connStatus(m), [ck, cg, ct] = CONN[st], iss = issues(m), busy = m.fix.phase === 'running' || m.busy;
+  const rq = reqs(m, s), gate = keyGateNote(m.profile, s), w = customOf(m.profile, m.ov);
+  let h = `<div class="flex flex-col gap-4">
+   <div class="md:hidden">${btn('m-back','← All machines','ghost','xs')}</div>
+   <div class="flex flex-wrap items-start justify-between gap-2"><div class="flex flex-col gap-1"><h2 id="detail-h" tabindex="-1" class="text-lg font-semibold">${esc(m.name)}</h2><span class="text-xs text-base-content-muted">alias <span class="font-mono">${esc(m.alias)}</span> · last seen ${m.seen} · worker ${m.wid?`<span class="font-mono">${m.wid}</span>`:'ID not established yet'}</span></div>
+     <div class="flex flex-wrap gap-2">${btn('m-sess','Workspaces and sessions','outline','sm',off(m.conn==='unpaired'||st!=='connected','Connect the machine first.'))}${btn('m-repair','Re-pair','ghost','sm',off(busy))}${btn('m-remove','Remove','ghost','sm',off(busy))}</div></div>
+   <div class="flex flex-wrap items-center gap-2">${badge(ck, m.busy?'<span class="spin">◌</span>':cg, ct)}<span class="text-xs text-base-content-muted">Connection status, separate from the security states below.</span></div>
+   ${m.migratedNote?`<p class="text-xs text-state-done" role="status" data-testid="mig-note"><span aria-hidden="true">✓</span> ${m.migratedNote}</p>`:''}
+   ${conBanner(m)}`;
+  if (m.trust === 'changed') h += alertBox('err','Host key changed — connection blocked',`The key presented by ${esc(m.alias)} is not the one Ptah pinned. No credential is sent and no setup command runs. Verify the new key through a source you trust.`,'hk-changed',`<div class="pt-2">${btn('m-rv','Re-verify host key','primary','sm')}</div>`);
+  if (m.trust === 'required' && m.conn !== 'unpaired') h += alertBox('warn','Initial trust required','This host key has not been trusted on this computer. Ptah stays disconnected until you trust it.','hk-required',`<div class="pt-2">${btn('m-rv','Trust host key','primary','sm')}</div>`);
+  /* Security card: four independent states */
+  const tb = TRUST_B[m.trust];
+  h += `<section class="rounded-box border border-surface-border bg-base-200 p-[var(--ptah-surface-pad)]" aria-labelledby="sec-h"><div class="flex flex-wrap items-center justify-between gap-2"><div class="flex flex-wrap items-center gap-2"><h3 id="sec-h" class="text-sm font-semibold">Security</h3><strong class="text-sm" data-testid="m-label">${labelOf(m.profile, m.ov)}</strong>${m.migrated?badge('idle','○','Migrated as Trusted LAN'):''}</div>
+    <div class="flex flex-wrap gap-2">${btn('m-cp','Change profile','outline','xs',off(busy,'Wait for the running operation.'))}${m.trust==='verified'||m.trust==='pending'?btn('m-rv','Re-verify host key','outline','xs'):''}${iss.length?btn('m-fix',`Fix (${iss.length})`,'primary','xs'):''}</div></div>
+    ${w.length?`<p class="mt-2 text-xs text-state-need"><span aria-hidden="true">⚠</span> Weaker than preset: ${w.map(k=>S(k).label.toLowerCase()).join(', ')}.</p>`:''}
+    ${gate?`<p class="mt-2 text-xs text-state-need" data-testid="m-gate"><span aria-hidden="true">⚠</span> <strong>Changed policy: tunnel key not required.</strong> ${gate}</p>`:''}
+    <h4 class="mb-1 mt-3 text-xs font-semibold uppercase tracking-wide text-base-content-muted">Four independent states</h4>
+    <dl class="grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-[14rem_1fr]">
+      ${stateRow('Host trust', badge(...tb), m.trust==='pending'?'Pins automatically on the next successful reconnect; no input needed.':m.fp?`<span class="fp">${esc(m.fp)}</span> · pinned by ${m.by==='auto'?'first connection':m.by==='paste'?'typed fingerprint':'confirmation'}`:'')}
+      ${stateRow('Tunnel key', m.cleanup?badge('err','✕','Cleanup pending'):m.tunnel==='hardened'?badge('ok','✓','Hardened'):m.tunnel==='unhardened'?badge('warn','⚠','Not hardened'):badge('idle','○','Normal key'), m.cleanup?'A key line may still be authorized on the machine.':m.tunnel==='unhardened'&&s.keyRole==='required'?'Required by these settings.':'')}
+      ${stateRow('Credential storage', m.store==='keyring'?badge('ok','✓','OS keyring'):m.store==='plaintext'?badge('warn','⚠','Plaintext fallback'):m.store==='unavailable'?badge('err','✕','Keyring unavailable'):badge('idle','○','No credential'), m.store==='unavailable'?(s.storage==='required'?'These settings require an OS keyring.':'Settings allow a plaintext fallback.'):'')}
+      ${stateRow('Connectivity', badge(ck, cg, ct), 'Shows Connected only after requirements are revalidated and a reconnect succeeded.')}
+    </dl>
+    <h4 class="mb-1 mt-3 text-xs font-semibold uppercase tracking-wide text-base-content-muted">Saved settings (apply to future enrollment)</h4>
+    <dl class="grid grid-cols-1 gap-x-4 gap-y-2 text-sm sm:grid-cols-[14rem_1fr]">${SETTINGS.map(x=>`<dt class="text-base-content-muted">${x.label}</dt><dd class="flex flex-wrap items-center gap-2">${optText(x.id, s[x.id])}${x.later?later():''}</dd>`).join('')}</dl>
+    <div class="mt-3 rounded-box border border-surface-border bg-base-100 p-3 text-sm" data-testid="grant-card"><div class="text-xs text-base-content-muted">Current workspace grant (issued at pairing, unchanged by the settings above)</div>${m.grant.length?m.grant.map(g=>`<span class="mr-3 font-mono">${esc(g)}</span>`).join(''):'<span class="text-base-content-muted">None yet.</span>'}</div></section>`;
+  if (M.panel === 'cp') h += cpPanel(m);
+  if (M.panel === 'rv') h += rvPanel(m);
+  if (M.panel === 'fix') h += fixPanel(m);
+  if (M.panel === 'sess') h += sessPanel(m);
+  if (M.panel === 'sessview') h += sessView(m);
+  h += readiness(m);
+  return h + `</div>`;
+}
+const panelWrap = (id, title, body) => `<section class="rounded-box border border-primary bg-base-100 p-[var(--ptah-surface-pad)]" aria-labelledby="${id}-h"><h3 id="${id}-h" tabindex="-1" class="mb-2 text-sm font-semibold">${title}</h3><div class="flex flex-col gap-3">${body}</div></section>`;
+/* ---- Change profile ---- */
+function cpPanel(m) {
+  const d = M.cp, e = effD(d), validating = d.phase === 'validating', base = M.cpBase;
+  const same = d.profile === base.profile && JSON.stringify(Object.entries(d.ov).sort()) === JSON.stringify(Object.entries(base.ov).sort());
+  const r = reqs(m, e), bl = r.filter(x => x.kind === 'block');
+  let b = editor('m');
+  b += `<div class="rounded-box border border-surface-border bg-base-200 p-3 text-sm" data-testid="needs"><h4 class="mb-1 text-sm font-semibold">What this needs on ${esc(m.name)}</h4>${r.length?`<ul class="flex flex-col gap-1">${r.map(x=>`<li class="flex gap-2"><span class="${x.kind==='block'?'text-state-err':'text-state-need'}" aria-hidden="true">${x.kind==='block'?'✕':'⚠'}</span><span><strong>${{host:'Host trust',tunnel:'Tunnel key',storage:'Storage'}[x.area]}${x.kind==='block'?' (blocks connection)':''}:</strong> ${x.t}</span></li>`).join('')}</ul>`:'<p>Nothing else is needed. Requirements are met.</p>'}
+    ${bl.length?'<p class="mt-2 text-xs">After you apply, the connection drops and stays off until these are fixed. Fix (n) lists each step.</p>':''}
+    <p class="mt-2 text-xs text-base-content-muted">The workspace grant already issued is not widened or narrowed by this change.</p></div>`;
+  b += `<div class="flex flex-wrap items-center gap-2">${btn('cp-apply', validating?'Checking with the machine…':'Apply profile','primary','sm', same||validating?'disabled aria-disabled="true"':'')}${btn('cp-cancel','Cancel','ghost','sm',off(validating))}${same?'<span class="text-xs text-base-content-muted">No changes to apply.</span>':''}</div>`;
+  return panelWrap('cp', 'Change profile', b);
+}
+/* ---- Re-verify ---- */
+function rvPanel(m) {
+  const s = sOf(m), mode = s.hostKey === 'paste' ? 'paste' : 'confirm', R = M.rv, obs = R.observed;
+  const ok = mode === 'confirm' ? (R.confirmed && R.confirmed.observed === obs && R.confirmed.id === m.id) : (R.check && R.check.result === 'ok' && R.check.pasted === R.pasted.trim() && R.check.observed === obs && R.check.id === m.id);
+  const stale = mode === 'paste' && R.check && !ok, bad = mode === 'paste' && R.check && R.check.result === 'bad' && !stale;
+  let b = `<p class="text-sm">${m.trust==='required'?'Trust the host key of':'Replace the pinned host key of'} <span class="font-mono">${esc(m.alias)}</span>. The old pin stays active until you replace it. Method comes from this machine's effective setting: <strong>${optText('hostKey', s.hostKey)}</strong>.</p>
+    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">${m.fp?fpBlock(m.fp,'Pinned fingerprint'):fpBlock('none yet','Pinned fingerprint')}${fpBlock(obs,'Observed fingerprint')}</div>`;
+  if (mode === 'confirm') b += `<p class="text-sm">Compare the observed fingerprint with a source you trust. Pinning happens only after you confirm.</p>${ok?'<p class="text-sm text-state-done" role="status"><span aria-hidden="true">✓</span> Confirmed for this observed key.</p>':''}<div class="flex flex-wrap gap-2">${ok?btn('rv-apply','Pin this key and reconnect','primary'):btn('rv-confirm','The fingerprint matches — replace pin','primary')}${btn('rv-cancel','Cancel','ghost')}</div>`;
+  else b += `<form id="f-rv" data-form="rv" class="flex flex-col gap-2" novalidate><label class="flex flex-col gap-1 text-sm" for="rv-paste">Expected fingerprint (from a trusted source)<input id="rv-paste" data-in="rv-paste" data-ptah-control class="input input-bordered input-sm font-mono" value="${esc(R.pasted)}" autocomplete="off" spellcheck="false" ${bad?'aria-invalid="true" aria-describedby="rv-res"':''}/></label>
+    <div class="flex flex-wrap gap-2"><button type="submit" id="rv-check" data-ptah-button class="btn btn-sm btn-outline">Check fingerprint</button>${btn('rv-good','Paste matching (demo)','ghost','xs')}${btn('rv-bad','Paste mismatching (demo)','ghost','xs')}</div>
+    ${stale?`<span id="rv-res" class="text-xs text-state-need" role="status" data-testid="rv-stale"><span aria-hidden="true">⚠</span> The text or observed key changed since the last check. Check again.</span>`:''}${bad?`<span id="rv-res" class="text-xs text-state-err" role="alert"><span aria-hidden="true">✕</span> Does not match. The old pin stays and the connection stays blocked.</span>`:''}${ok?`<span id="rv-res" class="text-xs text-state-done" role="status"><span aria-hidden="true">✓</span> Matches the observed key.</span>`:''}</form>
+    <div class="flex flex-wrap gap-2">${btn('rv-apply','Replace pin and reconnect','primary','sm',ok?'':'disabled aria-disabled="true"')}${btn('rv-cancel','Cancel','ghost')}</div>`;
+  return panelWrap('rv', m.trust === 'required' ? 'Trust host key' : 'Re-verify host key', b);
+}
+/* ---- Fix ---- */
+function fixPanel(m) {
+  const s = sOf(m), f = m.fix, sshBlocked = m.trust === 'changed' || m.trust === 'required', card = (title, inner, kind) => `<li class="flex flex-col gap-2 rounded-box border border-surface-border p-3"><div class="flex flex-wrap items-center gap-2">${kind}<span class="text-sm font-semibold">${title}</span></div>${inner}</li>`;
+  let rows = '';
+  const running = f.phase === 'running';
+  if (m.trust === 'changed' || m.trust === 'required' || issues(m).includes('host')) rows += card('Host key', `<p class="text-sm">${m.trust==='verified'?'This setting needs a typed fingerprint.':'No setup command runs until the host key is verified, so the cards below are off.'}</p><div>${btn('fx-rv','Open host key check','primary','xs')}</div>`, badge('err','✕','Needs verification'));
+  if (m.cleanup) rows += card('Remote cleanup pending', `<p class="text-sm">A tunnel-key line may still be authorized for <span class="font-mono">${esc(m.alias)}</span>. Ptah removes it through your alias identity. By hand: delete the line ending "ptah-tunnel:${esc(m.alias)}" from ~/.ssh/authorized_keys.</p>${f.phase==='cleanup-failed'?alertBox('err','Cleanup failed again','The host did not accept the removal. The key stays inactive and was not used. Try again when the host is reachable.','fx-cleanup-failed'):''}<div>${btn('fx-cleanup', running?'Removing…':'Retry cleanup','primary','xs', sshBlocked||running?'disabled aria-disabled="true"':'')}</div>`, badge('err','✕','Cleanup pending'));
+  else if (issues(m).includes('tunnel')) rows += card('Install the tunnel-only key', `<p class="text-sm">${s.keyRole==='required'?'These settings require it; the machine is blocked until it is verified.':'Recommended; the machine shows Not hardened until it is verified.'} Setup runs through your alias identity. The check covers forward ok; shell, command, subsystem and remote listener requests refused; session denial confirmed.</p>
+     ${running||f.phase==='failed'||f.phase==='done'?`<ol class="flex flex-col gap-1 text-sm" aria-label="Install progress">${TK_STEPS.map((t,i)=>{const st=f.failAt===i?'fail':i<f.n?'ok':(i===f.n&&running?'run':'wait'); return `<li class="flex gap-2 ${{ok:'text-state-done',fail:'text-state-err',run:'text-state-run',wait:'text-base-content-muted'}[st]}"><span aria-hidden="true">${{ok:'✓',fail:'✕',run:'<span class="spin">◌</span>',wait:'○'}[st]}</span><span class="text-base-content">${t}</span></li>`;}).join('')}</ol>`:''}
+     ${f.phase==='failed'?alertBox('err','Install failed and rolled back','The new authorization was removed and the key deleted. Your SSH identity is unchanged.','fx-failed'):''}
+     <div>${btn('fx-tk', running?'Installing…':f.phase==='failed'?'Retry install':'Install tunnel-only key','primary','xs', sshBlocked||running?'disabled aria-disabled="true"':'')}</div>${sshBlocked?'<p class="text-xs text-state-need"><span aria-hidden="true">⚠</span> Off while the host key is not verified.</p>':''}`, badge(s.keyRole==='required'?'err':'warn', s.keyRole==='required'?'✕':'⚠','Not hardened'));
+  if (m.store === 'unavailable') rows += card('Make an OS keyring available', `<p class="text-sm">Unlock or install a keyring (for example GNOME Keyring or KWallet). Ptah can only check again; it does not move an existing token.</p>${f.kr==='still'?alertBox('warn','Still no keyring','Ptah checked again and found no protected storage. The connection stays off.','fx-kr-still'):''}${f.kr==='ok'?alertBox('ok','Keyring found','Storage is now the OS keyring. Ptah is reconnecting after revalidation.','fx-kr-ok'):''}<div>${btn('fx-kr','Check keyring again','outline','xs')}</div>`, badge('err','✕','Keyring unavailable'));
+  if (m.store === 'plaintext') rows += card('Token stored as plaintext', `<p class="text-sm">Ptah has no operation that moves an existing token into a keyring. Make a keyring available, then re-pair to store a fresh token there.</p><div>${btn('fx-repair','Re-pair this machine','outline','xs')}</div>`, badge('warn','⚠','Plaintext fallback'));
+  return panelWrap('fx', `Fix (${issues(m).length})`, `<ul class="flex flex-col gap-2">${rows||'<li class="text-sm">Nothing needs fixing.</li>'}</ul><div>${btn('fx-close','Close','ghost','sm',off(running,'Wait for the install to finish.'))}</div>`);
+}
+/* ---- Workspaces and sessions (existing behaviour, D7) ---- */
+function sessPanel(m) {
+  return panelWrap('ss','Workspaces and sessions', `<p class="text-xs text-base-content-muted">Existing screen, unchanged (D7). Shown here so entry and return are mapped.</p>
+   <ul class="flex flex-col gap-2 text-sm">${m.grant.map(g=>`<li class="flex flex-wrap items-center justify-between gap-2 rounded-box border border-surface-border p-2"><span class="font-mono">${esc(g)}</span><span class="flex gap-2">${btn('ss-open','Open session','outline','xs','data-s="'+esc(g)+'"')}${btn('ss-start','Start session','outline','xs','data-s="'+esc(g)+'"')}</span></li>`).join('')}</ul><div>${btn('ss-back','Return to overview','ghost','sm')}</div>`);
+}
+function sessView(m) { return panelWrap('sv','Session: '+esc(M.sessView||'')+' on '+esc(m.name), `<p class="text-sm text-base-content-muted">Session pane, unchanged (D7): transcript, composer, approval block, sync chip.</p><div class="flex flex-wrap gap-2">${btn('sv-cont','Continue','outline','xs')}${btn('sv-stop','Stop','outline','xs')}${btn('sv-detach','Detach','outline','xs')}${btn('ss-list','Return to list','ghost','xs')}</div>${M.svMsg?`<p class="text-xs text-base-content-muted" role="status">${esc(M.svMsg)}</p>`:''}`); }
+/* ---- Readiness ---- */
+function readiness(m) {
+  const R = M.ready || {phase:'idle', at:'2 minutes ago'};
+  const rows = [['ok','✓','Local: ssh client found'],['ok','✓','Local: Node.js 20'],[m.conn==='connected'?'ok':'warn', m.conn==='connected'?'✓':'⚠','Remote: worker reachable'],[m.ver<'0.9'?'warn':'ok', m.ver<'0.9'?'⚠':'✓','Remote: worker version '+m.ver]];
+  return `<section class="rounded-box border border-surface-border p-[var(--ptah-surface-pad)]" aria-labelledby="rd-h"><div class="flex flex-wrap items-center justify-between gap-2"><h3 id="rd-h" class="text-sm font-semibold">Readiness</h3><div class="flex gap-2">${btn('rd-retry',R.phase==='running'?'Checking…':'Retry checks','outline','xs',off(R.phase==='running'))}${btn('rd-copy','Copy report','ghost','xs')}</div></div>
+    <ul class="mt-2 flex flex-col gap-1 text-sm">${rows.map(([k,g,t])=>`<li class="flex gap-2"><span class="${{ok:'text-state-done',warn:'text-state-need'}[k]}" aria-hidden="true">${g}</span><span>${t}</span></li>`).join('')}</ul><p class="mt-1 text-xs text-base-content-muted">Checked ${R.at}.${R.copied?` <span role="status">Report copied.</span>`:''}</p></section>`;
+}
+/* ---- Remove dialog ---- */
+function removeDialog(m) {
+  if (!m) return '';
+  const R = M.rm, tl = m.tunnel === 'hardened' || m.cleanup, off0 = m.conn === 'unreachable' || m.conn === 'disconnected' || m.conn === 'unpaired';
+  let body = '';
+  if (R.phase === 'confirm') body = `<p class="text-sm">Remove <strong>${esc(m.name)}</strong>? ${tl?`Ptah first removes the tunnel-key line from ${esc(m.alias)} through your alias identity, then revokes the worker grant and deletes the local credential and row.`:'Ptah revokes the worker grant when it can, then deletes the local credential and row.'}</p>${off0?'<p class="text-xs text-state-need"><span aria-hidden="true">⚠</span> The machine is not connected, so its grant cannot be revoked now. It stays valid there until it expires.</p>':''}`;
+  if (R.phase === 'running') body = spin(R.step || 'Removing…');
+  if (R.phase === 'tunnelfail') body = alertBox('err','Tunnel line not removed',`Ptah could not reach ${esc(m.alias)} through your alias identity, so the key line may still be authorized. Retry, or remove the machine here and delete the line ending "ptah-tunnel:${esc(m.alias)}" from ~/.ssh/authorized_keys yourself.`,'rm-tfail');
+  if (R.phase === 'failed') body = alertBox('err','Could not remove the machine','The registry could not be written. Nothing was deleted and the machine is still in your list. Try again.','rm-fail');
+  const actions = R.phase === 'confirm' ? btn('rm-go','Remove','primary') + btn('rm-no','Cancel','ghost') : R.phase === 'running' ? '' : R.phase === 'tunnelfail' ? btn('rm-go','Retry','primary')+btn('rm-leave','Remove here, leave the line','outline')+btn('rm-no','Cancel','ghost') : btn('rm-go','Retry','primary')+btn('rm-no','Cancel','ghost');
+  return `<dialog-scrim><div role="alertdialog" aria-modal="true" aria-labelledby="rm-h" id="rm-dlg" class="flex w-full max-w-md flex-col gap-3 rounded-box border border-surface-border bg-base-100 p-4"><h2 id="rm-h" class="text-base font-semibold">Remove ${esc(m.name)}</h2>${body}<div class="flex flex-wrap gap-2">${actions}</div></div></dialog-scrim>`;
+}
+
+/* ============================== ACTIONS ============================== */
+const rr = () => { if (screen === 'machines') render(); };
+const M_ = () => mById(M.sel);
+const wide = () => window.innerWidth >= 768;
+function copyText(t) { try { navigator.clipboard && navigator.clipboard.writeText(t).catch(()=>{}); } catch (e) {} }
+function startRemove(go) {
+  const R = M.rm, m = mById(R.id), id = m.id, tl = m.tunnel === 'hardened' || m.cleanup, off0 = m.conn === 'unreachable' || m.conn === 'disconnected' || m.conn === 'unpaired';
+  R.phase = 'running'; R.step = tl && !R.leave ? `Removing the tunnel-key line on ${m.alias} through your alias identity…` : 'Revoking the grant and deleting the local credential…'; render();
+  const finish = () => {
+    if (!M.rm || M.rm.id !== id) return;
+    if (simM === 'remove-fails') { R.phase = 'failed'; rr(); focusAfter = '#rm-go'; render(); return; }
+    MACHINES.splice(MACHINES.indexOf(m), 1); M.rm = null; M.panel = null; M.cp = null; M.sel = (MACHINES[0] || {}).id; M.mobile = false;
+    M.toast = `${m.name} removed. ${off0 ? 'The worker grant could not be revoked because the machine was not connected; it stays valid there until it expires.' : 'The worker grant was revoked.'}${R.leave ? ' The tunnel-key line was left on the host: delete it by hand.' : ''}`;
+    focusAfter = '#hdr-add'; render(); live(M.toast);
+  };
+  setTimeout(() => {
+    if (!M.rm || M.rm.id !== id) return;
+    if (tl && !R.leave) {
+      if (simM === 'tunnel-remove-fails') { R.phase = 'tunnelfail'; render(); focusAfter = '#rm-go'; render(); return; }
+      R.step = 'Revoking the grant and deleting the local credential…'; render(); setTimeout(finish, 900);
+    } else finish();
+  }, 900);
+}
+const ACT = {
+  /* ---- add ---- */
+  'a-cancel': () => cancelAdd(),
+  'a-back': () => go(A.step - 1, -1),
+  'a-next': () => go(A.step + 1),
+  'a-hk-rescan': () => { A.hk.phase = 'idle'; startScan(); },
+  'a-hk-ok': () => { A.hk.mode = hostMode(); go(4); },
+  'a-hk-confirm': () => { A.hk.confirmed = {alias:A.alias, observed:A.hk.observed}; focusAfter = '#a-hk-ok'; render(); live('Fingerprint confirmed.'); },
+  'a-hk-refuse': () => { A.hk.confirmed = null; cancelAdd(); live('Fingerprint refused. The key stays untrusted and nothing ran.'); },
+  'demo-good': () => { A.hk.pasted = A.hk.observed; focusAfter = '#paste'; render(); },
+  'demo-bad': () => { A.hk.pasted = FP_OTHER; focusAfter = '#paste'; render(); },
+  'a-tk-install': () => runInstall(),
+  'a-tk-skip': () => { A.tk.done = false; go(5); },
+  'a-tk-later': () => cancelAdd(),
+  'a-back2': () => go(2, -1),
+  'a-tk-cleanup': () => {
+    const tk = A.tk, op = A.op; tk.phase = 'cleaning'; tk.cleanupFailed = false; render();
+    setTimeout(() => { if (op !== A.op) return; tk.tries++;
+      if (tk.tries === 1) { tk.phase = 'pending'; tk.cleanupFailed = true; render(); live('Cleanup failed again.'); }
+      else { const row = mById(tk.rowId); if (row) { row.cleanup = false; row.fix = {phase:'idle', n:0, failAt:-1}; } tk.phase = 'failed'; tk.cleanupFailed = false; render(); live('Remote cleanup completed.'); } }, 900);
+  },
+  'a-ws-refresh': () => { A.ws.refreshed = true; A.ws.phase = 'idle'; fetchInv(A.op); },
+  'man-add': () => FORM.man(),
+  'man-del': t => { A.ws.manual.splice(+t.dataset.i, 1); render(); },
+  'a-kr-check': () => { A.pair.checks++; render(); live(storagePreflight().kind === 'ok' ? 'Keyring found.' : 'Still no protected storage.'); },
+  'a-copy': () => { const c = cmdText(); copyText(c); A.pair.copied = c; focusAfter = '#a-copy'; render(); live('Copied the pairing command.'); },
+  'a-pair': () => runPair(),
+  'a-to-hk': () => { A.hk.phase = 'idle'; A.hk.check = null; A.hk.confirmed = null; A.pair.err = null; A.step = 3; enterStep(); focusAfter = '#step-h'; render(); },
+  'a-to-ws': () => { A.ws.phase = 'idle'; A.ws.refreshed = true; A.pair.err = null; go(5, -1); },
+  'a-open': () => { const id = A.done.id; A = freshAdd(); screen = 'machines'; $('#ctl-screen').value = 'machines'; M.sel = id; M.panel = null; M.mobile = true; focusAfter = '#detail-h'; render(); live('Opened in Machines.'); },
+  'tab': t => { A.pair.via = t.dataset.via; A.pair.err = null; focusAfter = '#tab-' + t.dataset.via; render(); },
+  'ov-reset': t => { const d = DR(t.dataset.ns); delete d.ov[t.dataset.sid]; d.errs = {}; d.adv = true; focusAfter = `#ov-${t.dataset.ns}-${t.dataset.sid}`; render(); live(labelOf(d.profile, d.ov)); },
+  'ov-reset-all': t => { const d = DR(t.dataset.ns); d.ov = {}; d.errs = {}; d.adv = true; focusAfter = `#adv-${t.dataset.ns} summary`; render(); live(labelOf(d.profile, d.ov)); },
+  /* ---- machines ---- */
+  'pick': t => { M.sel = t.dataset.id; M.panel = null; M.cp = null; M.mobile = true; focusAfter = wide() ? '#opt-' + t.dataset.id : '#detail-h'; render(); },
+  'list-retry': () => { listState = 'populated'; $('#ctl-list').value = 'populated'; render(); },
+  'hdr-add': () => openAdd(),
+  'toast-x': () => { M.toast = ''; focusAfter = '#hdr-add'; render(); },
+  'ap-allow': () => { M.appr.a1 = false; focusAfter = '#hdr-add'; render(); live('Approved.'); },
+  'ap-deny': () => { M.appr.a1 = false; focusAfter = '#hdr-add'; render(); live('Denied.'); },
+  'm-back': () => { M.mobile = false; focusAfter = '#opt-' + M.sel; render(); },
+  'm-repair': () => openAdd(M.sel),
+  'm-retry': () => reconnect(M.sel),
+  'm-cp': () => { const m = M_(); M.panel = 'cp'; M.cpBase = {profile:m.profile, ov:{...m.ov}}; M.cp = newDraft(m.profile, m.ov); focusAfter = '#cp-h'; render(); },
+  'cp-cancel': () => { M.panel = null; M.cp = null; focusAfter = '#m-cp'; render(); live('Change cancelled. Saved settings are unchanged.'); },
+  'cp-apply': () => {
+    const m = M_(), d = M.cp, id = m.id, base = Object.assign({}, DEFAULTS[M.cpBase.profile], M.cpBase.ov), e = effD(d);
+    d.phase = 'validating'; d.errs = {}; render();
+    setTimeout(() => {
+      if (M.cp !== d || M.sel !== id) return;
+      const changed = Object.keys(e).filter(k => e[k] !== base[k]);
+      if (simM === 'host-rejects' && changed.length) {
+        const f = changed.includes('lifetime') ? 'lifetime' : changed[0];
+        d.errs[f] = f === 'lifetime' ? `the worker on ${m.alias} (0.9.4) accepts a token lifetime of at most 90 days.` : `the worker on ${m.alias} (0.9.4) does not accept this value.`;
+        d.phase = 'rejected'; d.adv = true; focusAfter = `#ov-m-${f}`; render(); live('The host rejected the settings. Nothing was saved.'); return;
+      }
+      m.profile = d.profile; m.ov = {...d.ov}; M.panel = null; M.cp = null; afterChange(m); focusAfter = '#detail-h'; render();
+      live('Saved as ' + labelOf(m.profile, m.ov) + '. Connection: ' + CONN[connStatus(m)][2] + '.');
+    }, 700);
+  },
+  'm-rv': () => { const m = M_(); M.panel = 'rv'; M.rv = {id:m.id, pasted:'', check:null, confirmed:null, observed:m.newfp || FP_REAL}; focusAfter = '#rv-h'; render(); },
+  'fx-rv': () => ACT['m-rv'](),
+  'rv-confirm': () => { M.rv.confirmed = {id:M.rv.id, observed:M.rv.observed}; focusAfter = '#rv-apply'; render(); live('Confirmed.'); },
+  'rv-good': () => { M.rv.pasted = M.rv.observed; focusAfter = '#rv-paste'; render(); },
+  'rv-bad': () => { M.rv.pasted = FP_OTHER; focusAfter = '#rv-paste'; render(); },
+  'rv-cancel': () => { M.panel = null; focusAfter = '#m-rv'; render(); live('Cancelled. The old pin stays.'); },
+  'rv-apply': () => {
+    const m = M_(), s = sOf(m); m.trust = 'verified'; m.by = s.hostKey === 'paste' ? 'paste' : 'confirm'; m.fp = M.rv.observed; delete m.newfp; m.migratedNote = '';
+    M.panel = null; afterChange(m); focusAfter = '#detail-h'; render(); live('Host key pinned. Revalidating, then reconnecting.');
+  },
+  'm-fix': () => { M.panel = 'fix'; focusAfter = '#fx-h'; render(); },
+  'fx-close': () => { M.panel = null; focusAfter = '#m-fix'; render(); },
+  'fx-repair': () => openAdd(M.sel),
+  'fx-cleanup': () => {
+    const m = M_(), id = m.id; m.fix = {phase:'running', n:0, failAt:-1}; render();
+    setTimeout(() => { m.cleanupTries++; if (simM === 'cleanup-retry-fails' && m.cleanupTries === 1) m.fix = {phase:'cleanup-failed', n:0, failAt:-1}; else { m.cleanup = false; m.fix = {phase:'idle', n:0, failAt:-1}; afterChange(m); } rr(); live(m.cleanup ? 'Cleanup failed.' : 'Cleanup complete.'); }, 900);
+  },
+  'fx-tk': () => {
+    const m = M_(), id = m.id, f = m.fix = {phase:'running', n:0, failAt:-1}, failAt = (simM === 'install-fail' || simM === 'install-fail-pending') ? 3 : -1;
+    render();
+    const tick = () => {
+      if (f.n === failAt) { f.failAt = failAt; if (simM === 'install-fail-pending') { m.cleanup = true; m.fix = {phase:'idle', n:0, failAt:-1}; } else f.phase = 'failed'; focusAfter = (simM === 'install-fail-pending') ? '#fx-cleanup' : '#fx-tk'; rr(); live('Install failed.'); return; }
+      f.n++;
+      if (f.n >= 5) { m.tunnel = 'hardened'; m.fix = {phase:'idle', n:0, failAt:-1}; afterChange(m); rr(); live('Tunnel-only key verified.'); return; }
+      rr(); setTimeout(tick, 450);
+    };
+    setTimeout(tick, 450);
+  },
+  'fx-kr': () => { const m = M_(); m.fix.kr = null; render();
+    setTimeout(() => { if (simM === 'keyring-stays') m.fix.kr = 'still'; else { m.store = 'keyring'; m.fix.kr = 'ok'; afterChange(m); } rr(); live(m.fix.kr === 'ok' ? 'Keyring found.' : 'Still no keyring.'); }, 700); },
+  'm-sess': () => { M.panel = 'sess'; focusAfter = '#ss-h'; render(); },
+  'ss-back': () => { M.panel = null; focusAfter = '#m-sess'; render(); },
+  'ss-open': t => { M.sessView = t.dataset.s; M.panel = 'sessview'; M.svMsg = ''; focusAfter = '#sv-h'; render(); },
+  'ss-start': t => ACT['ss-open'](t),
+  'ss-list': () => { M.panel = 'sess'; focusAfter = '#ss-h'; render(); },
+  'sv-cont': () => { M.svMsg = 'Continue: existing behaviour, unchanged.'; render(); }, 'sv-stop': () => { M.svMsg = 'Stop: existing behaviour, unchanged.'; render(); }, 'sv-detach': () => { M.svMsg = 'Detach: existing behaviour, unchanged.'; render(); },
+  'rd-retry': () => { M.ready = {phase:'running', at:'now'}; render(); setTimeout(() => { M.ready = {phase:'idle', at:'just now'}; rr(); live('Readiness checks finished.'); }, 900); },
+  'rd-copy': () => { const m = M_(); copyText(`Readiness report for ${m.name}: worker ${m.ver}, connection ${CONN[connStatus(m)][2]}`); M.ready = Object.assign({phase:'idle', at:'2 minutes ago'}, M.ready||{}, {copied:true}); focusAfter = '#rd-copy'; render(); live('Report copied.'); },
+  'm-remove': () => { M.rm = {id:M.sel, phase:'confirm'}; focusAfter = '#rm-no'; render(); },
+  'rm-no': () => { M.rm = null; focusAfter = '#m-remove'; render(); },
+  'rm-go': () => startRemove(),
+  'rm-leave': () => { M.rm.leave = true; startRemove(); },
+};
+const CHANGE = {
+  prof: t => editorEvents(t, 'prof'), ov: t => editorEvents(t, 'ov'),
+  wsc: t => { A.ws.choice = t.value; A.ws.err = null; focusAfter = 'input[name=wsc]:checked'; render(); },
+  folder: t => { const id = t.dataset.id; A.ws.picked = t.checked ? [...A.ws.picked, id] : A.ws.picked.filter(x => x !== id); focusAfter = `[data-fk="f-${id}"]`; render(); },
+  ack: t => { A.pair.plainAck = t.checked; focusAfter = '#plain-ack'; render(); },
+};
+const INPUT = {
+  alias: t => { A.alias = t.value; A.aliasErr = ''; A.hk = freshAdd().hk; A.tk = freshAdd().tk; A.ws = freshAdd().ws; render(); },
+  paste: t => { A.hk.pasted = t.value; render(); },
+  man: t => { A.ws.manualDraft = t.value; },
+  search: t => { M.q = t.value; render(); },
+  'rv-paste': t => { M.rv.pasted = t.value; render(); },
+};
+const FORM = {
+  alias: () => {
+    const v = A.alias.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)) { A.aliasErr = v ? 'Use letters, digits, dot, dash or underscore (no spaces, not starting with a dash).' : 'Enter an SSH alias.'; focusAfter = '#alias'; render(); return; }
+    const ex = MACHINES.find(m => m.alias === v);
+    if (ex && connStatus(ex) === 'connected') { A.aliasErr = `<span class="font-mono">${esc(v)}</span> is already connected. Open it from Machines instead.`; focusAfter = '#alias'; render(); return; }
+    A.alias = v;
+    if (ex) { A.repair = ex.id; A.d = newDraft(ex.profile, ex.ov); go(firstStep()); return; }
+    go(2);
+  },
+  paste: () => checkHk(),
+  man: () => { const v = A.ws.manualDraft.trim(); if (v && !A.ws.manual.includes(v)) A.ws.manual.push(v); A.ws.manualDraft = ''; focusAfter = '#man'; render(); },
+  rv: () => { const R = M.rv; R.check = {id:R.id, pasted:R.pasted.trim(), observed:R.observed, result:R.pasted.trim() === R.observed ? 'ok' : 'bad'}; focusAfter = R.check.result === 'ok' ? '#rv-apply' : '#rv-paste'; render(); live(R.check.result === 'ok' ? 'Matches.' : 'Does not match.'); },
+};
+const root = $('#app');
+root.addEventListener('click', e => { const t = e.target.closest('[data-act]'); if (!t || t.disabled || t.getAttribute('aria-disabled') === 'true') return; const f = ACT[t.dataset.act]; if (f) f(t, e); });
+root.addEventListener('change', e => { const t = e.target.closest('[data-ch]'); if (t && CHANGE[t.dataset.ch]) CHANGE[t.dataset.ch](t); });
+root.addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.cell != null) { const i = +t.dataset.cell; A.pair.code[i] = t.value.slice(-1).toUpperCase(); A.pair.err = null; t.value = A.pair.code[i]; if (t.value && i < 7) $(`[data-cell="${i+1}"]`).focus(); return; }
+  if (t.dataset && INPUT[t.dataset.in]) INPUT[t.dataset.in](t);
+});
+root.addEventListener('submit', e => { e.preventDefault(); const f = FORM[e.target.dataset.form]; if (f) f(); });
+root.addEventListener('toggle', e => { const t = e.target; if (t.tagName === 'DETAILS' && t.dataset.ns) DR(t.dataset.ns).adv = t.open; }, true);
+root.addEventListener('paste', e => { const t = e.target; if (t.dataset && t.dataset.cell != null) { const x = (e.clipboardData.getData('text') || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 8); if (!x) return; e.preventDefault(); A.pair.code = Array.from({length:8}, (_, k) => x[k] || ''); A.pair.err = null; focusAfter = `[data-fk="c${Math.min(7, x.length)}"]`; render(); } });
+root.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.cell != null) { const i = +t.dataset.cell; if (e.key === 'Backspace' && !t.value && i > 0) $(`[data-cell="${i-1}"]`).focus(); if (e.key === 'ArrowLeft' && i > 0) $(`[data-cell="${i-1}"]`).focus(); if (e.key === 'ArrowRight' && i < 7) $(`[data-cell="${i+1}"]`).focus(); return; }
+  if (t.getAttribute('role') === 'tab') {
+    const tabs = [...root.querySelectorAll('[role=tab]')].filter(x => !x.disabled); let i = tabs.indexOf(t), n = i;
+    if (e.key === 'ArrowRight') n = (i + 1) % tabs.length; else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length; else if (e.key === 'Home') n = 0; else if (e.key === 'End') n = tabs.length - 1; else return;
+    e.preventDefault(); tabs[n].click(); return;
+  }
+  if (t.getAttribute('role') === 'option') {
+    const opts = [...root.querySelectorAll('[role=option]')]; let i = opts.indexOf(t);
+    if (e.key === 'ArrowDown') i = Math.min(opts.length - 1, i + 1); else if (e.key === 'ArrowUp') i = Math.max(0, i - 1); else if (e.key === 'Home') i = 0; else if (e.key === 'End') i = opts.length - 1; else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); t.click(); return; } else return;
+    e.preventDefault(); M.sel = opts[i].dataset.id; M.panel = null; M.cp = null; focusAfter = '#opt-' + M.sel; render();
+  }
+});
+/* Alertdialog: Escape closes, Tab stays inside */
+document.addEventListener('keydown', e => {
+  if (!M.rm || screen !== 'machines') return;
+  const dlg = $('#rm-dlg'); if (!dlg) return;
+  if (e.key === 'Escape' && M.rm.phase !== 'running') { e.preventDefault(); ACT['rm-no'](); return; }
+  if (e.key === 'Tab') {
+    const f = [...dlg.querySelectorAll('button:not([disabled])')]; if (!f.length) { e.preventDefault(); return; }
+    const first = f[0], last = f[f.length - 1];
+    if (!dlg.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
+setInterval(() => document.querySelectorAll('[data-countdown]').forEach(el => { const v = Math.max(0, +el.textContent - 1); el.textContent = v || 30; }), 1000);
+
+/* ============================== Wiring ============================== */
+function fillSelect(sel, list, val) { sel.innerHTML = list.map(([v, t]) => `<option value="${v}">${t}</option>`).join(''); sel.value = val; }
+function showSims() { $('#wrap-sim').hidden = screen !== 'add'; $('#wrap-simm').hidden = screen !== 'machines'; $('#wrap-list').hidden = screen !== 'machines'; }
+$('#ctl-theme').addEventListener('change', e => document.documentElement.dataset.theme = e.target.value);
+$('#ctl-screen').addEventListener('change', e => { screen = e.target.value; showSims(); if (screen === 'add') A = freshAdd(); render(); });
+$('#ctl-sim').addEventListener('change', e => { sim = e.target.value; const keep = A.step; A = freshAdd(A.repair, A.prior); render(); });
+$('#ctl-simm').addEventListener('change', e => { simM = e.target.value; });
+$('#ctl-list').addEventListener('change', e => { listState = e.target.value; render(); });
+$('#ctl-reset').addEventListener('click', () => location.href = location.pathname);
+fillSelect($('#ctl-sim'), SIMS_ADD, 'ok'); fillSelect($('#ctl-simm'), SIMS_MACH, 'ok');
+A = freshAdd(); showSims();
+/* Deep links for screenshots and review. ?theme=&screen=&sim=&simm=&list=&sel=&panel=&profile=&step=&ov= */
+const q = new URLSearchParams(location.search);
+if (q.get('theme')) { document.documentElement.dataset.theme = q.get('theme'); $('#ctl-theme').value = q.get('theme'); }
+if (q.get('screen')) { screen = q.get('screen'); $('#ctl-screen').value = screen; showSims(); }
+if (q.get('sim')) { sim = q.get('sim'); $('#ctl-sim').value = sim; }
+if (q.get('simm')) { simM = q.get('simm'); $('#ctl-simm').value = simM; }
+if (q.get('list')) { listState = q.get('list'); $('#ctl-list').value = listState; }
+if (q.get('sel')) { M.sel = q.get('sel'); M.mobile = true; }
+if (q.get('mobile') === '0') M.mobile = false;
+if (q.get('panel')) { const m = M_(); M.panel = q.get('panel'); if (M.panel === 'cp') { M.cpBase = {profile:m.profile, ov:{...m.ov}}; M.cp = newDraft(m.profile, m.ov); } if (M.panel === 'rv') M.rv = {id:m.id, pasted:'', check:null, confirmed:null, observed:m.newfp || FP_REAL}; if (M.panel === 'sess' && !m.grant.length) M.panel = null; }
+if (q.get('repair')) openAdd(q.get('repair'));
+else if (q.get('profile')) { A.alias = q.get('alias') || 'new-box'; A.d = newDraft(q.get('profile')); if (q.get('ov')) q.get('ov').split(',').forEach(p => { const [k, v] = p.split(':'); A.d.ov[k] = v; }); pruneOv(A.d); A.d.adv = !!q.get('ov'); A.step = +(q.get('step') || 2); A.hk.phase = 'idle'; if (A.step > 3) { A.hk.phase = 'ready'; A.hk.observed = FP_REAL; A.hk.pasted = FP_REAL; A.hk.confirmed = {alias:A.alias, observed:FP_REAL}; A.hk.check = {pasted:FP_REAL, alias:A.alias, observed:FP_REAL, result:'ok'}; } if (A.step > 4) A.tk.done = q.get('tk') !== '0'; if (A.step > 5 && q.get('ws') !== '0') { A.ws.phase = 'idle'; A.ws.choice = 'selected'; A.ws.picked = ['ws_7f3a','ws_21bc']; A.ws.phase='ready'; A.ws.inv = INV.map(x=>({...x})); A.ws.fetched='just now'; } enterStep(); }
+render();
+</script>
+</body>
+</html>
