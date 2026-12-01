@@ -1292,6 +1292,21 @@ describe('buildAgentNamespace — thin delegates', () => {
     );
   });
 
+  it('read() refuses an agent that belongs to another workspace, same as getStatus', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.getStatus.mockImplementation(() => {
+      throw new Error(
+        'Agent x exists but belongs to another workspace: its working directory is /other, and this call is scoped to /mine.',
+      );
+    });
+
+    await expect(buildAgentNamespace(deps).read('x')).rejects.toThrow(
+      /belongs to another workspace/,
+    );
+    expect(mocks.processManager.getStatus).toHaveBeenCalledWith('x');
+    expect(mocks.processManager.readOutput).not.toHaveBeenCalled();
+  });
+
   it('message() routes through sendToAgent and RETURNS the outcome', async () => {
     // The outcome must not be swallowed: `unsupported` means nothing was
     // delivered and `interrupt-resume` means a turn's partial work is gone.

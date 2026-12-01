@@ -869,6 +869,12 @@ export function buildAgentNamespace(
     },
 
     read: async (agentId, tail?, offset?) => {
+      // getStatus() already refuses an agent that exists but belongs to
+      // another workspace (and an unknown id) with the same clear message.
+      // readOutput() itself has no such check: without this, a caller
+      // recommended to fall back to a read (there is no completion push)
+      // could read another workspace's stdout/stderr.
+      agentProcessManager.getStatus(agentId);
       return agentProcessManager.readOutput(agentId, tail, offset);
     },
 
