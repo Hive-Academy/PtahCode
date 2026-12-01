@@ -6,11 +6,7 @@ import type {
   ISessionDriverLock,
   IWorkspaceLifecycleProvider,
 } from '@ptah-extension/platform-core';
-import type {
-  ConfigAutopilotGetResult,
-  ISdkPermissionHandler,
-  SessionId,
-} from '@ptah-extension/shared';
+import type { ISdkPermissionHandler, SessionId } from '@ptah-extension/shared';
 import type {
   HistoryReader,
   SessionMetadataReader,
@@ -171,22 +167,6 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
         undefined,
         pairingStatus.changed,
       );
-      // The engine applies a persisted autopilot level to every turn it
-      // runs (ConfigRpcHandlers.register, the Codex profile). The worker
-      // serves remote turns with manual approval only: it refuses to start
-      // on an auto-approving level and re-reads the setting before each turn.
-      const requireManualApproval = async (): Promise<void> => {
-        const response = await engine.transport.call<
-          Record<string, never>,
-          ConfigAutopilotGetResult
-        >('config:autopilot-get', {});
-        if (!response.success || !response.data)
-          throw new Error(
-            'The worker requires manual approval, and the autopilot setting is unreadable.',
-          );
-        runtime.assertManualApprovalSettings(response.data);
-      };
-      await requireManualApproval();
       let adminKey: Buffer;
       try {
         adminKey = await runtime.readAdminKey(options.paths);
@@ -346,18 +326,6 @@ export async function serveCommand(options: ServeOptions): Promise<void> {
       ): Promise<unknown> => {
         if (isAdmin) return admin(method, params);
         if (!grant || !peer) throw new Error('Authentication required');
-        if (method === 'session.start' || method === 'session.continue') {
-          try {
-            await requireManualApproval();
-          } catch (error) {
-            logger.error(
-              error instanceof Error
-                ? error.message
-                : 'Manual approval check failed',
-            );
-            throw error;
-          }
-        }
         // A workspace removed from the registry leaves every grant at once.
         const effective: WorkerGrant = {
           ...grant,
