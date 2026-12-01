@@ -10,6 +10,7 @@ import {
   CONNECTED_OVERLAY_POLICY,
   DROPDOWN_POSITIONS,
 } from '../shared/overlay-positions';
+import { PtahOverlayFirstPaintDirective } from '../shared/overlay-first-paint';
 
 /**
  * DropdownComponent - CDK Overlay Dropdown Wrapper
@@ -46,7 +47,7 @@ import {
   selector: 'ptah-dropdown',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [OverlayModule],
+  imports: [OverlayModule, PtahOverlayFirstPaintDirective],
   template: `
     <div cdkOverlayOrigin #trigger="cdkOverlayOrigin">
       <ng-content select="[trigger]" />

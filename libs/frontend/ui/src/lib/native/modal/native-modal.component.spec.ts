@@ -1,9 +1,19 @@
+import { Dialog } from '@angular/cdk/dialog';
 import { CdkConnectedOverlay, FlexibleConnectedPositionStrategy } from '@angular/cdk/overlay';
-import { ChangeDetectionStrategy, Component, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, signal, TemplateRef, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { PtahRichSelectComponent } from '../../form-controls/rich-select/rich-select.component';
-import { NativeModalComponent, NativeModalLayout, NativeModalSize } from './native-modal.component';
+import { NativeModalComponent, NativeModalLayout, NativeModalSize, openPtahDialog } from './native-modal.component';
+
+/** Bare template host, so the shared dialog factory can be exercised on its own. */
+@Component({
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<ng-template #content><p>Dialog body</p></ng-template>`,
+})
+class TemplateHostComponent {
+  readonly content = viewChild.required<TemplateRef<unknown>>('content');
+}
 
 @Component({
   imports: [NativeModalComponent, PtahRichSelectComponent],
@@ -76,6 +86,28 @@ describe('NativeModalComponent', () => {
     const search = document.querySelector<HTMLInputElement>('.cdk-overlay-pane .ptah-select__search') as HTMLInputElement;
     return { trigger, search };
   }
+
+  it('centers the dialog inside openPtahDialog, before any render hook runs', () => {
+    const templateFixture = TestBed.createComponent(TemplateHostComponent);
+    templateFixture.detectChanges();
+    const ref = openPtahDialog(
+      TestBed.inject(Dialog),
+      templateFixture.componentInstance.content(),
+      {},
+      () => undefined,
+      () => true,
+      () => true,
+    );
+    // No change detection between the factory returning and this read, so only
+    // its own synchronous apply can have aligned the wrapper. Without it the CDK
+    // leaves `flex-start`/`stretch` until `afterNextRender`, which paints the
+    // dialog top-left and stretched for one frame.
+    const wrapper = document.querySelector<HTMLElement>('.cdk-global-overlay-wrapper');
+    expect(wrapper?.style.justifyContent).toBe('center');
+    expect(wrapper?.style.alignItems).toBe('center');
+    ref.close();
+    templateFixture.destroy();
+  });
 
   it('attaches the dialog only while its controlled open input is true', async () => {
     expect(dialog()).toBeNull();

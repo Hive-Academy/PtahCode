@@ -29,6 +29,7 @@ import {
   CONNECTED_OVERLAY_POLICY,
   registerConnectedChild,
 } from '../../overlays/shared/overlay-positions';
+import { PtahOverlayFirstPaintDirective } from '../../overlays/shared/overlay-first-paint';
 import { PtahFieldControlRef } from '../../surfaces/field-control-ref';
 import { PtahSelectIconDirective } from './rich-select-icon.directive';
 import {
@@ -65,7 +66,7 @@ const PANEL_MOVES = new Map<string, ActiveMove>([
 @Component({
   selector: 'ptah-select',
   standalone: true,
-  imports: [NgTemplateOutlet, CdkConnectedOverlay],
+  imports: [NgTemplateOutlet, CdkConnectedOverlay, PtahOverlayFirstPaintDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [
     { provide: PtahFieldControlRef, useExisting: forwardRef(() => PtahRichSelectComponent) },
