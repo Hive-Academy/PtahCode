@@ -214,6 +214,12 @@ export interface AISessionConfig {
   /** Ordered governing plugin-config roots, nearest ancestor first. Internal session context. */
   readonly pluginConfigAncestorRoots?: readonly string[];
   readonly maxTokens?: number;
+  /**
+   * Cap on agentic turns for one query. Absent uses the builder's default
+   * (`DEFAULT_SESSION_MAX_TURNS`). Tokens and turns are unrelated units, so
+   * `maxTokens` never feeds this cap.
+   */
+  readonly maxTurns?: number;
   readonly systemPrompt?: string;
   readonly model?: string;
   readonly temperature?: number;

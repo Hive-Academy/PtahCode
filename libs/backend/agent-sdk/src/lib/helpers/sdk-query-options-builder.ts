@@ -536,6 +536,13 @@ async function* withInitialQueryContext(
   }
 }
 
+/**
+ * Turn cap for a query whose `AISessionConfig` sets no `maxTurns`. Generous
+ * enough for long unattended child sessions, still a backstop against a query
+ * looping forever (TASK_2026_2378 D1).
+ */
+export const DEFAULT_SESSION_MAX_TURNS = 1000;
+
 /** Tools that spawn a subagent; the SDK has shipped it under both names. */
 const SUBAGENT_SPAWN_TOOLS: readonly string[] = ['Task', 'Agent'];
 
@@ -2683,23 +2690,15 @@ export class SdkQueryOptionsBuilder {
   }
 
   /**
-   * Calculate max turns from session config.
+   * The query's turn cap: `sessionConfig.maxTurns`, else
+   * `DEFAULT_SESSION_MAX_TURNS`.
    *
-   * Safety limit: returns a default cap when no explicit maxTokens is set.
-   * Without this, the SDK runs unlimited agentic turns — each turn is an
-   * API round-trip that consumes provider quota. On metered APIs, runaway
-   * sessions can exhaust budgets quickly.
-   *
-   * Default: 200 turns — generous enough for complex multi-step tasks,
-   * but prevents infinite loops from burning through quota.
+   * Safety limit: without a cap the SDK runs unlimited agentic turns, and each
+   * turn is a provider round-trip. `maxTokens` is deliberately not used —
+   * tokens and turns are unrelated units (TASK_2026_2378 D1).
    */
-  private calculateMaxTurns(
-    sessionConfig?: AISessionConfig,
-  ): number | undefined {
-    if (sessionConfig?.maxTokens) {
-      return Math.floor(sessionConfig.maxTokens / 1000);
-    }
-    return 200;
+  private calculateMaxTurns(sessionConfig?: AISessionConfig): number {
+    return sessionConfig?.maxTurns ?? DEFAULT_SESSION_MAX_TURNS;
   }
 
   private ptahUiHintEnabled(sessionConfig?: AISessionConfig): boolean {
