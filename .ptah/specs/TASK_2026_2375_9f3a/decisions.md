@@ -180,3 +180,103 @@ libraries (`agent-sdk`, `cli-agent-runtime`) and the unmerged sibling branch abo
 in-process coordinator reading and editing everything keeps the two gaps and the sibling branch
 consistent. One independent code-logic review runs on the full diff before the first push (lean
 rule 5), rather than per-batch lane reviews.
+
+## Cross-family review (Codex), fix round on PR #1601
+
+A Codex CLI lane reviewed the full diff `origin/main...HEAD` independently of the earlier
+in-process (Claude) review; full text in `review-crossfamily.md`. Verdict REVISE, 0 blocking,
+2 serious. Both serious findings were verified against the code (not taken on trust) and fixed:
+
+1. **A YOLO child's `ExitPlanMode` bypassed the live-parent routing entirely.**
+   `sdk-permission-handler.ts`'s YOLO unattended-auto-approve shortcut excluded `AskUserQuestion`
+   and `EnterPlanMode` but not `ExitPlanMode`, so a child whose inherited level resolved to
+   `yolo` had its plan exit silently auto-approved before ever reaching
+   `decideUnattendedToolCall` — contradicting this task's own stated rule that a child's plan
+   approval always goes to a live parent, YOLO or not (see the method's own doc comment, and the
+   updated `agent-lanes` SKILL.md text: "A child CAN call AskUserQuestion and enter plan mode...
+   shown in your tab"). Fixed by adding `ExitPlanMode` to that exclusion list, so it always falls
+   through to the routing/fallback logic like the other two tools. New tests: "ExitPlanMode still
+   routes to the live parent, instead of auto-approving" and a sibling no-live-parent regression
+   test, in the existing `YOLO level` describe block
+   (`sdk-permission-handler.unattended.spec.ts`).
+2. **A delivered `AskUserQuestion` with an empty `questions` array never set an idle timer**, so
+   it could park forever once routed to a live parent (previously a child's `AskUserQuestion` was
+   denied immediately with no parent-tab routing, so this path was unreachable for a child; the
+   same gap was always latent for a main-chat question too). Fixed in
+   `ask-user-question.service.ts` by removing the `questions.length > 0` guard on the idle timer,
+   so every delivered request is bounded regardless of its question count; an empty array
+   resolves with `{}` answers at the timeout instead of never resolving. New test: "settles a
+   delivered request with an empty questions array once the idle timeout elapses"
+   (`ask-user-question.service.spec.ts`).
+
+A third claim, filed as **moderate** by the reviewer but confirmed as an actual broken test by
+running it (not by severity label): the PR's changed `tool-description.builder.ts` text changes
+`ptah_agent_spawn`'s serialized MCP schema hash, and
+`vscode-lm-tools/.../effective-tool-list.spec.ts` snapshot-tests that hash. The project list
+previously used for `npm run verify -- --related` never included `@ptah-extension/vscode-lm-tools`
+even though this PR touches a file in it — a real scoping gap in every verify run so far on this
+task. Running the spec directly confirmed 3 snapshot failures (`ptah_agent_spawn`'s hash only);
+updated the 3 stored snapshots (`jest -u`) to the new, intended hash. `vscode-lm-tools` is now
+included in this task's lint/typecheck/test re-run and must be included in any future verify
+command for this branch.
+
+Remaining moderate/minor findings (SDK's `ExitPlanMode` input contract allowing an omitted `plan`
+field, a network-only lane-resume snapshot falling to the host's Ask default under a YOLO parent,
+the stale-description wording in the tool/skill text about inheritance outside YOLO, and the
+resume-path refusal code being replaced by a generic one) are left open per the "fix
+blocking/serious only, do not add scope" instruction for this review round. None of them is a
+hang, a silent security bypass, or a CI-breaking failure; each is a real, narrow follow-up worth a
+separate task, not a reason to hold this PR.
+
+## PR #1601 CI results on the pre-fix-round head, and the follow-up fix
+
+CI ran on `40adaab19d` (before the two serious-issue fixes above were committed) and failed on
+three independent grounds, all re-checked against the code rather than assumed:
+
+1. The `vscode-lm-tools` snapshot failure above (`test (shard 2/4)`) — already fixed by the
+   snapshot update.
+2. `checks / degradation-audit (swallowed-failure ratchet + self-test)` flagged two NEW
+   `catch-return-sentinel` sites, `apps/ptah-electron/src/di/phase-2-libraries.ts:912` and
+   `libs/backend/cli-engine/src/lib/container.ts:906` (both baselines were `0`), for the
+   `sessionLiveness.isSessionLive` `catch { return false }` added by this PR's Gap 1 DI wiring.
+   The swallow is intentional (see the function's own doc comment: a resolution failure before
+   the adapter is bound means "no live session", the only truthful default) but was not
+   suppressed per the tool's convention. Fixed by adding a `// degradation-audit:
+   optional-capability - ...` comment inside each `catch` block (the tool's own suppression
+   zones require a `//` comment adjacent to the construct, not a `/** */` doc comment several
+   lines above it).
+3. `electron-e2e (shard 3/4)` failed on `lifecycle.spec.ts` "default-mode launch shuts down
+   promptly" with `Renderer did not load ... ERR_FAILED (-2) loading
+   .../dist/apps/ptah-electron/renderer/index.html`. Confirmed this is pre-existing CI flake, not
+   caused by this PR, by checking `gh run list --workflow "Electron E2E"`:
+   - `main`'s own last 5 runs all FAIL too, every time on the unrelated `electron-e2e-perf` job,
+     never on `lifecycle.spec.ts` — so `main` itself is not green right now, independent of this
+     branch.
+   - Two other, unrelated open branches (`fix/cdk-overlay-first-frame-position`,
+     `feat/worker-allow-autopilot`) each failed `electron-e2e` on a DIFFERENT spec
+     (`auto-updater.spec.ts`, shard 1/4) around the same time window, confirming the suite flakes
+     on different specs/shards for unrelated diffs, not specifically on this PR's files.
+   - Nothing in this PR's diff touches the renderer build, bootstrap ordering, or
+     `lifecycle.spec.ts`; the DI changes only add a new container registration behind existing
+     tokens, and the electron boot log shows every step up to window creation succeeding before
+     the `ERR_FAILED` load error, which is a Chromium-level load/timing fault, not a DI fault.
+   Re-confirmed, not re-run locally, per CLAUDE.md ("never run e2e locally unless asked" /
+   "report a failed check, do not silently retry it").
+
+## Local `npm run verify -- --related -p ...` (now including `vscode-lm-tools`)
+
+16/17 tasks succeeded, 3 cached. The one local failure,
+`vscode-lm-tools/code-namespace.nav.spec.ts` "searches the canonical path it checked, not the
+symlink", is `EPERM: operation not permitted, symlink ...` — this Windows account cannot create
+filesystem symlinks (no Developer Mode / admin), a pre-existing local-machine limitation, not a
+code defect: the spec file has zero diff against `main` on this branch, and CI's Linux runners
+create symlinks without elevation. Not a reason to hold the PR; CI is the real gate for this
+project per CLAUDE.md's two-level check.
+
+Also removed a leftover temporary file from the previous session,
+`apps/ptah-electron-e2e/src/specs/harness/_visual-check-child-label.spec.ts` — it was explicitly
+a scratch spec for one manual visual check ("not part of the suite — deleted after the manual
+visual review") and was never run (the companion `screenshots/` directory was empty). Running it
+would require the Electron e2e harness, which this task's verification rules do not permit
+without a direct user request; it is not needed for the behavior it was checking (the
+`childLabel` badge), which is already covered by `question-card.component.spec.ts`.

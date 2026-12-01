@@ -332,6 +332,51 @@ describe('SdkPermissionHandler — unattended session policy', () => {
 
       expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
     });
+
+    it('ExitPlanMode still routes to the live parent, instead of auto-approving', async () => {
+      const h = makeHarness({ liveSessions: new Set([OTHER_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: OTHER_TAB, childLabel: 'fix (branch)' }),
+      );
+
+      const pending = invoke(
+        h.callbackFor(CHILD_TAB, 'yolo'),
+        'ExitPlanMode',
+        { plan: 'do the thing' },
+      );
+      await flushMicrotasks();
+
+      const requests = h.permissionRequests();
+      expect(requests).toHaveLength(1);
+      expect(requests[0].payload).toMatchObject({
+        toolName: 'ExitPlanMode',
+        tabId: OTHER_TAB,
+        childLabel: 'fix (branch)',
+      });
+
+      const id = requests[0].payload['id'] as string;
+      h.handler.handleResponse(id, { id, decision: 'allow' });
+
+      await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+    });
+
+    it('ExitPlanMode with no live parent falls back to allow, not a silent YOLO auto-approve', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy());
+
+      const result = await invoke(
+        h.callbackFor(CHILD_TAB, 'yolo'),
+        'ExitPlanMode',
+        { plan: 'do the thing' },
+      );
+
+      expect(result).toEqual({
+        behavior: 'allow',
+        updatedInput: { plan: 'do the thing' },
+      });
+      expect(h.permissionRequests()).toHaveLength(0);
+    });
   });
 
   describe('denied at once', () => {

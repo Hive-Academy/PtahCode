@@ -895,6 +895,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         unattendedPolicy &&
         toolName !== 'AskUserQuestion' &&
         toolName !== 'EnterPlanMode' &&
+        toolName !== 'ExitPlanMode' &&
         (levelResolver ? levelResolver() : this._permissionLevel) === 'yolo'
       ) {
         this.logger.info(

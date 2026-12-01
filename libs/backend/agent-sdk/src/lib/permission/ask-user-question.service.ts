@@ -194,7 +194,7 @@ export class AskUserQuestionService {
       }
 
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
-      if (ASK_USER_QUESTION_IDLE_TIMEOUT_MS > 0 && questions.length > 0) {
+      if (ASK_USER_QUESTION_IDLE_TIMEOUT_MS > 0) {
         idleTimer = setTimeout(() => {
           const pending = this.registry.getPending(requestId);
           if (!pending) return;

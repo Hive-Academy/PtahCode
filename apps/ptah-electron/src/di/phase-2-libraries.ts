@@ -910,6 +910,9 @@ export function registerElectronSdkSessionLivenessLookup(
         const adapter = container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER);
         return adapter.isSessionActive(SessionId.from(routingId));
       } catch {
+        // degradation-audit: optional-capability - the adapter is bound later in
+        // composition; resolving before then means no live session, the only
+        // truthful default for a child's parent-routing check.
         return false;
       }
     },
