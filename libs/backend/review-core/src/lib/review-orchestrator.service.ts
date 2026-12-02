@@ -1,4 +1,5 @@
 import { inject, injectable } from 'tsyringe';
+import { GitHubReviewError, describeNetworkCause } from '@ptah-extension/review-github';
 import { CandidateFindingSchema, VerifierVerdictSchema, type IGitHubReviewPort, type RepoIdentity } from '@ptah-extension/review-contracts';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
@@ -111,8 +112,9 @@ export class ReviewOrchestratorService {
   async syncThreads(selectedRepo?: RepoIdentity, signal?: AbortSignal): Promise<number> {
     let changed = 0;
     const settings = await this.settingsStore.getSettings();
-    for (const repo of settings?.repositories.filter((entry) => entry.enabled &&
+    for (const entry of settings?.repositories.filter((entry) => entry.enabled &&
       (!selectedRepo || entry.owner === selectedRepo.owner && entry.name === selectedRepo.name)) ?? []) {
+      const repo: RepoIdentity = { owner: entry.owner, name: entry.name };
       if (signal?.aborted) break;
       try {
         let pullPage = 1;
@@ -206,7 +208,7 @@ export class ReviewOrchestratorService {
     const settings = await this.settingsStore.getSettings();
     let count = 0;
     for (const repo of settings?.repositories.filter((entry) => entry.enabled) ?? []) {
-      try { count += await this.pollAndRecord(repo); }
+      try { count += await this.pollAndRecord({ owner: repo.owner, name: repo.name }); }
       catch (error: unknown) { this.logger.error('Review discovery failed', error instanceof Error ? error : new Error(String(error))); }
     }
     return count;
@@ -236,6 +238,14 @@ export class ReviewOrchestratorService {
     let coverage: ReviewStatusCoverage = { completedLenses: 0, totalLenses: 0, published: false };
     let failureStage: ReviewFailureStage = 'discovery';
     let attemptDeadline = Date.now() + REVIEW_ATTEMPT_WINDOW_MS;
+    // Guard checks are outside pipeline stages; retain 'other' if one throws.
+    const guard = async (): Promise<boolean> => {
+      const previous = failureStage;
+      failureStage = 'other';
+      const result = await this.guard(claim, signal);
+      failureStage = previous;
+      return result;
+    };
     const pendingHeartbeats = new Set<Promise<void>>();
     const heartbeat = setInterval(() => {
       if (signal?.aborted) return;
@@ -251,12 +261,12 @@ export class ReviewOrchestratorService {
     try {
       await this.statuses?.claimed(claim, this.lenses.selectedLensCount);
       if (signal?.aborted) { status = 'partial'; return; }
-      if (!await this.guard(claim, signal)) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
+      if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'context';
       const context = await this.stage(claim, 'context', 0, ContextSchema, () => this.context.run(claim, attemptDeadline, signal), signal);
       if (!context) { status = 'partial'; return; }
       if (signal?.aborted) { status = 'partial'; return; }
-      if (!await this.guard(claim, signal)) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
+      if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'lanes';
       // One lane-choice state per attempt: lane settings and catalogs are read once, the lane list per role.
       const lanes = this.laneSelection.beginAttempt(signal);
@@ -267,7 +277,7 @@ export class ReviewOrchestratorService {
           'reason' in triage && triage.reason === 'deadline') { status = 'partial'; return; }
       if (!triage || (typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'partial')) status = 'partial';
       if (signal?.aborted) { status = 'partial'; return; }
-      if (!await this.guard(claim, signal)) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
+      if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       const lensResults = await this.lenses.run(claim, context, attemptDeadline, lanes, signal,
         (completed, total) => this.statuses?.lensCompleted(claim, completed, total) ?? Promise.resolve());
       coverage = { completedLenses: lensResults.filter((entry) => entry.result.status === 'completed').length,
@@ -276,7 +286,7 @@ export class ReviewOrchestratorService {
       if (lensResults.some((entry) => entry.result.status === 'partial')) status = 'partial';
       if (lensResults.length > 0 && lensResults.every((entry) => entry.result.status === 'partial' && entry.result.reason === 'deadline')) return;
       if (signal?.aborted) { status = 'partial'; return; }
-      if (!await this.guard(claim, signal)) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
+      if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'verification';
       const verdicts = await this.stage(claim, VERIFICATION_STAGE.name, VERIFICATION_STAGE.ordinal, VerificationSchema,
         () => this.verification.run(claim, context, lensResults, attemptDeadline, lanes, signal), signal, verificationRetry);
@@ -285,7 +295,7 @@ export class ReviewOrchestratorService {
       acceptedSeverities = verdicts.filter((entry) => entry.result.status === 'completed' &&
         'verdict' in entry.result.output && entry.result.output.verdict === 'accepted').map((entry) => entry.finding.severity);
       if (signal?.aborted) { status = 'partial'; return; }
-      if (!await this.guard(claim, signal)) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
+      if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'publication';
       publicationBlocked = !this.policy.publication(await this.environment.settings(),
         await this.environment.baseConfig(claim.repo, context.baseSha), claim.repo).allowed;
@@ -302,7 +312,10 @@ export class ReviewOrchestratorService {
       } else {
         status = 'failed';
         const failure = classifyReviewFailure(error, failureStage);
-        this.logger.error(new Error('Review attempt failed: ' + failure.message), { attemptId: claim.attemptId, ...failure });
+        const cause = error !== null && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+        const causeCode = describeNetworkCause(cause);
+        this.logger.error(new Error('Review attempt failed: ' + failure.message), { attemptId: claim.attemptId, ...failure,
+          ...(causeCode && /^[\w.-]{1,80}$/.test(causeCode) ? { causeCode } : {}) });
         try {
           await this.repository.saveFailure(claim.attemptId, failure);
         } catch (_saveError: unknown) {
@@ -327,7 +340,23 @@ export class ReviewOrchestratorService {
     if (signal?.aborted) return false;
     await resolveReviewRoots(this.environment, claim.repo);
     if (signal?.aborted) return false;
-    const pull = await this.github.getPull(claim.repo, claim.prNumber);
+    let pull: Awaited<ReturnType<IGitHubReviewPort['getPull']>>;
+    for (let attempt = 1;; attempt++) {
+      try { pull = await this.github.getPull(claim.repo, claim.prNumber, signal); break; }
+      catch (error: unknown) {
+        if (signal?.aborted) return false;
+        if (!(error instanceof GitHubReviewError) || attempt >= 2 ||
+          !(error.code === 'timeout' || error.code === 'http' && (error.status == null || error.status >= 500))) throw error;
+        this.logger.warn(`Review guard retry ${attempt}: ${error.code}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(done, 1000);
+          function done(): void { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); }
+          signal?.addEventListener('abort', done, { once: true });
+          if (signal?.aborted) done();
+        });
+        if (signal?.aborted) return false;
+      }
+    }
     if (signal?.aborted) return false;
     if (pull.headSha !== claim.headSha) return false;
     const settings = await this.environment.settings();

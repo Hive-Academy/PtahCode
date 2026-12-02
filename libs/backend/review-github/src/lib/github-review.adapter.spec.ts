@@ -2,7 +2,7 @@ import type { ISecretStorage } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { RepoIdentity } from '@ptah-extension/review-contracts';
 import { GithubReviewAdapter } from './github-review.adapter';
-import { GitHubReviewError } from './github-review.error';
+import { describeNetworkCause, GitHubReviewError } from './github-review.error';
 
 const repo: RepoIdentity = { owner: 'Hive-Academy', name: 'PtahCode' };
 const sha = 'a'.repeat(40);
@@ -298,12 +298,74 @@ describe('GithubReviewAdapter', () => {
     const { adapter, logger } = setup(fetcher);
     jest.useFakeTimers();
     try {
-      const pending = adapter.getPull(repo, 4);
-      const assertion = expect(pending).rejects.toMatchObject({ code: 'timeout' });
-      await jest.advanceTimersByTimeAsync(15_000);
-      await assertion;
-      expect(JSON.stringify(logger)).not.toContain('sensitive-token');
+      const pending = adapter.getPull(repo, 4).catch((error: unknown) => error);
+      await jest.advanceTimersByTimeAsync(31_000);
+      const error = await pending;
+      expect(error).toBeInstanceOf(GitHubReviewError);
+      expect(error).toMatchObject({ code: 'timeout', message: 'GitHub request timed out' });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect((error as Error).message).not.toContain('sensitive-token');
+      expect(JSON.stringify(jest.mocked(logger.warn).mock.calls)).not.toContain('sensitive-token');
+      expect(JSON.stringify(jest.mocked(logger.error).mock.calls)).not.toContain('sensitive-token');
     } finally { jest.useRealTimers(); }
+  });
+
+  it('retries a network error and succeeds', async () => {
+    jest.useFakeTimers();
+    try {
+      const fetcher = jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(response(pull));
+      const { adapter } = setup(fetcher);
+      const pending = adapter.getPull(repo, 4);
+      await jest.runAllTimersAsync();
+      expect((await pending).number).toBe(4);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('preserves the last network cause after three attempts and logs only safe details', async () => {
+    jest.useFakeTimers();
+    try {
+      const cause = Object.assign(new Error('sensitive-token https://api.github.com/?private=secret'),
+        { cause: { code: 'ECONNRESET' } });
+      const fetcher = jest.fn().mockRejectedValue(cause);
+      const { adapter, logger } = setup(fetcher);
+      const pending = adapter.listOpenPulls(repo).catch((error: unknown) => error);
+      await jest.runAllTimersAsync();
+      expect(await pending).toMatchObject({ code: 'http', message: 'GitHub request failed', cause });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      const logs = JSON.stringify(jest.mocked(logger.warn).mock.calls);
+      expect(logs).toContain('ECONNRESET');
+      expect(logs).not.toContain('sensitive-token');
+      expect(logs).not.toContain('api.github.com');
+      expect(logs).not.toContain('?');
+    } finally { jest.useRealTimers(); }
+  });
+
+  it.each([400, 401, 429])('does not retry HTTP %i', async status => {
+    const fetcher = jest.fn().mockResolvedValue(response({}, status));
+    const { adapter } = setup(fetcher);
+    await expect(adapter.getPull(repo, 4)).rejects.toBeInstanceOf(GitHubReviewError);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries GraphQL network errors and preserves the final cause', async () => {
+    jest.useFakeTimers();
+    try {
+      const cause = new Error('offline');
+      const fetcher = jest.fn().mockRejectedValue(cause);
+      const { adapter } = setup(fetcher);
+      const pending = adapter['graphql']('query { viewer { login } }', {}).catch((error: unknown) => error);
+      await jest.runAllTimersAsync();
+      expect(await pending).toMatchObject({ code: 'http', message: 'GitHub GraphQL request failed', cause });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('describes only sanitized network codes or names', () => {
+    expect(describeNetworkCause({ name: 'TypeError', cause: { code: 'ECONNRESET' } })).toBe('ECONNRESET');
+    expect(describeNetworkCause({ name: 'TypeError' })).toBe('TypeError');
+    expect(describeNetworkCause('offline')).toBeUndefined();
+    expect(describeNetworkCause({ code: 'secret?token=value' })).toBeUndefined();
   });
 
   it('disables P1 publication with a typed error', async () => {

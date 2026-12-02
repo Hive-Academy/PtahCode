@@ -95,17 +95,28 @@ describe('GithubReviewStatusAdapter', () => {
     expect(JSON.parse(String(fetcher.mock.calls[1][1].body)).description).toHaveLength(140);
   });
 
+  it('preserves a status network cause without retrying', async () => {
+    const cause = new Error('private-token');
+    const fetcher = jest.fn().mockRejectedValue(cause);
+    const adapter = new GithubReviewStatusAdapter(secrets as ISecretStorage, fetcher);
+    await expect(adapter.findOwnStatus(target)).rejects.toMatchObject({
+      code: 'http', message: 'GitHub status request failed', cause });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('times out an unresponsive GitHub request', async () => {
     jest.useFakeTimers();
     try {
-      const fetcher: typeof fetch = (_input, init) => new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
-      });
+      const cause = new Error('aborted');
+      const fetcher = jest.fn((_input: URL | RequestInfo, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(cause));
+      }));
       const adapter = new GithubReviewStatusAdapter(secrets as ISecretStorage, fetcher);
-      const result = expect(adapter.findOwnStatus(target)).rejects.toMatchObject({ code: 'timeout' });
+      const result = expect(adapter.findOwnStatus(target)).rejects.toMatchObject({ code: 'timeout', message: 'GitHub status request timed out', cause });
       await Promise.resolve();
       await jest.advanceTimersByTimeAsync(15_000);
       await result;
+      expect(fetcher).toHaveBeenCalledTimes(1);
     } finally { jest.useRealTimers(); }
   });
 });

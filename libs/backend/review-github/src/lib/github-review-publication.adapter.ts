@@ -5,7 +5,7 @@ import { RepoIdentitySchema, ShaSchema, rightAnchorKey } from '@ptah-extension/r
 import { PLATFORM_TOKENS, type ISecretStorage } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_GITHUB_TOKEN_KEY, REVIEW_GITHUB_TOKENS } from '../di/tokens';
-import { GitHubReviewError } from './github-review.error';
+import { describeNetworkCause, GitHubReviewError } from './github-review.error';
 import { boundedBody, MAX_BODY_CHARS } from './github-body-budget';
 
 const API = 'https://api.github.com';
@@ -110,6 +110,7 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
     await this.check(target);
+    const started = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     let response: Response;
@@ -124,9 +125,10 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
       if (body.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
       response = new Response(body, { status: received.status, headers: received.headers });
     } catch (error: unknown) {
-      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub mutation timed out');
       if (error instanceof GitHubReviewError) throw error;
-      throw new GitHubReviewError('http', 'GitHub mutation failed');
+      this.logger.warn(`[review-github] attempt=1 path=/repos/${target.repo.owner}/${target.repo.name}${suffix.split('?')[0]} elapsedMs=${Date.now() - started} timedOut=${controller.signal.aborted} cause=${describeNetworkCause(error)}`);
+      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub mutation timed out', undefined, undefined, [], error);
+      throw new GitHubReviewError('http', 'GitHub mutation failed', undefined, undefined, [], error);
     } finally { clearTimeout(timer); }
     if (response.status === 401) throw new GitHubReviewError('authentication', 'GitHub bot authentication failed');
     const remaining = response.headers.get('x-ratelimit-remaining');
