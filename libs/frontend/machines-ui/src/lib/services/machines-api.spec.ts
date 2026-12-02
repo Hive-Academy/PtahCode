@@ -1,6 +1,14 @@
 import { TestBed } from '@angular/core/testing';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
 import { MachinesApi } from './machines-api';
+
+const profile = { preset: 'trusted-lan', overrides: {} } as const;
+const draft = { draftId: 'draft-1', revision: 2 };
+const machine = { machineId: 'm', revision: 5 };
+const selection = {
+  mode: 'selected' as const,
+  workspaceIds: ['ws_0123456789ab'],
+};
 
 describe('MachinesApi', () => {
   let api: MachinesApi;
@@ -20,17 +28,84 @@ describe('MachinesApi', () => {
     ['add', () => api.add('horus'), 'machines:add', { alias: 'horus' }],
     [
       'pair',
-      () => api.pair('m', 'ABCD1234'),
+      () => api.pair({ ...machine, draft, selection, code: 'ABCD1234' }),
       'machines:pair',
-      { machineId: 'm', code: 'ABCD1234' },
+      { ...machine, draft, selection, code: 'ABCD1234' },
     ],
     [
       'pairViaSsh',
-      () => api.pairViaSsh('m'),
+      () =>
+        api.pairViaSsh({
+          ...machine,
+          draft,
+          selection,
+          acknowledgePlaintext: true,
+        }),
       'machines:pairViaSsh',
-      { machineId: 'm' },
+      { ...machine, draft, selection, acknowledgePlaintext: true },
     ],
-    ['remove', () => api.remove('m'), 'machines:remove', { machineId: 'm' }],
+    [
+      'remove',
+      () => api.remove({ ...machine, mode: 'local-only' }),
+      'machines:remove',
+      { ...machine, mode: 'local-only' },
+    ],
+    [
+      'draftCreate',
+      () => api.draftCreate({ alias: 'horus', profile, machineId: 'm' }),
+      'machines:draft.create',
+      { alias: 'horus', profile, machineId: 'm' },
+    ],
+    [
+      'draftUpdate',
+      () => api.draftUpdate({ ...draft, alias: 'horus', profile }),
+      'machines:draft.update',
+      { ...draft, alias: 'horus', profile },
+    ],
+    [
+      'draftCancel',
+      () => api.draftCancel(draft),
+      'machines:draft.cancel',
+      draft,
+    ],
+    ['draftSave', () => api.draftSave(draft), 'machines:draft.save', draft],
+    [
+      'hostKeyObserve',
+      () => api.hostKeyObserve(draft),
+      'machines:hostKey.observe',
+      draft,
+    ],
+    [
+      'hostKeyConfirm',
+      () => api.hostKeyConfirm({ target: machine, observationId: 'obs' }),
+      'machines:hostKey.confirm',
+      { target: machine, observationId: 'obs' },
+    ],
+    [
+      'tunnelInstall',
+      () => api.tunnelInstall({ ...draft, operationId: 'op' }),
+      'machines:tunnel.install',
+      { ...draft, operationId: 'op' },
+    ],
+    [
+      'tunnelCleanup',
+      () => api.tunnelCleanup({ target: machine, operationId: 'op' }),
+      'machines:tunnel.cleanup',
+      { target: machine, operationId: 'op' },
+    ],
+    ['inventory', () => api.inventory(draft), 'machines:inventory', draft],
+    [
+      'storagePreflight',
+      () => api.storagePreflight(machine),
+      'machines:storage.preflight',
+      machine,
+    ],
+    [
+      'profileApply',
+      () => api.profileApply({ ...machine, profile, observationId: 'obs' }),
+      'machines:profile.apply',
+      { ...machine, profile, observationId: 'obs' },
+    ],
     ['retry', () => api.retry('m'), 'machines:retry', { machineId: 'm' }],
     [
       'readiness',
@@ -98,8 +173,36 @@ describe('MachinesApi', () => {
       'machines:permission.respond',
       { machineId: 'm', sessionId: 's', requestId: 'r', decision: 'deny' },
     ],
-  ] as const)('%s calls %s', async (_name, invoke, method, params) => {
-    await invoke();
-    expect(call).toHaveBeenCalledWith(method, params);
+  ] as const)(
+    'routes %s through the request service',
+    async (_name, invoke, method, params) => {
+      await invoke();
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(call).toHaveBeenCalledWith(method, params);
+    },
+  );
+
+  it('rejects credential properties even on structurally assignable inputs', async () => {
+    const injectedSelection = { ...selection, token: 'unexpected' };
+    const injectedDraft = { ...draft, privateKey: 'unexpected' };
+
+    expect(
+      (
+        await api.pairViaSsh({ ...machine, selection: injectedSelection })
+      ).isSuccess(),
+    ).toBe(false);
+    expect((await api.storagePreflight(injectedDraft)).isSuccess()).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('preserves the typed RPC error from the request service', async () => {
+    const error = new RpcResult(
+      false,
+      undefined,
+      'SSH unavailable',
+      'MACHINE_UNREACHABLE',
+    );
+    call.mockResolvedValueOnce(error);
+    expect(await api.hostKeyObserve(machine)).toBe(error);
   });
 });

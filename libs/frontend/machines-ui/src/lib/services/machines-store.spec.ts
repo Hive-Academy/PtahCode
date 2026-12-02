@@ -2,7 +2,14 @@ import { TestBed } from '@angular/core/testing';
 import { RpcResult } from '@ptah-extension/core';
 import {
   MESSAGE_TYPES,
+  type MachineDraft,
+  type MachineSecurityProfile,
+  type MachineSecurityState,
   type MachineSummary,
+  type MachinesInventoryResult,
+  type MachinesListResult,
+  type MachinesStoragePreflightResult,
+  type MachinesTunnelInstallResult,
   type MachinesEventPayload,
   type MachinesSessionAttachResult,
   type MachinesStatePayload,
@@ -48,13 +55,11 @@ function setup() {
   TestBed.resetTestingModule();
   const api = {
     list: jest.fn().mockResolvedValue(ok({ machines: [HORUS] })),
-    workspaces: jest
-      .fn()
-      .mockResolvedValue(
-        ok({
-          workspaces: [{ workspaceId: 'w1', name: 'app', path: '/srv/app' }],
-        }),
-      ),
+    workspaces: jest.fn().mockResolvedValue(
+      ok({
+        workspaces: [{ workspaceId: 'w1', name: 'app', path: '/srv/app' }],
+      }),
+    ),
     sessions: jest.fn().mockResolvedValue(
       ok({
         sessions: [
@@ -75,6 +80,19 @@ function setup() {
     continue: jest.fn().mockResolvedValue(ok({ turnId: 't2' })),
     stop: jest.fn().mockResolvedValue(ok({ stopped: true })),
     respondPermission: jest.fn().mockResolvedValue(ok({ applied: true })),
+    draftCreate: jest.fn(),
+    draftUpdate: jest.fn(),
+    draftSave: jest.fn(),
+    draftCancel: jest.fn().mockResolvedValue(ok({ status: 'not-needed' })),
+    hostKeyObserve: jest.fn(),
+    hostKeyConfirm: jest.fn(),
+    tunnelInstall: jest.fn(),
+    tunnelCleanup: jest.fn(),
+    inventory: jest.fn(),
+    storagePreflight: jest.fn(),
+    pairViaSsh: jest.fn(),
+    pair: jest.fn(),
+    remove: jest.fn(),
   };
   TestBed.configureTestingModule({
     providers: [{ provide: MachinesApi, useValue: api }],
@@ -413,5 +431,401 @@ describe('MachinesStore', () => {
     push(referenceLog()[0]);
     expect(view()).toBeNull();
     expect(api.detach).toHaveBeenCalledWith(MACHINE_ID, SESSION_ID);
+  });
+});
+
+const SECURITY_PROFILE: MachineSecurityProfile = {
+  preset: 'remote-vps',
+  overrides: {},
+};
+const SECURITY: MachineSecurityState = {
+  revision: 4,
+  profileState: 'configured',
+  profile: SECURITY_PROFILE,
+  pairing: 'paired',
+  trust: 'verified',
+  tunnel: 'verified',
+  keyring: 'available',
+  credentialStorage: 'keyring',
+};
+const STORAGE: MachinesStoragePreflightResult = {
+  keyring: 'available',
+  credentialStorage: 'keyring',
+  decision: 'allowed',
+};
+const DRAFT: MachineDraft = {
+  draftId: 'd1',
+  revision: 0,
+  alias: 'new-alias',
+  profile: SECURITY_PROFILE,
+};
+const VERIFIED: MachinesTunnelInstallResult = {
+  status: 'verified',
+  operationId: 'install-1',
+  checks: {
+    workerForward: true,
+    shellDenied: true,
+    commandDenied: true,
+    subsystemDenied: true,
+    reverseForwardDenied: true,
+    otherDestinationDenied: true,
+  },
+};
+
+function deferredResult<T>() {
+  let resolve!: (result: RpcResult<T>) => void;
+  const promise = new Promise<RpcResult<T>>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+async function securitySetup() {
+  const ctx = setup();
+  ctx.api.list.mockResolvedValue(
+    ok({
+      machines: [
+        { ...HORUS, security: SECURITY },
+        {
+          machineId: 'other',
+          alias: 'other',
+          displayName: 'Other',
+          state: 'offline',
+          security: SECURITY,
+        },
+      ],
+    }),
+  );
+  await ctx.store.loadMachines();
+  return ctx;
+}
+
+describe('MachinesStore security flows', () => {
+  it('keeps the newest revision and represents the four states and current grant independently', async () => {
+    const { store, api, pushState } = await securitySetup();
+    await store.loadWorkspaces(MACHINE_ID);
+    const view = store.machineSecurity(MACHINE_ID);
+    pushState({
+      state: 'connected',
+      security: { ...SECURITY, revision: 8, trust: 'changed' },
+    });
+    pushState({ state: 'connected', security: { ...SECURITY, revision: 7 } });
+    api.list.mockResolvedValueOnce(
+      ok({ machines: [{ ...HORUS, security: SECURITY }] }),
+    );
+    await store.loadMachines();
+
+    expect(view()).toMatchObject({
+      revision: 8,
+      connectivity: 'blocked',
+      hostTrust: 'changed',
+      tunnelKey: 'verified',
+      credentialStorage: { protection: 'keyring', keyring: 'available' },
+      currentGrant: [{ workspaceId: 'w1' }],
+    });
+    pushState({ state: 'reconnecting' });
+    expect(view()?.revision).toBe(8);
+    expect(view()?.hostTrust).toBe('changed');
+  });
+
+  it('keeps a same-revision push that arrived during a list request and accepts fresh list metadata', async () => {
+    const { store, api, pushState } = await securitySetup();
+    const pending = deferredResult<MachinesListResult>();
+    api.list.mockReturnValueOnce(pending.promise);
+    const request = store.loadMachines();
+    pushState({ state: 'reconnecting', security: SECURITY });
+    pending.resolve(ok({ machines: [{ ...HORUS, security: SECURITY }] }));
+    await request;
+    expect(store.machine(MACHINE_ID)()?.state).toBe('reconnecting');
+
+    api.list.mockResolvedValueOnce(
+      ok({
+        machines: [
+          { ...HORUS, displayName: 'Worker name', security: SECURITY },
+        ],
+      }),
+    );
+    await store.loadMachines();
+    expect(store.machine(MACHINE_ID)()?.displayName).toBe('Worker name');
+  });
+
+  it('GA19 binds a single storage flight and focus intent to its originating machine and generation', async () => {
+    const { store, api } = await securitySetup();
+    const old = deferredResult<MachinesStoragePreflightResult>();
+    const current = deferredResult<MachinesStoragePreflightResult>();
+    api.storagePreflight
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise);
+    expect(store.openSecurityFlow({ kind: 'fix', machineId: MACHINE_ID })).toBe(
+      true,
+    );
+    const first = store.checkSecurityStorage();
+    expect(store.checkSecurityStorage()).toBe(first);
+    expect(api.storagePreflight).toHaveBeenCalledTimes(1);
+
+    store.openSecurityFlow({ kind: 'fix', machineId: 'other' });
+    const second = store.checkSecurityStorage();
+    expect(api.storagePreflight.mock.calls).toEqual([
+      [{ machineId: MACHINE_ID, revision: 4 }],
+      [{ machineId: 'other', revision: 4 }],
+    ]);
+    current.resolve(ok(STORAGE));
+    await second;
+    const intent = store.securityFocusIntent();
+    expect(intent).toMatchObject({
+      machineId: 'other',
+      target: 'storage-result',
+    });
+
+    old.resolve(
+      ok({ ...STORAGE, keyring: 'unavailable', decision: 'blocked' }),
+    );
+    await expect(first).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(store.securityFlow()?.storage).toEqual(STORAGE);
+    expect(store.securityFocusIntent()).toBe(intent);
+    if (!intent) throw new Error('Expected a focus intent');
+    expect(store.consumeSecurityFocus(intent)).toBe(true);
+    expect(store.consumeSecurityFocus(intent)).toBe(false);
+  });
+
+  it('clears focus on recheck and ignores storage replies from an older machine revision', async () => {
+    const { store, api, pushState } = await securitySetup();
+    store.openSecurityFlow({ kind: 'fix', machineId: MACHINE_ID });
+    api.storagePreflight.mockResolvedValueOnce(ok(STORAGE));
+    await store.checkSecurityStorage();
+    const previous = store.securityFocusIntent();
+    const pending = deferredResult<MachinesStoragePreflightResult>();
+    api.storagePreflight.mockReturnValueOnce(pending.promise);
+    const request = store.checkSecurityStorage();
+    expect(store.securityFocusIntent()).toBeNull();
+    pushState({ state: 'offline', security: { ...SECURITY, revision: 5 } });
+    pending.resolve(ok(STORAGE));
+    await expect(request).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(store.securityFlow()?.storage).toBeNull();
+    expect(store.securityFocusIntent()).toBeNull();
+    if (!previous) throw new Error('Expected a focus intent');
+    expect(store.consumeSecurityFocus(previous)).toBe(false);
+  });
+
+  it('ignores inventory from an edited draft and rejects a mismatched reply for the current draft', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'add' });
+    api.draftCreate.mockResolvedValueOnce(ok(DRAFT));
+    await store.prepareSecurityDraft(DRAFT.alias, SECURITY_PROFILE);
+    const inventory = deferredResult<MachinesInventoryResult>();
+    api.inventory.mockReturnValueOnce(inventory.promise);
+    const request = store.loadSecurityInventory();
+    const edited = { ...DRAFT, revision: 1, alias: 'edited' };
+    api.draftUpdate.mockResolvedValueOnce(ok(edited));
+    await store.prepareSecurityDraft(edited.alias, SECURITY_PROFILE);
+
+    inventory.resolve(
+      ok({ status: 'unavailable', draftId: DRAFT.draftId, revision: 0 }),
+    );
+    await expect(request).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(store.securityFlow()?.draft).toEqual(edited);
+    api.inventory.mockResolvedValueOnce(
+      ok({ status: 'stale', draftId: 'other-draft', revision: 1 }),
+    );
+    await expect(store.loadSecurityInventory()).resolves.toEqual({
+      ok: false,
+      refused: 'stale',
+    });
+    expect(store.securityFlow()?.workspaces.inventory).toBeNull();
+  });
+
+  it('GA14 rolls back the original revision and operation before changing the alias', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'add' });
+    api.draftCreate.mockResolvedValueOnce(ok(DRAFT));
+    await store.prepareSecurityDraft(DRAFT.alias, SECURITY_PROFILE);
+    api.tunnelInstall.mockResolvedValueOnce(ok(VERIFIED));
+    await store.installSecurityTunnel();
+    api.tunnelCleanup.mockResolvedValueOnce(ok({ status: 'removed' }));
+    api.draftUpdate.mockResolvedValueOnce(
+      ok({ ...DRAFT, revision: 1, alias: 'edited' }),
+    );
+    await store.prepareSecurityDraft('edited', SECURITY_PROFILE);
+    expect(api.tunnelCleanup).toHaveBeenCalledWith({
+      target: { draftId: DRAFT.draftId, revision: 0 },
+      operationId: 'install-1',
+    });
+    expect(api.tunnelCleanup.mock.invocationCallOrder[0]).toBeLessThan(
+      api.draftUpdate.mock.invocationCallOrder[0],
+    );
+    expect(store.securityFlow()?.tunnel.installed).toBeNull();
+    expect(store.securityFlow()?.alias).toBe('edited');
+  });
+
+  it('GA12 blocks draft save and enrollment while tunnel cleanup is pending', async () => {
+    const { store, api, pushState } = await securitySetup();
+    pushState({
+      state: 'unpaired',
+      security: { ...SECURITY, tunnel: 'not-hardened' },
+    });
+    store.openSecurityFlow({ kind: 'repair', machineId: MACHINE_ID });
+    api.draftCreate.mockResolvedValueOnce(
+      ok({ ...DRAFT, alias: HORUS.alias, machineId: MACHINE_ID }),
+    );
+    await store.prepareSecurityDraft(HORUS.alias, SECURITY_PROFILE);
+    api.storagePreflight.mockResolvedValueOnce(ok(STORAGE));
+    await store.checkSecurityStorage();
+    expect(
+      store.setSecurityWorkspaceSelection({
+        mode: 'selected',
+        workspaceIds: ['ws_0123456789ab'],
+      }),
+    ).toBe(true);
+    const cleanup = { status: 'pending', operationId: 'remaining' } as const;
+    api.tunnelInstall.mockResolvedValueOnce(
+      ok({ status: 'failed', reason: 'rollback-failed', cleanup }),
+    );
+    await store.installSecurityTunnel();
+
+    await expect(store.enroll('ssh')).resolves.toEqual({
+      ok: false,
+      refused: 'blocked',
+    });
+    await expect(store.saveSecurityDraft()).resolves.toEqual({
+      ok: false,
+      refused: 'blocked',
+    });
+    expect(api.pairViaSsh).not.toHaveBeenCalled();
+    expect(api.draftSave).not.toHaveBeenCalled();
+    expect(store.pendingTunnelCleanup().get('remaining')?.outcome).toEqual(
+      cleanup,
+    );
+  });
+
+  it('GA13 skips an already verified tunnel in locked repair without replacing it', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'repair', machineId: MACHINE_ID });
+    api.draftCreate.mockResolvedValueOnce(
+      ok({ ...DRAFT, alias: HORUS.alias, machineId: MACHINE_ID }),
+    );
+    await store.prepareSecurityDraft(HORUS.alias, SECURITY_PROFILE);
+    expect(store.skipSecurityTunnel()).toBe(true);
+    await expect(store.installSecurityTunnel()).resolves.toEqual({
+      ok: false,
+      refused: 'blocked',
+    });
+    await store.closeSecurityFlow();
+    expect(api.tunnelInstall).not.toHaveBeenCalled();
+    expect(api.tunnelCleanup).not.toHaveBeenCalled();
+    expect(store.machineSecurity(MACHINE_ID)()?.tunnelKey).toBe('verified');
+  });
+
+  it('cancels the original draft while installation is outstanding and tracks pending cleanup outside the flow', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'add' });
+    api.draftCreate.mockResolvedValueOnce(ok(DRAFT));
+    await store.prepareSecurityDraft(DRAFT.alias, SECURITY_PROFILE);
+    const install = deferredResult<MachinesTunnelInstallResult>();
+    api.tunnelInstall.mockReturnValueOnce(install.promise);
+    const request = store.installSecurityTunnel();
+    const pending = { status: 'pending', operationId: 'install-1' } as const;
+    api.draftCancel.mockResolvedValueOnce(ok(pending));
+    await store.closeSecurityFlow();
+    store.openSecurityFlow({ kind: 'fix', machineId: 'other' });
+    install.resolve(ok(VERIFIED));
+    await expect(request).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(api.draftCancel).toHaveBeenCalledWith({
+      draftId: 'd1',
+      revision: 0,
+    });
+    expect(store.pendingTunnelCleanup().get('install-1')).toMatchObject({
+      alias: DRAFT.alias,
+      outcome: pending,
+    });
+    expect(store.securityFlow()?.tunnel.installed).toBeNull();
+    expect(store.securityFocusIntent()).toBeNull();
+  });
+});
+
+describe('MachinesStore enrollment boundaries', () => {
+  it('sends the prepared revision, draft and selection through the correct API branch', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'repair', machineId: MACHINE_ID });
+    const draft = { ...DRAFT, alias: HORUS.alias, machineId: MACHINE_ID };
+    api.draftCreate.mockResolvedValueOnce(ok(draft));
+    await store.prepareSecurityDraft(HORUS.alias, SECURITY_PROFILE);
+    api.storagePreflight.mockResolvedValueOnce(ok(STORAGE));
+    await store.checkSecurityStorage();
+    const selection = {
+      mode: 'selected' as const,
+      workspaceIds: ['ws_0123456789ab'],
+    };
+    expect(store.setSecurityWorkspaceSelection(selection)).toBe(true);
+    api.pair.mockResolvedValueOnce(
+      ok({ status: 'paired', machine: { ...HORUS, security: SECURITY } }),
+    );
+
+    await expect(store.enroll('code', 'ABCD1234')).resolves.toMatchObject({
+      ok: true,
+      value: { status: 'paired' },
+    });
+    expect(api.pair).toHaveBeenCalledWith({
+      machineId: MACHINE_ID,
+      revision: 4,
+      draft: { draftId: 'd1', revision: 0 },
+      selection,
+      code: 'ABCD1234',
+    });
+    expect(api.pairViaSsh).not.toHaveBeenCalled();
+    expect(store.securityFlow()?.summary?.machineId).toBe(MACHINE_ID);
+    expect(store.securityFlow()).not.toHaveProperty('code');
+  });
+
+  it('GA14 cannot save the old draft after an alias update fails', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'add' });
+    api.draftCreate.mockResolvedValueOnce(ok(DRAFT));
+    await store.prepareSecurityDraft(DRAFT.alias, SECURITY_PROFILE);
+    api.draftUpdate.mockResolvedValueOnce(
+      fail('raw SSH stderr', 'MACHINE_UNREACHABLE'),
+    );
+
+    await expect(
+      store.prepareSecurityDraft('edited', SECURITY_PROFILE),
+    ).resolves.toEqual({
+      ok: false,
+      error: {
+        message: 'The machine security request failed.',
+        code: 'MACHINE_UNREACHABLE',
+      },
+    });
+    await expect(store.saveSecurityDraft()).resolves.toEqual({
+      ok: false,
+      refused: 'stale',
+    });
+    expect(api.draftSave).not.toHaveBeenCalled();
+  });
+
+  it('retires a confirmation immediately when the fingerprint text is edited and restored', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'fix', machineId: MACHINE_ID });
+    const fingerprint = 'SHA256:' + 'A'.repeat(43);
+    api.hostKeyObserve.mockResolvedValueOnce(
+      ok({
+        status: 'observed',
+        observationId: 'observed-1',
+        fingerprint,
+        host: 'horus',
+        port: 22,
+      }),
+    );
+    api.hostKeyConfirm.mockResolvedValueOnce(
+      ok({ status: 'verified', fingerprint }),
+    );
+    await store.observeSecurityHostKey();
+    await store.confirmSecurityHostKey();
+    expect(store.securityFlow()?.hostKey.confirmation?.status).toBe('verified');
+
+    store.setExpectedFingerprint('edit');
+    store.setExpectedFingerprint('');
+    expect(store.securityFlow()?.hostKey).toMatchObject({
+      stale: true,
+      confirmation: null,
+    });
   });
 });
