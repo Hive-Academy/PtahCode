@@ -118,9 +118,22 @@ is recorded above rather than silently skipped.
 
 ## Follow-up (not in this PR)
 
-Toast still re-animates on switching back into a workspace whose git
-status is still unavailable (the Serious finding above). Would need
-`GitStatusService` to expose per-workspace status (not just the active
-one) so `GitStatusAttentionService` can tell "still the same known
-problem" apart from "newly discovered" without resolving the notice on
-every switch-away.
+The switch-back re-toast is fixed in this PR: `GitStatusService.outageId`
+gives each root's current outage an identity (advanced on recovery or a
+changed reason, also for updates to inactive roots), and
+`GitStatusAttentionService` gives each outage its own notice presentation
+and suppresses a repeat snackbar only for an outage whose snackbar was
+listed as eligible after publication. A healthy read that resolves after
+the user switched away still updates that root's cache and ends its outage;
+a failure from a read that started before a newer healthy observation is
+dropped, while that order guard never drops a healthy outcome (arrival order is not
+host read order). Remaining limits, not in
+this PR: the attention service remembers at most 32 presented outages and
+the status service drops a root's outage identity when its cache entry is
+evicted (12 roots), so returning to an evicted, still-failing root can toast
+again; Retry from a restored Recent row ignores the 30 s switch backoff by
+design (explicit user action); a healthy read that resolves after the user
+already returned to its root without a new fetch is still dropped by the
+generation guard until the next read or push; an outage whose warning
+expired while the dock was visible is not toasted when the dock hides, only
+on the next return to that root.
