@@ -144,7 +144,9 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
       status = received.status;
       checkGitHubAuthorization(received);
       if (!received.ok) {
-        // Release the body without delaying rejection or replaying the mutation.
+        // Release the body without delaying rejection or replaying the mutation. A failed
+        // cancel cannot change the error response that is returned to the caller.
+        // degradation-audit: optional-capability - releasing an error body is best effort
         void received.body?.cancel().catch(() => undefined);
         return received;
       }

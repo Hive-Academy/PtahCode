@@ -11,23 +11,28 @@
  * `modes.availableModes` (`default`, `plan`, `auto`, `yolo`) — the standard
  * ACP mode mechanism the runtime drives generically through `session/
  * set_mode`, so `KimiCliAdapter.capabilities()` marks `plan`/`auto-edit`/
- * `yolo` supported with no profile-level code needed here. It stays
- * deliberately minimal everywhere else:
- * - `buildSpawn` passes only `acp` (the CLI's documented ACP entry point).
- * - No `sessionConfig` (model / effort `session/set_config_option` ids) and
- *   no usage/notification `extensions`: Kimi's ACP notification shapes
- *   beyond the mode list are undocumented, and a wrong guess here is worse
- *   than reporting nothing.
- * - Kimi manages its own login (`kimi login`, run by the user in a
- *   terminal); this profile reads no credential file.
+ * `yolo` supported with no profile-level code needed here.
  *
- * A follow-up phase with a live `kimi` binary should replace this comment
- * (and backfill `sessionConfig`/`extensions`/`describeError`) once probed
- * further, the same way `grok-acp-profile.ts` documents measured fixtures.
+ * A second live capture (kimi 2.8.1, #1587) confirmed `session/new`
+ * `configOptions` advertises a `model` select option (`id: 'model'`, values
+ * such as `kimi-code/k3.1-pro`), the same shape `grokAcpProfile` and
+ * `antigravityAcpProfile` already drive through `sessionConfig`, so a
+ * lane's resolved tier model is now forwarded the same way. It also
+ * advertises `id: 'thinking'` (`low`/`high`/`max`) for effort, which this
+ * profile does not drive yet — out of scope for #1587 (model tier mapping
+ * only); a follow-up can wire it once the 3-level mapping to Ptah's 5 effort
+ * levels is decided. No usage/notification `extensions`: Kimi's ACP
+ * notification shapes beyond the mode and config-option list are still
+ * undocumented, and a wrong guess there is worse than reporting nothing.
+ *
+ * Kimi manages its own login (`kimi login`, run by the user in a terminal);
+ * this profile reads no credential file.
  */
 import type { McpServer } from '@agentclientprotocol/sdk';
 import { toAcpMcpServer } from '../acp-mcp-servers';
 import type {
+  AcpSessionConfigEntry,
+  AcpSessionConfigInput,
   AcpSessionOptions,
   AcpSpawnSpec,
   AcpVendorProfile,
@@ -52,5 +57,15 @@ export const kimiAcpProfile: AcpVendorProfile = {
    */
   buildMcpServers(options: AcpSessionOptions): readonly McpServer[] {
     return (options.mcp ?? []).map((attachment) => toAcpMcpServer(attachment));
+  },
+
+  /**
+   * Binding: a model Kimi rejects fails the turn instead of silently
+   * running the lane on another model (same as grok/antigravity).
+   */
+  sessionConfig(options: AcpSessionConfigInput): readonly AcpSessionConfigEntry[] {
+    return options.model
+      ? [{ configId: 'model', value: options.model, binding: true }]
+      : [];
   },
 };
