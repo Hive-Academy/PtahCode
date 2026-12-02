@@ -263,3 +263,8 @@ export {
   type ProviderSessionNativeControlsDeps,
 } from './lib/chat/provider-session-host/provider-session-native-controls';
 
+export { registerBotAdapters } from './lib/bots/register-bot-adapters';
+export {
+  BotsRpcHandlers,
+  type BotApplicationResolver,
+} from './lib/handlers/bots-rpc.handlers';

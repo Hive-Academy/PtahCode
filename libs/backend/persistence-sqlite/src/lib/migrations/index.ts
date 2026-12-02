@@ -111,6 +111,7 @@ import { sql as sql0079LaneOutcomeCalibration } from './0079_lane_outcome_calibr
 import { sql as sql0081CronRunTerminalDetail } from './0081_cron_run_terminal_detail';
 import { sql as sql0082CronJobBudget } from './0082_cron_job_budget';
 import { sql as sql0083ReviewQueueResteer } from './0083_review_queue_resteer';
+import { sql as sql0084Bots } from './0084_bots';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -551,4 +552,5 @@ export const MIGRATIONS: readonly Migration[] = [
     sql: sql0082CronJobBudget,
   },
   { version: 83, name: '0083_review_queue_resteer', sql: sql0083ReviewQueueResteer },
+  { version: 84, name: '0084_bots', sql: sql0084Bots },
 ];

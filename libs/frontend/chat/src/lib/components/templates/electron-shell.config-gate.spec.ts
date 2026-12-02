@@ -221,7 +221,7 @@ describe('ElectronShellComponent configuration gate', () => {
     ).toBe('Settings route');
   });
 
-  it('shows the workspace app shell and Chat, Voice, Tasks, Reviews, Apps, Machines, Analytics tabs in order', () => {
+  it('shows the workspace app shell and Chat, Voice, Tasks, Reviews, Apps, Bots, Machines, Analytics tabs in order', () => {
     layoutStub.hasWorkspaceFolders.set(true);
     fixture.detectChanges();
     expect(shell().querySelector('ptah-app-shell')).not.toBeNull();
@@ -237,6 +237,7 @@ describe('ElectronShellComponent configuration gate', () => {
       'Tasks',
       'Reviews',
       'Apps',
+      'Bots',
       'Machines',
       'Analytics',
     ];
@@ -250,8 +251,9 @@ describe('ElectronShellComponent configuration gate', () => {
       'false',
       'false',
       'false',
+      'false',
     ]);
-    expect(shell().querySelectorAll('[role="tab"]')).toHaveLength(7);
+    expect(shell().querySelectorAll('[role="tab"]')).toHaveLength(8);
   });
 
   it('opens onboarding from the Setup icon button and marks it current once the surface settles', () => {
@@ -276,12 +278,12 @@ describe('ElectronShellComponent configuration gate', () => {
     expect(
       shell().querySelector('[data-test="config-menu-trigger"]'),
     ).toBeNull();
-    // Without a folder the tab strip holds Machines alone (D12).
+    // Without a folder the tab strip holds Bots and Machines (D12).
     expect(
       Array.from(shell().querySelectorAll('[role="tablist"] [role="tab"]')).map(
         (tab) => tab.getAttribute('title'),
       ),
-    ).toEqual(['Machines']);
+    ).toEqual(['Bots', 'Machines']);
     showSettings();
     const actions = thoth.closest('.no-drag');
     expect(actions?.contains(backButton())).toBe(true);
