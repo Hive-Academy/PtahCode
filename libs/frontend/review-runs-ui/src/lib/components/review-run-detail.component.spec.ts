@@ -33,7 +33,7 @@ describe('ReviewRunDetailComponent', () => {
     openEvidence: jest.fn(), respond: jest.fn(), sendToLane: jest.fn(),
   } }] }));
   it('labels partial coverage and same-family verification, and closes on Escape', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(), rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
     fixture.componentRef.setInput('run', run);
     fixture.componentRef.setInput('findings', [{ ...finding, verification: 'same-family-weaker' }]);
@@ -45,7 +45,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
   it('returns focus to the run row after the layout update that follows its removal', async () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(), rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
     const row = document.createElement('button');
     document.body.append(row);
     row.focus();
@@ -63,7 +63,7 @@ describe('ReviewRunDetailComponent', () => {
     row.remove();
   });
   it('shows each lens outcome and sanitized reason', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -80,7 +80,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Ran without a limit check');
   });
   it('counts lenses from the lens records and shows coverage as notes', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -114,7 +114,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(host.textContent).not.toContain('Weaker evidence');
   });
   it('labels an earlier lens try in the stage grid without counting it as lens coverage', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -136,7 +136,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(host.querySelector('[data-testid="review-detail-lens-count"]')?.textContent).toContain('1 of 1 lenses completed');
   });
   it('shows no lens count when the run has no lens record', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -152,7 +152,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(host.querySelectorAll('[data-testid="review-detail-coverage-notes"] li')).toHaveLength(2);
   });
   it('renders the findings loaded for the selected run', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -168,7 +168,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(fixture.nativeElement.querySelector('ptah-review-findings-panel')).not.toBeNull();
   });
   it('shows findings loading and error states without raw errors', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -185,7 +185,7 @@ describe('ReviewRunDetailComponent', () => {
     expect(fixture.nativeElement.querySelector('table')).toBeNull();
   });
   it('emits retryFindings from the findings error Retry button', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -202,7 +202,7 @@ describe('ReviewRunDetailComponent', () => {
   });
   describe('detail composition', () => {
     const render = (overrides: Partial<ReviewRun> = {}): HTMLElement => {
-      TestBed.configureTestingModule({ providers: [{ provide: ReviewRunsStore, useValue: {
+      TestBed.configureTestingModule({ providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
         rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
       } }] });
       const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -248,7 +248,7 @@ describe('ReviewRunDetailComponent', () => {
   });
 
   describe('lane lines (Req 4.7, 4.8)', () => {
-    const storeStub = () => ({ provide: ReviewRunsStore, useValue: { rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } });
+    const storeStub = () => ({ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(), rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } });
     const render = (value: ReviewRun, findings: readonly ReviewFinding[] = []) => {
       TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [storeStub()] });
       const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -313,7 +313,7 @@ describe('ReviewRunDetailComponent', () => {
       { name: 'verification', status: 'succeeded', family: 'codex', scope: null, durationMs: 300, error: null, artifactPath: null },
     ] };
     const render = (findings: readonly ReviewFinding[]): string => {
-      TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
+      TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(), rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
       const fixture = TestBed.createComponent(ReviewRunDetailComponent);
       fixture.componentRef.setInput('run', sameFamilyRun);
       fixture.componentRef.setInput('findings', findings);
@@ -334,7 +334,7 @@ describe('ReviewRunDetailComponent', () => {
     });
   });
   it('asks before starting a live rerun', () => {
-    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+    TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
       rerunState: signal('idle'), hasToken: signal(true), settings: signal({ globalPublicationPaused: false }), rerun: jest.fn(),
     } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -357,7 +357,7 @@ describe('ReviewRunDetailComponent', () => {
       costUsd: 0.0123, tokensPartial: false, costPartial: false, runs: 1, ...overrides,
     });
     const render = (value: ReviewRun): HTMLElement => {
-      TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: {
+      TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(),
         rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
       } }] });
       const fixture = TestBed.createComponent(ReviewRunDetailComponent);
@@ -411,6 +411,45 @@ describe('ReviewRunDetailComponent', () => {
       expect(Array.from(line?.querySelectorAll('span.tabular-nums') ?? []).map(visible)).toEqual(['—', '—']);
       expect(Array.from(line?.querySelectorAll('.sr-only') ?? []).map(node => node.textContent)).toEqual(['Token usage unknown', 'Cost unknown']);
       expect(element.querySelector('[data-testid="review-stage-usage"]')).toBeNull();
+    });
+  });
+  describe('live lane limits (F3)', () => {
+    const limited = (attemptId: string): ReviewRun => ({ ...run, attemptId, status: 'failed', stages: [
+      { name: 'lenses', status: 'failed', family: 'codex', scope: 'correctness', durationMs: 1000, error: null, artifactPath: null,
+        lane: 'codex', stop: { cause: 'usage-limit', resetAt: null, limitCheckSkipped: false } },
+    ] });
+    const mount = (state = 'idle') => {
+      const store = { laneListing: signal<unknown>(null), laneListState: signal(state), loadLanes: jest.fn(), rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() };
+      TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: store }] });
+      return { store, fixture: TestBed.createComponent(ReviewRunDetailComponent) };
+    };
+    it('reads the lane listing once per opened usage-limit run and shows the chip', () => {
+      const { store, fixture } = mount();
+      fixture.componentRef.setInput('run', limited('a-1'));
+      fixture.detectChanges();
+      expect(store.loadLanes).toHaveBeenCalledTimes(1);
+      fixture.componentRef.setInput('run', { ...limited('a-1') });
+      fixture.detectChanges();
+      expect(store.loadLanes).toHaveBeenCalledTimes(1);
+      store.laneListing.set({ lanes: [{ id: 'codex', limitState: 'at-limit' }] });
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="review-cause-now-at-limit"]')?.textContent).toBe('Now at limit');
+      fixture.componentRef.setInput('run', limited('a-2'));
+      fixture.detectChanges();
+      expect(store.loadLanes).toHaveBeenCalledTimes(2);
+    });
+    it('does not read lanes for a run without a usage-limit stop or while a read runs', () => {
+      const plain = mount();
+      plain.fixture.componentRef.setInput('run', run);
+      plain.fixture.detectChanges();
+      expect(plain.store.loadLanes).not.toHaveBeenCalled();
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [{ provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } }, { provide: ReviewFindingsStore, useValue: {
+        triage: signal({}), openError: signal(null), copyError: signal(null), copied: signal(false), openEvidence: jest.fn(), respond: jest.fn(), sendToLane: jest.fn() } }] });
+      const busy = mount('loading');
+      busy.fixture.componentRef.setInput('run', limited('a-3'));
+      busy.fixture.detectChanges();
+      expect(busy.store.loadLanes).not.toHaveBeenCalled();
     });
   });
 });

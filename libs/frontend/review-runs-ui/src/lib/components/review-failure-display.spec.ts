@@ -25,7 +25,7 @@ describe('review failure display', () => {
   it('shows the stage, message, and code in run details', async () => {
     await TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [
       { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
-      { provide: ReviewRunsStore, useValue: { rerunState: () => 'idle', hasToken: () => false, settings: () => null } },
+      { provide: ReviewRunsStore, useValue: { rerunState: () => 'idle', hasToken: () => false, settings: () => null, laneListing: () => null, laneListState: () => 'idle', loadLanes: jest.fn() } },
     ] }).compileComponents();
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
     fixture.componentRef.setInput('run', run);

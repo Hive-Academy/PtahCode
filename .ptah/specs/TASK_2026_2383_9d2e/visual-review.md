@@ -34,3 +34,10 @@ substitution, limit-check note, GitHub status-sync alert with retry time and san
   change: follow-up F5.
 - V5: the timeout cause copy states a fixed "(15 min)" (design-spec §5 copy). It is not read
   from the lane timeout setting: follow-up F6 to derive it or drop the number.
+
+## F3 "Now at limit" chip (added after user approval)
+
+The shot spec mocks `review:listLanes` with codex `at-limit`. Failed run, dark and light glass
+at 1440 px: the warn chip "Now at limit" appears beside `codex` in the usage-limit row only,
+readable on the neutral surface; its title says it is the current lane state, not part of the
+run's record (DS6 misreading concern). No chip for auth / timeout rows or for lanes with room.

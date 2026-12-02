@@ -54,4 +54,18 @@ describe('ReviewCauseSummaryComponent', () => {
     const detail = fixture.nativeElement.querySelector('li[data-testid] p') as HTMLElement;
     expect(detail.textContent).toMatch(/format\. Bad schema\.$/);
   });
+  it('shows "Now at limit" only on usage-limit rows whose lane is at its limit now', () => {
+    const fixture = TestBed.createComponent(ReviewCauseSummaryComponent);
+    fixture.componentRef.setInput('run', run(stage({ lane: 'codex', stop: stop('usage-limit') }), stage({ lane: 'kimi', stop: stop('usage-limit') }), stage({ lane: 'gemini', stop: stop('auth') })));
+    fixture.detectChanges();
+    const chips = () => Array.from(fixture.nativeElement.querySelectorAll('[data-testid="review-cause-now-at-limit"]')).map((chip) => (chip as HTMLElement).textContent);
+    expect(chips()).toEqual([]);
+    fixture.componentRef.setInput('liveLimits', new Map([['codex', 'at-limit'], ['kimi', 'confirmed-room'], ['gemini', 'at-limit']]));
+    fixture.detectChanges();
+    expect(chips()).toEqual(['Now at limit: codex']);
+    fixture.componentRef.setInput('liveLimits', new Map([['codex', 'at-limit'], ['kimi', 'at-limit']]));
+    fixture.detectChanges();
+    expect(chips()).toEqual(['Now at limit']);
+    fixture.destroy();
+  });
 });

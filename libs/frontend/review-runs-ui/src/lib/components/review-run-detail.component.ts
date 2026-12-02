@@ -1,4 +1,4 @@
-import { AfterViewInit, ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, inject, input, output, signal } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, Component, ElementRef, OnDestroy, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import type { ReviewFinding, ReviewRun } from '@ptah-extension/review-contracts';
 import { PtahAlertComponent, PtahBadgeDirective, PtahButtonDirective, PtahSkeletonComponent } from '@ptah-extension/ui';
 import { ReviewRunsStore } from '../review-runs.store';
@@ -41,7 +41,7 @@ import { lensCount, lensStages } from './detail/review-run-metrics';
         @default {
           <ptah-review-failure-callout [run]="run()" />
           @if (retryNotice(); as notice) { <p class="mt-2 text-sm text-state-need">{{ notice }}</p> }
-          <ptah-review-cause-summary [run]="run()" />
+          <ptah-review-cause-summary [run]="run()" [liveLimits]="liveLimits()" />
           <ptah-review-status-sync [run]="run()" />
           <ptah-review-run-summary [run]="run()" />
           <section class="mt-5"><h3 class="text-ptah-section-title">Stages</h3>
@@ -90,6 +90,16 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
   public readonly closed = output<void>();
   public readonly retry = output<void>();
   public readonly retryFindings = output<void>();
+  /** Current lane limit states from the lane listing (DS6 / F3); null until it is read. */
+  protected readonly liveLimits = computed(() => {
+    const listing = this.store.laneListing();
+    return listing ? new Map(listing.lanes.map(lane => [lane.id, lane.limitState] as const)) : null;
+  });
+  /** The attempt id while the open run has a usage-limit stop; a primitive so a refresh of the same run does not re-read lanes. */
+  private readonly usageLimitAttempt = computed(() => {
+    const run = this.run();
+    return run.stages.some(stage => stage.stop?.cause === 'usage-limit') ? run.attemptId : null;
+  });
   protected readonly lenses = computed(() => lensStages(this.run()));
   protected readonly pipelineStages = computed(() => this.run().stages.filter(stage => !(stage.name === 'lenses' && stage.scope)));
   protected readonly verifierFamily = computed(() => this.run().stages.find(stage => stage.name === 'verification')?.family ?? null);
@@ -107,6 +117,14 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
     if (!headRetry.nextEligibleAt) return null;
     return 'Retry after ' + new Date(headRetry.nextEligibleAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   });
+
+  constructor() {
+    // Read the live lane limits once per opened run that stopped on a usage limit.
+    effect(() => {
+      if (this.usageLimitAttempt() === null) return;
+      untracked(() => { if (this.store.laneListState() !== 'loading') void this.store.loadLanes(); });
+    });
+  }
 
   public ngAfterViewInit(): void {
     const doc = this.element.nativeElement.ownerDocument;

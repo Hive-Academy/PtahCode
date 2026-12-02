@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import type { ReviewRun } from '@ptah-extension/review-contracts';
+import type { ReviewLaneLimitState, ReviewRun } from '@ptah-extension/review-contracts';
 import { PtahAlertComponent, PtahBadgeDirective, PtahCountdownComponent } from '@ptah-extension/ui';
 import { Ban, CircleHelp, CircleX, FileWarning, FileX, Gauge, Hourglass, KeyRound, LucideAngularModule, Replace, ShieldAlert, ShieldOff, TimerOff } from 'lucide-angular';
 import { causeLensCount, causePresentation, groupCauses, usageResetDetail } from './review-cause-presentation';
@@ -25,6 +25,9 @@ const ICONS: Record<string, typeof Gauge> = { Ban, CircleQuestionMark: CircleHel
               <li [attr.data-testid]="'review-cause-row-' + row.cause">
                 <span ptahBadge [tone]="row.presentation.tone"><lucide-angular [img]="row.icon" class="size-4" aria-hidden="true" /><span class="ptah-badge-text">{{ row.presentation.label }}</span></span>
                 <span class="ml-2 break-words font-mono">{{ row.lanes.join(', ') }}</span>
+                @if (row.nowAtLimit.length) {
+                  <span ptahBadge tone="warn" class="ml-2" data-testid="review-cause-now-at-limit" title="Current lane state, read now. It is not part of this run's record."><span class="ptah-badge-text">Now at limit{{ row.nowAtLimit.length < row.lanes.length ? ': ' + row.nowAtLimit.join(', ') : '' }}</span></span>
+                }
                 <p class="text-base-content">{{ row.detail }}@if (row.futureReset) { (in <ptah-countdown [deadline]="row.futureReset" format="compact" label="Time until limit reset" />) } @for (detail of row.details; track $index) { <span [title]="detail.title">{{ ' ' + detail.text }}</span> }</p>
               </li>
             }
@@ -39,11 +42,14 @@ const ICONS: Record<string, typeof Gauge> = { Ban, CircleQuestionMark: CircleHel
 })
 export class ReviewCauseSummaryComponent {
   readonly run = input.required<ReviewRun>();
+  /** Current limit state per lane id (DS6 / F3); null while unknown, so no chip shows. */
+  readonly liveLimits = input<ReadonlyMap<string, ReviewLaneLimitState> | null>(null);
   readonly view = computed(() => {
-    const run = this.run(); const summary = groupCauses(run); const now = Date.now();
+    const run = this.run(); const summary = groupCauses(run); const now = Date.now(); const limits = this.liveLimits();
     if (!summary.rows.length && !summary.notes.length) return null;
     return { count: causeLensCount(run), tone: run.status === 'failed' ? 'error' as const : 'warning' as const,
-      rows: summary.rows.map(row => { const presentation = causePresentation(row.cause); return { ...row, presentation, icon: ICONS[presentation.icon], detail: row.cause === 'usage-limit' ? usageResetDetail(row.resetAt, now) : presentation.detail, futureReset: row.cause === 'usage-limit' && row.resetAt && Date.parse(row.resetAt) > now ? row.resetAt : null }; }),
+      rows: summary.rows.map(row => { const presentation = causePresentation(row.cause); return { ...row, presentation, icon: ICONS[presentation.icon], detail: row.cause === 'usage-limit' ? usageResetDetail(row.resetAt, now) : presentation.detail, futureReset: row.cause === 'usage-limit' && row.resetAt && Date.parse(row.resetAt) > now ? row.resetAt : null,
+        nowAtLimit: row.cause === 'usage-limit' ? row.lanes.filter(lane => limits?.get(lane) === 'at-limit') : [] }; }),
       notes: summary.notes.map(note => ({ ...note, iconImage: ICONS[note.icon] })) };
   });
 }

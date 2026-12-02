@@ -214,6 +214,17 @@ test.describe('design preview — review run detail', () => {
       },
       'review:getRun': `(params) => (${JSON.stringify(runs)}).find((r) => r.attemptId === params.attemptId) ?? null`,
       'review:listFindings': { findings: [] },
+      // Live lane state for the "Now at limit" chip (F3): codex is still at its limit.
+      'review:listLanes': {
+        lanes: ['codex', 'kimi', 'gemini'].map((id) => ({
+          id,
+          label: id,
+          family: id,
+          limitState: id === 'codex' ? 'at-limit' : 'confirmed-room',
+          catalog: { status: 'read', models: [], truncated: false, verifiable: false },
+        })),
+        blockedModels: [],
+      },
     });
     await ui.prepare();
     const cdp = await page.context().newCDPSession(page);
