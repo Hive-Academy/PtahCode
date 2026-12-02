@@ -2,14 +2,15 @@
 // Run: npm run lane-health -- --days 7 (Electron's Node matches the SQLite ABI).
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 const require = createRequire(import.meta.url);
 const args = process.argv.slice(2);
 const days = args.length === 0 ? 7 : args.length === 2 && args[0] === '--days' ? Number(args[1]) : NaN;
 if (!Number.isFinite(days) || days <= 0) throw new Error('Usage: npm run lane-health -- [--days N]');
 const Database = require('better-sqlite3');
-const db = new Database(join(homedir(), '.ptah/state/ptah.sqlite'), { readonly: true, fileMustExist: true });
+const dbOverride = process.env.PTAH_DB_PATH?.trim();
+const db = new Database(dbOverride ? resolve(dbOverride) : join(homedir(), '.ptah/state/ptah.sqlite'), { readonly: true, fileMustExist: true });
 const since = Date.now() - days * 86400000;
 console.log(`Provider totals (last ${days} days)`);
 console.table(db.prepare(`SELECT coalesce(provider, family, lane_id) provider, sum(verdict = 'delivered') delivered, sum(verdict = 'failed') failed, sum(verdict = 'no-deliverable') no_deliverable, round(avg(duration_ms)/1000.0, 1) avg_seconds, round(max(duration_ms)/1000.0, 1) max_seconds, datetime(max(CASE WHEN verdict IN ('failed', 'no-deliverable') THEN created_at END)/1000, 'unixepoch') last_failure_utc FROM lane_outcome_records WHERE created_at >= ? GROUP BY 1 ORDER BY 1`).all(since));

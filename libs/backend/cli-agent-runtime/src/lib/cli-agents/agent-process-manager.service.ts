@@ -4735,9 +4735,15 @@ export class AgentProcessManager {
       ) {
         return;
       }
+      // Antigravity quota evidence is filed per pool (`claude-gpt`, `gemini`),
+      // so a success also clears its pool, besides its own model scope.
+      const successScopes = [modelScope, pool].filter(
+        (scope, index, all): scope is string =>
+          scope !== undefined && all.indexOf(scope) === index,
+      );
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
-        modelScopes: modelScope ? [modelScope] : [],
+        modelScopes: successScopes,
         billing,
         observedAt,
       });

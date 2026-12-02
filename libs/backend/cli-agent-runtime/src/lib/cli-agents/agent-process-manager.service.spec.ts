@@ -5111,7 +5111,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       expect(planLimits.recordSuccess).toHaveBeenCalledWith({
         ownerKey: antigravityStore.key,
-        modelScopes: ['claude-sonnet-4.5'],
+        // Its pool too: Antigravity quota evidence is filed per pool.
+        modelScopes: ['claude-sonnet-4.5', 'claude-gpt'],
         billing: 'plan',
         observedAt: expect.any(Number),
       });
