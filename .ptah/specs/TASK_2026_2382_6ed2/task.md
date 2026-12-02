@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2382_6ed2
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Fix git status timeout toast on session switch (Electron)
 depends_on: []
