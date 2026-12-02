@@ -11,7 +11,7 @@ import type {
   CliOutputSegment,
   LaneCompletionSignal,
 } from '@ptah-extension/shared';
-import { LaneOutcomeRecorder } from '@ptah-extension/lane-outcomes';
+import { LaneOutcomeRecorder, phaseKindForTaskKind } from '@ptah-extension/lane-outcomes';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   parseSessionUsageContribution,
@@ -29,6 +29,10 @@ const MAX_OUTCOME_MODEL_LENGTH = 200;
 
 function normalizeOutcomeValue(value: string | null | undefined, maxLength: number): string | null {
   return value?.trim().slice(0, maxLength) || null;
+}
+
+function derivePhaseKind(info: AgentProcessInfo) {
+  return phaseKindFromAgentInfo(info) ?? phaseKindForTaskKind(info.taskKind ?? null);
 }
 
 /** Synchronous enqueue. Store I/O belongs to the recorder's later drain. */
@@ -100,7 +104,7 @@ export function enqueueLaneCompletionOutcome(
       calibrationProposalConfidence: calibration?.proposalConfidence ?? null,
       role: info.role ?? null,
       taskKind: info.taskKind ?? null,
-      phaseKind: phaseKindFromAgentInfo(info),
+      phaseKind: derivePhaseKind(info),
       taskId: info.taskFolder ? basename(info.taskFolder) : null,
       // Outcome rows predate the `stopped` verdict: a caller stop stays a
       // `failed` row whose status is `stopped`.
@@ -193,7 +197,7 @@ export function recordLaneUsageOutcome(
     // arrives, so a value that does not parse means the parent never
     // resolved one — the same rule the notifier's signal path follows.
     const parentSessionId = SessionId.safeParse(info.parentSessionId?.trim());
-    const phaseKind = phaseKindFromAgentInfo(info);
+    const phaseKind = derivePhaseKind(info);
     const built: SessionUsageContribution = {
       // The lane's own durable identity: its native session id when the CLI
       // reported one, else the lane id.
