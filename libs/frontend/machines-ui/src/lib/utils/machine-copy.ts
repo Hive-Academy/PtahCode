@@ -1,12 +1,68 @@
-import type {
-  MachineConnectionState,
-  MachineStateReason,
-  MachineVersions,
+import {
+  MachinePairingSelectionSchema,
+  type MachineConnectionState,
+  type MachineStateReason,
+  type MachineVersions,
 } from '@ptah-extension/shared';
 import { WORKER_REMOTE_COMMAND } from '@ptah-extension/worker-protocol';
 
-/** The command a user runs on the machine to open its pairing window. */
+/** Legacy command for callers without an explicit workspace selection. */
 export const PAIRING_COMMAND = `${WORKER_REMOTE_COMMAND} pair`;
+
+export const MANUAL_PAIRING_TTL_SECONDS = 600;
+
+// Matches the public ID issued by the worker token store.
+const ISSUED_TOKEN_ID = /^[0-9A-HJKMNP-TV-Z]{12}$/;
+
+export class MachineCommandValidationError extends Error {
+  public constructor(
+    public readonly code: 'invalid-workspace-selection' | 'invalid-token-id',
+  ) {
+    super(
+      code === 'invalid-workspace-selection'
+        ? 'Select at least one unique canonical workspace ID.'
+        : 'The issued worker token ID is invalid.',
+    );
+    this.name = 'MachineCommandValidationError';
+  }
+}
+
+/** Opens a ten-minute pairing window on the worker for an explicit grant. */
+export function buildPairingCommand(workspaceIds: readonly string[]): string {
+  const selection = MachinePairingSelectionSchema.safeParse({
+    mode: 'selected',
+    workspaceIds,
+  });
+  if (!selection.success)
+    throw new MachineCommandValidationError('invalid-workspace-selection');
+
+  return [
+    PAIRING_COMMAND,
+    ...selection.data.workspaceIds.flatMap((id) => [
+      '--workspace',
+      quotePosixArgument(id),
+    ]),
+    '--ttl',
+    String(MANUAL_PAIRING_TTL_SECONDS),
+  ].join(' ');
+}
+
+/** Revokes the grant identified by the public ID from a failed revocation. */
+export function buildRevokeCommand(tokenId: string): string {
+  if (typeof tokenId !== 'string' || !ISSUED_TOKEN_ID.test(tokenId))
+    throw new MachineCommandValidationError('invalid-token-id');
+
+  return [
+    WORKER_REMOTE_COMMAND,
+    'grants',
+    'revoke',
+    quotePosixArgument(tokenId),
+  ].join(' ');
+}
+
+function quotePosixArgument(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
 
 /** The command that prints the machine's readiness list. */
 export const READINESS_COMMAND = `${WORKER_REMOTE_COMMAND} status`;

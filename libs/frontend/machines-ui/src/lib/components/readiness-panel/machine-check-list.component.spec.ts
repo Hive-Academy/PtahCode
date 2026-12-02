@@ -98,7 +98,8 @@ describe('MachineCheckListComponent', () => {
     clipboard.copy.mockReturnValueOnce(false);
     warning.click();
     fixture.detectChanges();
-    expect(warning.textContent?.trim()).toBe('Copy');
+    // B25: a failed write reports failure and never claims "Copied".
+    expect(warning.textContent?.trim()).toBe('Copy failed');
 
     warning.click();
     fixture.detectChanges();
