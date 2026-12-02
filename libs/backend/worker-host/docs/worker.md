@@ -118,3 +118,17 @@ rm -rf ~/.ptah/worker
 ```
 
 The removal deletes worker tokens, grants, and event logs. Remove the copied user unit and run `systemctl --user daemon-reload` if the worker service is no longer needed. Disable linger separately if no other user services need it.
+
+# SSH tunnel-only credentials
+
+The Ptah Linux `.deb` installs the root-owned `/opt/Ptah/resources/bin/ptah-tunnel-key` helper and its companion module. Ptah validates both files and runs the helper over the verified SSH alias using the operator's existing identity. The dedicated Ed25519 key serves only the `ptah-tunnel` account and can open a local TCP forward only to `127.0.0.1:41873`. Status, pairing commands and key maintenance use the operator's alias. An alias can still forward to a configured non-default worker port, but dedicated-key hardening requires port 41873.
+
+Ptah invokes the helper with `sudo -n`. If sudo requires a password, Ptah shows a one-time command to run on the worker in your own terminal. Enter the password in that terminal when sudo prompts. Ptah then verifies the installed key over SSH. If removal needs sudo authentication, run the shown removal command before retrying cleanup. Ptah retains the pending cleanup record until the worker confirms removal of the exact tagged key. Removing the last managed key leaves the dedicated account and sshd policy in place for reuse.
+
+The remote-machines `ssh-security-integration` target is opt-in. For pre-PR evidence, run its Jest command from the workspace root with the coordinator lock.
+
+```sh
+node scripts/verify.mjs --exec --task B19-docker -- npx jest --config libs/backend/remote-machines/jest.config.ts --runInBand --coverage=false --testPathIgnorePatterns=/node_modules/ --runTestsByPath libs/backend/remote-machines/src/lib/ssh-security.integration.spec.ts
+```
+
+The fixture uses a local Linux Docker daemon, disposable SSH keys and an isolated Docker network. It publishes no SSH ports. Default Jest discovery excludes it. If Docker is unavailable, Jest reports the suite as skipped. Record the exact reason and mark AC4, AC5 and AC10 live evidence as **not run**.
