@@ -369,6 +369,7 @@ export class MachineConnection {
     this.invalidate(true);
     if (this.exchanging) {
       this.emit();
+      // degradation-audit: reported - The exchange caller receives the rejection. This wait only drains the invalidated attempt.
       await this.exchanging.catch(() => undefined);
       if (this.disposed || this.requirements !== requirements) return;
     }
@@ -444,8 +445,8 @@ export class MachineConnection {
         try {
           await this.attachLog(attempt, sessionId, cursor);
         } catch {
+          // degradation-audit: reported - The active attempt emits session-reattach-failed so the renderer can retry log attachment.
           if (this.active !== attempt) return;
-          // The connected push reports sessions the current worker refused.
           this.sessions.delete(sessionId);
           reattachFailed = true;
         }

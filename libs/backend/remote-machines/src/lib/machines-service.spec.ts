@@ -1034,10 +1034,13 @@ describe('MachinesService parity regressions', () => {
 
   it('L13 handles rejecting event and state broadcasts', async () => {
     const h = await fixture();
-    const stateBroadcast = latch();
+    const stateFailureLogged = latch();
+    h.logger.error.mockImplementation((message: string) => {
+      if (message === 'Could not broadcast machine state.')
+        stateFailureLogged.resolve();
+    });
     h.broadcastMessage.mockImplementation(async (type) => {
-      if (type === MESSAGE_TYPES.MACHINES_STATE) stateBroadcast.resolve();
-      throw new Error('broadcast failed');
+      throw new Error(`private broadcast detail for ${type}`);
     });
     const { onEvent, onState } = h.connection().init;
     const event = {
@@ -1051,7 +1054,11 @@ describe('MachinesService parity regressions', () => {
     const state = { machineId: 'local', state: 'unpaired' as const };
     onEvent?.(event);
     onState?.(state);
-    await stateBroadcast.promise;
+    await stateFailureLogged.promise;
+    expect(h.logger.error.mock.calls).toEqual([
+      ['Could not broadcast machine event.'],
+      ['Could not broadcast machine state.'],
+    ]);
     expect(h.broadcastMessage.mock.calls).toEqual([
       [MESSAGE_TYPES.MACHINES_EVENT, event],
       [
@@ -1070,6 +1077,47 @@ describe('MachinesService parity regressions', () => {
     await expect(h.service.list()).resolves.toMatchObject({
       machines: [{ machineId: 'local' }],
     });
+  });
+
+  it('reports a failed host-key state push and still rejects transport preparation', async () => {
+    const h = await fixture({
+      oldToken: true,
+      record: { profile: lan, pin },
+    });
+    const stateFailureLogged = latch();
+    h.logger.error.mockImplementation(() => stateFailureLogged.resolve());
+    h.broadcastMessage.mockRejectedValue(new Error('private broadcast detail'));
+    jest
+      .mocked(h.trust.pinned)
+      .mockRejectedValue(new SshHostTrustError('host-key-changed'));
+
+    await expect(
+      h.connection().snapshot.prepareTransport(new AbortController().signal),
+    ).rejects.toMatchObject({ reason: 'host-key-changed' });
+    await stateFailureLogged.promise;
+    expect(h.logger.error.mock.calls).toEqual([
+      ['Could not broadcast machine state.'],
+    ]);
+    await expect(h.service.list()).resolves.toMatchObject({
+      machines: [{ machineId: 'local', security: { trust: 'changed' } }],
+    });
+  });
+
+  it('reports a failed profile state push and still returns the saved revision', async () => {
+    const h = await fixture();
+    const stateFailureLogged = latch();
+    h.logger.error.mockImplementation(() => stateFailureLogged.resolve());
+    h.broadcastMessage.mockRejectedValue(new Error('private broadcast detail'));
+
+    await expect(
+      h.service.saveProfile('local', 0, remote),
+    ).resolves.toMatchObject({
+      machine: { security: { profile: remote, revision: 1 } },
+    });
+    await stateFailureLogged.promise;
+    expect(h.logger.error.mock.calls).toEqual([
+      ['Could not broadcast machine state.'],
+    ]);
   });
 
   it('accepts a valid alias absent from the SSH suggestion list', async () => {

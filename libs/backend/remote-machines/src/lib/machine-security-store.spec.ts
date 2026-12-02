@@ -89,6 +89,27 @@ it('preserves published bytes and remains writable after an interrupted replacem
   ).resolves.toHaveProperty('pendingCleanup', cleanup);
 });
 
+it('reports failed temporary file cleanup and preserves the write rejection', async () => {
+  const writeError = new Error('rename interrupted');
+  const interrupted = new MachineSecurityStore(path, {
+    ...fs,
+    rename: jest.fn().mockRejectedValueOnce(writeError),
+    unlink: jest.fn().mockRejectedValueOnce(new Error('private cleanup detail')),
+  });
+  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await expect(interrupted.update('gatsby', () => unpaired)).rejects.toBe(
+      writeError,
+    );
+    await expect(store.read('gatsby')).resolves.toBeUndefined();
+    expect(log.mock.calls).toEqual([
+      ['[MachineSecurityStore] Failed to remove a temporary security file'],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it.each([
   '{"version":2,"records":{}}',
   '{incomplete',

@@ -231,7 +231,15 @@ export class MachineSecurityStore {
       }
       await this.io.rename(temp, this.path);
     } catch (error) {
-      await this.io.unlink(temp).catch(() => undefined);
+      await this.io
+        .unlink(temp)
+        .catch((cleanupError: NodeJS.ErrnoException) => {
+          if (cleanupError.code !== 'ENOENT') {
+            console.error(
+              '[MachineSecurityStore] Failed to remove a temporary security file',
+            );
+          }
+        });
       throw error;
     }
 

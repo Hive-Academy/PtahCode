@@ -64,6 +64,7 @@ export class ElectronSecretStorage implements ISecretStorage {
           return 'unknown';
       }
     } catch {
+      // degradation-audit: reported - The typed unknown backend blocks protected writes and strict credential use.
       return 'unknown';
     }
   }
@@ -207,7 +208,15 @@ export class ElectronSecretStorage implements ISecretStorage {
       }
       await fsPromises.rename(tmpPath, this.filePath);
     } catch (error) {
-      await fsPromises.unlink(tmpPath).catch(() => undefined);
+      await fsPromises
+        .unlink(tmpPath)
+        .catch((cleanupError: NodeJS.ErrnoException) => {
+          if (cleanupError.code !== 'ENOENT') {
+            console.error(
+              '[ElectronSecretStorage] Failed to remove a temporary secrets file',
+            );
+          }
+        });
       throw error;
     }
   }

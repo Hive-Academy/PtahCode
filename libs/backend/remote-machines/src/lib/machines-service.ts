@@ -311,6 +311,7 @@ export class MachinesService {
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.mutation.then(operation, operation);
+    // degradation-audit: reported - Callers get next, including its rejection. Only the queue tail recovers.
     this.mutation = next.catch(() => undefined);
     return next;
   }
@@ -414,7 +415,10 @@ export class MachinesService {
               error.reason === 'host-key-changed'
             ) {
               machine.hostKeyChanged = true;
-              void this.broadcastState(machine).catch(() => undefined);
+              this.background(
+                this.broadcastState(machine),
+                'Could not broadcast machine state.',
+              );
             }
             throw error;
           })));
@@ -604,7 +608,10 @@ export class MachinesService {
       machine.connection.setRequirements(this.requirements(machine)),
       'Could not reconnect machine.',
     );
-    void this.broadcastState(machine).catch(() => undefined);
+    this.background(
+      this.broadcastState(machine),
+      'Could not broadcast machine state.',
+    );
   }
 
   private async create(entry: Entry): Promise<Runtime> {
@@ -656,13 +663,20 @@ export class MachinesService {
       // Keep credentials on rejection so Fix and rollback can still recover them.
       onEvent: (event) => {
         if (!this.disposed && this.machines.get(entry.machineId) === machine)
-          void this.options.webviewManager
-            .broadcastMessage(MESSAGE_TYPES.MACHINES_EVENT, event)
-            .catch(() => undefined);
+          this.background(
+            this.options.webviewManager.broadcastMessage(
+              MESSAGE_TYPES.MACHINES_EVENT,
+              event,
+            ),
+            'Could not broadcast machine event.',
+          );
       },
       onState: (state) => {
         machine.reason = state.reason;
-        void this.broadcastState(machine, state).catch(() => undefined);
+        this.background(
+          this.broadcastState(machine, state),
+          'Could not broadcast machine state.',
+        );
       },
     });
     this.machines.set(entry.machineId, machine);

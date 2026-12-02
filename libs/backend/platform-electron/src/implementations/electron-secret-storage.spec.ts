@@ -15,6 +15,7 @@
  */
 
 import 'reflect-metadata';
+import { promises as fsPromises } from 'node:fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -389,6 +390,34 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
     );
     await expect(restarted.get('k1')).resolves.toBe('v1');
     await expect(provider.store('k2', 'v2')).resolves.toBeUndefined();
+  });
+
+  it('reports failed temporary file cleanup and preserves the write rejection', async () => {
+    const provider = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    const writeError = new Error('rename interrupted');
+    const rename = jest
+      .spyOn(fsPromises, 'rename')
+      .mockRejectedValueOnce(writeError);
+    const unlink = jest
+      .spyOn(fsPromises, 'unlink')
+      .mockRejectedValueOnce(new Error('private cleanup detail'));
+    const log = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      await expect(provider.store('key', 'value')).rejects.toBe(writeError);
+      await expect(provider.get('key')).resolves.toBeUndefined();
+      expect(log.mock.calls).toEqual([
+        ['[ElectronSecretStorage] Failed to remove a temporary secrets file'],
+      ]);
+    } finally {
+      log.mockRestore();
+      unlink.mockRestore();
+      rename.mockRestore();
+    }
   });
 
   it('delete recovers when a previous persist rejected (then-error branch)', async () => {

@@ -44,6 +44,7 @@ export class MachineTokenStore {
     try {
       return this.secrets.getStorageBackend?.() ?? 'unknown';
     } catch {
+      // degradation-audit: reported - Preflight exposes the unknown backend and blocks required keyring use.
       return 'unknown';
     }
   }
@@ -52,6 +53,7 @@ export class MachineTokenStore {
     try {
       return this.secrets.getValueProtection?.(key) ?? 'unknown';
     } catch {
+      // degradation-audit: reported - Inspection exposes unknown protection and a strict read rejects the credential.
       return 'unknown';
     }
   }

@@ -331,9 +331,10 @@ export class MachineEnrollment {
         };
       } else if (
         selection.mode === 'all' &&
-        !(await this.allStillMatches(request.operator, selection).catch(
-          () => false,
-        ))
+        !(await this.allStillMatches(request.operator, selection).catch(() => {
+          // degradation-audit: reported - Failed inventory verification returns inventory-changed and the grant compensation outcome.
+          return false;
+        }))
       ) {
         failure = { status: 'inventory-changed' };
       } else {
@@ -431,6 +432,7 @@ export class MachineEnrollment {
       });
       return 'removed';
     } catch {
+      // degradation-audit: reported - The outcome includes failed local cleanup and the pending credential journal stays on disk.
       return 'failed';
     }
   }

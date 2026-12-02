@@ -310,6 +310,7 @@ export async function reconnectRemoteMachines(
     machines = container.resolve(MachinesService);
     refs.remoteMachines = machines;
   } catch {
+    // degradation-audit: reported - The boot logger warns that remote machines failed to initialize.
     logger.warn('[Ptah Electron] Remote machines initialization failed');
     return;
   }

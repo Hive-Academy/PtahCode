@@ -514,6 +514,7 @@ export class MachinesStore {
     const request = ++this.listRequest;
     const atStart = this._machines();
     this._loading.set(true);
+    // degradation-audit: reported - The current request exposes a refresh error through the store's error signal.
     const result = await this.api.list().catch(() => null);
     if (request !== this.listRequest) return;
     this._loading.set(false);

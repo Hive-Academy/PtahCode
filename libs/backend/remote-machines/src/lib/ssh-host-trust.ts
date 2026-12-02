@@ -783,6 +783,7 @@ export class SshHostTrust {
           : new SshHostTrustError('storage-failed');
       }
     });
+    // degradation-audit: reported - The pin publisher receives the original write rejection. The queue can accept later writes.
     this.writes = write.catch(() => undefined);
     return write;
   }

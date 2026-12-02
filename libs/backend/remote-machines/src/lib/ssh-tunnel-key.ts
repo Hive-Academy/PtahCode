@@ -623,6 +623,7 @@ export class SshTunnelKeyProvisioner {
     action: () => Promise<T>,
   ): Promise<T> {
     const previous = this.operations.get(machineId);
+    // degradation-audit: reported - The prior action caller receives its rejection. This queue wait lets the next action proceed.
     const current = (previous ?? Promise.resolve())
       .catch(() => undefined)
       .then(action);
