@@ -11,10 +11,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import type {
-  MachineReadinessCheck,
-  MachinesReadinessResult,
-} from '@ptah-extension/shared';
+import type { MachinesReadinessResult } from '@ptah-extension/shared';
 import {
   MachinesStore,
   type MachinesError,
@@ -23,26 +20,14 @@ import {
 import { displayText } from '../../utils/display-text';
 import { READINESS_COMMAND } from '../../utils/machine-copy';
 import { PtahButtonDirective } from '@ptah-extension/ui';
-import { CopyCommandComponent } from '../copy-command/copy-command.component';
+import {
+  MACHINE_CHECK_STATUS,
+  MachineCheckListComponent,
+  toMachineCheckRow,
+  type MachineCheckRow,
+} from './machine-check-list.component';
 
-const STATUS_TEXT: Readonly<Record<MachineReadinessCheck['status'], string>> = {
-  pass: 'Pass',
-  fail: 'Fail',
-  warn: 'Warning',
-};
-const STATUS_MARK: Readonly<Record<MachineReadinessCheck['status'], string>> = {
-  pass: '✓',
-  fail: '✗',
-  warn: '!',
-};
-const STATUS_INK: Readonly<Record<MachineReadinessCheck['status'], string>> = {
-  pass: 'text-state-done',
-  fail: 'text-state-err',
-  warn: 'text-state-need',
-};
-
-/** Longer cap for worker detail and fix text than for names. */
-const DETAIL_MAX = 200;
+const ERROR_MAX = 200;
 const COPIED_FEEDBACK_MS = 2000;
 
 /** Counts of one finished readiness check, for the closed readiness tile. */
@@ -50,17 +35,6 @@ export interface ReadinessCounts {
   readonly passed: number;
   readonly total: number;
   readonly failed: number;
-}
-
-interface CheckRow {
-  readonly key: string;
-  readonly status: MachineReadinessCheck['status'];
-  readonly statusText: string;
-  readonly mark: string;
-  readonly ink: string;
-  readonly label: string;
-  readonly detail: string;
-  readonly fix: string;
 }
 
 /**
@@ -76,7 +50,7 @@ interface CheckRow {
 @Component({
   selector: 'ptah-readiness-panel',
   standalone: true,
-  imports: [PtahButtonDirective, CopyCommandComponent],
+  imports: [PtahButtonDirective, MachineCheckListComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -130,41 +104,7 @@ interface CheckRow {
       }
 
       @if (rows().length > 0) {
-        <ol
-          class="flex flex-col divide-y divide-surface-border rounded-box border border-surface-border bg-base-200 px-5"
-          data-testid="readiness-checks"
-        >
-          @for (row of rows(); track row.key) {
-            <li
-              class="flex gap-3 py-3"
-              [attr.data-status]="row.status"
-              data-testid="readiness-check"
-            >
-              <span
-                class="w-4 shrink-0 text-center font-bold"
-                [class]="row.ink"
-                aria-hidden="true"
-                >{{ row.mark }}</span
-              >
-              <div class="flex min-w-0 flex-1 flex-col gap-1">
-                <span class="text-sm text-base-content"
-                  ><b>{{ row.statusText }}</b> · {{ row.label }}</span
-                >
-                @if (row.detail) {
-                  <span class="text-xs text-base-content-muted">{{
-                    row.detail
-                  }}</span>
-                }
-                @if (row.fix && row.status !== 'pass') {
-                  <ptah-copy-command
-                    [command]="row.fix"
-                    [label]="'Copy fix for ' + row.label"
-                  />
-                }
-              </div>
-            </li>
-          }
-        </ol>
+        <ptah-machine-check-list [rows]="rows()" testIdPrefix="readiness" />
       }
 
       <div class="flex gap-2">
@@ -221,14 +161,14 @@ export class ReadinessPanelComponent {
     return displayText(machine.displayName) || displayText(machine.alias);
   });
 
-  protected readonly rows = computed<readonly CheckRow[]>(() => {
+  protected readonly rows = computed<readonly MachineCheckRow[]>(() => {
     const result = this.result();
     if (result === null) return [];
-    const remote = (result.remote?.checks ?? []).map((check, i) =>
-      toRow(check, `remote-${i}`),
+    const remote = (result.remote?.checks ?? []).map((check) =>
+      toMachineCheckRow(check, `remote-${check.id}`),
     );
-    const local = result.local.checks.map((check, i) =>
-      toRow(check, `local-${i}`),
+    const local = result.local.checks.map((check) =>
+      toMachineCheckRow(check, `local-${check.id}`),
     );
     return [...remote, ...local];
   });
@@ -296,7 +236,7 @@ export class ReadinessPanelComponent {
   }
 
   protected errorText(error: MachinesError): string {
-    const text = displayText(error.message, DETAIL_MAX);
+    const text = displayText(error.message, ERROR_MAX);
     if (text === '') return 'The check did not answer.';
     return /[.!?]$/.test(text) ? text : `${text}.`;
   }
@@ -306,7 +246,7 @@ export class ReadinessPanelComponent {
     const summary = this.summary();
     if (summary !== null) lines.push(`${summary.label}: ${summary.text}`);
     for (const row of this.rows()) {
-      lines.push(`${row.statusText} · ${row.label}`);
+      lines.push(`${MACHINE_CHECK_STATUS[row.status].text} · ${row.label}`);
       if (row.detail) lines.push(`  ${row.detail}`);
       if (row.fix && row.status !== 'pass') lines.push(`  Fix: ${row.fix}`);
     }
@@ -337,21 +277,4 @@ export class ReadinessPanelComponent {
         : { message: 'The check was refused.' },
     );
   }
-}
-
-function toRow(check: MachineReadinessCheck, key: string): CheckRow {
-  // An unknown status from a newer worker is never shown as a pass.
-  const status = Object.hasOwn(STATUS_TEXT, check.status)
-    ? check.status
-    : 'warn';
-  return {
-    key,
-    status,
-    statusText: STATUS_TEXT[status],
-    mark: STATUS_MARK[status],
-    ink: STATUS_INK[status],
-    label: displayText(check.label),
-    detail: displayText(check.detail, DETAIL_MAX),
-    fix: displayText(check.fix, DETAIL_MAX),
-  };
 }
