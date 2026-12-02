@@ -52,3 +52,4 @@
 - WAITING: coordinator announcement that electron-v2.0.0 is published. Then follow "Remaining".
 - Coordinator requires a cross-family (codex) APPROVE on the final head before merge. Codex final review lane 3ff1aecf-40be-45cf-a39f-f4269316c81c -> review-final-codex.md (head f036be20a4).
 - review-final-codex.md: REQUEST_CHANGES (2 major: pre-flight budget pointer R2-4/3.17; T2 root seeding R2-6; 1 minor alias). Fix lane 08e04950-d936-4ddf-bd1c-50837a1e09b6 -> b6-fix-report.md. Then: Claude review of fix, commit, push, CI, then codex re-review for APPROVE.
+- Codex re-review review-final-codex-r2.md: APPROVE on e5c2eb7cac. Pending: CI on e5c2eb7cac, then coordinator's v2.0.0 announcement.
