@@ -123,6 +123,14 @@ export class RouteRecordRegistry implements RouteRecordReader {
     this.sessionRoutes.delete(sessionId);
   }
 
+  clearRoute(routeId: string): void {
+    this.routes.delete(routeId);
+    for (const [sessionId, routes] of this.sessionRoutes) {
+      routes.delete(routeId);
+      if (routes.size === 0) this.sessionRoutes.delete(sessionId);
+    }
+  }
+
   clearAll(): void {
     this.sessionRoutes.clear();
   }

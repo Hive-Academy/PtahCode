@@ -222,6 +222,7 @@ export const SDK_TOKENS = {
     'SdkSubagentBudgetStopCallbackRegistry',
   ),
   SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY: Symbol.for('PtahSdkSubagentToolStartCallbackRegistry'),
+  SDK_PLAN_APPROVED_CALLBACK_REGISTRY: Symbol.for('SdkPlanApprovedCallbackRegistry'),
   SDK_POST_TOOL_USE_CALLBACK_REGISTRY: Symbol.for(
     'SdkPostToolUseCallbackRegistry',
   ),

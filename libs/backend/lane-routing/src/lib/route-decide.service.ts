@@ -240,7 +240,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         }
         return await this.decidePreflight(parsed.data, started, ioDeadline);
       }
-      return await this.decideGate(parsed.data, source, started, deadline, ioDeadline, context?.sessionKey);
+      const gate = await this.computeGate(parsed.data, source, started, deadline, ioDeadline);
+      gate.commit(context?.sessionKey);
+      return gate.result;
     } catch (error: unknown) {
       this.logSummary(() => ({
         stage, outcome: 'error', name: errorFacts(error).name,
@@ -253,6 +255,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
   clearRouteRecords(sessionId?: string): void {
     if (sessionId === undefined) this.routeRecords.clearAll();
     else this.routeRecords.clearSession(sessionId);
+  }
+
+  clearRoute(routeId: string): void {
+    this.routeRecords.clearRoute(routeId);
   }
 
   async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RouteRef | null> {
@@ -441,39 +447,62 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     return validated.data;
   }
 
-  private async decideGate(
+  async decideHostGate(
+    args: unknown,
+    source: RouteCandidateSource,
+    { modelBudget }: { readonly modelBudget: 0 | 1 },
+  ): Promise<{ result: GateResult; routeId: string; publish(sessionKey: string): void }> {
+    const parsed = RouteDecideArgsSchema.safeParse(args);
+    if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
+    if (parsed.data.stage !== 'gate-0.1') throw new Error('Expected Gate 0.1 arguments');
+    const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const deadline = createRouteDeadline(now() + ROUTE_DEADLINE_MS['gate-0.1'], now);
+    const ioDeadline = createRouteDeadline(deadline.deadlineAtMs - ROUTE_RETURN_RESERVE_MS, now);
+    const { result, routeId, commit } = await this.computeGate(
+      parsed.data, source, this.nowMs, deadline, ioDeadline, { remaining: modelBudget },
+    );
+    return { result, routeId, publish: (sessionKey) => commit(sessionKey, sessionKey) };
+  }
+
+  private async computeGate(
     args: GateArgs,
     source: RouteCandidateSource,
     started: number,
     deadline: RouteDeadline,
     ioDeadline: RouteDeadline,
-    sessionKey?: string,
-  ): Promise<GateResult> {
+    budget?: { remaining: number },
+  ): Promise<{ result: GateResult; routeId: string; commit(sessionKey?: string, sessionId?: string): void }> {
+    const opened: Promise<OpenedCaller> = budget?.remaining === 0
+      ? Promise.resolve({ kind: 'unset' })
+      : this.openCaller(ioDeadline);
     const { result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts } = await this.runGate(
-      args, source, started, ioDeadline, this.openCaller(ioDeadline), false,
+      args, source, started, ioDeadline, opened, false, [], budget,
     );
-    const preflight = sessionKey === undefined ? null
-      : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
-    this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
-      routedEfforts,
-      phaseContexts,
-      calibration: {
-        taskType: args.taskType, depth: args.depth,
-        proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
-        proposalDepth: preflight?.depth.modelProposal?.option ?? null,
-        proposalConfidence: proposalConfidence(preflight),
-      },
-    });
-    if (!gathered.rotationUnavailable) {
-      let picks = optionPicks;
-      for (const row of result.roster) {
-        if (row.status === 'chosen') {
-          picks = withPick(picks, rotationKey(row.phaseId, row.taskKind), row.executor.id);
+    const commit = (sessionKey?: string, sessionId?: string): void => {
+      const preflight = sessionKey === undefined ? null
+        : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
+      this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+        sessionId,
+        routedEfforts,
+        phaseContexts,
+        calibration: {
+          taskType: args.taskType, depth: args.depth,
+          proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
+          proposalDepth: preflight?.depth.modelProposal?.option ?? null,
+          proposalConfidence: proposalConfidence(preflight),
+        },
+      });
+      if (!gathered.rotationUnavailable) {
+        let picks = optionPicks;
+        for (const row of result.roster) {
+          if (row.status === 'chosen') {
+            picks = withPick(picks, rotationKey(row.phaseId, row.taskKind), row.executor.id);
+          }
         }
+        if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
       }
-      if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
-    }
-    return result;
+    };
+    return { result, routeId, commit };
   }
 
   private async runGate(
@@ -484,6 +513,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     opened: Promise<OpenedCaller>,
     laneOnly: boolean,
     verifiedEarlierAuthors: readonly KnownPhaseExecutor[] = [],
+    budget?: { remaining: number },
   ): Promise<{
     result: GateResult;
     routeId: string;
@@ -541,7 +571,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       laneOnly,
     );
     const pass1Run = await this.runPass(
-      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
     );
     const resolutions = new Map<string, PhaseResolution>();
     const plans = new Map<string, PhasePlan>();
@@ -566,7 +596,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     ];
     const reviewQuestions = reviews.map((phase) => planReview(phase, authorsFor(phase.id)));
     const pass2Run = await this.runPass(
-      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
     );
     const phaseContexts = new Map<string, GatePhaseContext>();
     for (const phase of nonReview) {
@@ -762,13 +792,15 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     plans: readonly PhasePlan[],
     args: GateArgs,
     caller: OpenedCaller,
-    mode: DispatchMode,
+    callerMode: DispatchMode,
     outcomes: OutcomeFigureLookup,
     deadline: RouteDeadline,
+    budget?: { remaining: number },
   ): Promise<{
     readonly outcome: ModelRequestOutcome | null;
     readonly context: PassContext;
   }> {
+    const mode = callerMode === 'model' && budget?.remaining === 0 ? 'ranking' : callerMode;
     const sendable = mode === 'ranking' ? [] : plans.filter(isSendable);
     sendable.sort((a, b) =>
       Number(laneQuestion(b).primaryCount >= MIN_OPTIONS_PER_PHASE) -
@@ -784,6 +816,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       send.length > 0 &&
       (caller.kind === 'system-one' || caller.kind === 'structured')
     ) {
+      if (budget) budget.remaining--;
       outcome = await this.requestWithinDeadline(caller, deadline, (dispatch) => runLaneRequest({
         provider:
           caller.kind === 'structured' ? 'structuredOutput' : caller.provider,

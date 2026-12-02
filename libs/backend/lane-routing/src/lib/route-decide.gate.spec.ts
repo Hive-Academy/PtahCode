@@ -315,6 +315,44 @@ const SIX_LANES: readonly CliDetectionResult[] = [
   { ...lane('ptah-cli'), ptahCliId: 'codex-secondary', family: 'codex' },
 ];
 
+it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and defers route publication', async (modelBudget) => {
+  const fetchImpl = jest.fn(async () => { throw new Error('Unexpected probe'); });
+  const run = harness({ rows: SIX_LANES, fetchImpl });
+  const args = {
+    ...implement(),
+    phases: [{ id: 'build', kind: 'implement' }, { id: 'review', kind: 'review' }],
+  };
+  const gate = await run.service.decideHostGate(args, run.source, { modelBudget });
+  expect(run.calls).toHaveLength(modelBudget);
+  if (modelBudget === 0) {
+    expect(run.seen).toHaveLength(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+  expect(gate.result.roster.map(({ phaseId }) => phaseId)).toEqual(['build', 'review']);
+  expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
+  const sessionKey = 'live-session';
+  gate.publish(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')).not.toBeNull();
+  run.service.clearRouteRecords(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
+});
+
+it('spends the host dispatch on a timeout and ranks the review pass without retrying', async () => {
+  const run = harness({
+    rows: SIX_LANES,
+    reply: () => ({ ok: false, cause: 'timeout', notFound: false, detail: 'slow' }),
+  });
+  const gate = await run.service.decideHostGate({
+    ...implement(),
+    phases: [{ id: 'build', kind: 'implement' }, { id: 'review', kind: 'review' }],
+  }, run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(gate.result.roster).toMatchObject([
+    { phaseId: 'build', status: 'chosen', source: 'ranking', fallbackCause: 'timeout' },
+    { phaseId: 'review', status: 'chosen', source: 'ranking' },
+  ]);
+});
+
 it('rotates cap-four membership over six tied lanes even with fixed picks and winner rotation disabled', async () => {
   const run = harness({
     rows: SIX_LANES,

@@ -90,6 +90,8 @@ function makeHarness(): Harness {
     prepareSdkHandleSpawn,
     reserveAgentId: jest.fn().mockReturnValue('reserved-1'),
     laneToolGateFor: jest.fn().mockReturnValue(undefined),
+    // No recorded resume: the spawn route resolver passes the resume through.
+    resumeRecord: jest.fn().mockReturnValue(null),
   };
   const detection: Partial<CliDetectionService> = {
     detectAll: jest.fn().mockResolvedValue([]),

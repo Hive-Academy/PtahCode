@@ -1329,6 +1329,18 @@ describe('tools/call — task specs routing', () => {
     expect(tasks.check).toHaveBeenCalled();
   });
 
+  it('passes the authenticated caller session to the task update namespace', async () => {
+    const { tasks, deps } = buildTasksApi();
+    const args = { taskId: 'TASK_2026_179', status: 'in_progress' };
+    await handleMCPRequest(makeRequest({
+      id: 'attributed-update',
+      method: 'tools/call',
+      _callerSessionId: 'sdk-caller',
+      params: { name: 'ptah_task_update', arguments: args },
+    }), deps);
+    expect(tasks.update).toHaveBeenCalledWith(args, 'sdk-caller');
+  });
+
   // TASK_2026_559 Batch 15 r1 S1: the page is sized by the SAME test the
   // result budget applies, so the budget step never cuts inside a row.
   it('hands ptah_task_list the result-budget test so the page fits whole', async () => {

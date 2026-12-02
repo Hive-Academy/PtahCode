@@ -15,13 +15,19 @@ export interface NextTurnReminder {
   readonly generation?: number;
 }
 
+export type ReminderTicket = number;
+type RemovalReason = 'drained' | 'overwritten' | 'evicted' | 'discarded' | 'rekey-dropped' | 'disposed';
+type RemovalListener = (event: { ticket: ReminderTicket; key: string; reason: RemovalReason }) => void;
+interface QueueEntry extends NextTurnReminder {
+  readonly ticket: ReminderTicket;
+  readonly yieldTo?: readonly string[];
+}
+
 /** In-memory, single-use reminders for the next main-thread prompt. */
 @injectable()
 export class NextTurnReminderQueue {
-  private readonly entries = new Map<
-    string,
-    { text: string; order: number; owner: string | null; generation?: number }
-  >();
+  private readonly entries = new Map<string, QueueEntry>();
+  private readonly removalListeners = new Map<string, Set<RemovalListener>>();
   private readonly aliases = new Map<string, string>();
   private readonly gates = new Map<string, (generation?: number) => boolean>();
   private nextOrder = 0;
@@ -40,26 +46,32 @@ export class NextTurnReminderQueue {
     text: string,
     owner: string | null = null,
     generation?: number,
-  ): void {
+    options?: { readonly yieldTo?: readonly string[] },
+  ): ReminderTicket | null {
     const key = this.aliases.get(sessionKey) ?? sessionKey;
+    const previous = this.entries.get(key);
+    if (previous?.owner != null && options?.yieldTo?.includes(previous.owner)) return null;
+    const ticket = ++this.nextOrder;
     this.entries.delete(key);
     this.entries.set(key, {
       text: text.slice(0, MAX_TEXT_LENGTH),
-      order: ++this.nextOrder,
+      ticket,
       owner,
       generation,
+      yieldTo: options?.yieldTo,
     });
+    if (previous) this.notifyRemoval(key, previous, 'overwritten');
     if (this.entries.size > MAX_ENTRIES) {
       const oldest = this.entries.keys().next().value;
-      if (oldest !== undefined) this.entries.delete(oldest);
+      if (oldest !== undefined) this.remove(oldest, 'evicted');
     }
+    return ticket;
   }
 
   /** Drains the session's reminder; one whose owner's gate is closed is dropped. */
   takeEntry(sessionId: string): NextTurnReminder | null {
     const key = this.aliases.get(sessionId) ?? sessionId;
-    const entry = this.entries.get(key);
-    this.entries.delete(key);
+    const entry = this.remove(key, 'drained');
     if (!entry || !this.allows(entry.owner, entry.generation)) return null;
     return {
       text: entry.text,
@@ -79,7 +91,46 @@ export class NextTurnReminderQueue {
   discard(sessionKey: string, owner: string): void {
     const keys = [sessionKey, this.aliases.get(sessionKey) ?? sessionKey];
     for (const key of keys) {
-      if (this.entries.get(key)?.owner === owner) this.entries.delete(key);
+      if (this.entries.get(key)?.owner === owner) this.remove(key, 'discarded');
+    }
+  }
+
+  discardTicket(ticket: ReminderTicket): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.ticket !== ticket) continue;
+      this.remove(key, 'discarded');
+      return;
+    }
+  }
+
+  onRemoved(owner: string, listener: RemovalListener): () => void {
+    const listeners = this.removalListeners.get(owner) ?? new Set<RemovalListener>();
+    listeners.add(listener);
+    this.removalListeners.set(owner, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size && this.removalListeners.get(owner) === listeners) {
+        this.removalListeners.delete(owner);
+      }
+    };
+  }
+
+  private remove(key: string, reason: RemovalReason): QueueEntry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    this.entries.delete(key);
+    this.notifyRemoval(key, entry, reason);
+    return entry;
+  }
+
+  private notifyRemoval(key: string, entry: QueueEntry, reason: RemovalReason): void {
+    if (entry.owner === null) return;
+    for (const listener of this.removalListeners.get(entry.owner) ?? []) {
+      try {
+        listener({ ticket: entry.ticket, key, reason });
+      } catch {
+        // Removal remains committed even if a subscriber throws.
+      }
     }
   }
 
@@ -107,13 +158,15 @@ export class NextTurnReminderQueue {
   /** Remove every queued reminder `owner` put, in all sessions. */
   discardOwned(owner: string): void {
     for (const [key, entry] of this.entries) {
-      if (entry.owner === owner) this.entries.delete(key);
+      if (entry.owner === owner) this.remove(key, 'discarded');
     }
   }
 
   dispose(): void {
     this.unsubscribe();
+    for (const key of [...this.entries.keys()]) this.remove(key, 'disposed');
     this.entries.clear();
+    this.removalListeners.clear();
     this.aliases.clear();
     this.gates.clear();
   }
@@ -129,12 +182,13 @@ export class NextTurnReminderQueue {
     const keys = new Set(
       oldKeys.flatMap((key) => [key, this.aliases.get(key) ?? key]),
     );
-    let latest = this.entries.get(realSessionId);
-    for (const key of keys) {
+    let latest: QueueEntry | undefined;
+    const entries = new Map<string, QueueEntry>();
+    for (const key of new Set([realSessionId, ...keys])) {
       const entry = this.entries.get(key);
-      if (entry && (!latest || entry.order > latest.order)) {
-        latest = entry;
-      }
+      if (!entry) continue;
+      entries.set(key, entry);
+      if (!latest || this.beats(entry, latest)) latest = entry;
       this.entries.delete(key);
     }
     if (latest) {
@@ -154,5 +208,15 @@ export class NextTurnReminderQueue {
         if (oldest !== undefined) this.aliases.delete(oldest);
       }
     }
+    for (const [key, entry] of entries) {
+      if (entry !== latest) this.notifyRemoval(key, entry, 'rekey-dropped');
+    }
+  }
+
+  private beats(candidate: QueueEntry, incumbent: QueueEntry): boolean {
+    const candidateYields = incumbent.owner !== null && candidate.yieldTo?.includes(incumbent.owner);
+    const incumbentYields = candidate.owner !== null && incumbent.yieldTo?.includes(candidate.owner);
+    if (!!candidateYields !== !!incumbentYields) return !!incumbentYields;
+    return candidate.ticket > incumbent.ticket;
   }
 }

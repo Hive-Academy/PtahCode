@@ -1,52 +1,42 @@
-# Status — TASK_2026_2379_60cb (handoff 2026-12-01 ~18:35Z)
+# Status: TASK_2026_2379_60cb (session after handoff 56638b8f)
 
-Reason: Ptah budget monitor handoff (usage telemetry unavailable for 1 turn).
+- B5c committed: 3d8c5a05e4 (review-b5c.md: APPROVE, resolution appended).
+- Merged origin/main: b811083f51. Main took migration 0083 (review_queue_resteer); this branch's
+  migrations renumbered to 0084_lane_outcome_route_identity and 0085_routing_bypass_events.
+  Pushed b811083f51. Earlier heads (df35..82b2) never got CI because the PR was CONFLICTING.
+- B6 codex lane: 5568b6ef-0b74-4970-b877-62d676d5ae23, brief b6-brief.md, deliverable b6-report.md.
 
-## Done
+## Coordinator rules (from the PR-merge program session, 2026-12-02 ~19:15Z)
 
-- Worktree `.claude-worktrees/host-routing-hooks`, branch `feat/host-routing-hooks` from `b29b20756b`;
-  `node_modules` junction verified. Only `.ptah/specs/TASK_2026_2379_60cb/` is changed (uncommitted).
-- Pre-flight + Gate 0.1 via `ptah_route_decide`; route `55371de6-ccb5-4a25-8d95-c5b833eb3718`.
-- `task-description.md` written and revised twice (A, F, C, G, H). Reviews:
-  `review-task-description.md` (codex, REVISE), `review-task-description-r2.md` (opencode, REVISE,
-  restart at round 0 after scope change). Revision for r2 is done.
-- `research-routing-evidence.md` (codex): gather timeout root cause.
-- `routing-dogfood.md`: 29 findings. `decisions.md`: rows 1-25.
+1. #1615 is deferred to 2.0.1. Release freeze: do NOT merge #1615 until the coordinator announces
+   that electron-v2.0.0 is tagged and published, even if green earlier.
+2. Migration numbers: #1626 also claims 0084 and #1433 will renumber. The PR that merges later
+   renumbers its migrations to the next free numbers above origin/main's highest at merge time
+   (keep order, re-run focused migration specs). Renumber again right before merging #1615.
+   Files to touch: migrations/index.ts, the two migration modules + specs, and the specs that
+   apply them by version: lane-outcomes sqlite-lane-outcome.store.spec.ts,
+   sqlite-routing-bypass.store.spec.ts, rpc-handlers routing-evidence-rpc.handlers.spec.ts,
+   apps/ptah-electron/src/di/routing-bypass-composition.spec.ts.
 
-## Running (check with ptah_agent_status / read deliverable)
+## PR follow-ups to list
 
-- kimi `45e48cfb-977c-470d-9519-b0c31ae27558` — Gate 1 recheck (revise round 1) →
-  `review-task-description-r3.md`.
-- kimi `a6076189-caa5-4edb-9d23-4d489d95bdd5` — Kimi official usage/pricing research →
-  `research-kimi-usage.md`.
+- Multi-root evidence reads (primary root only); Windows case-variant workspace test;
+  execute_code spawn path; real SDK stream gate for task_started (decision 34 fallback in use).
+- Evidence RPC quota lookup is bounded per lane (up to ~12 s on a cold lane), not overall.
+- Minor findings left in review-*.md.
 
-## Update ~18:36Z
+## CI on b811083f51 (main check: failure) and fixes
 
-- r3 (kimi, 10 tool calls, 3m15s): **Verdict APPROVED** for A, F, C, G, H. Outcome reported.
-  Kimi lane note: Ptah MCP did not attach (`lane-exited-before-handshake`) — dogfood finding 30.
-
-## Remaining (in order)
-
-1. (done) r3 read and reported. Kimi research done (`research-kimi-usage.md`, decisions row 26).
-1b. Section I (I1-I8) written ~19:12Z; kimi review lane `f042835b-cf9d-43d6-b125-5ad81c2148b8`
-   → `review-task-description-i.md`. Kimi meter child: session `f3b2f20d-…` (successor of
-   `12f21c9f-…`), task `TASK_2026_2380_ccfc`, branch `fix/kimi-plan-usage-meter`.
-1c. ~19:19Z: section I review = REVISE (9 findings), all applied (decisions row 28). Recheck running:
-   kimi lane `9dfad56a-dd47-4c1c-b545-6670e584d79d` → `review-task-description-i-r2.md`. If
-   APPROVED → Gate 1 complete, start architecture. If REVISE → one last round, then Gate 1 to user.
-1d. ~19:21Z: recheck r2 = REVISE, 9/9 resolved, 1 new Serious (I6 vs spawn gate). Fixed (gate
-   refusal names the free-pool model; `pinHeld: true` only for `force: true`). Final recheck
-   (revise round 2, last automatic): kimi lane `cf164995-fbe8-442b-a346-f2f6f3403b82` →
-   `review-task-description-i-r3.md`. APPROVED → Gate 1 complete → architecture. REVISE → Gate 1
-   goes to the user.
-2. (superseded by 1b) Read `research-kimi-usage.md`; write section **I** (per-model-pool limits for every provider,
-   decisions row 24) into `task-description.md` with the r3 fixes; revise round 2 recheck on kimi.
-   If still REVISE after round 2 → present Gate 1 to the user.
-3. Architecture phase (`software-architect`, opus) → `implementation-plan.md`; must also answer:
-   dogfood 22 (does ranking use error-derived at-limit), 29 (no per-turn roster while a Gate 0.1
-   route is active), 14/15 carrier columns `route_id`/`phase_id`.
-4. Architecture review on kimi (cross-side), batch, implement (antigravity — with a **Gemini** model
-   while its Claude/GPT 5h pool is full; resets 20:04Z), review (kimi), tests (antigravity), completion.
-5. Lane rules (decisions 11, 23): follow roster rows with their model/effort; next ranked
-   other-family candidate on override; prefer kimi/antigravity; no opencode; route subagents.
-6. Verify (inner loop only), independent review, commit per part, push, PR, watch CI.
+- vscode-lm-tools agent-spawn-accounts.spec: fake lacked `resumeRecord` (B4b dispatcher calls it).
+  Fixed in the spec fake (uncommitted until the B6 lane ends; lint-staged would disturb the lane).
+- Degradation audit: markers added in subscribe-routing-bypass.ts, routing-evidence.service.ts,
+  routing-evidence-rpc.handlers.ts. review-github site is main's defect; coordinator fixes it in
+  #1627 — do NOT add a marker here; merge origin/main again after #1627 lands.
+- Electron container.smoke RoutingEvidenceRpcHandlers needs a CLI_DETECTION_SERVICE stub, and the
+  B6 file host-routing.coordinator.ts:400 needs an audit marker: both queued to the B6 lane
+  (message c67e2097); do them yourself if the lane did not.
+- 20:24Z: B6 lane 5568b6ef stopped by host restart; resumed as lane 89af9787-ac36-4f1e-8bf7-b92d170e1f30
+  (CLI session 01a23830-6438-7d02-adb5-143b0d5d2bb3) with the two CI items in its brief.
+- #1627 merged to main (b74ca19973). After B6 is committed: merge origin/main, then push.
+- Coordinator reminder: 0084_bots lands in v2; after electron-v2.0.0 is published, renumber our migrations above origin/main's highest (likely 0085/0086) before merging.
+- B6 lane finished (89af9787, CLI session 01a2386e-44b9-7a93-8f80-6fa67fa59db8): focused checks green; Claude code-logic-reviewer writing review-b6.md. Then: fix findings, commit B6 + CI fixes, merge origin/main (#1627), push, watch CI.

@@ -127,6 +127,8 @@ export class RoutingEvidenceService {
       }
       return bypass;
     } catch (error: unknown) {
+      // degradation-audit: reported - a failed bypass read is logged and the DTO
+      // carries bypass: null, so the outcome evidence stays available (F R6).
       logger?.warn('Routing bypass read failed', { errorName: loggableErrorName(error) });
       return null;
     } finally {

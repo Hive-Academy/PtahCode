@@ -39,6 +39,7 @@ import {
 import { z } from 'zod';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, normalize } from 'node:path';
+import type { TaskStatusTransition } from '@ptah-extension/task-specs';
 import { execGit, WORKTREE_GIT_TIMEOUT_MS } from '@ptah-extension/vscode-core';
 import { buildTaskCloseOutNamespace, type TaskCloseOutDeps, type TaskCloseOutNamespace } from './task-close-out.namespace';
 import {
@@ -132,7 +133,7 @@ export interface TaskSpecWriterLike {
     taskId: string,
     patch: TaskMetadataPatch,
   ): Promise<
-    | { success: true; task: TaskSpecSummary }
+    | { success: true; task: TaskSpecSummary; previousStatus?: TaskStatus; committedStatus?: TaskStatus }
     | { success: false; error: { code: string; message: string } }
   >;
 }
@@ -167,6 +168,7 @@ export interface TaskEndRunReaderLike {
 }
 
 export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
+  onStatusTransition?: (event: TaskStatusTransition) => void;
   getWriter: () => TaskSpecWriterLike | undefined;
   getIndex: () => TaskSpecIndexLike | undefined;
   getWorkspaceRoot: () => string;
@@ -494,7 +496,7 @@ export interface TaskListOptions {
 
 export interface TasksNamespace extends TaskCloseOutNamespace {
   create(args: unknown): Promise<TaskMutationResult>;
-  update(args: unknown): Promise<TaskMutationResult>;
+  update(args: unknown, callerSessionId?: string): Promise<TaskMutationResult>;
   get(args: unknown): Promise<TaskGetResult>;
   list(args?: unknown, options?: TaskListOptions): Promise<TaskListResult>;
   check(args?: unknown): Promise<TaskCheckResult>;
@@ -1049,7 +1051,7 @@ export function buildTasksNamespace(
       }
     },
 
-    async update(args: unknown): Promise<TaskMutationResult> {
+    async update(args: unknown, callerSessionId?: string): Promise<TaskMutationResult> {
       const parsed = TaskUpdateArgsSchema.safeParse(args ?? {});
       if (!parsed.success) {
         return {
@@ -1082,6 +1084,10 @@ export function buildTasksNamespace(
             error: result.error.message,
             code: result.error.code,
           };
+        }
+        const { previousStatus: from, committedStatus: to } = result;
+        if (callerSessionId && (from === 'backlog' || from === 'blocked') && to === 'in_progress') {
+          deps.onStatusTransition?.({ sessionId: callerSessionId, workspaceRoot: context.root, taskId, from, to });
         }
         return { ok: true, task: result.task };
       } catch (error: unknown) {

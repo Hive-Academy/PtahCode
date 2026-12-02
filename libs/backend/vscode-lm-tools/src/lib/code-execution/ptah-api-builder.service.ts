@@ -125,7 +125,7 @@ import type {
 } from './namespace-builders/git-namespace.builder';
 // Imported from the builder file, not the barrel, like the git types above.
 import { buildSessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import { TASK_SPECS_TOKENS, type TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
 import { buildSessionAwareWorkspaceProvider } from './session-aware-workspace-provider';
 import { withAppsNamespaceProfile } from './mcp-core/mcp-tool-profile';
 import {
@@ -632,6 +632,8 @@ export class PtahAPIBuilder {
      */
     @inject(PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
     private readonly providerSessionChatSessions?: NativeChatSessionReader | null,
+    @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, { isOptional: true })
+    private readonly taskTransitions?: TaskStatusTransitionRegistry,
   ) {
     diagnosticsCacheInvalidator.start();
     this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
@@ -1010,6 +1012,7 @@ export class PtahAPIBuilder {
       tasks: this.buildNamespaceSafe('tasks', () =>
         buildTasksNamespace({
           getWriter: () => this.taskWriter,
+          onStatusTransition: (event) => this.taskTransitions?.notify(event),
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,

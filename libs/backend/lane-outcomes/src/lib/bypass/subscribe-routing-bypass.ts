@@ -35,6 +35,8 @@ export function subscribeRoutingBypass(
         : undefined;
       workspaceRoot = owningFolder(payload.workspaceRoot, workspace?.getWorkspaceFolders() ?? []);
     } catch (error: unknown) {
+      // degradation-audit: reported - noteDropped counts the lost event, and the
+      // evidence RPC reports the audit as degraded with that count (R2-8).
       logger.debug('Routing bypass workspace lookup failed', {
         errorName: error instanceof Error ? error.name : 'Unknown',
       });

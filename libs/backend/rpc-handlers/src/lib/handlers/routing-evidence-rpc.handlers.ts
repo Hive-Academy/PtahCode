@@ -94,6 +94,8 @@ export class RoutingEvidenceRpcHandlers {
       }
       return pools;
     } catch (error: unknown) {
+      // degradation-audit: reported - a failed quota lookup is logged and only the
+      // optional per-pool field is omitted; the catalog and funnels still return.
       this.logger.warn('Routing evidence quota lookup failed', { errorName: loggableErrorName(error) });
       return undefined;
     }

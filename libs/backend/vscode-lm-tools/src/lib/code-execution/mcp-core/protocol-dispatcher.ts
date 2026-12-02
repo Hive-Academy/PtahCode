@@ -3255,7 +3255,10 @@ async function handleIndividualTool(
       }
 
       case 'ptah_task_update': {
-        const result = await ptahAPI.tasks.update(args);
+        const sessionId = getCallerSessionId()?.trim();
+        const result = sessionId
+          ? await ptahAPI.tasks.update(args, sessionId)
+          : await ptahAPI.tasks.update(args);
         return await createToolSuccessResponse(
           request,
           JSON.stringify(result),

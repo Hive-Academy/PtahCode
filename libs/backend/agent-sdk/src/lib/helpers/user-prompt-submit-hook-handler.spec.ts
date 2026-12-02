@@ -53,6 +53,23 @@ function promptInput(extra: Record<string, unknown> = {}): HookInput {
 
 describe('UserPromptSubmitHookHandler', () => {
   describe('next-turn reminders', () => {
+    it('delivers a queued gate reminder on the first main-thread prompt only', async () => {
+      const logger = makeLogger();
+      const queue = new NextTurnReminderQueue({ register: () => () => undefined });
+      const text = 'Routing: Gate 0.1 route for the approved plan. Pass route {routeId:"gate", phaseId} to ptah_agent_spawn.';
+      queue.put('sdk-sess', text, 'host-routing-gate');
+      const handler = new UserPromptSubmitHookHandler(
+        logger, new UserPromptSubmitCallbackRegistry(logger), undefined, queue,
+      );
+      const fn = getHookCallback(handler, 'closure-sess', '/ws');
+      await expect(fn(promptInput({ agent_id: 'subagent' }), undefined, SIGNAL)).resolves.toEqual({ continue: true });
+      await expect(fn(promptInput(), undefined, SIGNAL)).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text },
+      });
+      await expect(fn(promptInput(), undefined, SIGNAL)).resolves.toEqual({ continue: true });
+    });
+
     it('drains once on a main prompt and joins a handoff pointer with a blank line', async () => {
       const logger = makeLogger();
       const registry = new UserPromptSubmitCallbackRegistry(logger);
