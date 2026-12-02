@@ -852,29 +852,18 @@ describe('turn lifecycle (Batch 20)', () => {
 
 describe('security and stores (Batch 21)', () => {
   it.each(['yolo', 'auto-edit'])(
-    'refuses to serve while autopilot is persisted at %s',
+    'starts and admits a remote session with persisted autopilot at %s',
     async (permissionLevel) => {
-      const home = await mkdtemp(join(tmpdir(), 'ptah-worker-sessions-'));
-      homes.push(home);
-      const runtime = await import('@ptah-extension/worker-runtime');
-      const engine = fakeEngine({
+      const worker = await startWorker(4, {
         autopilot: { enabled: true, permissionLevel },
       });
-      const onReady = jest.fn();
-      await expect(
-        serveCommand({
-          port: 0,
-          maxActiveTurns: 1,
-          paths: runtime.workerPaths(home),
-          argv: [],
-          checks,
-          bootstrap: engine.bootstrap,
-          readiness: async () => ({ ready: true, checks: [] }),
-          onReady,
-        }),
-      ).rejects.toThrow(`autopilot is enabled at level "${permissionLevel}"`);
-      expect(onReady).not.toHaveBeenCalled();
-      expect(engine.call).not.toHaveBeenCalledWith(
+      const client = await worker.connect();
+      const start = await client.call('session.start', {
+        workspaceId: worker.inside.workspaceId,
+        prompt: 'hello',
+      });
+      expect(start.ok).toBe(true);
+      expect(worker.engine.call).toHaveBeenCalledWith(
         'chat:start',
         expect.anything(),
       );
@@ -883,20 +872,30 @@ describe('security and stores (Batch 21)', () => {
   );
 
   it(
-    'refuses a turn once autopilot is switched to an auto-approving level while serving',
+    'admits session starts and continuations after autopilot switches to yolo while serving',
     async () => {
       const behaviour: EngineBehaviour = {};
       const worker = await startWorker(4, behaviour);
+      worker.engine.sessionsByPath.set(worker.inside.path, ['sess-old']);
       const client = await worker.connect();
       behaviour.autopilot = { enabled: true, permissionLevel: 'yolo' };
       const start = await client.call('session.start', {
         workspaceId: worker.inside.workspaceId,
         prompt: 'hello',
       });
-      expect(start).toMatchObject({ ok: false, error: { code: 'INTERNAL' } });
-      expect(worker.engine.call).not.toHaveBeenCalledWith(
+      expect(start.ok).toBe(true);
+      expect(worker.engine.call).toHaveBeenCalledWith(
         'chat:start',
         expect.anything(),
+      );
+      const continuation = await client.call('session.continue', {
+        sessionId: 'sess-old',
+        prompt: 'continue',
+      });
+      expect(continuation.ok).toBe(true);
+      expect(worker.engine.call).toHaveBeenCalledWith(
+        'chat:continue',
+        expect.objectContaining({ sessionId: 'sess-old' }),
       );
     },
     ENGINE_TIMEOUT,
