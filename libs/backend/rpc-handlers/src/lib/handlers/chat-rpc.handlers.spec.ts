@@ -118,6 +118,7 @@ function buildSuite(
       .mockResolvedValue({ success: true, sessionId: 'sid' }),
     resumeSession: jest.fn().mockResolvedValue({ success: true, events: [] }),
     abortSession: jest.fn().mockResolvedValue({ success: true }),
+    noteTabClosed: jest.fn().mockResolvedValue({ success: true }),
     getRunningAgents: jest.fn().mockResolvedValue({ agents: [] }),
     listBackgroundAgents: jest.fn().mockResolvedValue({ agents: [] }),
   } as unknown as Mocked<ChatSessionService>;
@@ -275,6 +276,7 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       'chat:resume',
       'chat:history-page',
       'chat:abort',
+      'chat:tab-closed',
       'chat:pending-questions',
       'chat:running-agents',
       'chat:agent-sessions',
@@ -330,6 +332,7 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       | 'continueSession'
       | 'resumeSession'
       | 'abortSession'
+      | 'noteTabClosed'
       | 'getRunningAgents'
       | 'listBackgroundAgents'
     >;
@@ -346,6 +349,11 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
         { sessionId: SESSION_UUID, tabId: TAB_UUID },
       ],
       ['chat:abort', 'abortSession', { sessionId: SESSION_UUID }],
+      [
+        'chat:tab-closed',
+        'noteTabClosed',
+        { tabId: TAB_UUID, sessionId: SESSION_UUID },
+      ],
       ['chat:running-agents', 'getRunningAgents', { sessionId: 'sid' }],
       ['agent:backgroundList', 'listBackgroundAgents', { sessionId: 'sid' }],
     ];
@@ -903,6 +911,12 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
         'registerChatAbort',
         'abortSession',
         { sessionId: SESSION_UUID },
+      ],
+      [
+        'chat:tab-closed',
+        'registerChatTabClosed',
+        'noteTabClosed',
+        { tabId: TAB_UUID, sessionId: SESSION_UUID },
       ],
       [
         'chat:running-agents',

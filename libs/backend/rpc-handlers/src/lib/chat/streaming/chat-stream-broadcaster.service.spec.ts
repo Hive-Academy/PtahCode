@@ -1537,3 +1537,95 @@ describe('ChatStreamBroadcaster handoff flush hook (TASK_2026_876)', () => {
     expect(source).toContain('handleTurnEnded');
   });
 });
+
+describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
+  const SESSION_B = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff' as SessionId;
+
+  it('leaves a different session\'s active run alone when only the tab id matches', async () => {
+    const h = makeHarness();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      await gate;
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // A stale chat:tab-closed naming a different session than the one
+    // actually streaming on this tab must not stop that stream.
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_B);
+
+    release?.();
+    await running;
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(false);
+  });
+
+  it('stops the active run when both the tab id and the session match', async () => {
+    const h = makeHarness();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      await gate;
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(
+      SESSION_ID,
+      stream(),
+      TAB_ID,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_ID);
+
+    release?.();
+    await running;
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
+  });
+
+  it('does not touch a different session\'s stream-end record once the tab has been reused', async () => {
+    const h = makeHarness();
+    // `makeEvent` hardcodes SESSION_ID in the payload, which would rekey
+    // session B's run to SESSION_ID mid-stream (line ~292); each event here
+    // must report its OWN call's session id instead.
+    function makeEventFor(id: SessionId, eventType: string): FlatStreamEventUnion {
+      return {
+        eventType,
+        sessionId: id,
+        messageId: 'msg-1',
+      } as unknown as FlatStreamEventUnion;
+    }
+    async function* streamA(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEventFor(SESSION_ID, 'message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, streamA(), TAB_ID);
+
+    async function* streamB(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEventFor(SESSION_B, 'message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_B, streamB(), TAB_ID);
+
+    // A late chat:tab-closed for the OLD session A arrives after the tab was
+    // reused by session B. Starting B's stream already cleared A's own end
+    // record (the broadcaster's existing per-tab cleanup), so A's key is
+    // gone; B's end record now carries the same tabId A's did. A plain
+    // tabId match (the pre-#1577 `noteUserStop` behaviour) would wrongly
+    // stop B's record; the paired lookup must leave it alone.
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_ID);
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)).toBeUndefined();
+    expect(h.broadcaster.getStreamEnd(SESSION_B)?.stopped).toBe(false);
+  });
+});

@@ -610,4 +610,26 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
     });
     expect(h.withdrawAll).toHaveBeenCalledWith(SESSION_ID);
   });
+
+  describe('chat:tab-closed (#1577)', () => {
+    it('drops only the closed tab\'s binding and never interrupts the session', async () => {
+      const h = makeHarness();
+      h.followUpQueue.noteTabSession(SESSION_ID, OTHER_TAB);
+      expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, OTHER_TAB)).toBe(true);
+
+      await expect(
+        h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
+      ).resolves.toEqual({ success: true });
+
+      expect(h.followUpQueue.isTabBoundToSession(SESSION_ID, OTHER_TAB)).toBe(false);
+      expect(h.interruptSession).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op when the tab was never bound', async () => {
+      const h = makeHarness();
+      await expect(
+        h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
+      ).resolves.toEqual({ success: true });
+    });
+  });
 });
