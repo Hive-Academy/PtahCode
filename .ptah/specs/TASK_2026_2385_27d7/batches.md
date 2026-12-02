@@ -25,14 +25,14 @@
 | 2 | C1 close-out identity, wait write, store contract | contract + logic | 32.5k | 6 | task-end-hook | COMPLETE (codex 539ff772) | 1 | no (registry) |
 | 3 | C1 manual conflict and status surfaces | contract + logic | 4.5k | 2 | vscode-lm-tools | COMPLETE (codex c937ee8c) | 2 | with 4 |
 | 4 | C2 scan, detector main root, reconciler learning wait | logic | 21k | 6 | task-end-hook | COMPLETE (codex c1c78fca) | 2 | with 3 |
-| 5 | C2 activation wiring | logic | 7.5k | 3 | ptah-electron, task-end-hook | PENDING | 4 | no (2 projects) |
-| 6 | C3 local-checkout wait and cleanup gate | logic | 8.2k | 2 | task-end-hook | PENDING | 2 | with 12 |
+| 5 | C2 activation wiring | logic | 7.5k | 3 | ptah-electron, task-end-hook | COMPLETE (codex 523ce62d) | 4 | no (2 projects) |
+| 6 | C3 local-checkout wait and cleanup gate | logic | 8.2k | 2 | task-end-hook | COMPLETE (codex bd952af4) | 2 | with 12 |
 | 7 | C4 completion ledger port and precedence | contract | 6.3k | 5 | skill-synthesis | COMPLETE 9ef264b6f4 (codex f1e47932) | — | no (registry) |
 | 8 | Lane task-kind/phase mapping and barrel exports | contract | 2.5k | 3 | lane-outcomes | COMPLETE f18f8f86a9 (codex 46cf76a5) | — | no (registry) |
 | 9 | C4 repository-root matcher and event attribution | logic | 9k | 4 | skill-synthesis | COMPLETE (codex a2327906) | — | with 13 |
 | 10 | C4 verdict parsing and review chronology | logic + test | 12k | 2 | skill-synthesis | COMPLETE (codex 882de058) | — | with 13 |
-| 11 | C4 role admission and CLI executor grades | logic | 13.7k | 2 | skill-synthesis | PENDING | 8, 9 | with 13 |
-| 12 | C4 harvester completion, fallback and strict match | logic | 23.5k | 2 | skill-synthesis | PENDING | 7, 10, 11 | with 6 |
+| 11 | C4 role admission and CLI executor grades | logic | 13.7k | 2 | skill-synthesis | COMPLETE (codex eefb4f1d) | 8, 9 | with 13 |
+| 12 | C4 harvester completion, fallback and strict match | logic | 23.5k | 2 | skill-synthesis | IN_PROGRESS (codex d7387298) | 7, 10, 11 | with 6 |
 | 13 | C5 CLI phase derivation | logic | 5.5k | 2 | cli-agent-runtime | COMPLETE (codex 82a68f9b) | 8 | with 9, 10, 11 |
 | 14 | C8 Electron ledger binding and composition fixture | contract + test | 17k | 5 | ptah-electron, task-end-hook | PENDING | 2, 4, 5, 6, 7, 12 | no (registry) |
 

@@ -28,6 +28,7 @@ export type { GitCleanupPort, TaskWorktreeInspection, GitCleanupResult } from '.
 export { TASK_END_HOOK_SECTION, TASK_END_HOOK_KEYS, TASK_END_HOOK_DEFAULTS } from './lib/config/task-end-hook-config';
 export { TaskCloseOutService, type CloseOutStartResult } from './lib/close-out/task-close-out.service';
 export { TaskPrReconcilerService, type TaskPrReconcileTask } from './lib/close-out/task-pr-reconciler.service';
+export { reconcileScanPass, type ReconcileScanDeps, type ReconcileScanSummary } from './lib/close-out/task-pr-reconcile-scan';
 export type {
   GitReadResult,
   GitReadRunner,
