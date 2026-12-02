@@ -28,7 +28,7 @@ import {
   HarnessChatLauncherService,
   type LauncherAttachmentSnapshot,
 } from '../launcher/harness-chat-launcher.service';
-import { SKILL_INSTALL_RPC_TIMEOUT_MS } from '../skill-consent-rpc-timeouts';
+import { skillInstallRpcTimeoutMs } from '../skill-consent-rpc-timeouts';
 import { teamBuilderGuidanceBrief } from './team-builder-guidance-brief';
 
 export const TEAM_BUILDER_LAUNCH_ERROR =
@@ -814,7 +814,7 @@ export class TeamBuilderRunCoordinator {
           workspacePath: execution.workspacePath,
           installRunId,
         },
-        { timeout: SKILL_INSTALL_RPC_TIMEOUT_MS },
+        { timeout: skillInstallRpcTimeoutMs(request.previews.length) },
       );
       const result = await this.awaitWithAbort(
         installRpc,

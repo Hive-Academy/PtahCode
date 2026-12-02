@@ -120,6 +120,7 @@ describe('wizard skill installation', () => {
         getWorkspaceFolders: () => [workspaceRoot, otherWorkspace],
       },
       skillInstallRuns: new Map<string, AbortController>(),
+      activeInstallWorkspaces: new Set<string>(),
       skillsShApi: { invalidateInstallCaches: jest.fn() },
       container: {
         resolve: (token: unknown) => {
@@ -287,6 +288,115 @@ describe('wizard skill installation', () => {
     await expect(cancel({ installRunId })).resolves.toEqual({
       cancelled: false,
     });
+  });
+
+  it('rejects a second install for the same workspace under a new run ID while one is active', async () => {
+    consent.hasScripts.mockReturnValue(false);
+    getWorkspaceRoot.mockReturnValue(workspaceRoot);
+    const { started, resume } = pauseNextStage();
+    const installSkills = method();
+    const result = installSkills({
+      skills: ['owner/repo/example'],
+      consentRecords: [],
+      workspacePath: workspaceRoot,
+      installRunId: 'install-first',
+    });
+    await started;
+    try {
+      await expect(
+        installSkills({
+          skills: ['owner/repo/second'],
+          consentRecords: [],
+          workspacePath: workspaceRoot,
+          installRunId: 'install-second',
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: expect.stringContaining('already running for this workspace'),
+      });
+    } finally {
+      resume();
+    }
+    await expect(result).resolves.toMatchObject({ success: true });
+
+    // The workspace is free again once the first install has finished.
+    const { started: started2, resume: resume2 } = pauseNextStage();
+    const second = installSkills({
+      skills: ['owner/repo/third'],
+      consentRecords: [],
+      workspacePath: workspaceRoot,
+      installRunId: 'install-third',
+    });
+    await started2;
+    resume2();
+    await expect(second).resolves.toMatchObject({ success: true });
+  });
+
+  it('treats the explicit path and the active root as the same workspace when their spelling differs', async () => {
+    consent.hasScripts.mockReturnValue(false);
+    const rootWithTrailingSep = workspaceRoot + path.sep;
+    const { started, resume } = pauseNextStage();
+    const handler = Object.create(
+      SetupRpcHandlers.prototype,
+    ) as SetupRpcHandlers;
+    Object.assign(handler, {
+      rpcHandler: {
+        registerMethod: (
+          name: string,
+          fn: (params: unknown) => Promise<unknown>,
+        ) => methods.set(name, fn),
+      },
+      workspaceProvider: {
+        // The active root (used for an omitted `workspacePath`) and the
+        // registered folder's original spelling (used to resolve an explicit
+        // `workspacePath`) denote the same directory but differ as strings.
+        getWorkspaceRoot: () => workspaceRoot,
+        getWorkspaceFolders: () => [rootWithTrailingSep],
+      },
+      skillInstallRuns: new Map<string, AbortController>(),
+      activeInstallWorkspaces: new Set<string>(),
+      skillsShApi: { invalidateInstallCaches: jest.fn() },
+      container: {
+        resolve: (token: unknown) => {
+          if (
+            typeof token === 'function' &&
+            token.name === 'SkillsShRpcHandlers'
+          )
+            return { install };
+          if (String(token).includes('SkillConsent')) return consent;
+          if (String(token).includes('SkillSyncGate')) return { keepSelected };
+          return { propagate };
+        },
+      },
+      logger: { debug: jest.fn(), error: loggerError },
+    });
+    handler.register();
+    const installSkills = methods.get('wizard:install-skills-with-consent') as (
+      params: unknown,
+    ) => Promise<unknown>;
+
+    const first = installSkills({
+      skills: ['owner/repo/example'],
+      consentRecords: [],
+      workspacePath: rootWithTrailingSep,
+      installRunId: 'install-first',
+    });
+    await started;
+    try {
+      await expect(
+        installSkills({
+          skills: ['owner/repo/second'],
+          consentRecords: [],
+          installRunId: 'install-second',
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: expect.stringContaining('already running for this workspace'),
+      });
+    } finally {
+      resume();
+    }
+    await expect(first).resolves.toMatchObject({ success: true });
   });
 
   it.each([
@@ -578,6 +688,58 @@ describe('wizard skill installation', () => {
       for (const [, root] of staged.mock.calls) {
         await expect(fs.stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
       }
+    } finally {
+      clearTimeout(watchdog);
+    }
+  });
+
+  it('stops claiming queued skills once a pooled skill fails', async () => {
+    method();
+    const preview = methods.get('wizard:preview-skills-for-consent');
+    const stage = staged.getMockImplementation();
+    if (!stage) throw new Error('The stage mock has no implementation.');
+    const poolError = new Error('Could not stage the third skill');
+    let releasePeers!: () => void;
+    const thirdFailed = new Promise<void>((resolve) => (releasePeers = resolve));
+    let watchdogFired = false;
+    const watchdog = setTimeout(() => {
+      watchdogFired = true;
+      releasePeers();
+    }, 2_000);
+    // `warm` runs alone first; `second`, `third`, `fourth` and `fifth` fill
+    // the 4-wide pool. `third` fails fast; `second`, `fourth` and `fifth`
+    // only finish after it has, by which point the queued `sixth` and
+    // `seventh` must never be claimed.
+    staged.mockImplementation(async (request, root) => {
+      if (request.skillId === 'third') {
+        releasePeers();
+        throw poolError;
+      }
+      if (request.skillId !== 'warm') await thirdFailed;
+      return stage(request, root);
+    });
+
+    try {
+      await expect(
+        preview?.({
+          skills: [
+            'owner/repo/warm',
+            'owner/repo/second',
+            'owner/repo/third',
+            'owner/repo/fourth',
+            'owner/repo/fifth',
+            'owner/repo/sixth',
+            'owner/repo/seventh',
+          ],
+        }),
+      ).rejects.toBe(poolError);
+      expect(watchdogFired).toBe(false);
+      expect(staged).toHaveBeenCalledTimes(5);
+      const stagedIds = staged.mock.calls.map(
+        ([request]) => request.skillId,
+      );
+      expect(stagedIds).not.toContain('sixth');
+      expect(stagedIds).not.toContain('seventh');
     } finally {
       clearTimeout(watchdog);
     }

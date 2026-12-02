@@ -777,6 +777,21 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(railCount()?.trim()).toBe('0 selected');
   });
 
+  it('shows the loading state, not the load-error state, during a normal first load', () => {
+    const { fixture, root } = setup(null);
+    // The host sets `loadError` optimistically before a first load's RPC has
+    // resolved, so the in-flight `loading` state must take precedence.
+    fixture.componentRef.setInput('loadError', true);
+    fixture.componentRef.setInput('loading', true);
+    fixture.componentRef.setInput('stackLoading', true);
+    fixture.detectChanges();
+    const table = root.querySelector('ptah-stack-skill-table');
+    if (!table) throw new Error('Missing ptah-stack-skill-table');
+    expect(table.querySelector('[role="alert"]')).toBeNull();
+    const status = table.querySelector('[role="status"]');
+    expect(status?.textContent).toContain('Loading your stack');
+  });
+
   it('opens a blank manual draft in the empty state and allows another skill after Create', () => {
     const { fixture, root, store } = setup({
       ...judge,

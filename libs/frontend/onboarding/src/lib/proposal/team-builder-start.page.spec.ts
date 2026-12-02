@@ -1100,7 +1100,7 @@ describe('TeamBuilderStartPage', () => {
     expect(call).toHaveBeenCalledWith(
       'wizard:preview-skills-for-consent',
       { skills: ['owner/repo/scripted'] },
-      { timeout: 300_000 },
+      { timeout: 165_000 },
     );
     expect(page.viewStage()).toBe('consent');
     expect(page.state.approvedIds().size).toBe(0);
@@ -1217,7 +1217,7 @@ describe('TeamBuilderStartPage', () => {
     expect(call).toHaveBeenCalledWith(
       'wizard:preview-skills-for-consent',
       { skills: ['owner/repo/resume'] },
-      { timeout: 300_000 },
+      { timeout: 165_000 },
     );
     expect(fixture.componentInstance.viewStage()).toBe('consent');
     expect(fixture.componentInstance.state.approvedIds().size).toBe(0);

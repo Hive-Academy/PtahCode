@@ -34,7 +34,7 @@ import {
 } from '@ptah-extension/setup-wizard';
 import { HarnessChatLauncherService } from '../launcher/harness-chat-launcher.service';
 import { WorkspaceHeaderComponent } from '../shell/workspace-header.component';
-import { SKILL_PREVIEW_RPC_TIMEOUT_MS } from '../skill-consent-rpc-timeouts';
+import { skillPreviewRpcTimeoutMs } from '../skill-consent-rpc-timeouts';
 import {
   PtahButtonDirective,
   PtahCheckboxDirective,
@@ -1111,7 +1111,7 @@ export class TeamBuilderStartPage {
       const result = await this.rpc.call(
         'wizard:preview-skills-for-consent',
         { skills: [...this.state.selectedIds()] },
-        { timeout: SKILL_PREVIEW_RPC_TIMEOUT_MS },
+        { timeout: skillPreviewRpcTimeoutMs(this.state.selectedIds().size) },
       );
       if (isStale()) return false;
       if (!result.isSuccess()) {

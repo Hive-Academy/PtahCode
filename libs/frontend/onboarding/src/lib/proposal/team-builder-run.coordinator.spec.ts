@@ -900,7 +900,7 @@ describe('TeamBuilderRunCoordinator', () => {
           workspacePath: '/ws',
           installRunId: expect.any(String),
         },
-        { timeout: 900_000 },
+        { timeout: 300_000 },
       );
       rpcCall.mockResolvedValueOnce({
         isSuccess: () => true,
