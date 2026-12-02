@@ -302,7 +302,8 @@ function formatChild(child: SessionChildSnapshot): string {
     const last = child.lastCompletion;
     lines.push(
       `  last completion: turn ${last.turn}, ${last.verdict}, ` +
-        deliveryText(last),
+        deliveryText(last) +
+        (last.cause ? `, cause ${last.cause}` : ''),
     );
   }
   if (child.heldCompletion) {

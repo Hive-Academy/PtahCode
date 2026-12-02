@@ -269,6 +269,54 @@ describe('StopHookHandler', () => {
       );
     });
 
+    it('emits turnEnded carrying the open turn revision, read before settleTurn (TASK_2026_2378 review finding 1)', async () => {
+      const logger = makeLogger();
+      const registry = new StopCallbackRegistry(logger);
+      const events = new SdkAdapterEvents(logger);
+      const turnState = new SessionTurnStateRegistry();
+      const generating = turnState.markGenerating('sess-1');
+      const busListener = jest.fn();
+      events.onTurnEnded(busListener);
+
+      const handler = new StopHookHandler(logger, registry, events, turnState);
+      const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+      await fn(
+        { hook_event_name: 'Stop' } as unknown as HookInput,
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      expect(busListener).toHaveBeenCalledWith(
+        expect.objectContaining({ turnRevision: generating?.revision }),
+      );
+    });
+
+    it('emits turnEnded with a freshly-opened turnRevision when the hook is the first to observe this turn (TASK_2026_2378 D11)', async () => {
+      const logger = makeLogger();
+      const registry = new StopCallbackRegistry(logger);
+      const events = new SdkAdapterEvents(logger);
+      const turnState = new SessionTurnStateRegistry();
+      const busListener = jest.fn();
+      events.onTurnEnded(busListener);
+
+      const handler = new StopHookHandler(logger, registry, events, turnState);
+      const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+      await fn(
+        { hook_event_name: 'Stop' } as unknown as HookInput,
+        undefined,
+        { signal: new AbortController().signal },
+      );
+
+      // No turn was open before this hook ran, so the hook itself opens one
+      // (TASK_2026_2378 D11) — the hook is the FIRST source to observe this
+      // turn, not a late reader of a stale 0.
+      expect(busListener).toHaveBeenCalledWith(
+        expect.objectContaining({ turnRevision: turnState.openTurn('sess-1') }),
+      );
+    });
+
     it('emits turnEnded with empty arrays when SDK omits background_tasks and session_crons', async () => {
       const logger = makeLogger();
       const registry = new StopCallbackRegistry(logger);
