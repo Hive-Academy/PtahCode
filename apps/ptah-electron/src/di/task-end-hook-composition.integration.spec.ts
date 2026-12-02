@@ -11,6 +11,7 @@ import {
   TASK_END_TOKENS,
   reconcileScanPass,
   type GitReadRunner,
+  type HarvestPort,
   type ITaskCloseOutStore,
   type ReconcileScanDeps,
   type TaskCloseOutService,
@@ -75,13 +76,15 @@ it('harvests a requeued merge and resumes a learning wait from the next scan wit
     c.registerInstance(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { notifyStatusOverlayChanged: jest.fn() });
     c.registerInstance(TASK_SPECS_TOKENS.TASK_WRITER, {});
     c.registerInstance(TASK_END_TOKENS.GIT_CLEANUP_PORT, {});
+    let linkedListed = true;
     const git: GitReadRunner = {
       async run(args) {
         if (args.join(' ') === READ_ONLY_GIT_VECTORS.commonDir().join(' ')) {
           return { exitCode: 0, stdout: commonDir, stderr: '' };
         }
         if (args.join(' ') === READ_ONLY_GIT_VECTORS.worktreeList().join(' ')) {
-          return { exitCode: 0, stdout: `worktree ${main}\0\0worktree ${linked}\0\0`, stderr: '' };
+          const linkedEntry = linkedListed ? `worktree ${linked}\0\0` : '';
+          return { exitCode: 0, stdout: `worktree ${main}\0\0${linkedEntry}`, stderr: '' };
         }
         throw new Error('Unexpected Git operation in the fixture');
       },
@@ -122,7 +125,7 @@ it('harvests a requeued merge and resumes a learning wait from the next scan wit
       for (const [taskId, prNumber] of [[READY_TASK, 11], [WAITING_TASK, 12]] as const) {
         const { record } = store.getOrCreateCloseOut({
           repoId, taskId, prNumber, prUrl: `https://github.com/example/repo/pull/${prNumber}`,
-          mainRoot: main, worktreePath: unverified, branch: `task-${prNumber}`,
+          mainRoot: main, worktreePath: linked, branch: `task-${prNumber}`,
         });
         store.startCloseOutStep(record.runId, 'learning');
         store.finishCloseOutStep(record.runId, 'learning', 'failed', 'no-carrier');
@@ -144,8 +147,14 @@ it('harvests a requeued merge and resumes a learning wait from the next scan wit
       expect(gradeRows.all(WAITING_TASK)).toEqual([]);
       expect(prStatus).not.toHaveBeenCalled();
 
+      linkedListed = false;
+      const harvest = c.resolve<HarvestPort>(TASK_END_TOKENS.HARVEST_PORT);
+      await expect(harvest.harvestTask(main, READY_TASK)).resolves.toMatchObject({
+        outcome: 'already-harvested',
+      });
+      expect(gradeRows.all(READY_TASK)).toEqual(expectedGrades(READY_TASK));
       await writeReviewedCarrier(main, WAITING_TASK);
-      expect(await reconcileScanPass(scan, main)).toMatchObject({ resumed: 1, failed: {} });
+      expect(await reconcileScanPass(scan, main)).toMatchObject({ resumed: 2, failed: {} });
       expect(learning(WAITING_TASK)).toMatchObject({ state: 'ok', attempts: 2 });
       expect(gradeRows.all(WAITING_TASK)).toEqual(expectedGrades(WAITING_TASK));
       expect(prStatus).not.toHaveBeenCalled();

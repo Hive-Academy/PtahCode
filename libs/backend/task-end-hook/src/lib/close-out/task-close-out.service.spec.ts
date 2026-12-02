@@ -53,7 +53,7 @@ class Store implements ITaskCloseOutStore {
   }
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[] {
     return this.record?.repoId === repoId &&
-      this.record.steps.some(({ state }) => state === 'pending' || state === 'running')
+      this.record.steps.some(({ state }) => state !== 'ok' && state !== 'skipped')
       ? [this.record] : [];
   }
   getCloseOut(): CloseOutRunRecord | null { return this.record; }
@@ -138,8 +138,38 @@ describe('TaskCloseOutService', () => {
     expect(harvestTask).toHaveBeenCalledWith(input.mainRoot, input.taskId);
     expect(resumed.steps.find((step) => step.step === 'learning')?.state).toBe('ok');
     expect(resumed.steps.find((step) => step.step === 'worktree')?.state).toBe(optedIn ? 'ok' : 'refused');
+    if (!optedIn) {
+      expect(resumed.steps.find((step) => step.step === 'worktree')).toMatchObject({
+        reason: 'pending-user-approval', attempts: 2,
+      });
+      const next = await service.run(input);
+      expect(next.steps).toEqual(resumed.steps);
+    }
     expect(inspectTaskWorktree).toHaveBeenCalledTimes(Number(optedIn));
     expect(deleteBranch).toHaveBeenCalledTimes(Number(optedIn));
+  });
+
+  it('leaves capped failures and opt-in refusals untouched on automatic resume', async () => {
+    const store = new Store();
+    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'not-completed' });
+    const inspectTaskWorktree = jest.fn();
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
+      { harvestTask }, { inspectTaskWorktree, removeWorktree: jest.fn(), deleteBranch: jest.fn() }, logger());
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await service.run(input);
+    }
+    const [stored] = store.listIncompleteRuns(input.repoId);
+    expect(stored.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ step: 'learning', state: 'failed', attempts: 5 }),
+      expect.objectContaining({
+        step: 'worktree', state: 'refused', reason: 'pending-user-approval', attempts: 1,
+      }),
+    ]));
+    const start = jest.spyOn(store, 'startCloseOutStep');
+
+    await expect(service.run(input)).resolves.toEqual(stored);
+    expect(start).not.toHaveBeenCalled();
+    expect(inspectTaskWorktree).not.toHaveBeenCalled();
   });
 
   it('gates automatic and manual cleanup without deferring running learning', async () => {

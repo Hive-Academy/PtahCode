@@ -199,7 +199,7 @@ describe('SqliteTaskEndStore', () => {
     })).toEqual(enriched);
   });
 
-  it('defers without charging attempts and lists only runs with pending or running steps', () => {
+  it('defers without charging attempts and lists all four incomplete step states', () => {
     const store = h.store();
     const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
     const unavailable = 'close-out step unavailable';
@@ -229,9 +229,28 @@ describe('SqliteTaskEndStore', () => {
     }
     store.startCloseOutStep(runId, 'learning');
     expect(store.listIncompleteRuns(closeOutIdentity.repoId)).toHaveLength(1);
+    for (const state of ['failed', 'refused'] as const) {
+      store.finishCloseOutStep(runId, 'learning', state, 'checkpoint');
+      expect(store.listIncompleteRuns(closeOutIdentity.repoId)).toMatchObject([{
+        runId, steps: expect.arrayContaining([expect.objectContaining({ step: 'learning', state })]),
+      }]);
+      store.startCloseOutStep(runId, 'learning');
+    }
     store.finishCloseOutStep(runId, 'learning', 'ok', null);
     expect(() => store.deferCloseOutStep(runId, 'learning', 'wait')).toThrow(unavailable);
     expect(store.listIncompleteRuns(closeOutIdentity.repoId)).toEqual([]);
+  });
+
+  it('breaks creation-time ties by descending run ID for the same task', () => {
+    const store = h.store();
+    const { record: first } = store.getOrCreateCloseOut(closeOutIdentity);
+    const { record: second } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, prNumber: closeOutIdentity.prNumber + 1,
+    });
+    expect(first.runId).not.toBe(second.runId);
+    h.db.prepare('UPDATE task_close_out_runs SET created_at = 1000 WHERE task_id = ?').run(first.taskId);
+    expect(store.getCloseOutForTask(first.repoId, first.taskId)?.runId)
+      .toBe([first.runId, second.runId].sort().at(-1));
   });
   afterEach(() => h.db.close());
 

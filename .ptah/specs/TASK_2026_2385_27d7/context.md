@@ -17,7 +17,7 @@ User decisions (AskUserQuestion, 2026-12-02):
 
 ## Evidence gathered before the task (read-only investigation, 2026-12-02)
 
-Live data: `C:\Users\abdal\.ptah\state\ptah.sqlite` (production Electron build);
+Live data: `C:\Users\<user>\.ptah\state\ptah.sqlite` (production Electron build);
 log `%APPDATA%\Ptah\logs\Ptah Electron-2026-12-02.log`.
 
 - Manual harvest at 14:14:59Z (`skillSynthesis:harvestSpecs`,

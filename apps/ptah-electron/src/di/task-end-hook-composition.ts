@@ -313,7 +313,11 @@ function createCompletionLedger(container: DependencyContainer): TaskCompletionL
       const merged = new Map<string, MergedTaskRecord>();
       for (const taskId of store.mergedTaskIds(repoId)) {
         const run = store.getCloseOutForTask(repoId, taskId);
-        if (run) merged.set(taskId, { prNumber: run.prNumber, prUrl: run.prUrl });
+        if (!run) continue;
+        merged.set(taskId, { prNumber: run.prNumber, prUrl: run.prUrl });
+        if (isAbsolute(run.worktreePath)) {
+          roots.set(rootKey(run.worktreePath), run.worktreePath);
+        }
       }
 
       const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);

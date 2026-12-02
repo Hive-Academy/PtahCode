@@ -509,7 +509,9 @@ the harvester reports `no-skill-events` for a graded task with zero matched even
   `## Score and Verdict` with the value on the next non-empty line; scored one-liners
   (`Score: 7/10. Verdict: REVISE`, `**Score: 6.5/10 — Verdict: REVISE**`); value-first
   (`**FAIL · 6/10**`, `CHANGES REQUIRED. Score: 5/10`); a bare value line; JSON
-  `verdict|finalVerdict|status`. Bold, backticks, bullets, scores and `—` tails are stripped first.
+  `verdict|finalVerdict|status`. The pre-existing `Status:` and `Review status:` fields and
+  `## Status` and `## Review status` headings are also sanctioned verdict forms.
+  Bold, backticks, bullets, scores and `—` tails are stripped first.
 - Whole-phrase vocabulary, matched before any first-word rule:
   - approve: APPROVED, APPROVE, PASS, PASSED, COMPLETE, SUCCESS, READY, READY FOR DONE, "Pass with
     notes", APPROVED WITH NOTES.

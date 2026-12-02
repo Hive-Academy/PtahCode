@@ -6,7 +6,7 @@ Ptah has the parts of a learning loop, but the loop has never produced output. A
 should start a close-out run. The run curates memory, harvests the task folder (the `learning`
 step) and evaluates cleanup. The harvest should write skill and agent grades. Lane outcome rows
 should feed lane-routing scores. Live data from the user's Electron build
-(`C:\Users\abdal\.ptah\state\ptah.sqlite`, 2026-12-02) shows nothing reaching the end:
+(`C:\Users\<user>\.ptah\state\ptah.sqlite`, 2026-12-02) shows nothing reaching the end:
 `skill_task_grades` has 0 rows ever, no `skill_invocation_events` row is reconciled, every
 `learning` step of the 15 close-out runs failed with `no-carrier` (each at the 5-attempt cap),
 and no close-out run was created after 2026-12-01 17:38, although PRs #1600 and #1607 merged

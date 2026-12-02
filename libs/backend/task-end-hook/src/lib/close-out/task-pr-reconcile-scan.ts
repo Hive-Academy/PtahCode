@@ -55,10 +55,11 @@ export async function reconcileScanPass(
   const repoId = await deps.resolveRepoId(root);
   if (!repoId) return { scanned: 0, resumed, merged, skipped, failed };
 
-  const incomplete = new Map(deps.listIncompleteRuns(repoId).map((run) => [run.taskId, run]));
+  const incomplete = deps.listIncompleteRuns(repoId);
+  const incompleteTaskIds = new Set(incomplete.map((run) => run.taskId));
   const { tasks } = await deps.listTasks(root);
   const carriers = new Map(tasks.map((row) => [row.id, row]));
-  const taskIds = new Set([...incomplete.keys(), ...carriers.keys()]);
+  const taskIds = new Set([...incompleteTaskIds, ...carriers.keys()]);
   const mainRoot = normalizeWorkspaceRoot(await deps.resolveMainRoot(root) ?? root);
   const autoRemoveMergedWorktreeAndBranch = deps.isOptedIn();
 
@@ -68,25 +69,28 @@ export async function reconcileScanPass(
     count(failed, Object.hasOwn(failed, key) || pairCount < MAX_FAILURE_PAIRS ? key : 'overflow');
   };
 
-  for (const taskId of taskIds) {
+  for (const stored of incomplete) {
+    const { taskId } = stored;
     try {
-      const stored = incomplete.get(taskId);
-      if (stored) {
-        const request = {
-          repoId: stored.repoId, taskId: stored.taskId, mainRoot: stored.mainRoot,
-          worktreePath: stored.worktreePath, branch: stored.branch,
-          prNumber: stored.prNumber, prUrl: stored.prUrl, merged: true,
-          sessionIds: deps.listTaskLinks(root, taskId).map((link) => link.sessionId),
-          autoRemoveMergedWorktreeAndBranch, bypassBackoff: true,
-        } satisfies TaskCloseOutRequest & { bypassBackoff: boolean };
-        const record = await deps.resumeStored(stored, request);
-        resumed++;
-        deps.warnLearningWait(record, request);
-        continue;
-      }
+      const request = {
+        repoId: stored.repoId, taskId, mainRoot: stored.mainRoot,
+        worktreePath: stored.worktreePath, branch: stored.branch,
+        prNumber: stored.prNumber, prUrl: stored.prUrl, merged: true,
+        sessionIds: deps.listTaskLinks(root, taskId).map((link) => link.sessionId),
+        autoRemoveMergedWorktreeAndBranch, bypassBackoff: true,
+      } satisfies TaskCloseOutRequest;
+      const record = await deps.resumeStored(stored, request);
+      resumed++;
+      deps.warnLearningWait(record, request);
+    } catch (error: unknown) {
+      failure(taskId, error instanceof Error ? error.name : 'unknown');
+    }
+  }
 
-      const row = carriers.get(taskId);
-      if (!row?.frontmatterValid) {
+  for (const [taskId, row] of carriers) {
+    if (incompleteTaskIds.has(taskId)) continue;
+    try {
+      if (!row.frontmatterValid) {
         count(skipped, 'invalid-frontmatter');
         continue;
       }

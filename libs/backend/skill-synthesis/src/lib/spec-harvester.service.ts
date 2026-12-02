@@ -460,7 +460,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
       }
       const refused = grades.length === 0 ? 0 : this.grades.writeGrades(spec.taskId, workspaceRoot, grades, repositoryRoots);
       if (refused > 0) {
-        countReason('grade-key-collision', refused);
+      countReason('cross-repo-key-collision', refused);
         this.logger.warn('[spec-harvester] grade key owned by another workspace', { taskId: spec.taskId, refused });
       }
       const keep = grades.map((grade) => `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`);

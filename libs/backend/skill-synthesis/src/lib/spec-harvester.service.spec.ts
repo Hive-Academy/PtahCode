@@ -1075,7 +1075,7 @@ describe('SpecHarvesterService — two workspaces sharing a task id (R7)', () =>
     expect(gradeCount(rootA)).toBe(1);
 
     expect(await svc.harvest(rootB)).toMatchObject({
-      harvested: 1, reconciled: 1, reasons: { 'grade-key-collision': 1 },
+      harvested: 1, reconciled: 1, reasons: { 'cross-repo-key-collision': 1 },
     });
     expect(logger.warn).toHaveBeenCalledWith('[spec-harvester] grade key owned by another workspace', {
       taskId: TASK, refused: 1,

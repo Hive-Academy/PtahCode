@@ -103,6 +103,8 @@ describe('spec-extractor pure parsers', () => {
       ['code-style-review.md', 'Recommendation: APPROVE with minor changes', null],
       ['code-style-review.md', 'Verdict: APPROVED\nStatus: draft notes', 'pass'],
       ['code-logic-review.md', '## Verdict\n\nAPPROVED\n', 'pass'],
+      ['code-logic-review.md', 'Status: PASS', 'pass'],
+      ['code-logic-review.md', '## Status\n\nREJECTED\n', 'fail'],
     ] as const;
     for (const [file, content, verdict] of samples) {
       expect(parseReviewVerdict(file, content, 'digest', 0)?.verdict).toBe(verdict);

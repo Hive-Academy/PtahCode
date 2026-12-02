@@ -30,6 +30,19 @@ function setup(tasks: Awaited<ReturnType<ReconcileScanDeps['listTasks']>>['tasks
 }
 
 describe('reconcileScanPass', () => {
+  it('resumes both incomplete runs for one task without reconciling its carrier', async () => {
+    const second = { ...run, runId: 'second', prNumber: 2, prUrl: 'https://github.com/a/b/pull/2' };
+    const deps = setup([{ id: taskId, frontmatterValid: true, status: 'in_review' }]);
+    deps.listIncompleteRuns.mockReturnValue([run, second]);
+    deps.resumeStored.mockResolvedValueOnce(run).mockResolvedValueOnce(second);
+
+    await expect(reconcileScanPass(deps, root)).resolves.toMatchObject({ scanned: 1, resumed: 2 });
+    expect(deps.resumeStored).toHaveBeenNthCalledWith(1, run, expect.objectContaining({ prNumber: 1 }));
+    expect(deps.resumeStored).toHaveBeenNthCalledWith(2, second, expect.objectContaining({ prNumber: 2 }));
+    expect(deps.warnLearningWait).toHaveBeenCalledTimes(2);
+    expect(deps.reconcile).not.toHaveBeenCalled();
+  });
+
   it('resumes an invalid or missing carrier with the stored identity and bypasses backoff', async () => {
     const absent = { ...run, taskId: 'TASK_2026_2386', runId: 'absent' };
     const deps = setup([{ id: taskId, frontmatterValid: false, status: '' }]);

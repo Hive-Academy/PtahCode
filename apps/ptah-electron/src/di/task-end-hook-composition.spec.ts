@@ -104,7 +104,7 @@ describe('task completion ledger', () => {
       resolveRepoId: jest.fn(async (): Promise<string | null> => 'repo'),
       resolveMainRoot: jest.fn(async (): Promise<string | null> => main),
     };
-    const run = { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24', worktreePath: unverified };
+    const run = { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24', worktreePath: linked };
     const store = {
       mergedTaskIds: jest.fn(() => new Set(['merged', 'deleted'])),
       getCloseOutForTask: jest.fn((_repoId: string, taskId: string) => taskId === 'merged' ? run : null),
@@ -139,6 +139,15 @@ describe('task completion ledger', () => {
     expect(git.run).toHaveBeenCalledWith(READ_ONLY_GIT_VECTORS.worktreeList(), main, {
       timeoutMs: 5_000, maxOutputBytes: 4 * 1024 * 1024, signal: expect.any(AbortSignal),
     });
+  });
+
+  it('retains the stored worktree root after Git stops listing it', async () => {
+    const { ledger, git } = fixture();
+    const before = await ledger.readMerged(main);
+    expect(before).toMatchObject({ kind: 'ok', repositoryRoots: [main, linked] });
+    git.run.mockResolvedValue({ exitCode: 0, stdout: `worktree ${main}\0\0`, stderr: '' });
+
+    await expect(ledger.readMerged(main)).resolves.toEqual(before);
   });
 
   it('keeps an empty merge set available during a Git listing failure', async () => {

@@ -222,8 +222,10 @@ export class TaskCloseOutService {
     manual: boolean,
   ): Promise<void> {
     const { runId, mainRoot, worktreePath, branch } = record;
+    const learning = record.steps.find((step) => step.step === 'learning');
+    const learningTerminal = learning?.state === 'ok' || learning?.state === 'skipped' ||
+      (learning?.state === 'failed' && !this.canStartStep(learning, false, false));
     await this.step(runId, 'worktree', async () => {
-      const learning = this.requireRun(runId).steps.find((step) => step.step === 'learning');
       if (learning?.state === 'pending' || learning?.state === 'running')
         return { state: 'refused', reason: 'learning-pending' };
       if (!allowRemoval)
@@ -250,7 +252,7 @@ export class TaskCloseOutService {
           second.value.canonicalPath,
         ),
       );
-    }, allowRemoval, manual);
+    }, allowRemoval, manual, learningTerminal);
     await this.step(runId, 'branch', async () => {
       const current = this.store.getCloseOut(runId);
       const worktree = current?.steps.find((step) => step.step === 'worktree');
@@ -270,11 +272,14 @@ export class TaskCloseOutService {
     action: () => Promise<StepResult>,
     optedIn = false,
     manual = false,
+    refreshLearningRefusal = false,
   ): Promise<void> {
     const current = this.store
       .getCloseOut(runId)
       ?.steps.find((step) => step.step === name);
-    if (!this.canStartStep(current, optedIn, manual)) return;
+    const refresh = refreshLearningRefusal &&
+      current?.state === 'refused' && current.reason === 'learning-pending';
+    if (!refresh && !this.canStartStep(current, optedIn, manual)) return;
     this.store.startCloseOutStep(runId, name);
     let result: StepResult;
     try {
