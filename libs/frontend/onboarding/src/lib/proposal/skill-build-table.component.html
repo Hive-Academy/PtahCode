@@ -1,0 +1,172 @@
+<ptah-table
+  #table
+  label="Project skills to build"
+  size="xs"
+  density="compact"
+  [columns]="buildColumns"
+  [collapseBelow]="640"
+  wideDetail
+>
+  <thead>
+    <tr>
+      <th scope="col" ptahColumn="skill">Skill</th>
+      <th scope="col" ptahColumn="items">For items</th>
+      <th scope="col" ptahColumn="status">Status</th>
+      <th scope="col" ptahColumn="actions">
+        <span class="sr-only">Actions</span>
+      </th>
+    </tr>
+  </thead>
+  <tbody>
+    @for (row of buildRows(); track row.proposal.proposalId) {
+      @let id = row.proposal.proposalId;
+      @let details = detailId(id);
+      @let open = isOpen(id);
+      @let path = createdPaths().get(id);
+      @let reason =
+        path ? 'This project skill is already created.' : disabledReason();
+      <ng-template #statusBadge>
+        <span
+          ptahBadge
+          appearance="outline"
+          size="xs"
+          [tone]="path ? 'ok' : 'neutral'"
+        >
+          {{ path ? 'Created' : 'Not created' }}
+        </span>
+      </ng-template>
+
+      <tr>
+        <th scope="row" ptahColumn="skill" class="text-start font-normal">
+          <span class="block font-medium">{{ row.proposal.name }}</span>
+          <span class="build-caption block text-base-content-muted">{{
+            row.proposal.description
+          }}</span>
+          <span role="status" class="sr-only">
+            @if (path) {
+              Created at {{ path }}
+            }
+          </span>
+        </th>
+        <td ptahColumn="items">
+          <ul>
+            @for (entry of row.items; track entry.itemId) {
+              <li>
+                {{ entry.item.name }}
+                @if (entry.item.evidence) {
+                  <span class="build-caption block text-base-content-muted">{{
+                    entry.item.evidence
+                  }}</span>
+                }
+              </li>
+            }
+          </ul>
+        </td>
+        <td ptahColumn="status">
+          <ng-container [ngTemplateOutlet]="statusBadge" />
+        </td>
+        <td ptahColumn="actions">
+          <div class="build-actions">
+            <button
+              #previewOpener
+              ptahButton
+              variant="outline"
+              size="xs"
+              type="button"
+              [disabled]="!runId() || !!reason"
+              [attr.aria-describedby]="
+                reason ? details + '-preview-hint' : null
+              "
+              (click)="requestPreview(row, previewOpener)"
+            >
+              Preview draft
+            </button>
+            <span #expanderHost [id]="details + '-expander'">
+              <ptah-table-row-expander
+                #expander
+                [label]="'Details for ' + row.proposal.name"
+                [controls]="details"
+                [expanded]="open"
+                (expandedChange)="toggleRow(id, $event, expander, expanderHost)"
+              />
+            </span>
+          </div>
+          @if (reason) {
+            <p
+              class="build-caption text-base-content-muted text-right"
+              [id]="details + '-preview-hint'"
+            >
+              {{ reason }}
+            </p>
+          }
+        </td>
+      </tr>
+      <tr
+        [ptahDetailRow]="open"
+        [id]="details"
+        (keydown.escape)="escape($event, id, expanderHost)"
+      >
+        <td
+          ptahDetailCell
+          class="build-detail"
+          [colspan]="table.visibleColumnCount()"
+        >
+          @if (open) {
+            <div class="build-detail-body">
+              @if (table.isColumnHidden('status')) {
+                <dl>
+                  <dt>Status</dt>
+                  <dd><ng-container [ngTemplateOutlet]="statusBadge" /></dd>
+                </dl>
+              }
+              <p>
+                {{
+                  row.hasLinkedInstall
+                    ? 'Complements the Install skill.'
+                    : 'No registry skill fits.'
+                }}
+              </p>
+              @if (row.searchFailed) {
+                <p>
+                  Search failed for this item, so no registry skill was checked.
+                </p>
+              }
+              <ul>
+                @for (entry of row.items; track entry.itemId) {
+                  @if (entry.reasons.length) {
+                    <li>
+                      <strong>{{ entry.item.name }}</strong>
+                      @for (reason of entry.reasons; track $index) {
+                        <span class="block">
+                          <strong
+                            >{{
+                              reason.stage === 'decision'
+                                ? 'Decision model'
+                                : 'Normal model'
+                            }}:</strong
+                          >
+                          {{ reason.reason }}
+                        </span>
+                      }
+                    </li>
+                  }
+                }
+              </ul>
+              @if (path) {
+                <p>
+                  Created at <code>{{ path }}</code>
+                </p>
+              }
+              @if (openDraftProposalId() === id) {
+                <ng-container
+                  [ngTemplateOutlet]="draftPreview()"
+                  [ngTemplateOutletContext]="{ $implicit: row.proposal }"
+                />
+              }
+            </div>
+          }
+        </td>
+      </tr>
+    }
+  </tbody>
+</ptah-table>

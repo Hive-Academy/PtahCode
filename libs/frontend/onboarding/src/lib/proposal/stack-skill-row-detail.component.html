@@ -1,0 +1,213 @@
+@let item = row();
+@let searchState = scopedSearch();
+<div class="detail" [class.detail-narrow]="narrow()">
+  @if (mode() === 'judged') {
+    <p class="text-base-content-muted">
+      Verdict is what the AI decided. Coverage is what you selected from the
+      registry.
+    </p>
+  }
+  <dl>
+    <dt>Coverage</dt>
+    <dd>
+      {{ coverage[item.coverage].label }}: {{ item.selectedCount }} of
+      {{ item.totalCount }} candidates selected
+    </dd>
+    @if (item.verdicts.length) {
+      <dt>AI verdict</dt>
+      <dd>
+        @for (verdict of item.verdicts; track verdict; let last = $last) {
+          {{ verdicts[verdict].label }}{{ last ? '' : ' and ' }}
+        }
+        @if (item.rationale; as rationale) {
+          ({{
+            rationale.stage === 'decision' ? 'Decision model' : 'Normal model'
+          }})
+        }
+      </dd>
+    }
+    @if (item.originalSearchFailed || item.searchFailed) {
+      <dt>Search</dt>
+      <dd>
+        Failed
+        @if (item.searchFailed) {
+          <span>: {{ item.searchFailed }}</span>
+        }
+      </dd>
+    }
+    @if (hiddenFacts().source && item.primary; as primary) {
+      <dt>Source</dt>
+      <dd>{{ primary.repo || 'Unknown source' }}</dd>
+    }
+    @if (hiddenFacts().installs && item.primary; as primary) {
+      <dt>Installs</dt>
+      <dd>
+        {{
+          primary.installs === null
+            ? 'Unknown'
+            : (primary.installs | number: '1.0-0' : 'en-US')
+        }}
+      </dd>
+    }
+    @if (hiddenFacts().coverage && item.evidence) {
+      <dt>Stack evidence</dt>
+      <dd>{{ item.evidence }}</dd>
+    }
+  </dl>
+
+  @if (!hiddenFacts().coverage && item.evidence) {
+    <p><strong>Stack evidence:</strong> {{ item.evidence }}</p>
+  }
+  @if (item.rationale; as rationale) {
+    <p class="rationale">
+      <strong
+        >{{
+          rationale.stage === 'decision' ? 'Decision model' : 'Normal model'
+        }}:</strong
+      >
+      {{ rationale.text }}
+    </p>
+  }
+  @for (reason of buildReasons(); track reason.proposalId) {
+    @if (
+      reason.reason !== item.rationale?.text ||
+      reason.stage !== item.rationale?.stage
+    ) {
+      <p class="rationale">
+        <strong
+          >{{
+            proposalNames().get(reason.proposalId) ?? 'Project skill'
+          }}.</strong
+        >
+        <strong
+          >{{
+            reason.stage === 'decision' ? 'Decision model' : 'Normal model'
+          }}:</strong
+        >
+        {{ reason.reason }}
+      </p>
+    }
+  }
+  @if (item.notJudgedReason) {
+    <p class="rationale">{{ item.notJudgedReason }}</p>
+  }
+
+  @if (item.candidates.length) {
+    <div class="min-w-0">
+      <ptah-skill-candidate-table
+        [entries]="item.candidates"
+        [columns]="candidateColumns"
+        [label]="'Candidates for ' + item.name"
+        [selectedKeys]="selectedCandidateIds()"
+        [busy]="busy()"
+        [highlightItem]="item.name"
+        (toggleSkill)="toggleSkill.emit($event)"
+      />
+      <!-- B1 inlines IDs when its optional columns collapse. This disclosure
+           keeps the complete IDs reachable when those columns all fit. -->
+      <details class="mt-1 text-base-content-muted">
+        <summary>Registry IDs</summary>
+        <ul>
+          @for (candidate of item.candidates; track candidate.candidateId) {
+            <li>
+              {{ candidate.name }} · <code>{{ candidate.fullId }}</code>
+            </li>
+          }
+        </ul>
+      </details>
+    </div>
+  } @else if (
+    mode() === 'unjudged' && !item.originalSearchFailed && !item.searchFailed
+  ) {
+    <p>No recommendation matched this item.</p>
+  }
+
+  <div class="detail-actions">
+    @for (proposalId of item.proposalIds; track proposalId) {
+      @if (proposalNames().get(proposalId); as name) {
+        <button
+          #proposalOpener
+          type="button"
+          ptahButton
+          variant="outline"
+          size="xs"
+          (click)="
+            proposalRequested.emit({ proposalId, opener: proposalOpener })
+          "
+        >
+          Open project skill {{ name }}
+        </button>
+      }
+    }
+    <button
+      #searchOpener
+      type="button"
+      ptahButton
+      variant="outline"
+      size="xs"
+      [disabled]="busy() || searchBusy() || !!searchState?.searching"
+      (click)="search(searchOpener)"
+    >
+      {{ searchState ? 'Search again for ' : 'Search for ' }}{{ item.name }}
+    </button>
+    @if (mode() === 'judged') {
+      <button
+        #manualOpener
+        type="button"
+        ptahButton
+        variant="ghost"
+        size="xs"
+        [disabled]="busy() || !!manualDraftBlockedReason()"
+        (click)="
+          manualDraftRequested.emit({
+            itemId: item.itemId,
+            opener: manualOpener,
+          })
+        "
+      >
+        Write a skill by hand
+      </button>
+    }
+  </div>
+  @if (mode() === 'judged' && manualDraftBlockedReason(); as reason) {
+    <p class="text-base-content-muted">{{ reason }}</p>
+  }
+
+  @if (mode() === 'judged' && searchState) {
+    <section class="min-w-0" [attr.aria-busy]="searchState.searching">
+      <h4 #resultsHeading tabindex="-1" class="font-medium">
+        Results for “{{ searchState.query }}”
+      </h4>
+      @if (searchState.searching) {
+        <p role="status">Searching for “{{ searchState.query }}”…</p>
+      } @else if (searchState.error) {
+        <p role="alert" class="text-state-err">{{ searchState.error }}</p>
+      } @else {
+        <p role="status" [class.sr-only]="searchState.results.length">
+          @if (searchState.results.length) {
+            {{ searchState.results.length }} skills found for “{{
+              searchState.query
+            }}”.
+          } @else {
+            No skills found for “{{ searchState.query }}”.
+          }
+        </p>
+      }
+      @if (searchState.results.length) {
+        <ptah-skill-candidate-table
+          [entries]="searchState.results"
+          [columns]="searchColumns"
+          [label]="'Search results for ' + searchState.query"
+          [selectedKeys]="selectedCandidateIds()"
+          [busy]="busy()"
+          (toggleSkill)="toggleSkill.emit($event)"
+        />
+      }
+    </section>
+  }
+
+  <ng-container
+    [ngTemplateOutlet]="draftPreview()"
+    [ngTemplateOutletContext]="{ $implicit: item }"
+  />
+</div>
