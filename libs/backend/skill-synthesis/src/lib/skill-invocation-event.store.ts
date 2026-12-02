@@ -2,13 +2,13 @@ import { inject, injectable } from 'tsyringe';
 import { ulid } from 'ulid';
 import { z } from 'zod';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import {
   PERSISTENCE_TOKENS,
   type SqliteConnectionService,
   type SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
 import type { SubagentRunMetrics, ScorecardAggregate } from './types';
+import { RepositoryRootMatcher } from './attribution/repository-root-matcher';
 
 const TaskEventRowSchema = z.object({
   id: z.string(),
@@ -183,8 +183,8 @@ export class SkillInvocationEventStore {
    * (P4). All sources (subagent, tool-use, slash-command, ...) whose
    * `task_id` equals the task id are flipped together.
    *
-   * Workspace scoping: task ids repeat across repositories, so only rows whose
-   * normalized `workspace_root` equals the normalized root are touched. Rows
+   * Task ids repeat across repositories, so only rows whose `workspace_root`
+   * belongs to a known repository root are touched. Rows
    * with a NULL root are never reconciled, and neither are rows with a NULL
    * `task_id` (no time-window fallback).
    *
@@ -196,16 +196,18 @@ export class SkillInvocationEventStore {
   reconcileTaskEvents(input: {
     taskId: string;
     workspaceRoot: string;
+    repositoryRoots?: readonly string[];
     succeeded: boolean;
     verdictSource: string;
     reconciledAt: number;
   }): number {
-    const root = normalizeWorkspaceRoot(input.workspaceRoot);
+    const matcher = new RepositoryRootMatcher(input.repositoryRoots ?? [input.workspaceRoot]);
     const rows = this.db.prepare(
       `SELECT id, workspace_root FROM skill_invocation_events
        WHERE task_id = ? AND reconciled_at IS NULL`,
     ).all(input.taskId);
     const ids: string[] = [];
+    const rootMatches = new Map<string, boolean>();
     for (const row of rows) {
       const parsed = TaskEventRowSchema.safeParse(row);
       if (!parsed.success) {
@@ -213,7 +215,13 @@ export class SkillInvocationEventStore {
         continue;
       }
       const eventRoot = parsed.data.workspace_root;
-      if (eventRoot !== null && normalizeWorkspaceRoot(eventRoot) === root) ids.push(parsed.data.id);
+      if (eventRoot === null) continue;
+      let matches = rootMatches.get(eventRoot);
+      if (matches === undefined) {
+        matches = matcher.match(eventRoot) !== null;
+        rootMatches.set(eventRoot, matches);
+      }
+      if (matches) ids.push(parsed.data.id);
     }
     if (ids.length === 0) return 0;
     return this.applyReconciliation(ids, input);

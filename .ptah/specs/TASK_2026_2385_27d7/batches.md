@@ -29,7 +29,7 @@
 | 6 | C3 local-checkout wait and cleanup gate | logic | 8.2k | 2 | task-end-hook | PENDING | 2 | with 12 |
 | 7 | C4 completion ledger port and precedence | contract | 6.3k | 5 | skill-synthesis | COMPLETE 9ef264b6f4 (codex f1e47932) | — | no (registry) |
 | 8 | Lane task-kind/phase mapping and barrel exports | contract | 2.5k | 3 | lane-outcomes | COMPLETE f18f8f86a9 (codex 46cf76a5) | — | no (registry) |
-| 9 | C4 repository-root matcher and event attribution | logic | 9k | 4 | skill-synthesis | PENDING | — | with 13 |
+| 9 | C4 repository-root matcher and event attribution | logic | 9k | 4 | skill-synthesis | COMPLETE (codex a2327906) | — | with 13 |
 | 10 | C4 verdict parsing and review chronology | logic + test | 12k | 2 | skill-synthesis | COMPLETE (codex 882de058) | — | with 13 |
 | 11 | C4 role admission and CLI executor grades | logic | 13.7k | 2 | skill-synthesis | PENDING | 8, 9 | with 13 |
 | 12 | C4 harvester completion, fallback and strict match | logic | 23.5k | 2 | skill-synthesis | PENDING | 7, 10, 11 | with 6 |
