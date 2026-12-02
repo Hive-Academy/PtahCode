@@ -1,90 +1,215 @@
-import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { RpcResult } from '@ptah-extension/core';
 import { WORKER_REMOTE_COMMAND } from '@ptah-extension/worker-protocol';
-import type { RpcUserErrorCode } from '@ptah-extension/shared';
+import type {
+  MachineDraft,
+  MachineDraftRef,
+  MachineSecurityProfile,
+  MachinesDraftCreateParams,
+  MachinesDraftUpdateParams,
+  MachinesProfilePairResult,
+  RpcUserErrorCode,
+} from '@ptah-extension/shared';
+import { MachinesApi } from '../../services/machines-api';
 import {
   MachinesStore,
-  type MachinesOutcome,
   type RemoteMachine,
 } from '../../services/machines-store';
-import { AddMachinePaneComponent } from './add-machine-pane.component';
+import {
+  AddMachinePaneComponent,
+  type MachinePairingOutcome,
+} from './add-machine-pane.component';
 
-const UNPAIRED: RemoteMachine = {
+const PROFILE = {
+  preset: 'trusted-lan',
+  overrides: {},
+} satisfies MachineSecurityProfile;
+const UNPAIRED = {
   machineId: 'm1',
   alias: 'horus',
   displayName: 'Horus',
   state: 'unpaired',
-};
-const CONNECTED: RemoteMachine = { ...UNPAIRED, state: 'connected' };
+  security: {
+    revision: 4,
+    profileState: 'configured',
+    profile: PROFILE,
+    pairing: 'unpaired',
+    trust: 'verified',
+    tunnel: 'verified',
+    keyring: 'available',
+    credentialStorage: 'keyring',
+  },
+} as const satisfies RemoteMachine;
+const CONNECTED = {
+  ...UNPAIRED,
+  state: 'connected',
+  security: { ...UNPAIRED.security, pairing: 'paired', revision: 5 },
+} as const;
+const PAIRED = {
+  status: 'paired',
+  machine: CONNECTED,
+} satisfies MachinesProfilePairResult;
+const WORKSPACE = 'ws_0123456789ab';
+const FINGERPRINT = 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
-const ok = <T>(value: T): MachinesOutcome<T> => ({ ok: true, value });
-const fail = (
-  message: string,
-  code?: RpcUserErrorCode,
-): MachinesOutcome<RemoteMachine> => ({
-  ok: false,
-  error: { message, ...(code ? { code } : {}) },
-});
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const ok = <T>(value: T): RpcResult<T> => new RpcResult(true, value);
+const fail = (message: string, code?: RpcUserErrorCode) =>
+  new RpcResult<never>(false, undefined, message, code);
 
 async function setup(
   options: {
-    machine?: RemoteMachine | null;
+    machine?: RemoteMachine;
     machines?: readonly RemoteMachine[];
-    aliases?: MachinesOutcome<readonly string[]>;
+    aliases?: RpcResult<{ aliases: string[] }>;
   } = {},
 ) {
   TestBed.resetTestingModule();
-  const store = {
-    machines: signal(options.machines ?? []),
-    sshAliases: jest
+  let rows = options.machines ?? (options.machine ? [options.machine] : []);
+  let draft: MachineDraft | undefined;
+  const api = {
+    list: jest.fn().mockImplementation(async () => ok({ machines: rows })),
+    sshAliases: jest.fn().mockResolvedValue(
+      options.aliases ??
+        ok({
+          aliases: ['horus', '-invalid', 'anubis', 'horus'],
+        }),
+    ),
+    draftCreate: jest
       .fn()
-      .mockResolvedValue(
-        options.aliases ?? ok(['horus', 'anubis', '-oProxyCommand=x']),
-      ),
-    add: jest.fn().mockResolvedValue(ok(UNPAIRED)),
-    pair: jest.fn().mockResolvedValue(ok(CONNECTED)),
-    pairViaSsh: jest.fn().mockResolvedValue(ok(CONNECTED)),
+      .mockImplementation(async (params: MachinesDraftCreateParams) => {
+        draft = { ...params, draftId: 'd1', revision: 1 };
+        return ok(draft);
+      }),
+    draftUpdate: jest
+      .fn()
+      .mockImplementation(async (params: MachinesDraftUpdateParams) => {
+        draft = { ...params, revision: params.revision + 1 };
+        return ok(draft);
+      }),
+    draftSave: jest.fn().mockImplementation(async (ref: MachineDraftRef) => {
+      if (!draft) throw new Error('Draft required');
+      draft = { ...draft, machineId: 'm1', revision: ref.revision + 1 };
+      rows = [UNPAIRED];
+      return ok({ status: 'saved', draft });
+    }),
+    draftCancel: jest.fn().mockResolvedValue(ok({ status: 'not-needed' })),
+    hostKeyObserve: jest.fn().mockResolvedValue(
+      ok({
+        status: 'observed',
+        observationId: 'o1',
+        host: 'horus',
+        port: 22,
+        fingerprint: FINGERPRINT,
+      }),
+    ),
+    hostKeyConfirm: jest
+      .fn()
+      .mockResolvedValue(ok({ status: 'verified', fingerprint: FINGERPRINT })),
+    tunnelInstall: jest.fn().mockResolvedValue(
+      ok({
+        status: 'verified',
+        operationId: 'install-1',
+        checks: {
+          workerForward: true,
+          shellDenied: true,
+          commandDenied: true,
+          subsystemDenied: true,
+          reverseForwardDenied: true,
+          otherDestinationDenied: true,
+        },
+      }),
+    ),
+    tunnelCleanup: jest.fn().mockResolvedValue(ok({ status: 'removed' })),
+    inventory: jest.fn().mockImplementation(async (ref: MachineDraftRef) =>
+      ok({
+        ...ref,
+        status: 'available',
+        inventoryId: 'i1',
+        workspaces: [
+          { workspaceId: WORKSPACE, name: 'Notes', path: '/srv/notes' },
+        ],
+      }),
+    ),
+    storagePreflight: jest.fn().mockResolvedValue(
+      ok({
+        decision: 'allowed',
+        keyring: 'available',
+        credentialStorage: 'keyring',
+      }),
+    ),
+    pair: jest.fn().mockResolvedValue(ok(PAIRED)),
+    pairViaSsh: jest.fn().mockResolvedValue(ok(PAIRED)),
+    workspaces: jest.fn().mockResolvedValue(
+      ok({
+        workspaces: [
+          { workspaceId: WORKSPACE, name: 'Notes', path: '/srv/notes' },
+        ],
+      }),
+    ),
   };
   TestBed.configureTestingModule({
     imports: [AddMachinePaneComponent],
-    providers: [{ provide: MachinesStore, useValue: store }],
+    providers: [{ provide: MachinesApi, useValue: api }],
   });
+  const store = TestBed.inject(MachinesStore);
+  await store.loadMachines();
   const fixture = TestBed.createComponent(AddMachinePaneComponent);
-  if (options.machine !== undefined)
+  if (options.machine)
     fixture.componentRef.setInput('machine', options.machine);
-  document.body.appendChild(fixture.nativeElement);
-  fixture.detectChanges();
-  await flush();
-  fixture.detectChanges();
   const paired: RemoteMachine[] = [];
   const cancelled: void[] = [];
-  fixture.componentInstance.paired.subscribe((m) => paired.push(m));
-  fixture.componentInstance.cancelled.subscribe(() =>
-    cancelled.push(undefined),
+  const cleanupRequired: string[] = [];
+  const outcomes: MachinePairingOutcome[] = [];
+  fixture.componentInstance.paired.subscribe((value) => paired.push(value));
+  fixture.componentInstance.cancelled.subscribe((value) =>
+    cancelled.push(value),
   );
-  return { fixture, store, paired, cancelled };
+  fixture.componentInstance.cleanupRequired.subscribe((value) =>
+    cleanupRequired.push(value),
+  );
+  fixture.componentInstance.pairingOutcome.subscribe((value) =>
+    outcomes.push(value),
+  );
+  document.body.appendChild(fixture.nativeElement);
+  await render(fixture);
+  return { fixture, store, api, paired, cancelled, cleanupRequired, outcomes };
 }
 
-const host = (fixture: ComponentFixture<AddMachinePaneComponent>) =>
-  fixture.nativeElement as HTMLElement;
-const q = <T extends HTMLElement>(
-  fixture: ComponentFixture<AddMachinePaneComponent>,
-  id: string,
-) => host(fixture).querySelector<T>(`[data-testid="${id}"]`);
-const cells = (fixture: ComponentFixture<AddMachinePaneComponent>) =>
+type Fixture = ComponentFixture<AddMachinePaneComponent>;
+const host = (fixture: Fixture) => fixture.nativeElement as HTMLElement;
+const q = <T extends HTMLElement = HTMLElement>(fixture: Fixture, id: string) =>
+  host(fixture).querySelector<T>(`[data-testid="${id}"]`);
+const cells = (fixture: Fixture) =>
   Array.from(
     host(fixture).querySelectorAll<HTMLInputElement>(
-      '[data-testid="add-machine-code-cell"]',
+      'input[aria-label^="Character "]',
     ),
   );
+const button = (fixture: Fixture, text: string) =>
+  Array.from(host(fixture).querySelectorAll<HTMLButtonElement>('button')).find(
+    (item) =>
+      item.textContent
+        ?.replace(/^\s*✓\s*/, '')
+        .replace(/\s+/g, ' ')
+        .trim() === text,
+  );
 
-function typeAlias(
-  fixture: ComponentFixture<AddMachinePaneComponent>,
-  value: string,
-): void {
+async function render(fixture: Fixture): Promise<void> {
+  fixture.detectChanges();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  fixture.detectChanges();
+}
+
+async function click(fixture: Fixture, label: string): Promise<void> {
+  const control = button(fixture, label);
+  if (!control) throw new Error(`Missing button: ${label}`);
+  control.click();
+  await render(fixture);
+}
+
+function typeAlias(fixture: Fixture, value: string): void {
   const input = q<HTMLInputElement>(fixture, 'add-machine-alias');
-  if (!input) throw new Error('alias input missing');
+  if (!input) throw new Error('Alias input missing');
   input.value = value;
   input.dispatchEvent(new Event('input'));
   fixture.detectChanges();
@@ -98,18 +223,52 @@ function paste(target: HTMLInputElement, text: string): void {
   target.dispatchEvent(event);
 }
 
-async function submit(
-  fixture: ComponentFixture<AddMachinePaneComponent>,
-): Promise<void> {
-  q<HTMLFormElement>(fixture, 'add-machine-form')?.dispatchEvent(
-    new Event('submit', { cancelable: true }),
-  );
+async function enterTunnel(fixture: Fixture): Promise<void> {
+  typeAlias(fixture, 'horus');
+  await click(fixture, 'Continue');
+  host(fixture)
+    .querySelector<HTMLInputElement>('input[value="trusted-lan"]')
+    ?.click();
   fixture.detectChanges();
-  await flush();
-  fixture.detectChanges();
+  await click(fixture, 'Continue');
+  await click(fixture, 'Pin on first connection');
+  await click(fixture, 'Continue');
+}
+
+async function selectWorkspace(fixture: Fixture): Promise<void> {
+  host(fixture)
+    .querySelector<HTMLInputElement>(
+      'ptah-machine-workspaces-step fieldset label:last-child input',
+    )
+    ?.click();
+  await render(fixture);
+  await click(fixture, 'Continue');
+}
+
+async function startPairing(fixture: Fixture, manual = true): Promise<void> {
+  if (!host(fixture).querySelector('ptah-machine-workspaces-step')) {
+    await enterTunnel(fixture);
+    await click(fixture, 'Skip tunnel key');
+  }
+  await selectWorkspace(fixture);
+  if (manual) await click(fixture, 'Manual code');
+}
+
+async function submitCode(fixture: Fixture, code: string): Promise<void> {
+  paste(cells(fixture)[0], code);
+  await click(fixture, 'Pair and connect');
+}
+
+function escape(fixture: Fixture): void {
+  host(fixture)
+    .querySelector('section h2')
+    ?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
 }
 
 afterEach(() => {
+  TestBed.resetTestingModule();
   document.body.innerHTML = '';
 });
 
@@ -127,30 +286,43 @@ describe('AddMachinePaneComponent', () => {
       q(fixture, 'add-machine-aliases')?.id,
     );
     expect(alias?.readOnly).toBe(false);
+    typeAlias(fixture, 'typed-alias');
+    await click(fixture, 'Continue');
+    expect(
+      host(fixture).querySelector('ptah-machine-settings-editor'),
+    ).not.toBeNull();
   });
 
   it('keeps working without suggestions when the alias list fails', async () => {
-    const { fixture } = await setup({
-      aliases: { ok: false, error: { message: 'no config' } },
-    });
+    const { fixture } = await setup({ aliases: fail('no config') });
     expect(
       host(fixture).querySelectorAll(
         '[data-testid="add-machine-aliases"] option',
       ),
     ).toHaveLength(0);
     expect(q(fixture, 'add-machine-failure')).toBeNull();
+    expect(host(fixture).textContent).toContain('Could not read suggestions');
+    typeAlias(fixture, 'typed-alias');
+    await click(fixture, 'Continue');
+    expect(
+      host(fixture).querySelector('ptah-machine-settings-editor'),
+    ).not.toBeNull();
   });
 
   it('shows the pairing command built from WORKER_REMOTE_COMMAND', async () => {
     const { fixture } = await setup();
+    await startPairing(fixture);
     expect(q(fixture, 'copy-command-text')?.textContent?.trim()).toBe(
-      `${WORKER_REMOTE_COMMAND} pair`,
+      `${WORKER_REMOTE_COMMAND} pair --workspace '${WORKSPACE}' --ttl 600`,
     );
-    expect(host(fixture).textContent).toContain('expires in 5 minutes');
+    expect(host(fixture).textContent?.replace(/\s+/g, ' ')).toContain(
+      'expires after 10 minutes',
+    );
   });
 
   it('renders 8 labelled code cells', async () => {
     const { fixture } = await setup();
+    await startPairing(fixture);
     const all = cells(fixture);
     expect(all).toHaveLength(8);
     expect(all.map((c) => c.getAttribute('aria-label'))).toEqual(
@@ -160,6 +332,7 @@ describe('AddMachinePaneComponent', () => {
 
   it('paste of a whole code fills every cell, whatever cell has focus', async () => {
     const { fixture } = await setup();
+    await startPairing(fixture);
     paste(cells(fixture)[3], ' k7qm-4x2p ');
     fixture.detectChanges();
     expect(
@@ -172,13 +345,13 @@ describe('AddMachinePaneComponent', () => {
 
   it('typing advances and Backspace on an empty cell moves back', async () => {
     const { fixture } = await setup();
+    await startPairing(fixture);
     const [first, second] = cells(fixture);
     first.value = 'k';
     first.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     expect(first.value).toBe('K');
     expect(document.activeElement).toBe(second);
-
     second.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Backspace', cancelable: true }),
     );
@@ -188,161 +361,172 @@ describe('AddMachinePaneComponent', () => {
   });
 
   it('refuses an incomplete code without calling the machine', async () => {
-    const { fixture, store } = await setup();
-    typeAlias(fixture, 'horus');
-    paste(cells(fixture)[0], 'K7QM');
-    await submit(fixture);
-    expect(q(fixture, 'add-machine-code-error')?.textContent).toContain(
-      'Enter all 8 characters',
-    );
-    expect(store.add).not.toHaveBeenCalled();
-    expect(store.pair).not.toHaveBeenCalled();
+    const { fixture, api } = await setup();
+    await startPairing(fixture);
+    await submitCode(fixture, 'K7QM');
+    expect(
+      host(fixture).querySelector('ptah-machine-pairing-step [role="alert"]')
+        ?.textContent,
+    ).toContain('Enter all 8 characters');
+    expect(api.pairViaSsh).not.toHaveBeenCalled();
+    expect(api.pair).not.toHaveBeenCalled();
   });
 
   it('refuses an alias that is not an SSH Host name', async () => {
-    const { fixture, store } = await setup();
+    const { fixture, api } = await setup();
     typeAlias(fixture, '-oProxyCommand=evil');
-    paste(cells(fixture)[0], 'K7QM4X2P');
-    await submit(fixture);
+    await click(fixture, 'Continue');
     expect(q(fixture, 'add-machine-alias-error')).not.toBeNull();
-    expect(store.add).not.toHaveBeenCalled();
+    expect(api.draftCreate).not.toHaveBeenCalled();
   });
 
   it('success: adds the alias, pairs with the normalised code and emits paired', async () => {
-    const { fixture, store, paired } = await setup();
-    typeAlias(fixture, 'horus');
-    paste(cells(fixture)[0], 'k7qm-4x2p');
-    await submit(fixture);
-    expect(store.add).toHaveBeenCalledWith('horus');
-    expect(store.pair).toHaveBeenCalledWith('m1', 'K7QM4X2P');
+    const { fixture, api, paired } = await setup();
+    await startPairing(fixture);
+    await submitCode(fixture, 'k7qm-4x2p');
+    expect(api.draftCreate).toHaveBeenCalledWith({
+      alias: 'horus',
+      profile: PROFILE,
+    });
+    expect(api.storagePreflight).toHaveBeenCalledWith({
+      draftId: 'd1',
+      revision: 2,
+    });
+    expect(api.pair).toHaveBeenCalledWith({
+      machineId: 'm1',
+      revision: 4,
+      draft: { draftId: 'd1', revision: 2 },
+      code: 'K7QM4X2P',
+      selection: { mode: 'selected', workspaceIds: [WORKSPACE] },
+    });
+    expect(paired).toHaveLength(0);
+    expect(document.activeElement?.textContent?.trim()).toBe('Pairing summary');
+    await click(fixture, 'Open in Machines');
     expect(paired).toEqual([CONNECTED]);
   });
 
   it('reuses a registered unpaired machine with the same alias', async () => {
-    const { fixture, store } = await setup({ machines: [UNPAIRED] });
+    const { fixture, api } = await setup({ machines: [UNPAIRED] });
     typeAlias(fixture, 'horus');
-    paste(cells(fixture)[0], 'K7QM4X2P');
-    await submit(fixture);
-    expect(store.add).not.toHaveBeenCalled();
-    expect(store.pair).toHaveBeenCalledWith('m1', 'K7QM4X2P');
+    await click(fixture, 'Continue');
+    await startPairing(fixture);
+    await submitCode(fixture, 'K7QM4X2P');
+    expect(api.draftCreate).toHaveBeenCalledTimes(1);
+    expect(api.draftCreate).toHaveBeenCalledWith({
+      alias: 'horus',
+      profile: PROFILE,
+      machineId: 'm1',
+    });
+    expect(api.pair).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm1', code: 'K7QM4X2P' }),
+    );
   });
 
   it('pairing: the button says Pairing... and is disabled; Cancel stays enabled', async () => {
-    const { fixture, store, cancelled } = await setup();
-    let resolve: (value: MachinesOutcome<RemoteMachine>) => void = () =>
+    const { fixture, api, cancelled } = await setup();
+    let resolve: (value: RpcResult<MachinesProfilePairResult>) => void = () =>
       undefined;
-    store.pair.mockReturnValue(
-      new Promise((r) => {
-        resolve = r;
+    api.pair.mockReturnValue(
+      new Promise<RpcResult<MachinesProfilePairResult>>((settle) => {
+        resolve = settle;
       }),
     );
-    typeAlias(fixture, 'horus');
-    paste(cells(fixture)[0], 'K7QM4X2P');
-    await submit(fixture);
-    const button = q<HTMLButtonElement>(fixture, 'add-machine-submit');
-    expect(button?.textContent?.trim()).toBe('Pairing...');
-    expect(button?.disabled).toBe(true);
-    expect(q<HTMLButtonElement>(fixture, 'add-machine-ssh')?.disabled).toBe(
-      true,
-    );
-    const cancel = q<HTMLButtonElement>(fixture, 'add-machine-cancel');
-    expect(cancel?.disabled).toBe(false);
-    cancel?.click();
-    expect(cancelled).toHaveLength(1);
-    resolve(ok(CONNECTED));
-    await flush();
+    await startPairing(fixture);
+    await submitCode(fixture, 'K7QM4X2P');
+    expect(host(fixture).textContent).toContain('Pairing with the worker');
+    expect(button(fixture, 'Pair and connect')?.disabled).toBe(true);
+    expect(button(fixture, 'Via SSH')?.disabled).toBe(true);
+    expect(button(fixture, 'Cancel')?.disabled).toBe(true);
+    expect(button(fixture, 'Back')?.disabled).toBe(true);
+    button(fixture, 'Cancel')?.click();
+    escape(fixture);
+    expect(cancelled).toHaveLength(0);
+    expect(api.draftCancel).not.toHaveBeenCalled();
+    resolve(ok(PAIRED));
+    await render(fixture);
+    expect(button(fixture, 'Open in Machines')).toBeDefined();
   });
 
   it('rejected code: 4.3 banner without a cause or an attempts count, cells invalid, focus on the first', async () => {
-    const { fixture, store } = await setup();
-    store.pair.mockResolvedValue(
-      fail('Pairing rejected', 'MACHINE_PAIRING_REJECTED'),
+    const { fixture, api } = await setup();
+    api.pair.mockResolvedValue(ok({ status: 'code-rejected' }));
+    await startPairing(fixture);
+    await submitCode(fixture, 'K7QM4X2P');
+    const banner = host(fixture).querySelector(
+      'ptah-machine-pairing-step [role="alert"]',
     );
-    typeAlias(fixture, 'horus');
-    paste(cells(fixture)[0], 'K7QM4X2P');
-    await submit(fixture);
-    const banner = q(fixture, 'add-machine-failure');
-    expect(banner?.getAttribute('role')).toBe('alert');
-    expect(banner?.textContent).toContain('Pairing failed');
+    expect(banner?.textContent).toContain('The code was not accepted.');
     expect(banner?.textContent).toContain(
-      'It may be wrong, expired or already used; Ptah cannot tell which.',
+      'It may be wrong, expired or already used.',
     );
-    expect(banner?.textContent).toContain('open a new one on horus');
+    expect(banner?.textContent).toContain('open a new one on the machine');
     expect(banner?.textContent).not.toMatch(/attempts? left/);
-    expect(q(fixture, 'add-machine-nothing-stored')?.textContent).toContain(
-      'Nothing was stored. No token exists for horus on this machine.',
-    );
     expect(
-      cells(fixture).every((c) => c.getAttribute('aria-invalid') === 'true'),
+      cells(fixture).every((cell) => cell.value === '' && !cell.disabled),
     ).toBe(true);
-    expect(document.activeElement).toBe(cells(fixture)[0]);
   });
 
   it('pair automatically via SSH needs no code and shows the SSH message with its attempts count', async () => {
-    const { fixture, store } = await setup();
-    store.pairViaSsh.mockResolvedValue(
-      fail(
-        'Pairing window closed (2 attempts left)',
-        'MACHINE_PAIRING_REJECTED',
-      ),
-    );
-    typeAlias(fixture, 'horus');
-    q<HTMLButtonElement>(fixture, 'add-machine-ssh')?.click();
-    fixture.detectChanges();
-    await flush();
-    fixture.detectChanges();
-    expect(store.pairViaSsh).toHaveBeenCalledWith('m1');
-    expect(store.pair).not.toHaveBeenCalled();
-    expect(q(fixture, 'add-machine-failure')?.textContent).toContain(
-      '2 attempts left',
-    );
+    const { fixture, api } = await setup();
+    api.pairViaSsh.mockResolvedValue(ok({ status: 'operator-unavailable' }));
+    await startPairing(fixture, false);
+    await click(fixture, 'Pair automatically via SSH');
+    const params = api.pairViaSsh.mock.calls[0][0];
+    expect(params).toEqual(expect.objectContaining({ machineId: 'm1' }));
+    expect(params).not.toHaveProperty('code');
+    expect(api.pair).not.toHaveBeenCalled();
+    const message = host(fixture).querySelector(
+      'ptah-machine-pairing-step [role="alert"]',
+    )?.textContent;
+    expect(message).toContain('Use the Manual code tab');
+    expect(message).not.toMatch(/attempts? left/);
+    await click(fixture, 'Manual code');
+    expect(cells(fixture)).toHaveLength(8);
   });
 
   it('cannot reach host: names the alias and the SSH message', async () => {
-    const { fixture, store } = await setup();
-    store.pairViaSsh.mockResolvedValue(
+    const { fixture, api } = await setup();
+    api.pairViaSsh.mockResolvedValue(
       fail('connection timed out', 'MACHINE_UNREACHABLE'),
     );
-    typeAlias(fixture, 'horus');
-    q<HTMLButtonElement>(fixture, 'add-machine-ssh')?.click();
-    await flush();
-    fixture.detectChanges();
-    const banner = q(fixture, 'add-machine-failure');
-    expect(banner?.textContent).toContain('Cannot reach host');
-    expect(banner?.textContent).toContain(
-      'SSH to horus failed: connection timed out. Check the alias',
-    );
-    expect(q(fixture, 'add-machine-nothing-stored')).toBeNull();
+    await startPairing(fixture, false);
+    await click(fixture, 'Pair automatically via SSH');
+    expect(
+      host(fixture).querySelector('ptah-machine-pairing-step [role="alert"]')
+        ?.textContent,
+    ).toContain('Could not reach the SSH host through the alias.');
+    expect(host(fixture).textContent).not.toContain('connection timed out');
+    expect(host(fixture).textContent).not.toContain('Nothing was stored');
   });
 
   it('version mismatch with no message falls back to the no-worker-mode copy', async () => {
-    const { fixture, store } = await setup();
-    store.pairViaSsh.mockResolvedValue(fail('', 'MACHINE_VERSION_MISMATCH'));
-    typeAlias(fixture, 'horus');
-    q<HTMLButtonElement>(fixture, 'add-machine-ssh')?.click();
-    await flush();
-    fixture.detectChanges();
-    expect(q(fixture, 'add-machine-failure')?.textContent).toContain(
-      'This Ptah build on horus has no worker mode. Update the Ptah desktop app there.',
-    );
+    const { fixture, api } = await setup();
+    api.pairViaSsh.mockResolvedValue(ok({ status: 'incompatible-worker' }));
+    await startPairing(fixture, false);
+    await click(fixture, 'Pair automatically via SSH');
+    expect(
+      host(fixture).querySelector('ptah-machine-pairing-step [role="alert"]')
+        ?.textContent,
+    ).toContain('The machine needs a compatible Ptah worker before pairing.');
   });
 
   it('sanitises worker error text', async () => {
-    const { fixture, store } = await setup();
-    store.pairViaSsh.mockResolvedValue(
+    const { fixture, api } = await setup();
+    api.pairViaSsh.mockResolvedValue(
       fail('bad\u202Ehost\n\n' + 'z'.repeat(400), 'MACHINE_UNREACHABLE'),
     );
-    typeAlias(fixture, 'horus');
-    q<HTMLButtonElement>(fixture, 'add-machine-ssh')?.click();
-    await flush();
-    fixture.detectChanges();
-    const text = q(fixture, 'add-machine-failure')?.textContent ?? '';
+    await startPairing(fixture, false);
+    await click(fixture, 'Pair automatically via SSH');
+    const text =
+      host(fixture).querySelector('ptah-machine-pairing-step [role="alert"]')
+        ?.textContent ?? '';
+    expect(text).toContain('Could not reach the SSH host');
     expect(text).not.toContain('\u202E');
     expect(text).not.toContain('z'.repeat(250));
   });
 
   it('re-pair: alias is fixed, the reason copy shows, and no machine is added', async () => {
-    const { fixture, store, paired } = await setup({
+    const { fixture, api, paired } = await setup({
       machine: { ...UNPAIRED, reason: 'worker-identity-changed' },
     });
     expect(host(fixture).textContent).toContain('Re-pair Horus');
@@ -352,31 +536,176 @@ describe('AddMachinePaneComponent', () => {
     const alias = q<HTMLInputElement>(fixture, 'add-machine-alias');
     expect(alias?.readOnly).toBe(true);
     expect(alias?.value).toBe('horus');
-    paste(cells(fixture)[0], 'K7QM4X2P');
-    await submit(fixture);
-    expect(store.add).not.toHaveBeenCalled();
-    expect(store.pair).toHaveBeenCalledWith('m1', 'K7QM4X2P');
+    expect(api.hostKeyObserve).not.toHaveBeenCalled();
+    expect(api.tunnelInstall).not.toHaveBeenCalled();
+    expect(
+      host(fixture).querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('Workspaces');
+    await startPairing(fixture);
+    await submitCode(fixture, 'K7QM4X2P');
+    expect(api.draftCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm1' }),
+    );
+    expect(api.pair).toHaveBeenCalledWith(
+      expect.objectContaining({ machineId: 'm1', code: 'K7QM4X2P' }),
+    );
+    await click(fixture, 'Open in Machines');
     expect(paired).toHaveLength(1);
   });
 
   it('an alias that is already connected is not paired again', async () => {
-    const { fixture, store } = await setup({ machines: [CONNECTED] });
+    const { fixture, api } = await setup({ machines: [CONNECTED] });
     typeAlias(fixture, 'horus');
-    q<HTMLButtonElement>(fixture, 'add-machine-ssh')?.click();
-    await flush();
-    fixture.detectChanges();
+    await click(fixture, 'Continue');
     expect(q(fixture, 'add-machine-failure')?.textContent).toContain(
       'already added and connected',
     );
-    expect(store.pairViaSsh).not.toHaveBeenCalled();
+    expect(api.pairViaSsh).not.toHaveBeenCalled();
+    expect(api.draftCreate).not.toHaveBeenCalled();
   });
 
   it('Escape and Cancel emit cancelled', async () => {
-    const { fixture, cancelled } = await setup();
-    q(fixture, 'add-machine-form')?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    const first = await setup();
+    escape(first.fixture);
+    await render(first.fixture);
+    expect(first.cancelled).toHaveLength(1);
+    const second = await setup();
+    await click(second.fixture, 'Cancel');
+    expect(second.cancelled).toHaveLength(1);
+  });
+
+  it('rolls back the original install before revisiting an earlier step and editing the alias', async () => {
+    const { fixture, api } = await setup();
+    await enterTunnel(fixture);
+    await click(fixture, 'Install tunnel key');
+    await click(fixture, 'Continue');
+    await click(fixture, 'Machine (completed)');
+    expect(api.tunnelCleanup).toHaveBeenCalledWith({
+      target: { draftId: 'd1', revision: 1 },
+      operationId: 'install-1',
+    });
+    typeAlias(fixture, 'anubis');
+    await click(fixture, 'Continue');
+    await click(fixture, 'Continue');
+    expect(api.draftUpdate).toHaveBeenCalledWith({
+      draftId: 'd1',
+      revision: 1,
+      alias: 'anubis',
+      profile: PROFILE,
+    });
+    expect(api.tunnelCleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the Tunnel key step on pending rollback and hands off the exact row on exit', async () => {
+    const { fixture, api, cleanupRequired, cancelled } = await setup();
+    const pending = {
+      status: 'pending',
+      operationId: 'install-1',
+      reason: 'cleanup-required',
+    } as const;
+    const row = {
+      ...UNPAIRED,
+      security: {
+        ...UNPAIRED.security,
+        tunnel: 'cleanup-pending',
+        cleanupOperationId: pending.operationId,
+      },
+    };
+    api.tunnelCleanup.mockResolvedValue(ok(pending));
+    api.draftCancel.mockResolvedValue(ok(pending));
+    api.list.mockResolvedValue(ok({ machines: [row] }));
+    await enterTunnel(fixture);
+    await click(fixture, 'Install tunnel key');
+    await click(fixture, 'Back');
+    expect(button(fixture, 'Retry cleanup')).toBeDefined();
+    expect(button(fixture, 'Continue')).toBeUndefined();
+    expect(api.draftSave).not.toHaveBeenCalled();
+    await click(fixture, 'Finish later in Machines');
+    expect(api.draftCancel).toHaveBeenCalledWith({
+      draftId: 'd1',
+      revision: 1,
+    });
+    expect(cleanupRequired).toEqual(['m1']);
+    expect(cancelled).toHaveLength(0);
+  });
+
+  it('keeps Profile open when the host echoes a stale draft', async () => {
+    const { fixture, api, store } = await setup();
+    api.draftCreate.mockResolvedValue(
+      ok({ draftId: 'old', alias: 'anubis', revision: 1, profile: PROFILE }),
     );
-    q<HTMLButtonElement>(fixture, 'add-machine-cancel')?.click();
-    expect(cancelled).toHaveLength(2);
+    typeAlias(fixture, 'horus');
+    await click(fixture, 'Continue');
+    host(fixture)
+      .querySelector<HTMLInputElement>('input[value="trusted-lan"]')
+      ?.click();
+    fixture.detectChanges();
+    await click(fixture, 'Continue');
+    expect(q(fixture, 'add-machine-failure')?.textContent).toContain(
+      'Could not prepare',
+    );
+    expect(store.securityFlow()?.draft).toBeNull();
+    expect(api.hostKeyObserve).not.toHaveBeenCalled();
+    expect(api.draftSave).not.toHaveBeenCalled();
+  });
+
+  it('uses a canonical manual workspace ID when discovery is unavailable', async () => {
+    const { fixture, api } = await setup();
+    api.inventory.mockResolvedValue(
+      ok({ status: 'unavailable', draftId: 'd1', revision: 1 }),
+    );
+    await enterTunnel(fixture);
+    await click(fixture, 'Skip tunnel key');
+    const input = host(fixture).querySelector<HTMLInputElement>(
+      'ptah-machine-workspaces-step form input',
+    );
+    if (!input) throw new Error('Missing workspace ID field');
+    input.value = '/srv/notes';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await click(fixture, 'Add to selection');
+    expect(button(fixture, 'Continue')?.disabled).toBe(true);
+    input.value = WORKSPACE;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await click(fixture, 'Add to selection');
+    await click(fixture, 'Continue');
+    await click(fixture, 'Manual code');
+    expect(q(fixture, 'copy-command-text')?.textContent).toContain(WORKSPACE);
+    await submitCode(fixture, 'K7QM4X2P');
+    expect(api.pair).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection: { mode: 'selected', workspaceIds: [WORKSPACE] },
+      }),
+    );
+  });
+
+  it('requires a new confirmation when the accepted All inventory changes at pairing', async () => {
+    const { fixture, api, store } = await setup();
+    await enterTunnel(fixture);
+    await click(fixture, 'Skip tunnel key');
+    host(fixture)
+      .querySelector<HTMLInputElement>(
+        'ptah-machine-workspaces-step fieldset input',
+      )
+      ?.click();
+    await render(fixture);
+    await click(fixture, 'Continue');
+    api.pairViaSsh.mockResolvedValue(ok({ status: 'inventory-changed' }));
+    await click(fixture, 'Pair automatically via SSH');
+    expect(api.pairViaSsh).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selection: {
+          mode: 'all',
+          inventoryId: 'i1',
+          workspaceIds: [WORKSPACE],
+        },
+      }),
+    );
+    expect(store.securityFlow()?.workspaces.selection).toBeNull();
+    expect(
+      host(fixture).querySelector('ptah-machine-workspaces-step'),
+    ).not.toBeNull();
+    expect(button(fixture, 'Continue')?.disabled).toBe(true);
   });
 });

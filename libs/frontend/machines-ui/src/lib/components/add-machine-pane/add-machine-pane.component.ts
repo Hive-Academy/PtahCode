@@ -1,553 +1,960 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  Injector,
+  afterNextRender,
   computed,
   inject,
   input,
   output,
   signal,
-  viewChildren,
+  viewChild,
   type ElementRef,
   type OnInit,
 } from '@angular/core';
-import { MACHINE_SSH_ALIAS_PATTERN } from '@ptah-extension/shared';
-import { SetupActionDirective, PtahButtonDirective, PtahFieldComponent, PtahInputDirective } from '@ptah-extension/ui';
 import {
-  PAIRING_CODE_LENGTH,
-  PAIRING_TTL_DEFAULT_SEC,
-  normalizePairingCode,
-} from '@ptah-extension/worker-protocol';
+  MACHINE_SSH_ALIAS_PATTERN,
+  resolveMachineSecurityProfile,
+  type MachinePairingSelection,
+  type MachineSecurityProfile,
+  type MachinesTunnelCleanupParams,
+} from '@ptah-extension/shared';
+import {
+  MotionStageDirective,
+  PtahButtonDirective,
+  PtahFieldComponent,
+  PtahInputDirective,
+} from '@ptah-extension/ui';
 import {
   MachinesStore,
-  type MachinesOutcome,
+  type MachineSecurityFlowViewModel,
+  type MachineSecurityFocusIntent,
   type RemoteMachine,
 } from '../../services/machines-store';
 import { displayText } from '../../utils/display-text';
+import { MACHINE_REASON_COPY } from '../../utils/machine-copy';
+import { MachineSettingsEditorComponent } from '../machine-settings-editor/machine-settings-editor.component';
+import { MachineHostKeyStepComponent } from './machine-host-key-step.component';
 import {
-  MACHINE_REASON_COPY,
-  PAIRING_COMMAND,
-  noWorkerModeCopy,
-} from '../../utils/machine-copy';
-import { CopyCommandComponent } from '../copy-command/copy-command.component';
+  MachinePairingStepComponent,
+  type MachinePairingRequest,
+} from './machine-pairing-step.component';
+import {
+  MachineStepperComponent,
+  type MachineWizardStep,
+} from './machine-stepper.component';
+import { MachineSummaryStepComponent } from './machine-summary-step.component';
+import { MachineTunnelKeyStepComponent } from './machine-tunnel-key-step.component';
+import { MachineWorkspacesStepComponent } from './machine-workspaces-step.component';
 
-type PairVia = 'code' | 'ssh';
+let nextPaneId = 0;
 
-/** A failed add or pair, as the 4.3 banner shows it. */
-interface PairFailure {
-  readonly label: string;
-  /** Display-safe sentence(s). */
-  readonly text: string;
-  /** "Nothing was stored" applies: the worker refused, no token exists. */
-  readonly nothingStored: boolean;
+const STEPS: readonly MachineWizardStep[] = [
+  'alias',
+  'profile',
+  'host-key',
+  'tunnel-key',
+  'workspaces',
+  'pairing',
+  'summary',
+];
+const TITLES: Record<MachineWizardStep, string> = {
+  alias: 'Add machine',
+  profile: 'Choose a security profile',
+  'host-key': 'Verify host key',
+  'tunnel-key': 'Set up tunnel key',
+  workspaces: 'Choose workspaces',
+  pairing: 'Pair the machine',
+  summary: 'Pairing summary',
+};
+const LEGACY_PROFILE: MachineSecurityProfile = {
+  preset: 'trusted-lan',
+  overrides: {},
+};
+
+export interface MachinePairingOutcome {
+  readonly machineId: string;
+  readonly result: NonNullable<MachineSecurityFlowViewModel['pairing']>;
 }
 
-const ASCII_ALPHANUMERIC = /[0-9A-Za-z]/g;
-const PAIRING_TTL_MINUTES = Math.round(PAIRING_TTL_DEFAULT_SEC / 60);
-
-let nextId = 0;
-
-/**
- * Add a machine by SSH alias and pair it (design 4.2, 4.3), or re-pair a
- * registered one when `machine` is set (alias fixed; rebind after
- * `worker-identity-changed` or `re-pair-required`).
- *
- * Pairing is either the 8-cell code the user reads from the machine's
- * pairing window, or "Pair automatically via SSH" (Electron main reads the
- * code over the user's SSH login). A rejected code never says which cause
- * (wrong, expired, used) because the worker does not tell.
- */
 @Component({
   selector: 'ptah-add-machine-pane',
   standalone: true,
-  imports: [PtahButtonDirective, PtahFieldComponent, PtahInputDirective, CopyCommandComponent, SetupActionDirective],
+  imports: [
+    NgTemplateOutlet,
+    MotionStageDirective,
+    PtahButtonDirective,
+    PtahFieldComponent,
+    PtahInputDirective,
+    MachineStepperComponent,
+    MachineSettingsEditorComponent,
+    MachineHostKeyStepComponent,
+    MachineTunnelKeyStepComponent,
+    MachineWorkspacesStepComponent,
+    MachinePairingStepComponent,
+    MachineSummaryStepComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
+  host: {
+    class: 'block',
+    '(keydown.escape)': 'escape($event)',
+  },
   template: `
-    <form
-      class="flex max-w-[640px] flex-col gap-[var(--ptah-gap-field)]"
-      novalidate
-      [attr.aria-busy]="busy() !== null ? 'true' : null"
-      data-testid="add-machine-form"
-      (submit)="onSubmit($event)"
-      (keydown.escape)="cancel()"
+    <div
+      class="mx-auto flex w-full max-w-4xl flex-col gap-4 md:flex-row md:gap-8"
+      [attr.aria-busy]="busy() ? 'true' : null"
     >
-      <h2 class="text-base font-semibold text-base-content">
-        @if (repairName(); as name) {
-          Re-pair {{ name }}
-        } @else {
-          Add machine
-        }
-      </h2>
-
-      @if (repairReason(); as reason) {
-        <p
-          class="text-sm text-base-content-muted"
-          data-testid="add-machine-reason"
-        >
-          {{ reason }}
-        </p>
-      }
-
-      @if (failure(); as f) {
-        <div
-          class="flex flex-col gap-1 rounded-box border border-state-err bg-base-100 px-4 py-3 text-sm"
-          role="alert"
-          data-testid="add-machine-failure"
-        >
-          <span class="font-bold text-base-content">{{ f.label }}</span>
-          <span class="text-base-content">{{ f.text }}</span>
-        </div>
-      }
-
-      <h3 class="text-sm font-semibold text-base-content">Connection settings</h3>
-      <ptah-field
-        label="SSH alias"
-        appearance="stacked"
-        [hint]="'Hosts from your ~/.ssh/config. You can type any alias.'"
-        [error]="aliasError()"
-        [attr.data-testid]="aliasError() ? 'add-machine-alias-error' : null"
+      <ptah-machine-stepper
+        [currentStep]="step()"
+        [completedSteps]="completed()"
+        [skippedSteps]="skipped()"
+        [busy]="busy() || saved() || cleanupPending()"
+        [label]="repairRow() ? 'Re-pair progress' : 'Add machine progress'"
+        (stepRequested)="backTo($event)"
+      />
+      <section
+        class="flex min-w-0 flex-1 flex-col gap-4"
+        [attr.aria-labelledby]="headingId"
+        ptahMotionStage
+        [motionIndex]="stepIndex()"
       >
-        <input
-          ptahInput size="sm" tone="mono"
-          type="text"
-          autocomplete="off"
-          spellcheck="false"
-          maxlength="64"
-          [id]="aliasId"
-          [attr.list]="aliasListId"
-          [attr.aria-invalid]="aliasError() ? 'true' : null"
-          [readOnly]="machine() !== null"
-          [value]="alias()"
-          data-testid="add-machine-alias"
-          (input)="onAliasInput($event)"
-        />
-      </ptah-field>
-      <datalist [id]="aliasListId" data-testid="add-machine-aliases">
-        @for (option of aliasOptions(); track option) {
-          <option [value]="option"></option>
-        }
-      </datalist>
-
-      <fieldset
-        class="flex flex-col gap-[var(--ptah-gap-heading)] rounded-box border border-surface-border bg-base-200 p-[var(--ptah-surface-pad)]"
-      >
-        <legend class="sr-only">Pairing code</legend>
-        <p class="text-sm font-semibold text-base-content" aria-hidden="true">
-          Pairing code
-        </p>
-        <p class="text-xs text-base-content-muted">
-          On {{ targetName() }}, open the pairing window: run the command below
-          there. The code is shown once and expires in {{ ttlMinutes }} minutes.
-        </p>
-        <ptah-copy-command
-          [command]="pairingCommand"
-          label="Copy pairing command"
-        />
-        <div class="flex flex-col gap-1">
-          <span class="text-xs text-base-content" [id]="codeId + '-label'"
-            >Enter the {{ codeLength }}-character code</span
-          >
+        @if (repairRow(); as row) {
           <div
-            class="flex flex-wrap gap-1.5"
-            role="group"
-            [attr.aria-label]="'Pairing code, ' + codeLength + ' characters'"
-            [attr.aria-describedby]="codeError() ? codeId + '-error' : null"
+            class="rounded-box border border-surface-border bg-base-200 p-3 text-sm"
           >
-            @for (cell of cells(); track $index; let i = $index) {
+            <p class="font-semibold">Re-pair {{ repairName() }}</p>
+            <p data-testid="add-machine-reason">{{ repairReason() }}</p>
+            <ptah-field
+              label="SSH alias"
+              appearance="stacked"
+              hint="Alias locked"
+            >
               <input
-                #codeCell
-                ptahInput size="sm" tone="mono" class="h-9 w-8 px-0 text-center uppercase" [invalid]="codeInvalid()"
-                [class.border-state-err]="codeInvalid()"
-                type="text"
-                inputmode="text"
-                autocapitalize="characters"
-                autocomplete="off"
-                spellcheck="false"
-                maxlength="1"
-                [value]="cell"
-                [attr.aria-label]="'Character ' + (i + 1)"
-                [attr.aria-invalid]="codeInvalid() ? 'true' : null"
-                data-testid="add-machine-code-cell"
-                (focus)="onCellFocus($event)"
-                (input)="onCellInput(i, $event)"
-                (keydown)="onCellKeydown(i, $event)"
-                (paste)="onCellPaste(i, $event)"
+                ptahInput
+                size="sm"
+                tone="mono"
+                readonly
+                [value]="row.alias"
+                data-testid="add-machine-alias"
+              />
+            </ptah-field>
+          </div>
+        }
+        <h2
+          #heading
+          [id]="headingId"
+          tabindex="-1"
+          class="text-lg font-semibold"
+        >
+          {{ title() }}
+        </h2>
+        <p class="sr-only" aria-live="polite" aria-atomic="true">
+          {{ announcement() }}
+        </p>
+        @if (error(); as message) {
+          <p
+            class="rounded-box border border-state-err p-3 text-sm"
+            role="alert"
+            data-testid="add-machine-failure"
+          >
+            {{ message }}
+          </p>
+        }
+        @if (flow(); as current) {
+          @switch (step()) {
+            @case ('alias') {
+              <form
+                class="flex flex-col gap-3"
+                novalidate
+                data-testid="add-machine-form"
+                (submit)="continueAlias($event)"
+              >
+                <ptah-field
+                  label="SSH alias"
+                  appearance="stacked"
+                  [hint]="
+                    suggestionsFailed()
+                      ? 'Could not read suggestions from ~/.ssh/config. You can still type any alias.'
+                      : 'Hosts from your ~/.ssh/config. You can type any alias.'
+                  "
+                  [error]="aliasError()"
+                  [attr.data-testid]="
+                    aliasError() ? 'add-machine-alias-error' : null
+                  "
+                >
+                  <input
+                    ptahInput
+                    size="sm"
+                    tone="mono"
+                    type="text"
+                    maxlength="64"
+                    autocomplete="off"
+                    spellcheck="false"
+                    [attr.list]="aliasListId"
+                    [value]="alias()"
+                    [disabled]="busy()"
+                    data-testid="add-machine-alias"
+                    (input)="editAlias($event)"
+                  />
+                </ptah-field>
+                <datalist [id]="aliasListId" data-testid="add-machine-aliases">
+                  @for (option of aliasOptions(); track option) {
+                    <option [value]="option"></option>
+                  }
+                </datalist>
+                @if (duplicate(); as row) {
+                  @if (!isConnected(row)) {
+                    <p class="text-sm">
+                      Continue to re-pair this machine using its existing row.
+                    </p>
+                  }
+                }
+                <div class="flex flex-wrap gap-2">
+                  <button type="submit" ptahButton [disabled]="busy()">
+                    Continue
+                  </button>
+                  <ng-container [ngTemplateOutlet]="cancelButton" />
+                </div>
+              </form>
+            }
+            @case ('profile') {
+              <ptah-machine-settings-editor
+                mode="add"
+                [editor]="editor()"
+                [busy]="busy()"
+                (profileChange)="profile.set($event)"
+                (resetRequested)="profile.set($event.profile)"
+                (apply)="prepare($event)"
+                (cancelRequested)="cancel()"
+              />
+              <ng-container [ngTemplateOutlet]="backButton" />
+            }
+            @case ('host-key') {
+              @if (current.draft && settings(); as effective) {
+                <ptah-machine-host-key-step
+                  [alias]="current.alias"
+                  [state]="current.hostKey"
+                  [policy]="effective.hostKey"
+                  [reading]="current.pending.includes('host-key-observe')"
+                  [confirming]="current.pending.includes('host-key-confirm')"
+                  [busy]="working()"
+                  [readFailed]="readFailed()"
+                  [confirmFailed]="confirmFailed()"
+                  (expectedFingerprintChange)="editFingerprint($event)"
+                  (readHostKey)="readHostKey()"
+                  (confirmHostKey)="confirmHostKey()"
+                  (continueRequested)="afterHostKey()"
+                />
+              } @else {
+                <button
+                  type="button"
+                  ptahButton
+                  [disabled]="busy()"
+                  (click)="prepareRepair()"
+                >
+                  Retry
+                </button>
+              }
+              <div class="flex flex-wrap gap-2">
+                @if (!repairRow()) {
+                  <ng-container [ngTemplateOutlet]="backButton" />
+                }
+                <ng-container [ngTemplateOutlet]="cancelButton" />
+              </div>
+            }
+            @case ('tunnel-key') {
+              @if (settings(); as effective) {
+                <ptah-machine-tunnel-key-step
+                  [state]="tunnel()"
+                  [policy]="effective.tunnelKey"
+                  [savedTunnel]="
+                    ownsStagedTunnel()
+                      ? null
+                      : (rowSecurity()?.tunnelKey ?? null)
+                  "
+                  [savedCleanupOperationId]="
+                    ownsStagedTunnel()
+                      ? null
+                      : (rowSecurity()?.cleanupOperationId ?? null)
+                  "
+                  [requirementRelaxed]="requirementRelaxed()"
+                  [operation]="tunnelOperation()"
+                  [busy]="working()"
+                  [error]="tunnelFailed()"
+                  [focusIntent]="store.securityFocusIntent()"
+                  [consumeFocus]="consumeFocus"
+                  (installRequested)="install($event)"
+                  (cleanupRequested)="cleanup($event)"
+                  (skipRequested)="skipTunnel()"
+                  (continueRequested)="enterWorkspaces()"
+                  (backRequested)="back()"
+                  (cancelRequested)="cancel()"
+                  (finishLaterRequested)="cancel()"
+                />
+              }
+            }
+            @case ('workspaces') {
+              @if (settings(); as effective) {
+                <ptah-machine-workspaces-step
+                  [state]="current.workspaces"
+                  [scope]="effective.workspaceScope"
+                  [accessMode]="effective.workspaceAccess"
+                  [loading]="current.pending.includes('inventory')"
+                  [busy]="working()"
+                  [discoveryFailed]="discoveryFailed()"
+                  [inventoryChanged]="
+                    current.pairing?.status === 'inventory-changed'
+                  "
+                  (refreshRequested)="loadInventory()"
+                  (selectionChange)="selectWorkspaces($event)"
+                  (continueRequested)="enterPairing()"
+                />
+              }
+              <div class="flex flex-wrap gap-2">
+                @if (!saved() && completed().length) {
+                  <ng-container [ngTemplateOutlet]="backButton" />
+                }
+                <ng-container [ngTemplateOutlet]="cancelButton" />
+              </div>
+            }
+            @case ('pairing') {
+              <ptah-machine-pairing-step
+                [selection]="current.workspaces.selection"
+                [storage]="current.storage"
+                [cleanupPending]="cleanupPending()"
+                [result]="current.pairing"
+                [error]="current.error"
+                [checkingStorage]="current.pending.includes('storage')"
+                [pairing]="current.pending.includes('pairing')"
+                [busy]="working()"
+                [generation]="current.generation"
+                [focusIntent]="store.securityFocusIntent()"
+                [consumeFocus]="consumeFocus"
+                (enrollRequested)="enroll($event)"
+                (checkStorageRequested)="checkStorage()"
+                (backRequested)="back()"
+                (cancelRequested)="cancel()"
               />
             }
-          </div>
-          @if (codeError(); as message) {
-            <span
-              class="text-xs text-state-err"
-              [id]="codeId + '-error'"
-              data-testid="add-machine-code-error"
-              >{{ message }}</span
-            >
+            @case ('summary') {
+              @if (current.summary; as summary) {
+                <ptah-machine-summary-step
+                  [summary]="summary"
+                  [security]="rowSecurity()"
+                  (openInMachines)="finish($event)"
+                />
+              }
+            }
           }
-          @if (failure()?.nothingStored) {
-            <span
-              class="text-xs text-base-content-muted"
-              data-testid="add-machine-nothing-stored"
-              >Nothing was stored. No token exists for {{ targetName() }} on
-              this machine.</span
-            >
-          }
-        </div>
-        <p
-          class="flex flex-wrap items-center gap-2 text-xs text-base-content-muted"
-        >
-          Over SSH, Ptah can read the code for you:
-          <button
-            type="button"
-            ptahButton
-            size="xs"
-            [disabled]="busy() !== null"
-            data-testid="add-machine-ssh"
-            (click)="pair('ssh')"
-          >
-            {{
-              busy() === 'ssh'
-                ? 'Pairing via SSH…'
-                : 'Pair automatically via SSH'
-            }}
-          </button>
-        </p>
-      </fieldset>
-
-      <div class="flex gap-[var(--ptah-gap-controls)]">
-        <button
-          type="submit"
-          [ptahSetupAction]="'primaryCompact'"
-          class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-          [disabled]="busy() !== null"
-          data-testid="add-machine-submit"
-        >
-          {{ busy() === 'code' ? 'Pairing...' : 'Pair and connect' }}
-        </button>
-        <button
-          type="button"
-          ptahButton
-          variant="ghost"
-          data-testid="add-machine-cancel"
-          (click)="cancel()"
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
+        } @else if (!busy()) {
+          <ng-container [ngTemplateOutlet]="cancelButton" />
+        }
+      </section>
+    </div>
+    <ng-template #cancelButton>
+      <button
+        type="button"
+        ptahButton
+        variant="ghost"
+        data-testid="add-machine-cancel"
+        [disabled]="busy()"
+        (click)="cancel()"
+      >
+        Cancel
+      </button>
+    </ng-template>
+    <ng-template #backButton>
+      <button
+        type="button"
+        ptahButton
+        variant="ghost"
+        [disabled]="busy()"
+        (click)="back()"
+      >
+        Back
+      </button>
+    </ng-template>
   `,
 })
 export class AddMachinePaneComponent implements OnInit {
-  private readonly store = inject(MachinesStore);
+  protected readonly store = inject(MachinesStore);
+  private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
 
-  /** Set to re-pair a registered machine; `null` adds a new one. */
   public readonly machine = input<RemoteMachine | null>(null);
-
   public readonly paired = output<RemoteMachine>();
   public readonly cancelled = output<void>();
+  public readonly cleanupRequired = output<string>();
+  public readonly pairingOutcome = output<MachinePairingOutcome>();
 
-  protected readonly codeLength = PAIRING_CODE_LENGTH;
-  protected readonly ttlMinutes = PAIRING_TTL_MINUTES;
-  protected readonly pairingCommand = PAIRING_COMMAND;
-  private readonly instance = nextId++;
-  protected readonly aliasId = `ptah-machine-alias-${this.instance}`;
-  protected readonly aliasListId = `ptah-machine-aliases-${this.instance}`;
-  protected readonly codeId = `ptah-machine-code-${this.instance}`;
-
-  private readonly typedAlias = signal<string | null>(null);
-  protected readonly cells = signal<readonly string[]>(
-    Array.from({ length: PAIRING_CODE_LENGTH }, () => ''),
-  );
-  private readonly aliases = signal<readonly string[]>([]);
-  protected readonly busy = signal<PairVia | null>(null);
-  protected readonly failure = signal<PairFailure | null>(null);
+  private readonly instanceId = nextPaneId++;
+  protected readonly headingId = `ptah-machine-step-${this.instanceId}`;
+  protected readonly aliasListId = `ptah-machine-aliases-${this.instanceId}`;
+  protected readonly alias = signal('');
   protected readonly aliasError = signal<string | null>(null);
-  protected readonly codeError = signal<string | null>(null);
-  protected readonly codeInvalid = signal(false);
+  protected readonly suggestionsFailed = signal(false);
+  protected readonly aliasOptions = signal<readonly string[]>([]);
+  protected readonly repairRow = signal<RemoteMachine | null>(null);
+  protected readonly step = signal<MachineWizardStep>('alias');
+  protected readonly skipped = signal<readonly MachineWizardStep[]>([]);
+  protected readonly completed = signal<readonly MachineWizardStep[]>([]);
+  protected readonly working = signal(false);
+  protected readonly saved = signal(false);
+  protected readonly error = signal<string | null>(null);
+  protected readonly readFailed = signal(false);
+  protected readonly confirmFailed = signal(false);
+  protected readonly tunnelFailed = signal(false);
+  protected readonly discoveryFailed = signal(false);
+  protected readonly announcement = signal('');
+  protected readonly profile = signal<MachineSecurityProfile | null>(null);
+  private announcementTimer: ReturnType<typeof setTimeout> | undefined;
+  private opened = false;
 
-  private readonly codeCells =
-    viewChildren<ElementRef<HTMLInputElement>>('codeCell');
-  private destroyed = false;
-
-  protected readonly alias = computed(
-    () => this.machine()?.alias ?? this.typedAlias() ?? '',
+  protected readonly flow = computed(() => {
+    const flow = this.store.securityFlow();
+    if (flow?.kind === 'add' && !this.repairRow()) return flow;
+    return flow?.kind === 'repair' &&
+      flow.machineId === this.repairRow()?.machineId
+      ? flow
+      : null;
+  });
+  protected readonly rowSecurity = computed(() => {
+    const id = this.flow()?.machineId;
+    return id ? this.store.machineSecurity(id)() : null;
+  });
+  protected readonly busy = computed(
+    () => this.working() || !!this.flow()?.pending.length,
   );
-
-  protected readonly aliasOptions = computed(() =>
-    this.aliases()
-      .filter((alias) => MACHINE_SSH_ALIAS_PATTERN.test(alias))
-      .slice(0, 200),
+  protected readonly stepIndex = computed(() => STEPS.indexOf(this.step()));
+  protected readonly title = computed(() => TITLES[this.step()]);
+  protected readonly settings = computed(
+    () => this.flow()?.editor.effective?.effective,
   );
-
   protected readonly repairName = computed(() => {
-    const machine = this.machine();
-    if (machine === null) return null;
-    return displayText(machine.displayName) || displayText(machine.alias);
+    const row = this.repairRow();
+    return row ? displayText(row.displayName) || displayText(row.alias) : '';
   });
-
   protected readonly repairReason = computed(() => {
-    const reason = this.machine()?.reason;
-    return reason !== undefined ? MACHINE_REASON_COPY[reason] : null;
+    const reason = this.repairRow()?.reason;
+    return reason
+      ? MACHINE_REASON_COPY[reason]
+      : 'Pair this machine again using its saved alias.';
   });
-
-  /** The machine named in instructions: its name, its alias, or a fallback. */
-  protected readonly targetName = computed(
-    () => this.repairName() ?? (displayText(this.alias()) || 'the machine'),
+  protected readonly duplicate = computed(() =>
+    this.store.machines().find((row) => row.alias === this.alias()),
   );
+  protected readonly editor = computed(() => {
+    const draft = this.profile();
+    return {
+      saved: null,
+      draft,
+      effective: draft && resolveMachineSecurityProfile(draft),
+      changed: !!draft,
+      applyResult: null,
+    };
+  });
+  protected readonly requirementRelaxed = computed(() => {
+    const profile = this.flow()?.editor.draft;
+    return (
+      !!profile &&
+      resolveMachineSecurityProfile({ preset: profile.preset, overrides: {} })
+        .effective.tunnelKey === 'required' &&
+      this.settings()?.tunnelKey !== 'required'
+    );
+  });
+  protected readonly ownsStagedTunnel = computed(() => {
+    const installed = this.flow()?.tunnel.installed;
+    return (
+      installed?.status === 'verified' &&
+      this.rowSecurity()?.cleanupOperationId === installed.operationId
+    );
+  });
+  protected readonly tunnel = computed(() => {
+    const state = this.flow()?.tunnel ?? {
+      installed: null,
+      cleanup: null,
+      skipped: false,
+    };
+    const id = this.rowSecurity()?.cleanupOperationId;
+    const tracked = id ? this.store.pendingTunnelCleanup().get(id) : null;
+    return !this.ownsStagedTunnel() &&
+      !state.cleanup &&
+      tracked?.machineId === this.flow()?.machineId &&
+      tracked
+      ? { ...state, cleanup: tracked.outcome }
+      : state;
+  });
+  protected readonly cleanupPending = computed(
+    () =>
+      this.tunnel().cleanup?.status === 'pending' ||
+      (!this.ownsStagedTunnel() &&
+        this.rowSecurity()?.tunnelKey === 'cleanup-pending'),
+  );
+  protected readonly tunnelOperation = computed(() => {
+    const pending = this.flow()?.pending;
+    if (pending?.includes('tunnel-install')) return 'install';
+    if (pending?.includes('tunnel-cleanup')) return 'cleanup';
+    return null;
+  });
+  protected readonly consumeFocus = (
+    intent: MachineSecurityFocusIntent,
+  ): boolean =>
+    this.flow()?.generation === intent.generation &&
+    this.store.consumeSecurityFocus(intent);
 
   public constructor() {
-    inject(DestroyRef).onDestroy(() => (this.destroyed = true));
+    this.destroyRef.onDestroy(() => {
+      clearTimeout(this.announcementTimer);
+      if (this.opened && this.flow()) void this.store.closeSecurityFlow();
+    });
   }
 
   public ngOnInit(): void {
-    void this.loadAliases();
-  }
-
-  protected onAliasInput(event: Event): void {
-    this.typedAlias.set((event.target as HTMLInputElement).value.trim());
-    this.aliasError.set(null);
-  }
-
-  /** Select the character so typing over a filled cell replaces it. */
-  protected onCellFocus(event: FocusEvent): void {
-    (event.target as HTMLInputElement).select();
-  }
-
-  protected onCellInput(index: number, event: Event): void {
-    const target = event.target as HTMLInputElement;
-    const chars = codeChars(target.value);
-    if (chars.length > 1) {
-      // Autofill or an IME can put several characters in one cell.
-      this.fillFrom(index, chars);
-      return;
-    }
-    const char = chars[0] ?? '';
-    target.value = char;
-    this.setCell(index, char);
-    if (char !== '') this.focusCell(index + 1);
-  }
-
-  protected onCellKeydown(index: number, event: KeyboardEvent): void {
-    switch (event.key) {
-      case 'Backspace':
-        if (this.cells()[index] === '' && index > 0) {
-          event.preventDefault();
-          this.setCell(index - 1, '');
-          this.focusCell(index - 1);
-        }
-        return;
-      case 'ArrowLeft':
-        event.preventDefault();
-        this.focusCell(index - 1);
-        return;
-      case 'ArrowRight':
-        event.preventDefault();
-        this.focusCell(index + 1);
-        return;
-      default:
-        return;
-    }
-  }
-
-  protected onCellPaste(index: number, event: ClipboardEvent): void {
-    const text = event.clipboardData?.getData('text') ?? '';
-    event.preventDefault();
-    const chars = codeChars(text);
-    if (chars.length === 0) return;
-    // A whole code (with or without its hyphen) fills every cell.
-    this.fillFrom(chars.length >= PAIRING_CODE_LENGTH ? 0 : index, chars);
-  }
-
-  protected onSubmit(event: Event): void {
-    event.preventDefault();
-    void this.pair('code');
-  }
-
-  protected cancel(): void {
-    this.cancelled.emit();
-  }
-
-  /** Add the alias if needed, then pair by code or over SSH. */
-  protected async pair(via: PairVia): Promise<void> {
-    if (this.busy() !== null) return;
-    this.failure.set(null);
-    this.codeError.set(null);
-    this.codeInvalid.set(false);
-
-    const alias = this.alias();
-    if (!MACHINE_SSH_ALIAS_PATTERN.test(alias)) {
-      this.aliasError.set(
-        'Enter a Host alias from ~/.ssh/config: letters, digits, dot, dash or underscore.',
-      );
-      return;
-    }
-    let code: string | null = null;
-    if (via === 'code') {
-      code = normalizePairingCode(this.cells().join(''));
-      if (code === null || code.length !== PAIRING_CODE_LENGTH) {
-        this.codeError.set(
-          `Enter all ${PAIRING_CODE_LENGTH} characters of the code shown on ${this.targetName()}.`,
-        );
-        this.codeInvalid.set(true);
-        this.focusCell(this.firstEmptyCell());
-        return;
-      }
-    }
-
-    this.busy.set(via);
-    try {
-      const target = await this.ensureMachine(alias);
-      if (target === null) return;
-      const outcome =
-        code !== null
-          ? await this.store.pair(target.machineId, code)
-          : await this.store.pairViaSsh(target.machineId);
-      if (this.destroyed) return;
-      if (outcome.ok) {
-        this.paired.emit(outcome.value);
-        return;
-      }
-      this.failure.set(this.pairFailure(outcome, via, alias));
-      if (via === 'code' && this.failure()?.nothingStored) {
-        this.codeInvalid.set(true);
-        this.focusCell(0);
-      }
-    } finally {
-      if (!this.destroyed) this.busy.set(null);
-    }
-  }
-
-  /** The registered machine to pair: the re-pair target, a known alias, or a new entry. */
-  private async ensureMachine(alias: string): Promise<RemoteMachine | null> {
-    const fixed = this.machine();
-    if (fixed !== null) return fixed;
-    const known = this.store.machines().find((m) => m.alias === alias);
-    if (known !== undefined) {
-      if (known.state !== 'connected') return known;
-      this.failure.set({
-        label: 'Already connected',
-        text: `${displayText(known.displayName) || displayText(alias)} is already added and connected.`,
-        nothingStored: false,
-      });
-      return null;
-    }
-    const added = await this.store.add(alias);
-    if (this.destroyed) return null;
-    if (added.ok) return added.value;
-    this.failure.set({
-      label: 'Could not add machine',
-      text: outcomeMessage(added),
-      nothingStored: false,
-    });
-    return null;
-  }
-
-  private pairFailure(
-    outcome: Exclude<MachinesOutcome<RemoteMachine>, { ok: true }>,
-    via: PairVia,
-    alias: string,
-  ): PairFailure {
-    const name = this.targetName();
-    const code = 'error' in outcome ? outcome.error.code : undefined;
-    const detail = outcomeMessage(outcome);
-    switch (code) {
-      case 'MACHINE_PAIRING_REJECTED':
-        return via === 'code'
-          ? {
-              label: 'Pairing failed',
-              text:
-                'The code was not accepted. It may be wrong, expired or already used; Ptah cannot tell which. ' +
-                `If the pairing window on ${name} is still open, check the code and try again. ` +
-                `If it closed or expired, open a new one on ${name}.`,
-              nothingStored: true,
-            }
-          : {
-              // Over SSH the message comes from the user's own login and may
-              // carry the attempts left (Q2); it is shown, never invented.
-              label: 'Pairing failed',
-              text: `Ptah could not pair over SSH: ${detail} Open a new pairing window on ${name}, then try again.`,
-              nothingStored: true,
-            };
-      case 'MACHINE_UNREACHABLE':
-        return {
-          label: 'Cannot reach host',
-          text: `SSH to ${displayText(alias)} failed: ${detail} Check the alias and that the machine is on.`,
-          nothingStored: false,
-        };
-      case 'MACHINE_VERSION_MISMATCH':
-        return {
-          label: 'Version mismatch',
-          // Main sends the Batch 20 "no worker mode" copy here; fall back to it.
-          text:
-            'error' in outcome && outcome.error.message.trim() !== ''
-              ? detail
-              : noWorkerModeCopy(name),
-          nothingStored: false,
-        };
-      default:
-        return {
-          label: 'Pairing failed',
-          text: `${detail} Nothing was changed; try again.`,
-          nothingStored: false,
-        };
+    const row = this.machine();
+    if (row) {
+      this.openRepair(row);
+    } else {
+      this.opened = this.store.openSecurityFlow({ kind: 'add' });
+      if (this.opened) void this.loadAliases();
+      else this.error.set('Wait for the current machine operation to finish.');
+      this.focusHeading();
     }
   }
 
   private async loadAliases(): Promise<void> {
-    const result = await this.store.sshAliases();
-    // No suggestions on failure: the field still takes any alias.
-    if (result.ok && !this.destroyed) this.aliases.set(result.value);
-  }
-
-  private fillFrom(start: number, chars: readonly string[]): void {
-    const next = [...this.cells()];
-    let index = start;
-    for (const char of chars) {
-      if (index >= PAIRING_CODE_LENGTH) break;
-      next[index++] = char;
+    try {
+      const result = await this.store.sshAliases();
+      if (this.destroyRef.destroyed) return;
+      this.suggestionsFailed.set(!result.ok);
+      if (result.ok)
+        this.aliasOptions.set(
+          [
+            ...new Set(
+              result.value.filter((alias) =>
+                MACHINE_SSH_ALIAS_PATTERN.test(alias),
+              ),
+            ),
+          ].slice(0, 200),
+        );
+    } catch {
+      if (!this.destroyRef.destroyed) this.suggestionsFailed.set(true);
     }
-    this.cells.set(next);
-    this.syncCellValues(next);
-    this.focusCell(Math.min(index, PAIRING_CODE_LENGTH - 1));
   }
 
-  private setCell(index: number, char: string): void {
-    const next = [...this.cells()];
-    next[index] = char;
-    this.cells.set(next);
-    this.codeInvalid.set(false);
+  protected isConnected(row: RemoteMachine): boolean {
+    return (
+      (this.store.machineSecurity(row.machineId)()?.connectivity ??
+        row.state) === 'connected'
+    );
   }
 
-  /** `[value]` does not rewrite a cell whose model did not change; do it here. */
-  private syncCellValues(values: readonly string[]): void {
-    this.codeCells().forEach((cell, i) => {
-      cell.nativeElement.value = values[i] ?? '';
+  protected editAlias(event: Event): void {
+    this.alias.set((event.target as HTMLInputElement).value.trim());
+    this.aliasError.set(null);
+    this.error.set(null);
+  }
+
+  protected async continueAlias(event: Event): Promise<void> {
+    event.preventDefault();
+    if (this.step() !== 'alias' || this.busy() || !this.flow()) return;
+    if (!MACHINE_SSH_ALIAS_PATTERN.test(this.alias())) {
+      this.aliasError.set('Enter a valid SSH alias.');
+      return;
+    }
+    const row = this.duplicate();
+    if (row) {
+      if (this.isConnected(row)) {
+        this.error.set('This machine is already added and connected.');
+        return;
+      }
+      if ((await this.retire())?.ok) this.openRepair(row);
+      return;
+    }
+    this.advance('profile');
+  }
+
+  private openRepair(row: RemoteMachine): void {
+    this.repairRow.set(row);
+    this.completed.set([]);
+    this.saved.set(false);
+    this.skipped.set(['alias', 'profile']);
+    this.go('host-key');
+    this.opened = this.store.openSecurityFlow({
+      kind: 'repair',
+      machineId: row.machineId,
+    });
+    if (this.opened) void this.prepareRepair();
+    else
+      this.error.set(
+        'Could not open re-pairing. Refresh the machine list and try again.',
+      );
+  }
+
+  protected prepareRepair(): Promise<void> {
+    const row = this.repairRow();
+    return row
+      ? this.prepare(
+          this.rowSecurity()?.profile ??
+            row.security?.profile ??
+            LEGACY_PROFILE,
+        )
+      : Promise.resolve();
+  }
+
+  protected async prepare(profile: MachineSecurityProfile): Promise<void> {
+    const flow = this.flow();
+    if (!flow || this.busy() || this.saved()) return;
+    const alias = flow.aliasLocked ? flow.alias : this.alias();
+    this.error.set(null);
+    this.working.set(true);
+    const request = this.store.prepareSecurityDraft(alias, profile);
+    const generation = this.flow()?.generation;
+    const result = await request;
+    this.working.set(false);
+    if (this.closeAfterDestroy(generation) || !this.flow()) return;
+    if (!result.ok || this.flow()?.draft !== result.value) {
+      if (this.cleanupPending()) this.go('tunnel-key');
+      this.error.set('Could not prepare the machine settings. Try again.');
+      return;
+    }
+    if (this.repairRow() && this.rowSecurity()?.hostTrust === 'verified') {
+      this.skipped.update((steps) => [...steps, 'host-key']);
+      this.afterHostKey();
+    } else {
+      if (!this.repairRow()) this.advance('host-key');
+      void this.readHostKey();
+    }
+  }
+
+  protected editFingerprint(value: string): void {
+    this.readFailed.set(false);
+    this.confirmFailed.set(false);
+    this.store.setExpectedFingerprint(value);
+  }
+
+  protected async readHostKey(): Promise<void> {
+    this.readFailed.set(false);
+    this.confirmFailed.set(false);
+    const request = this.store.observeSecurityHostKey();
+    const generation = this.flow()?.generation;
+    const result = await request;
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
+      this.readFailed.set(!result.ok);
+  }
+
+  protected async confirmHostKey(): Promise<void> {
+    this.confirmFailed.set(false);
+    const generation = this.flow()?.generation;
+    const result = await this.store.confirmSecurityHostKey();
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
+      this.confirmFailed.set(!result.ok);
+  }
+
+  protected afterHostKey(): void {
+    if (this.busy() || !this.flow()?.draft) return;
+    const savedTunnel = this.rowSecurity()?.tunnelKey;
+    if (
+      this.repairRow() &&
+      !this.cleanupPending() &&
+      (savedTunnel === 'verified' ||
+        (this.settings()?.tunnelKey !== 'required' &&
+          this.store.skipSecurityTunnel()))
+    ) {
+      this.skipped.update((steps) =>
+        steps.includes('tunnel-key') ? steps : [...steps, 'tunnel-key'],
+      );
+      this.enterWorkspaces();
+    } else {
+      this.advance('tunnel-key');
+    }
+  }
+
+  protected async install(operationId?: string): Promise<void> {
+    const generation = this.flow()?.generation;
+    this.tunnelFailed.set(false);
+    const result = await this.store.installSecurityTunnel(operationId);
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
+      this.tunnelFailed.set(!result.ok);
+  }
+
+  protected async cleanup(operationId: string): Promise<void> {
+    const flow = this.flow();
+    if (!flow || this.busy()) return;
+    const row = this.rowSecurity();
+    let target: MachinesTunnelCleanupParams['target'];
+    if (
+      flow.draft &&
+      flow.tunnel.cleanup?.status === 'pending' &&
+      flow.tunnel.cleanup.operationId === operationId
+    ) {
+      const { draftId, revision } = flow.draft;
+      target = { draftId, revision };
+    } else if (
+      flow.machineId &&
+      row?.revision != null &&
+      row.cleanupOperationId === operationId
+    ) {
+      target = { machineId: flow.machineId, revision: row.revision };
+    } else return;
+
+    this.tunnelFailed.set(false);
+    this.working.set(true);
+    const result = await this.store.cleanupSecurityTunnel({
+      target,
+      operationId,
+    });
+    if (result.ok && result.value.status !== 'pending')
+      await this.store.loadMachines();
+    this.working.set(false);
+    if (
+      flow.generation !== this.flow()?.generation ||
+      this.destroyRef.destroyed
+    )
+      return;
+    this.tunnelFailed.set(!result.ok);
+    if (
+      result.ok &&
+      result.value.status !== 'pending' &&
+      'machineId' in target
+    ) {
+      // Saved-row cleanup updates the machine revision outside the draft.
+      const refreshed = this.store
+        .machines()
+        .find((machine) => machine.machineId === target.machineId);
+      if (refreshed && (await this.retire())?.ok) this.openRepair(refreshed);
+    }
+  }
+
+  protected skipTunnel(): void {
+    if (this.store.skipSecurityTunnel()) this.enterWorkspaces();
+  }
+
+  protected enterWorkspaces(): void {
+    if (this.busy() || this.cleanupPending()) return;
+    this.advance('workspaces');
+    void this.loadInventory();
+  }
+
+  protected async loadInventory(): Promise<void> {
+    this.discoveryFailed.set(false);
+    const generation = this.flow()?.generation;
+    const result = await this.store.loadSecurityInventory();
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
+      this.discoveryFailed.set(!result.ok);
+  }
+
+  protected selectWorkspaces(selection: MachinePairingSelection | null): void {
+    this.store.setSecurityWorkspaceSelection(selection);
+  }
+
+  protected async enterPairing(): Promise<void> {
+    const flow = this.flow();
+    if (!flow?.workspaces.selection || this.busy() || this.cleanupPending())
+      return;
+    if (!this.saved()) {
+      this.working.set(true);
+      const result = await this.store.saveSecurityDraft();
+      this.working.set(false);
+      if (
+        this.closeAfterDestroy(flow.generation) ||
+        this.flow()?.generation !== flow.generation
+      )
+        return;
+      if (!result.ok || result.value.status !== 'saved') {
+        this.error.set(
+          'Could not save this machine. Resolve pending cleanup or retry the save.',
+        );
+        return;
+      }
+      this.saved.set(true);
+    }
+    if (this.cleanupPending()) {
+      this.go('tunnel-key');
+      return;
+    }
+    this.advance('pairing');
+    void this.checkStorage();
+  }
+
+  protected async checkStorage(): Promise<void> {
+    await this.store.checkSecurityStorage();
+  }
+
+  protected async enroll(request: MachinePairingRequest): Promise<void> {
+    const flow = this.flow();
+    if (
+      !flow?.machineId ||
+      !this.saved() ||
+      this.busy() ||
+      this.cleanupPending()
+    )
+      return;
+    const result = await this.store.enroll(
+      request.method,
+      request.method === 'code' ? request.code : undefined,
+      request.acknowledgePlaintext,
+    );
+    if (
+      this.closeAfterDestroy(flow.generation) ||
+      !result.ok ||
+      this.flow()?.generation !== flow.generation
+    )
+      return;
+    if ('compensation' in result.value && result.value.compensation) {
+      this.pairingOutcome.emit({
+        machineId: flow.machineId,
+        result: result.value,
+      });
+    }
+    if (
+      result.value.status === 'paired' &&
+      this.flow()?.summary?.machineId === flow.machineId
+    ) {
+      this.advance('summary');
+    } else if (
+      result.value.status === 'inventory-changed' &&
+      !result.value.compensation
+    ) {
+      this.go('workspaces');
+      this.announce(
+        'The workspace inventory changed. Refresh and confirm the selection again.',
+      );
+    }
+  }
+
+  protected back(): void {
+    const earlier = STEPS.slice(0, STEPS.indexOf(this.step()));
+    const target = earlier
+      .reverse()
+      .find((step) => !this.skipped().includes(step));
+    if (target) void this.backTo(target);
+  }
+
+  protected async backTo(target: MachineWizardStep): Promise<void> {
+    if (
+      this.busy() ||
+      this.cleanupPending() ||
+      this.step() === 'summary' ||
+      !this.completed().includes(target) ||
+      this.skipped().includes(target) ||
+      STEPS.indexOf(target) >= STEPS.indexOf(this.step()) ||
+      (this.saved() && target !== 'workspaces')
+    )
+      return;
+    const flow = this.flow();
+    if (
+      flow?.draft &&
+      !this.saved() &&
+      STEPS.indexOf(target) <= STEPS.indexOf('tunnel-key')
+    ) {
+      this.working.set(true);
+      const result = await this.store.rollbackSecurityTunnel();
+      this.working.set(false);
+      if (
+        this.destroyRef.destroyed ||
+        this.flow()?.generation !== flow.generation
+      )
+        return;
+      if (!result.ok || result.value.status === 'pending') {
+        this.go('tunnel-key');
+        this.tunnelFailed.set(!result.ok);
+        return;
+      }
+    }
+    this.completed.update((steps) =>
+      steps.filter((step) => STEPS.indexOf(step) < STEPS.indexOf(target)),
+    );
+    this.go(target);
+    if (target === 'host-key') void this.readHostKey();
+  }
+
+  protected escape(event: Event): void {
+    event.stopPropagation();
+    void this.cancel();
+  }
+
+  protected async cancel(): Promise<void> {
+    if (this.busy() || this.step() === 'summary') return;
+    const flow = this.flow();
+    const savedCleanupId = this.rowSecurity()?.cleanupOperationId;
+    const outcome = await this.retire();
+    if (!outcome) return;
+
+    const id =
+      outcome.ok && outcome.value.status === 'pending'
+        ? outcome.value.operationId
+        : savedCleanupId;
+    const row = this.store
+      .machines()
+      .find(
+        (machine) =>
+          machine.security?.tunnel === 'cleanup-pending' &&
+          (id
+            ? machine.security.cleanupOperationId === id
+            : machine.machineId === flow?.machineId),
+      );
+    if (row) this.cleanupRequired.emit(row.machineId);
+    else if (outcome.ok) this.cancelled.emit();
+  }
+
+  protected async finish(machineId: string): Promise<void> {
+    const summary = this.flow()?.summary;
+    if (this.busy() || summary?.machineId !== machineId) return;
+    const result = await this.retire();
+    if (result && !this.flow()) this.paired.emit(summary);
+  }
+
+  private async retire() {
+    this.working.set(true);
+    const result = this.flow()
+      ? await this.store.closeSecurityFlow()
+      : ({ ok: true, value: { status: 'not-needed' } } as const);
+    this.working.set(false);
+    if (this.destroyRef.destroyed) return null;
+    this.opened = !!this.flow();
+    if (!result.ok) {
+      this.error.set(
+        'Could not confirm draft cleanup. Check Machines for pending cleanup.',
+      );
+    }
+    return result;
+  }
+
+  private closeAfterDestroy(generation: number | undefined): boolean {
+    if (!this.destroyRef.destroyed) return false;
+    if (generation !== undefined && this.flow()?.generation === generation)
+      void this.store.closeSecurityFlow();
+    return true;
+  }
+
+  private advance(target: MachineWizardStep): void {
+    const current = this.step();
+    if (
+      !this.skipped().includes(current) &&
+      !this.completed().includes(current)
+    )
+      this.completed.update((steps) => [...steps, current]);
+    this.go(target);
+  }
+
+  private go(target: MachineWizardStep): void {
+    this.error.set(null);
+    this.step.set(target);
+    this.focusHeading();
+  }
+
+  private focusHeading(): void {
+    afterNextRender(() => this.heading()?.nativeElement.focus(), {
+      injector: this.injector,
     });
   }
 
-  private firstEmptyCell(): number {
-    const index = this.cells().findIndex((cell) => cell === '');
-    return index === -1 ? 0 : index;
+  private announce(message: string): void {
+    clearTimeout(this.announcementTimer);
+    this.announcement.set(message);
+    this.announcementTimer = setTimeout(() => this.announcement.set(''), 4000);
   }
-
-  private focusCell(index: number): void {
-    if (index < 0 || index >= PAIRING_CODE_LENGTH) return;
-    this.codeCells()[index]?.nativeElement.focus();
-  }
-}
-
-/** Upper-cased ASCII letters and digits; hyphens, spaces and the rest drop. */
-function codeChars(text: string): string[] {
-  return (text.slice(0, 64).match(ASCII_ALPHANUMERIC) ?? []).map((c) =>
-    c.toUpperCase(),
-  );
-}
-
-function outcomeMessage(
-  outcome: Exclude<MachinesOutcome<unknown>, { ok: true }>,
-): string {
-  if ('refused' in outcome) return 'The request was refused.';
-  const text = displayText(outcome.error.message, 200);
-  if (text === '') return 'The request failed.';
-  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
