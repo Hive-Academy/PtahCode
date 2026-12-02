@@ -46,3 +46,7 @@
 - Remaining: CI green on head -> `gh pr ready 1615` -> wait for coordinator's v2.0.0 announce ->
   merge origin/main, renumber migrations above main's highest (0084_bots lands in v2) ->
   focused migration specs -> push -> CI green -> merge with --match-head-commit -> report.
+- f036be20a4 (CI fix: contract constants + tmpdir fixtures) pushed. ALL check runs green incl. main.
+  PR #1615 marked ready (draft=false), mergeable=true, merge state "blocked" (review required).
+  Reported to coordinator via session ptah-ptahcode-chat-be64050000dn02sc1aczu06 (old pipe stale).
+- WAITING: coordinator announcement that electron-v2.0.0 is published. Then follow "Remaining".
