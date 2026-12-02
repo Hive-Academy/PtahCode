@@ -162,12 +162,12 @@ describe('KeyValueLaneOutcomeStore', () => {
     expect(await store.get('old-json')).toMatchObject(nullChoiceKeys);
 
     const choiceKeys = {
-      modelSource: 'setting' as const,
+      modelSource: 'route' as const,
       resolvedModel: 'claude-sonnet-4-6',
       resolvedModelProvenance: 'native' as const,
       requestedEffort: 'high',
       effort: 'high',
-      effortSource: 'role-default' as const,
+      effortSource: 'route' as const,
       effortProvenance: 'native' as const,
       effortDisposition: 'native-match' as const,
       resolvedEffort: 'high',

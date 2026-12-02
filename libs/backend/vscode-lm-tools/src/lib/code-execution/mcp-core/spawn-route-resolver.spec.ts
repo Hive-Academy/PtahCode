@@ -131,7 +131,7 @@ describe('resolveSpawnRoute', () => {
 
   it('surfaces an unavailable ranking reason', async () => {
     const deps = ports();
-    deps.route.rankForSpawn.mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+    deps.route.rankForSpawn.mockResolvedValue({ kind: 'unavailable', cause: 'no-ranking', reason: 'no eligible lane' });
     await expect(resolveSpawnRoute({ task: 'work' }, deps)).rejects.toThrow('no eligible lane');
   });
 });

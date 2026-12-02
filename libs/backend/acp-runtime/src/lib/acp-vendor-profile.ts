@@ -34,7 +34,8 @@ export type AcpModelSource =
   | 'request'
   | 'setting'
   | 'ptah-default'
-  | 'cli-default';
+  | 'cli-default'
+  | 'route';
 
 /**
  * The per-session settings a profile and the runner read. A lane passes its

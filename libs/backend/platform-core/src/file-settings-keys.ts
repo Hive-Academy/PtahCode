@@ -140,6 +140,7 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.decisionModelPrefillTokensPerSecond',
   'agentOrchestration.windowsJobs',
   'agentOrchestration.hostRouting',
+  'agentOrchestration.spawnRoutingPolicy',
   // Lane rotation inside the closeness band. Default true keeps today's
   // cyclic pick. A flip joins ROUTING_KEYS so a cached routing notice refreshes.
   'agentOrchestration.laneRotation',
@@ -385,6 +386,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // no default entry: absent (`undefined`) means "measure".
   'agentOrchestration.windowsJobs': false,
   'agentOrchestration.hostRouting': true,
+  'agentOrchestration.spawnRoutingPolicy': 'advise',
   // Missing or non-boolean reads stay "on" in the routing reader (R1).
   'agentOrchestration.laneRotation': true,
   // Missing or non-boolean reads stay "on" in the performance routing reader.

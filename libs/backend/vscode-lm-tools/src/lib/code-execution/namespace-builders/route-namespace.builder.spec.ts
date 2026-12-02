@@ -475,7 +475,7 @@ describe('spawn routing namespace', () => {
   });
 
   it('ranks with the host candidate source', async () => {
-    const result = { kind: 'unavailable', reason: 'no eligible lane' } as const;
+    const result = { kind: 'unavailable', cause: 'no-ranking', reason: 'no eligible lane' } as const;
     const rankForSpawn = jest.fn().mockResolvedValue(result);
     const rows = [cliRow('codex')];
     const host = agent({ list: jest.fn().mockResolvedValue(rows) });

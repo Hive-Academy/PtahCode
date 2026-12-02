@@ -3247,6 +3247,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
             'claude',
             undefined,
             'haiku',
+            undefined,
           );
         } finally {
           resolveModel.mockRestore();

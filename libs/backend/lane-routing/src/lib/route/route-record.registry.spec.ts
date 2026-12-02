@@ -20,6 +20,48 @@ const chosen: ChosenEntry = {
 };
 
 describe('RouteRecordRegistry', () => {
+  it('stores typed phase context and expires it with the session route', () => {
+    const registry = new RouteRecordRegistry();
+    const earlierAuthors = [{ phaseId: 'plan', kind: 'plan' as const, family: 'openai' }];
+    registry.store('route', [{
+      ...chosen,
+      phaseId: 'review',
+      executor: { kind: 'lane', id: 'review-provider', cli: 'ptah-cli', ptahCliId: 'review-provider', family: 'anthropic' },
+    }], null, {
+      sessionId: 'session',
+      calibration: null,
+      phaseContexts: new Map([['review', { phaseKind: 'document-review', earlierAuthors }]]),
+    });
+    earlierAuthors[0].family = 'changed';
+    expect(registry.spawnContext('route', 'review')).toEqual({
+      executor: { kind: 'lane', selector: { ptahCliId: 'review-provider' } },
+      phaseKind: 'document-review',
+      calibration: null,
+      earlierAuthors: [{ phaseId: 'plan', kind: 'plan', family: 'openai' }],
+    });
+    expect(registry.spawnContext('route', 'missing')).toBeNull();
+    registry.clearSession('other');
+    expect(registry.spawnContext('route', 'review')).not.toBeNull();
+    registry.clearSession('session');
+    expect(registry.spawnContext('route', 'review')).toBeNull();
+    expect(registry.spawnFacts('route', 'review')).toBeNull();
+  });
+
+  it('preserves typed non-lane executor selectors', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route', [
+      { ...chosen, executor: { id: 'architecture', kind: 'subagent', role: 'architecture', family: 'openai' } },
+      { ...chosen, phaseId: 'child', executor: { id: 'child-session', kind: 'child-session', family: 'openai' } },
+    ], null, {
+      calibration: null,
+      phaseContexts: new Map(['implement', 'child'].map((id) => [id, { phaseKind: 'implement', earlierAuthors: [] }])),
+    });
+    expect(registry.spawnContext('route', 'implement')?.executor).toEqual({
+      kind: 'subagent', selector: { role: 'architecture' },
+    });
+    expect(registry.spawnContext('route', 'child')?.executor).toEqual({ kind: 'child-session', selector: null });
+  });
+
   it('looks up chosen entries by route and phase, returning null for unknown ids', () => {
     const registry = new RouteRecordRegistry();
     registry.store('route-1', [chosen, { ...chosen, phaseId: 'review' }], 'ollama:nimble');
@@ -73,16 +115,21 @@ describe('RouteRecordRegistry', () => {
   it('evicts the oldest inserted route as a unit, even after a lookup', () => {
     const registry = new RouteRecordRegistry();
     registry.store('pinned', [chosen], null, { sessionId: 'session', calibration: null });
-    registry.store('route-0', [chosen, { ...chosen, phaseId: 'review' }], null);
+    registry.store('route-0', [chosen, { ...chosen, phaseId: 'review' }], null, {
+      calibration: null,
+      phaseContexts: new Map([['implement', { phaseKind: 'implement', earlierAuthors: [] }]]),
+    });
     for (let i = 1; i < ROUTE_RECORD_CAP; i += 1) {
       registry.store(`route-${i}`, [chosen], null);
     }
     expect(registry.spawnFacts('route-0', 'implement')).not.toBeNull();
+    expect(registry.spawnContext('route-0', 'implement')).not.toBeNull();
 
     registry.store(`route-${ROUTE_RECORD_CAP}`, [chosen], null);
 
     expect(registry.spawnFacts('pinned', 'implement')).toMatchObject({ calibration: null });
     expect(registry.spawnFacts('route-0', 'implement')).toBeNull();
+    expect(registry.spawnContext('route-0', 'implement')).toBeNull();
     expect(registry.spawnFacts('route-0', 'review')).toBeNull();
     expect(registry.spawnFacts('route-1', 'implement')).not.toBeNull();
     expect(registry.spawnFacts(`route-${ROUTE_RECORD_CAP}`, 'implement')).not.toBeNull();

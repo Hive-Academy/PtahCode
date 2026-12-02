@@ -28,7 +28,7 @@ import {
   parseReviewDeliverable,
   type ReviewCaptureRefusal,
 } from './review-verdict.parser';
-import type { LaneOutcomeStore } from './store/lane-outcome.store';
+import type { LaneOutcomeRouteIdentity, LaneOutcomeStore } from './store/lane-outcome.store';
 import { subagentRunId } from './subagent-join';
 import { resolveTaskKind } from './task-kind-mapping';
 import {
@@ -60,7 +60,7 @@ export type LaneCompletionOutcomeInput = Omit<
    * row (`phase_kind`, migration 0075) as the phase grade key.
    */
   readonly phaseKind?: PhaseKind | null;
-};
+} & LaneOutcomeRouteIdentity;
 
 /**
  * Transient lane-completion input that never reaches a row, the journal or a
@@ -193,7 +193,7 @@ export class LaneOutcomeRecorder {
     transient: LaneCompletionTransient = {},
   ): void {
     const { status, failureKind, exitCode, phaseKind, ...facts } = input;
-    const row: LaneOutcomeRecord = {
+    const row: LaneOutcomeRecord & LaneOutcomeRouteIdentity = {
       ...facts,
       ...resolveTaskKind(input.taskKind, phaseKind ?? null, input.role),
       phaseKind: phaseKind ?? null,

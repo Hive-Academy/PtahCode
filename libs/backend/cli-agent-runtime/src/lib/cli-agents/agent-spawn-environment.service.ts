@@ -47,6 +47,7 @@ import {
   type LaneEffortResolution,
   type LaneEffortInput,
   type LaneModelResolution,
+  type TrustedSpawnRouteFacts,
 } from './lane-spawn-policy';
 import {
   SDK_IDLE_RELEASE_MS,
@@ -149,6 +150,7 @@ export class AgentSpawnEnvironment {
     cli: CliType,
     spawn: {
       readonly effort?: string;
+      readonly routedEffort?: string;
       readonly roleName?: string;
       readonly phaseKind?: LaneEffortInput['phaseKind'];
       readonly nativeEfforts?: LaneEffortInput['nativeEfforts'];
@@ -165,6 +167,7 @@ export class AgentSpawnEnvironment {
     return resolveLaneEffort({
       cli,
       spawnEffort: spawn.effort,
+      routedEffort: spawn.routedEffort,
       setting,
       chatEffort: this.reasoningSettings.effort.get(),
       roleName: spawn.roleName,
@@ -234,22 +237,27 @@ export class AgentSpawnEnvironment {
     cli: CliType,
     requestModel: string | undefined,
     modelTier?: SpawnAgentRequest['modelTier'],
+    routeFacts?: TrustedSpawnRouteFacts,
   ): LaneModelResolution {
     // A whitespace-only value means "unset", never a model id to send.
     const request =
       requestModel?.trim() || (cli === 'claude' ? modelTier : undefined);
+    const routedModel = routeFacts?.spawnRoutingPolicy === 'off'
+      ? undefined
+      : routeFacts?.model;
+    const offered = resolveLaneModel(cli, request, undefined, routedModel);
+    if (offered.model !== undefined) return offered;
     const configKey = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
-    const configuredModel =
-      !request && configKey
-        ? (
-            this.workspace.getConfiguration<string>(
-              'ptah',
-              `agentOrchestration.${configKey}`,
-              '',
-            ) ?? ''
-          ).trim()
-        : undefined;
-    return resolveLaneModel(cli, request, configuredModel);
+    const configuredModel = configKey
+      ? (
+          this.workspace.getConfiguration<string>(
+            'ptah',
+            `agentOrchestration.${configKey}`,
+            '',
+          ) ?? ''
+        ).trim()
+      : undefined;
+    return resolveLaneModel(cli, undefined, configuredModel);
   }
 
   /**

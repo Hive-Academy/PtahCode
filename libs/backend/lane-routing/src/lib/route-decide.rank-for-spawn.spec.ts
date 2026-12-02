@@ -9,6 +9,7 @@ import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
 import { emptyRotationState } from './ranking/rotation.store';
 import type { RouteCandidateSource } from './route-candidate-source.port';
 import { antigravityLimits, ANTIGRAVITY_MODELS } from './pipeline/model-pool.test-support';
+import * as phasePlanning from './pipeline/phase-plan';
 import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import { GATHER_BUDGET_MS } from './routing-constants';
 import { RouteDecideService, type RouteDecideDependencies } from './route-decide.service';
@@ -132,6 +133,14 @@ describe('rankForSpawn', () => {
     const expected = { model: 'gpt-5.4', effort: enabled ? 'high' : 'medium', routedEffort: 'high' };
     expect(await service.rankForSpawn({ task: 'Implement routing' }, candidates))
       .toMatchObject({ kind: 'chosen', facts: expected });
+    expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'claude' }, {
+      ...candidates,
+      rows: async () => [systemRow('codex'), { ...systemRow('claude'), disabled: true }],
+    })).toMatchObject({
+      kind: 'pin-held',
+      facts: { laneId: 'claude' },
+      alternative: { laneId: 'codex', model: 'gpt-5.4', effort: 'high' },
+    });
     const gate = await service.decide({
       stage: 'gate-0.1', request: 'Implement routing', taskType: 'FEATURE', depth: 'Full',
       phases: [{ id: 'build', kind: 'implement' }],
@@ -283,7 +292,98 @@ describe('rankForSpawn', () => {
     });
     expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'unknown' }, source)).toEqual({
       kind: 'unavailable', reason: 'unknown lane unknown',
+      cause: 'unknown-lane',
     });
+  });
+
+  it('clears the alternative when the pin is the ranked choice', async () => {
+    const { service, source } = fixture();
+    expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'a' }, source))
+      .toMatchObject({ kind: 'chosen', facts: { laneId: 'a' }, alternative: null });
+  });
+
+  it('reports no-ranking for failed discovery and unknown-lane for an authoritative empty list', async () => {
+    const { service, source } = fixture();
+    const input = { task: 'Implement routing', pin: 'a' };
+    expect(await service.rankForSpawn(input, {
+      ...source, rows: async () => { throw new Error('discovery failed'); },
+    })).toMatchObject({ kind: 'unavailable', cause: 'no-ranking' });
+    expect(await service.rankForSpawn(input, { ...source, rows: async () => [] })).toEqual({
+      kind: 'unavailable', cause: 'unknown-lane', reason: 'unknown lane a',
+    });
+  });
+
+  it('reports no-ranking when discovery times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, source } = fixture();
+      const result = service.rankForSpawn({ task: 'Implement routing', pin: 'a' }, {
+        ...source, rows: () => new Promise(() => undefined),
+      });
+      await jest.advanceTimersByTimeAsync(GATHER_BUDGET_MS);
+      expect(await result).toMatchObject({ kind: 'unavailable', cause: 'no-ranking' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports no-ranking for an installed pin missing phase inventory', async () => {
+    const { service, source } = fixture();
+    const planRoutePhases = phasePlanning.planRoutePhases;
+    jest.spyOn(phasePlanning, 'planRoutePhases').mockImplementation((...args) => {
+      const result = planRoutePhases(...args);
+      return { ...result, plans: result.plans.map((plan) => ({ ...plan, inventory: undefined })) };
+    });
+    expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'a' }, source))
+      .toMatchObject({ kind: 'unavailable', cause: 'no-ranking' });
+  });
+
+  it('rejects malformed earlier authors before lane discovery', async () => {
+    const { service, source } = fixture();
+    const rows = jest.fn(source.rows);
+    await expect(service.rankForSpawn({
+      task: 'Review routing', phaseKind: 'review',
+      earlierAuthors: [{ phaseId: 'build', kind: 'implement', family: ' ' }],
+    }, { ...source, rows })).rejects.toThrow('invalid earlier authors for spawn ranking');
+    expect(rows).not.toHaveBeenCalled();
+  });
+
+  it('stores and reuses Gate 0.1 document-review context for a different pin', async () => {
+    const { service, source } = modelFixture(['gpt-5.4']);
+    const candidates = {
+      ...source,
+      roles: async () => [],
+      childSessionEligible: () => false,
+      rows: async () => [
+        { ...systemRow('claude'), family: 'claude' },
+        { ...systemRow('codex'), family: 'codex' },
+        { ...systemRow('copilot'), family: 'copilot' },
+      ],
+    };
+    const gate = await service.decide({
+      stage: 'gate-0.1', request: 'Write and review the plan', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'plan', kind: 'plan' }, { id: 'review', kind: 'document-review' }],
+      pins: [{ phaseId: 'plan', executor: 'claude' }, { phaseId: 'review', executor: 'codex' }],
+    }, candidates);
+    if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected a stored gate roster');
+    const context = service.spawnContext(gate.routeId, 'review');
+    expect(context).toMatchObject({
+      phaseKind: 'document-review',
+      executor: { kind: 'lane', selector: { cli: 'codex' } },
+      calibration: { taskType: 'FEATURE', depth: 'Full' },
+      earlierAuthors: [{ phaseId: 'plan', kind: 'plan', family: 'claude' }],
+    });
+    if (context === null) throw new Error('expected review context');
+    expect(await service.rankForSpawn({
+      task: 'Review the plan', pin: 'claude', phaseId: 'review',
+      phaseKind: context.phaseKind, earlierAuthors: context.earlierAuthors,
+      calibration: context.calibration,
+    }, { ...candidates, rows: async () => (await candidates.rows()).slice(0, 2) }))
+      .toMatchObject({
+        kind: 'pin-held', reason: 'ineligible',
+        facts: { phaseId: 'review', laneId: 'claude', model: 'lane-default', source: 'pin' },
+        alternative: { laneId: 'codex', total: expect.any(Number), model: 'gpt-5.4', effort: 'lane-default' },
+      });
   });
 
   it('copies supplied calibration and source and keys derived calibration by caller session', async () => {

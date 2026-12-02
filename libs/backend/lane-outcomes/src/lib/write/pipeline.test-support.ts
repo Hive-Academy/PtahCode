@@ -150,7 +150,7 @@ export function sqliteFixture(file: string): {
       resolved_model_provenance TEXT, requested_effort TEXT, effort TEXT,
       effort_source TEXT, effort_provenance TEXT, effort_disposition TEXT,
       resolved_effort TEXT, resolved_effort_provenance TEXT, routed_model TEXT,
-      routed_effort TEXT, decision_model TEXT, proposal_confidence REAL,
+      routed_effort TEXT, route_id TEXT, phase_id TEXT, decision_model TEXT, proposal_confidence REAL,
       calibration_task_type TEXT, calibration_depth TEXT,
       calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,

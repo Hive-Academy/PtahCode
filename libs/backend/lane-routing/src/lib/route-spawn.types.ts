@@ -9,6 +9,8 @@ import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 
 export interface RankForSpawnInput {
   readonly task: string;
+  /** Real phase id when re-ranking a host-verified route. */
+  readonly phaseId?: string;
   readonly phaseKind?: (typeof PHASE_KINDS)[number];
   readonly pin?: string;
   readonly sourceOverride?: RouteSpawnFacts['source'];
@@ -31,7 +33,11 @@ export type RankForSpawnResult =
       readonly kind: 'pin-held';
       readonly reason: 'at-limit' | 'ranked-lower' | 'ineligible';
     } & SpawnPick)
-  | { readonly kind: 'unavailable'; readonly reason: string };
+  | {
+      readonly kind: 'unavailable';
+      readonly cause: 'unknown-lane' | 'no-ranking';
+      readonly reason: string;
+    };
 
 export const REMINDER_PHASES = [
   ['p1', 'plan'],

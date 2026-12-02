@@ -179,6 +179,6 @@ export {
   type ParentSessionExistence,
 } from './lib/cli-agents/messaging/parent-session-purge.service';
 export type { AgentDeliveryReceiptEventSink } from './lib/cli-agents/messaging/agent-delivery-receipt-event-sink';
-export { LaneSpawnPolicyError, findBlockedLaneModel } from './lib/cli-agents/lane-spawn-policy';
+export { LaneSpawnPolicyError, findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lib/cli-agents/lane-spawn-policy';
 export { CodexRolloutUsageCollector, listCodexRolloutFiles, selectedCodexUsageRoots } from './lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader';
 export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollout-file-source';

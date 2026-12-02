@@ -171,7 +171,7 @@ import {
   laneRecordsForSession,
   previousResumeRecord,
 } from './lane-restore';
-import { findBlockedLaneModel } from './lane-spawn-policy';
+import { findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lane-spawn-policy';
 import { copilotPromptLimit, type CopilotPromptLimit } from '@ptah-extension/acp-runtime';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import { MCP_ATTACHMENT_TIMEOUT_MS } from './mcp-attachment-probe.port';
@@ -1343,7 +1343,7 @@ export class AgentProcessManager {
    *
    * - R9.5: a blocked model throws {@link LaneModelBlockedError}. The model is
    *   resolved first, as {@link doSpawnSdk} does: an explicit `model`, else
-   *   the lane's configured or Ptah default for this CLI. A model left to a
+   *   the verified route model, then the configured model for this CLI. A model left to a
    *   Ptah CLI agent's own provider configuration or tier is resolved inside
    *   the registry and stays unchecked.
    * - R9.1: a `resumeSessionId` goes through the same resume gate as
@@ -1357,11 +1357,13 @@ export class AgentProcessManager {
     readonly model?: string;
     readonly modelTier?: 'opus' | 'sonnet' | 'haiku';
     readonly resumeSessionId?: string;
+    readonly routeFacts?: TrustedSpawnRouteFacts;
   }): Promise<PreparedSdkHandleSpawn> {
     const laneModel = this.spawnEnvironment.resolveModel(
       input.cli,
       input.model,
       input.modelTier,
+      input.routeFacts,
     );
     this.assertLaneModelAllowed(input.cli, laneModel.model);
     if (!input.resumeSessionId) return { task: input.task };
@@ -1458,6 +1460,7 @@ export class AgentProcessManager {
       cli,
       request.model,
       request.modelTier,
+      request.routeFacts,
     );
     const resolvedModel = laneModel.model;
     // R9.5: refuse a model known to loop before anything is started — no
@@ -1465,8 +1468,12 @@ export class AgentProcessManager {
     this.assertLaneModelAllowed(cli, resolvedModel);
     const roleDefinition = request.roleDefinition;
     const phaseKind = request.phase?.kind ?? previous?.phaseKind;
+    const routeFacts: TrustedSpawnRouteFacts | undefined = request.routeFacts;
     const laneEffort = this.spawnEnvironment.resolveReasoningEffort(cli, {
       effort: request.effort,
+      routedEffort: routeFacts?.spawnRoutingPolicy === 'off'
+        ? undefined
+        : routeFacts?.routedEffort,
       roleName: roleDefinition?.name,
       phaseKind,
       nativeEfforts: this.cliDetection.nativeEfforts(cli, resolvedModel),
@@ -1477,15 +1484,13 @@ export class AgentProcessManager {
       spawnEffort: {
         requested: laneEffort.requested ?? null,
         sent: laneEffort.effort ?? null,
-        source: OUTCOME_EFFORT_SOURCES[laneEffort.step - 1] ?? 'none',
+        source: laneEffort.fromRoute
+          ? 'route'
+          : (OUTCOME_EFFORT_SOURCES[laneEffort.step - 1] ?? 'none'),
         provenance: laneEffort.provenance,
         disposition: laneEffort.disposition,
       },
-      ...(request.routeFacts && { routeFacts: {
-        ...request.routeFacts,
-        model: resolvedModel ?? request.routeFacts.model,
-        effort: laneEffort.effort ?? request.routeFacts.effort,
-      } }),
+      ...(routeFacts && { routeFacts }),
     };
     const laneBudgets =
       cli === 'codex' ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
@@ -1825,9 +1830,10 @@ export class AgentProcessManager {
        * later resume or per-turn compare reads them; absent leaves both unset.
        */
       model?: string;
+      modelSource?: AgentProcessInfo['modelSource'];
       reasoningEffort?: string;
       spawnEffort?: AgentProcessInfo['spawnEffort'];
-      routeFacts?: AgentProcessInfo['routeFacts'];
+      routeFacts?: TrustedSpawnRouteFacts;
     },
   ): Promise<SpawnAgentResult> {
     if (!meta.admission) await this.reserveSpawnSlot();
@@ -1875,13 +1881,10 @@ export class AgentProcessManager {
         ptahCliName: meta.ptahCliName,
         ptahCliId: meta.ptahCliId,
         ...(meta.model ? { model: meta.model } : {}),
+        ...(meta.modelSource ? { modelSource: meta.modelSource } : {}),
         ...(meta.reasoningEffort ? { reasoningEffort: meta.reasoningEffort } : {}),
         ...(meta.spawnEffort ? { spawnEffort: meta.spawnEffort } : {}),
-        ...(meta.routeFacts && { routeFacts: {
-          ...meta.routeFacts,
-          model: meta.model ?? meta.routeFacts.model,
-          effort: meta.spawnEffort?.sent ?? meta.reasoningEffort ?? meta.routeFacts.effort,
-        } }),
+        ...(meta.routeFacts && { routeFacts: meta.routeFacts }),
         providerId: sdkHandle.providerId,
         potentialCapabilities: meta.potentialCapabilities,
         effectivePolicy: meta.effectivePolicy,

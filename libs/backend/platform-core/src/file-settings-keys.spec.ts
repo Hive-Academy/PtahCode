@@ -408,6 +408,12 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
+  it('registers the file-backed spawn routing policy with advise as its default', () => {
+    const key = 'agentOrchestration.spawnRoutingPolicy';
+    expect(isFileBasedSettingKey(key)).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('advise');
+  });
+
   describe('host routing setting', () => {
     const key = 'agentOrchestration.hostRouting';
 

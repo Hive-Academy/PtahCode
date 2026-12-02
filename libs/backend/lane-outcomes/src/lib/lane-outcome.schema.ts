@@ -108,6 +108,8 @@ export const LaneOutcomeRowSchema = z.object({
     .default(null),
   routedModel: outcomeModelId,
   routedEffort: outcomeEffort,
+  routeId: z.string().nullable().default(null),
+  phaseId: z.string().nullable().default(null),
   calibrationTaskType: z.string().max(128).nullable().default(null),
   calibrationDepth: z.string().max(128).nullable().default(null),
   proposalTaskType: z.string().max(128).nullable().default(null),
