@@ -5,7 +5,7 @@
   [label]="label()"
   [columns]="tableColumns()"
   [collapseBelow]="640"
-  class="text-[length:var(--ptah-text-hint-size)]"
+  class="text-[length:var(--ptah-text-hint-size)] [&>.ptah-table-scrollport>.ptah-table-grid]:table-fixed"
 >
   <thead>
     <tr>
@@ -62,7 +62,7 @@
         @for (column of tableColumns(); track column.id) {
           @switch (column.id) {
             @case ('select') {
-              <td ptahColumn="select" class="w-1">
+              <td ptahColumn="select">
                 <input
                   ptahCheckbox
                   type="checkbox"
@@ -79,7 +79,7 @@
               <th
                 scope="row"
                 ptahColumn="skill"
-                class="candidate-skill w-full min-w-0 text-start font-normal"
+                class="text-start font-normal"
               >
                 <div
                   class="flex min-w-0 flex-wrap items-center gap-x-[var(--ptah-gap-label)]"
@@ -191,7 +191,7 @@
               </td>
             }
             @case ('link') {
-              <td ptahColumn="link" class="w-1">
+              <td ptahColumn="link">
                 @if (row.url) {
                   <a
                     ptahIconButton

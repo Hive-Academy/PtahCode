@@ -135,7 +135,7 @@ describe('StackSkillTableComponent', () => {
     ).toContain('Build');
     expect(
       root
-        .querySelector('ptah-table-row-expander button')
+        .querySelector('button[aria-expanded]')
         ?.getAttribute('aria-expanded'),
     ).toBe('false');
     expect(root.querySelector('ptah-stack-skill-row-detail')).toBeNull();
@@ -174,7 +174,7 @@ describe('StackSkillTableComponent', () => {
     fixture.componentRef.setInput('pinnedItemId', first.itemId);
     fixture.detectChanges();
     const opener = root.querySelector<HTMLButtonElement>(
-      'ptah-table-row-expander button',
+      'button[aria-expanded]',
     );
     const detail = root.querySelector<HTMLElement>('tr.ptah-table-detail-row');
     const toggled = jest.fn();
@@ -207,7 +207,7 @@ describe('StackSkillTableComponent', () => {
       templateFixture.componentInstance.draft(),
     );
     fixture.detectChanges();
-    const opener = root.querySelector('ptah-table-row-expander button');
+    const opener = root.querySelector('button[aria-expanded]');
     const escaped = jest.fn(() =>
       fixture.componentRef.setInput('openRowIds', new Set()),
     );

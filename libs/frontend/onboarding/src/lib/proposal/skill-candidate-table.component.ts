@@ -34,7 +34,7 @@ export type SkillCandidateColumn =
 
 const COLUMNS = {
   select: { id: 'select', label: 'Select', minWidth: 40 },
-  skill: { id: 'skill', label: 'Skill', minWidth: 144 },
+  skill: { id: 'skill', label: 'Skill', minWidth: 136 },
   source: { id: 'source', label: 'Source', priority: 1, minWidth: 112 },
   installs: { id: 'installs', label: 'Installs', priority: 2, minWidth: 72 },
   outcome: { id: 'outcome', label: 'Outcome', minWidth: 88 },
@@ -75,22 +75,46 @@ let nextTableId = 0;
   host: { class: 'block min-w-0' },
   templateUrl: './skill-candidate-table.component.html',
   styles: `
-    .candidate-skill {
-      max-inline-size: 0;
+    thead th[data-column='select'],
+    thead th[data-column='link'] {
+      inline-size: 2.5rem;
+    }
+
+    thead th[data-column='source'] {
+      inline-size: 16%;
+    }
+
+    thead th[data-column='installs'] {
+      inline-size: 4.5rem;
+    }
+
+    thead th[data-column='outcome'] {
+      inline-size: 5.5rem;
+    }
+
+    thead th[data-column='covers'] {
+      inline-size: 20%;
+    }
+
+    thead tr:has(> th[data-column='reason']:not([hidden])) > th[data-column='skill'] {
+      inline-size: 30%;
+    }
+
+    td[data-column='select'],
+    td[data-column='link'] {
+      padding-inline: 0;
+      text-align: center;
     }
 
     .candidate-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
+      min-inline-size: 0;
+      overflow-wrap: anywhere;
     }
 
     .candidate-source {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-      max-inline-size: 14ch;
     }
 
     .candidate-description,

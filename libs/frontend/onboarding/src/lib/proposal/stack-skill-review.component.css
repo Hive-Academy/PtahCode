@@ -100,11 +100,6 @@
   width: min(18rem, 100%);
   min-width: 0;
 }
-.skills-residual {
-  display: block;
-  max-block-size: 16rem;
-  overflow: auto;
-}
 @container skills (max-width: 640px) {
   .skills-item-filter {
     width: 100%;

@@ -13,12 +13,12 @@ import {
 } from '@angular/core';
 import {
   PtahBadgeDirective,
+  PtahButtonDirective,
   PtahCheckboxDirective,
   PtahDetailCellDirective,
   PtahDetailRowDirective,
   PtahTableMessageCellDirective,
   PtahNumericCellDirective,
-  PtahRowExpanderComponent,
   PtahTableColumnDirective,
   PtahTableComponent,
   type PtahTableColumn,
@@ -71,12 +71,12 @@ let nextTableId = 0;
     DecimalPipe,
     NgTemplateOutlet,
     PtahBadgeDirective,
+    PtahButtonDirective,
     PtahCheckboxDirective,
     PtahDetailCellDirective,
     PtahDetailRowDirective,
     PtahTableMessageCellDirective,
     PtahNumericCellDirective,
-    PtahRowExpanderComponent,
     PtahTableColumnDirective,
     PtahTableComponent,
     StackSkillRowDetailComponent,
@@ -93,13 +93,6 @@ let nextTableId = 0;
       --ptah-focus-ring-color: var(--ptah-link);
     }
 
-    .ptah-stack-skill-table > ptah-table > .ptah-table-scrollport {
-      max-block-size: min(60vh, 40rem);
-      overflow: auto;
-      scrollbar-gutter: stable;
-      scroll-padding-block-start: 2.25rem;
-    }
-
     .ptah-stack-skill-table
       > ptah-table
       > .ptah-table-scrollport
@@ -110,6 +103,18 @@ let nextTableId = 0;
       font-size: var(--ptah-text-hint-size);
     }
 
+    /* Let the header use the page scroller when the table has no overflow
+       wrapper. Keep it in flow while an inline draft is being edited. */
+    .ptah-stack-skill-table
+      > ptah-table
+      > .ptah-table-scrollport:not(.overflow-x-auto)
+      > .ptah-table-grid:not(:has(ptah-skill-draft-preview))
+      > thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+    }
+
     .ptah-stack-skill-table
       > ptah-table
       > .ptah-table-scrollport
@@ -117,9 +122,6 @@ let nextTableId = 0;
       > thead
       > tr
       > th {
-      position: sticky;
-      inset-block-start: 0;
-      z-index: 2;
       background: var(--surface-1);
       color: var(--ptah-section-description-color);
       font-size: var(--ptah-text-caption-size);
@@ -143,6 +145,11 @@ let nextTableId = 0;
     }
     .ptah-stack-skill-table .stack-expand-heading {
       inline-size: 2.5rem;
+    }
+
+    .ptah-stack-skill-table .stack-expand-cell {
+      padding-inline: 0;
+      text-align: center;
     }
 
     .ptah-stack-skill-table .stack-verdicts,
@@ -198,9 +205,10 @@ let nextTableId = 0;
       .ptah-stack-skill-table .stack-item-heading {
         inline-size: 34%;
       }
-      .ptah-stack-skill-table .stack-expand-heading {
-        inline-size: 2rem;
+      .ptah-stack-skill-table .stack-coverage-heading {
+        inline-size: 5.5rem;
       }
+      .ptah-stack-skill-table .stack-item-name,
       .ptah-stack-skill-table .stack-skill-name {
         white-space: normal;
         overflow-wrap: anywhere;
@@ -225,7 +233,7 @@ let nextTableId = 0;
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .ptah-stack-skill-table ptah-table-row-expander svg {
+      .ptah-stack-skill-table .stack-expander svg {
         transition: none;
       }
     }
@@ -278,21 +286,6 @@ export class StackSkillTableComponent {
 
   protected isOpen(itemId: string): boolean {
     return this.openRowIds().has(itemId) || this.pinnedItemId() === itemId;
-  }
-
-  protected toggleRow(
-    itemId: string,
-    expanded: boolean,
-    expander: PtahRowExpanderComponent,
-    host: HTMLElement,
-  ): void {
-    const open = this.isOpen(itemId);
-    if (expanded === open) return;
-    // The shared expander changes its model immediately. Restore the controlled
-    // value until the host accepts the request, including dirty or busy drafts.
-    expander.expanded.set(open);
-    const opener = host.querySelector('button');
-    if (opener) this.rowToggled.emit({ itemId, expanded, opener });
   }
 
   protected escape(event: Event, itemId: string, host: HTMLElement): void {

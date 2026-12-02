@@ -115,7 +115,7 @@
 
         <tr>
           <th scope="row" ptahColumn="item" class="text-start font-normal">
-            <span class="block truncate" [title]="itemTitle">
+            <span class="stack-item-name block truncate" [title]="itemTitle">
               <span class="font-medium">{{ row.name }}</span>
               @if (row.version) {
                 <span class="text-base-content-muted"> {{ row.version }}</span>
@@ -184,7 +184,7 @@
                   >
                 }
               } @else if (row.proposalIds.length) {
-                <span class="block truncate text-base-content-muted">
+                <span class="stack-skill-name block text-base-content-muted">
                   Project skill
                   @if (proposalNames().get(row.proposalIds[0]); as name) {
                     <span>: {{ name }}</span>
@@ -234,16 +234,37 @@
               }
             </td>
           }
-          <td ptahColumn="expand" #expanderHost>
-            <ptah-table-row-expander
+          <td ptahColumn="expand" class="stack-expand-cell" #expanderHost>
+            <button
               #expander
-              [label]="'Details for ' + itemTitle"
-              [controls]="details"
-              [expanded]="open"
-              (expandedChange)="
-                toggleRow(row.itemId, $event, expander, expanderHost)
+              ptahButton
+              variant="ghost"
+              type="button"
+              class="stack-expander btn-square"
+              [attr.aria-label]="'Details for ' + itemTitle"
+              [attr.aria-controls]="details"
+              [attr.aria-expanded]="open"
+              (click)="
+                rowToggled.emit({
+                  itemId: row.itemId,
+                  expanded: !open,
+                  opener: expander,
+                })
               "
-            />
+            >
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                [class.rotate-90]="open"
+              >
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
           </td>
         </tr>
         <tr
