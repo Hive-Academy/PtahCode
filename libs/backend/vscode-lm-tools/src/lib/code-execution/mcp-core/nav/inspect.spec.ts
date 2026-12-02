@@ -62,7 +62,7 @@ describe('handleInspect', () => {
   });
 
   it('rejects unsafe git refs, unknown operation keys, too many ops and outside roots', async () => {
-    for (const base of ['--output=x', '-c', 'a b', 'a;b']) {
+    for (const base of ['', '-x', '--output=x', '-c', 'a b', 'a;b']) {
       const reply = await handleInspect({ ops: [{ op: 'git', action: 'diff_stat', base }] }, deps);
       expect(reply.isError).toBe(true);
     }
@@ -137,9 +137,14 @@ describe('handleInspect', () => {
     expect((await handleInspect({ ops: [{ op: 'read', file: '../outside', startLine: 1 }] }, deps)).isError).toBe(true);
   });
 
+  it('accepts a slash in a git base', async () => {
+    const reply = await handleInspect({ ops: [{ op: 'git', action: 'diff_stat', base: 'origin/main' }] }, deps);
+    expect(reply.isError).toBe(false);
+  });
+
   it('validates git base values and action scope without spawning git', async () => {
     const runGit = jest.fn(async () => 'unexpected');
-    for (const base of ['--output=x', '-c core.pager=x', 'a b', 'a;b', '-main']) {
+    for (const base of ['', '-x', '--output=x', '-c core.pager=x', 'a b', 'a;b', '-main']) {
       const reply = await handleInspect({ ops: [{ op: 'git', action: 'diff_stat', base }] }, { ...deps, runGit });
       expect(reply.isError).toBe(true);
     }

@@ -848,6 +848,127 @@ describe('SdkQueryRunner', () => {
     });
   });
 
+  describe('runOneShot — provider admission', () => {
+    const codexError =
+      'Codex chat requires a host with the native Codex runtime.';
+    const input = {
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'claude-sonnet-4-20250514',
+      prompt: 'Analyze setup',
+      mcpServerRunning: false,
+    } as const;
+    const auth = {
+      providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+      env: { ANTHROPIC_AUTH_TOKEN: 'setup-subscription-token' },
+    };
+
+    function withHealthError(error = codexError): RunnerHarness {
+      const h = makeRunner({
+        authEnv: {
+          ANTHROPIC_API_KEY: 'main-chat-key',
+          ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER,
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:4141',
+        },
+      });
+      h.runtimeState.getHealth.mockReturnValue({
+        status: 'error',
+        errorMessage: error,
+        lastCheck: 0,
+      });
+      return h;
+    }
+
+    it('launches explicit Anthropic Setup auth despite the shared Codex health error', async () => {
+      const h = withHealthError();
+      const onProviderSubmit = jest.fn();
+
+      await h.runner.runOneShot({ ...input, auth, onProviderSubmit });
+
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+      const [{ options }] = h.queryFn.mock.calls[0] as [
+        { options: SdkQueryOptions },
+      ];
+      expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBe(
+        'setup-subscription-token',
+      );
+      expect(options.env?.['ANTHROPIC_API_KEY']).toBeUndefined();
+      expect(options.env?.['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(onProviderSubmit).toHaveBeenCalledTimes(1);
+      expect(onProviderSubmit).toHaveBeenCalledWith({
+        provider: ANTHROPIC_DIRECT_PROVIDER_ID,
+        model: input.model,
+      });
+    });
+
+    it('rejects an implicit one-shot when shared Codex health is in error', async () => {
+      const h = withHealthError();
+
+      await expect(h.runner.runOneShot(input)).rejects.toThrow(codexError);
+
+      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
+    });
+
+    it('retains unrelated health errors with an explicit auth selection', async () => {
+      const h = withHealthError('Claude CLI installation not found');
+
+      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toThrow(
+        'Claude CLI installation not found',
+      );
+
+      expect(h.runtimeState.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getCliJsPath).not.toHaveBeenCalled();
+      expect(h.moduleLoader.getQueryFunction).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a module load failure after explicit auth admission', async () => {
+      const h = withHealthError();
+      const failure = new Error('SDK module failed to load');
+      h.moduleLoader.getQueryFunction.mockRejectedValueOnce(failure);
+
+      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toBe(
+        failure,
+      );
+      expect(h.queryFn).not.toHaveBeenCalled();
+    });
+
+    it('surfaces a CLI launch failure after explicit auth admission', async () => {
+      const h = withHealthError();
+      const failure = new Error('Claude CLI executable not found');
+      h.queryFn.mockImplementationOnce(() => {
+        throw failure;
+      });
+
+      await expect(h.runner.runOneShot({ ...input, auth })).rejects.toThrow(
+        failure.message,
+      );
+      expect(h.queryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses explicit stale Codex auth before provider submission', async () => {
+      const h = withHealthError();
+      const onProviderSubmit = jest.fn();
+
+      await expect(
+        h.runner.runOneShot({
+          ...input,
+          auth: {
+            env: { ANTHROPIC_AUTH_TOKEN: CODEX_PROXY_TOKEN_PLACEHOLDER },
+          },
+          onProviderSubmit,
+        }),
+      ).rejects.toMatchObject({
+        name: 'AuthRequiredError',
+        providerId: 'openai-codex',
+        message: codexError,
+      });
+      expect(h.queryFn).not.toHaveBeenCalled();
+      expect(onProviderSubmit).not.toHaveBeenCalled();
+    });
+  });
+
   describe('runOneShot — compaction hooks never wired (TASK_2026_376 finding 4)', () => {
     // `maxTurns` was the wrong axis (B6). The one-shot session id is
     // synthetic BY CONSTRUCTION for every caller, whatever its turn budget,
@@ -1347,7 +1468,10 @@ describe('SdkQueryRunner — one-shot provider submission', () => {
     });
 
     expect(onProviderSubmit).toHaveBeenCalledTimes(1);
-    expect(onProviderSubmit).toHaveBeenCalledWith({ provider: providerId, model });
+    expect(onProviderSubmit).toHaveBeenCalledWith({
+      provider: providerId,
+      model,
+    });
     expect(h.queryFn).toHaveBeenCalledWith({
       prompt: input.prompt,
       options: expect.objectContaining({

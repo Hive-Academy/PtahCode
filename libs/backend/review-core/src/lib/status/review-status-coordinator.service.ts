@@ -79,6 +79,12 @@ export class ReviewStatusCoordinatorService {
     }
   }
 
+  /**
+   * Closes the status rows that this machine left pending after the attempt ended.
+   * An interrupted or cancelled (superseded) attempt produced no result, so it closes as a
+   * non-blocking success. A completed or failed attempt ended before its own status write: its
+   * result may hold blocking findings that were not reported, so it closes as error.
+   */
   async recoverOwnPending(): Promise<void> {
     for (const record of await this.repository.getMachineStatusSync(this.machineId)) {
       const attempt = await this.repository.getAttempt(record.attemptId);
@@ -86,9 +92,12 @@ export class ReviewStatusCoordinatorService {
       if (attempt.state === 'queued' || attempt.state === 'running') continue;
       const [owner, name] = attempt.repoId.split('/');
       if (!owner || !name) continue;
+      const noResult = attempt.state === 'interrupted' || attempt.state === 'cancelled';
       await this.update({ repo: { owner, name }, prNumber: attempt.prNumber, headSha: attempt.headSha,
-        attemptId: attempt.attemptId, trigger: 'poll', queuedAt: attempt.queuedAt }, 'error',
-      'Review result unavailable after restart or head change');
+        attemptId: attempt.attemptId, trigger: 'poll', queuedAt: attempt.queuedAt },
+      noResult ? 'success' : 'error',
+      noResult ? 'No review result after restart or head change; not blocking'
+        : 'Review result unavailable after restart or head change');
     }
   }
 

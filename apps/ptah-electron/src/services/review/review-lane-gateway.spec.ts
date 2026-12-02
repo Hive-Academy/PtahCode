@@ -190,7 +190,7 @@ describe('ReviewLaneGateway', () => {
     const waitForAgents = jest.spyOn(manager, 'waitForAgents');
     const gateway = new ReviewLaneGateway(manager, detection, limits, environment);
     await expect(gateway.spawn({ laneId: 'codex', cwd: '/attempt/src', prompt: 'Review', signal: new AbortController().signal, repo: reviewRepo }))
-      .rejects.toThrow('status-failed: quota');
+      .rejects.toThrow('status-failed: usage-limit');
     expect(waitForAgents).not.toHaveBeenCalled();
   });
 
@@ -251,6 +251,23 @@ describe('ReviewLaneGateway models', () => {
       listing ? () => listing : undefined);
   }
   const reported = (id: string): LaneModelEntry => ({ id, provenance: 'reported' });
+
+  it('switches an exhausted antigravity Claude pool to an available Gemini model', async () => {
+    const detection = Object.create(CliDetectionService.prototype) as CliDetectionService;
+    jest.spyOn(detection, 'getInstalledClis').mockResolvedValue([{ cli: 'antigravity', installed: true, messagingMode: 'none' }]);
+    const limits = Object.create(LaneLimitLookupService.prototype) as LaneLimitLookupService;
+    jest.spyOn(limits, 'lookup').mockImplementation(async (rows) => rows.map((row) => ({ row, lookup: 'ok' as const,
+      state: { state: row.modelScope === 'claude-gpt' ? 'at-limit' as const : 'confirmed-room' as const, reasons: [], windows: [] } })));
+    const environment = Object.create(AgentSpawnEnvironment.prototype) as AgentSpawnEnvironment;
+    jest.spyOn(environment, 'resolveModel').mockReturnValue({ model: 'claude-opus', source: 'cli-default' });
+    const listing: LaneModelListing = { list: async () => [reported('gemini-pro')] };
+    const gateway = new ReviewLaneGateway(Object.create(AgentProcessManager.prototype), detection, limits, environment,
+      undefined, undefined, undefined, () => listing);
+    expect(await gateway.resolveAvailableModel('antigravity', 'claude-opus')).toBe('gemini-pro');
+    expect(await gateway.resolveAvailableModel('antigravity', 'gemini-pro')).toBe('gemini-pro');
+    const noModels = new ReviewLaneGateway(Object.create(AgentProcessManager.prototype), detection, limits, environment);
+    expect(await noModels.resolveAvailableModel('antigravity', 'claude-opus')).toBeUndefined();
+  });
 
   it('forwards a model as a typed spawn field, omits it without one, and rejects an over-long model', async () => {
     const manager = Object.create(AgentProcessManager.prototype) as AgentProcessManager;
@@ -423,8 +440,10 @@ describe('ReviewLaneGateway lane usage', () => {
   });
 
   it.each([
-    ['failed', { exitCode: 7, failureKind: 'quota' as const }, 'status-failed: quota'],
+    ['failed', { exitCode: 7, failureKind: 'quota' as const }, 'status-failed: usage-limit'],
+    ['stopped', { failureKind: 'quota' as const, stopResetAt: Date.parse('2026-12-04T13:00:00Z') }, 'status-failed: usage-limit (resets at 2026-12-04T13:00:00.000Z)'],
     ['stopped', {}, 'status-failed: stopped'],
+    ['timeout', { failureKind: 'quota' as const }, 'status-failed: usage-limit'],
     ['timeout', {}, 'timeout'],
   ] as const)('rejects a %s lane as started and partial, with its original message', async (status, failed, message) => {
     const h = setup({ statuses: [status], failed, usage: () => ({ inputTokens: 4 }) });

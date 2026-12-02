@@ -7,7 +7,7 @@ import {
   handleMCPRequest,
   type ProtocolHandlerDependencies,
 } from './protocol-dispatcher';
-import { composeEffectiveToolList } from './effective-tool-list';
+import { buildToolDefinitions, composeEffectiveToolList } from './effective-tool-list';
 import { buildRouteCandidateSource } from '../namespace-builders/route-namespace.builder';
 
 const deps: ProtocolHandlerDependencies = {
@@ -208,4 +208,20 @@ describe('effective tool list characterization', () => {
       },
     );
   });
+});
+
+it('advertises patterns compatible with strict schema validators', () => {
+  const patterns: string[] = [];
+  const visit = (value: unknown): void => {
+    if (value === null || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if (key === 'pattern' && typeof child === 'string') patterns.push(child);
+      visit(child);
+    }
+  };
+  buildToolDefinitions({ hasIDECapabilities: true }).forEach((tool) => visit(tool.inputSchema));
+  expect(patterns.length).toBeGreaterThan(0);
+  for (const pattern of patterns) {
+    expect(pattern).not.toMatch(/\(\?(?:[=!]|<[=!]|<[A-Za-z_])|\\p\{|\\[1-9]|\\k</);
+  }
 });
