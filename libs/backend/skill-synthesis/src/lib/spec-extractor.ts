@@ -129,12 +129,12 @@ function verdictValue(value: string, labelled: boolean): ReviewVerdict {
 }
 
 function reviewJson(text: string): Record<string, unknown> | null {
-  // degradation-audit: optional-capability - malformed review JSON has no verdict.
   try {
     const value: unknown = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value)
       ? value as Record<string, unknown> : null;
   } catch {
+    // degradation-audit: optional-capability - malformed review JSON has no verdict.
     return null;
   }
 }

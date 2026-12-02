@@ -188,6 +188,8 @@ export class TaskCloseOutService {
     const recheckAfter = this.learningRecheckAfter.get(runId);
     if (!manual && !bypassBackoff && recheckAfter !== undefined && recheckAfter > Date.now()) return;
 
+    // degradation-audit: optional-capability - a missing or unreadable task folder in
+    // the main checkout means learning keeps waiting for the main update.
     const present = mainRoot && await stat(join(mainRoot, '.ptah', 'specs', taskId))
       .then((info) => info.isDirectory())
       .catch(() => false);
