@@ -433,7 +433,9 @@ describe('StackSkillReviewComponent judged review', () => {
           root.querySelector('table[aria-label="Candidates for Angular"]'),
         ).not.toBeNull();
       }
-      expect(root.textContent).toContain('The AI did not judge these skills');
+      expect(root.textContent).toContain(
+        'AI review is unavailable. Showing registry order (1 not judged).',
+      );
       expect(
         root.querySelector('table[aria-label="Other candidates"]'),
       ).toBeNull();
@@ -858,7 +860,7 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(root.textContent).not.toContain('Show all');
   });
 
-  it('does not show Show-all while a pinned draft row keeps the sole Install card visible', async () => {
+  it('hides Show all while a pinned draft row keeps the sole chosen skill reachable', async () => {
     const shared = candidate('shared-skill');
     const { fixture, root, store } = setup({
       method: 'decision',

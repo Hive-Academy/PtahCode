@@ -2263,10 +2263,33 @@ describe('AnalyzeSkillsPage', () => {
       )
       ?.click();
     fixture.detectChanges();
-    expect(element.textContent).toContain('The AI did not judge these skills');
+    expect(element.textContent).toContain(
+      'AI review is unavailable. Showing registry order (1 not judged).',
+    );
     expect(element.textContent).toContain('Search for Angular');
     expect(element.textContent).toContain('Write a skill by hand');
     expect(element.textContent).toContain('Back');
+  });
+
+  it('uses neutral registry-order copy when the Analyze stack is available without a judge', async () => {
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    expect(page.summary()?.detectedItems).toHaveLength(1);
+    page.state.reset();
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const summary = root.querySelector('[data-testid="skill-review-summary"]');
+    expect(summary?.querySelector('p')?.textContent?.trim()).toBe(
+      'Showing registry order.',
+    );
+    expect(
+      [...(summary?.querySelectorAll('dt') ?? [])].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Stack items', 'Covered', 'Skills found']);
   });
 
   it('asks for dirty-draft confirmation before advancing version or clearing state on Re-run and discards only after confirm', async () => {

@@ -101,16 +101,25 @@ describe('SkillReviewSummaryComponent', () => {
     expect(button?.getAttribute('aria-controls')).toBe(id);
   });
 
-  it('shows the registry-order fallback and retains stage diagnostics when present', () => {
+  it('shows neutral registry-order copy and only measured stats without a judge', () => {
     const { root } = setup(null);
-    const fallback =
-      'Sorted by registry installs. The AI did not judge these skills.';
-    expect(root.textContent).toContain(fallback);
+    expect(root.getAttribute('data-testid')).toBe('skill-review-summary');
+    expect(root.querySelector('p')?.textContent?.trim()).toBe(
+      'Showing registry order.',
+    );
+    expect(
+      [...root.querySelectorAll('dt')].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Stack items', 'Covered', 'Skills found']);
     expect(root.querySelector('button')).toBeNull();
+  });
 
-    const noJudge = setup({
+  it('reports unavailable AI review with the not-judged count and retains stage diagnostics', () => {
+    const { fixture, root } = setup({
       ...judge,
       method: 'none',
+      counts: { decision: 0, normal: 0, notJudged: 3 },
       stages: [
         {
           stage: 'decision',
@@ -122,10 +131,12 @@ describe('SkillReviewSummaryComponent', () => {
         },
       ],
     });
-    expect(noJudge.root.textContent).toContain(fallback);
-    noJudge.root.querySelector('button')?.click();
-    noJudge.fixture.detectChanges();
-    expect(noJudge.root.textContent).toContain(
+    expect(root.textContent).toContain(
+      'AI review is unavailable. Showing registry order (3 not judged).',
+    );
+    root.querySelector('button')?.click();
+    fixture.detectChanges();
+    expect(root.textContent).toContain(
       'provider, configured-model (configured)',
     );
   });

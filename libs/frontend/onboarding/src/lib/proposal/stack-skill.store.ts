@@ -422,7 +422,7 @@ export class StackSkillStore {
   >(() => {
     const judge = this.judge();
     if (!judge) return new Set();
-    // Deduplicate selectable cards globally. Each item row retains its own assessments.
+    // Exclude chosen and unjudged row candidates from Other candidates.
     const shown = new Set<string>();
     for (const item of judge.items) {
       if (

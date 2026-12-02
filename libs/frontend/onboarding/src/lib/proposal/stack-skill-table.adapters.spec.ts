@@ -104,9 +104,12 @@ describe('stack skill table adapters', () => {
     };
     const selected = new Map([['angular-1', new Set([rejected.candidateId])]]);
     const manual = skill('Manual', 120);
+    const candidatesById = new Map(
+      candidates.map((entry) => [entry.candidateId, entry]),
+    );
     const rows = buildJudgeItemRows(
       judge,
-      new Map(candidates.map((entry) => [entry.candidateId, entry])),
+      candidatesById,
       selected,
       new Map([['angular-1', [manual, rejected.skill]]]),
       new Map(),
@@ -117,6 +120,7 @@ describe('stack skill table adapters', () => {
       rows,
       [rows[0]],
       coverage,
+      candidatesById,
       new Map([['acme/tools/manual', 'ACME/Tools/Manual']]),
     );
 
@@ -150,6 +154,54 @@ describe('stack skill table adapters', () => {
       stage: 'decision',
       reason: 'Decision model: Overlaps.',
     });
+  });
+
+  it('uses the pool for an Install outcome outside the item candidateIds', () => {
+    const candidate = {
+      candidateId: 'acme/tools/chosen',
+      selectionKey: 'Acme/Tools/Chosen',
+      skill: skill('Chosen', 2),
+      deprecated: false,
+    };
+    const candidatesById = new Map([[candidate.candidateId, candidate]]);
+    const judge: SkillJudgeResult = {
+      method: 'decision',
+      counts: { decision: 1, normal: 0, notJudged: 0 },
+      candidates: [candidate],
+      proposals: [],
+      stages: [],
+      items: [
+        judgeItem('angular-1', {
+          outcomes: [
+            {
+              verdict: 'install',
+              candidateId: candidate.selectionKey,
+              stage: 'decision',
+              reason: 'Matches Angular.',
+            },
+          ],
+        }),
+      ],
+    };
+    const rows = buildJudgeItemRows(
+      judge,
+      candidatesById,
+      new Map(),
+      new Map(),
+      new Map(),
+      null,
+    );
+    expect(rows[0].candidates).toEqual([]);
+
+    const [view] = toJudgedRowViews(rows, rows, [], candidatesById);
+    expect(view.primary).toMatchObject({
+      candidateId: candidate.candidateId,
+      selectionKey: candidate.selectionKey,
+      outcome: 'chosen',
+      reason: 'Decision model: Matches Angular.',
+      covers: ['Angular'],
+    });
+    expect(view.candidates).toEqual([view.primary]);
   });
 
   it('matches unjudged details by name and preserves failed searches even when covered', () => {

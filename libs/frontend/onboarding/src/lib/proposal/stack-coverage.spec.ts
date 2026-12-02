@@ -700,8 +700,8 @@ describe('StackSkillStore', () => {
   it('computes R16 item rows, residual Other candidates predicate, and F28 hidden pool counts', () => {
     store.applyRecommendationResult(makeRecommendResult());
 
-    // Under 'all': acme/repo/one (install), acme/repo/legacy-ng (install outcome),
-    // and community/skills/nx-monorepo (not-judged row) are shown; other/org/generic-js is residual.
+    // Under All, the rejected generic-js skill is reachable in row details
+    // and is also listed under Other candidates.
     expect(store.showOtherCandidatesSection()).toBe(true);
     expect(store.residualCandidates()).toEqual([
       expect.objectContaining({
@@ -726,10 +726,10 @@ describe('StackSkillStore', () => {
       { value: 'not-judged', count: 1 },
     ]);
 
-    // Under 'install' filter: Other candidates section hides; F28 counts all hidden distinct pool candidates
+    // Under Install, the visible rows expose generic-js alongside both
+    // chosen skills, even while Other candidates is hidden.
     store.setVerdictFilter('install');
     expect(store.showOtherCandidatesSection()).toBe(false);
-    // The visible Install rows expose generic-js alongside both chosen skills.
     expect(store.hiddenPoolCandidateCount()).toBe(1);
 
     // Visible Build rows expose three distinct registry candidates in their details.
@@ -828,9 +828,15 @@ describe('StackSkillStore', () => {
         {
           itemId: 'item-a',
           item: { ...angular },
-          registry: 'no-match',
-          candidateIds: [],
-          candidateAssessments: [],
+          registry: 'matched',
+          candidateIds: [sharedInstall.candidateId],
+          candidateAssessments: [
+            {
+              candidateId: sharedInstall.candidateId,
+              eligible: true,
+              rejection: { reason: 'Not for item A', stage: 'decision' },
+            },
+          ],
           outcomes: [
             {
               verdict: 'no-skill',
@@ -876,27 +882,40 @@ describe('StackSkillStore', () => {
 
     // B and its candidates remain reachable while its draft is pinned under Build.
     store.setVerdictFilter('build');
+    expect(store.visibleItemRows().map((entry) => entry.itemId)).toEqual([
+      'item-b',
+    ]);
     expect(store.hiddenPoolCandidateCount()).toBe(0);
 
-    // Returning to All and closing B's draft unpins B, so the sole Install card is now hidden.
+    // After unpinning B, A still exposes the shared candidate as a rejection.
     store.setVerdictFilter('all');
     expect(store.hiddenPoolCandidateCount()).toBe(0);
     expect(store.closeDraft().status).toBe('closed');
-    expect(store.hiddenPoolCandidateCount()).toBe(1);
+    expect(store.visibleItemRows().map((entry) => entry.itemId)).toEqual([
+      'item-a',
+    ]);
+    expect(store.hiddenPoolCandidateCount()).toBe(0);
   });
 
-  it('tracks visible row manualCandidates against the pool in hiddenPoolCandidateCount', () => {
+  it('counts rejected and manually found pool candidates when the Install row is filtered out', () => {
     const sharedInstall = makeCandidate(skillOne, false);
-    const sharedOnlyJudge: SkillJudgeResult = {
+    const otherInstall = makeCandidate(skillRejected, false);
+    const judge: SkillJudgeResult = {
       method: 'decision',
       counts: { decision: 2, normal: 0, notJudged: 0 },
       items: [
         {
           itemId: 'item-a',
           item: { ...angular },
-          registry: 'no-match',
-          candidateIds: [],
-          candidateAssessments: [],
+          registry: 'matched',
+          candidateIds: [sharedInstall.candidateId],
+          candidateAssessments: [
+            {
+              candidateId: sharedInstall.candidateId,
+              eligible: true,
+              rejection: { reason: 'Not for item A', stage: 'decision' },
+            },
+          ],
           outcomes: [
             {
               verdict: 'no-skill',
@@ -921,29 +940,41 @@ describe('StackSkillStore', () => {
               reason: 'Install for B',
               stage: 'decision',
             },
+            {
+              verdict: 'install',
+              candidateId: otherInstall.candidateId,
+              reason: 'Also install for B',
+              stage: 'decision',
+            },
           ],
           judgedBy: 'decision',
         },
       ],
-      candidates: [sharedInstall],
+      candidates: [sharedInstall, otherInstall],
       proposals: [],
       stages: [],
     };
-    store.applyRecommendationResult(makeRecommendResult(sharedOnlyJudge));
+    store.applyRecommendationResult(makeRecommendResult(judge));
+    // B exposes both Install outcomes, including the pool-only candidate.
+    store.setVerdictFilter('install');
+    expect(store.hiddenPoolCandidateCount()).toBe(0);
+    store.setVerdictFilter('all');
     store.setActiveItemId('item-a');
+    // A's detail exposes the shared rejection. Only B's other skill is hidden.
+    expect(store.residualCandidates()).toEqual([]);
     expect(store.hiddenPoolCandidateCount()).toBe(1);
 
-    // (b) A manual search result outside the pool does not change the hidden count.
+    // A manual search result outside the pool does not affect the count.
     store.setItemSearchResults('item-a', [manualSkill]);
     expect(store.hiddenPoolCandidateCount()).toBe(1);
 
-    // (a) A manual search result matching the pool candidate (canonical ID) makes it visible -> count 0.
+    // A manual match makes the second pool candidate reachable by canonical ID.
     store.setItemSearchResults('item-a', [
-      { ...skillOne, source: 'ACME/REPO', skillId: 'ONE' },
+      { ...skillRejected, source: 'OTHER/ORG', skillId: 'GENERIC-JS' },
     ]);
     expect(store.hiddenPoolCandidateCount()).toBe(0);
 
-    // (c) Clearing the per-item search result hides the pool candidate again -> count 1.
+    // Clearing the search results hides the second pool candidate again.
     store.clearItemSearchResults('item-a');
     expect(store.hiddenPoolCandidateCount()).toBe(1);
   });

@@ -1,4 +1,5 @@
 import type {
+  SkillJudgeCandidate,
   SkillJudgeItem,
   SkillJudgeStageRecord,
   SkillRecommendation,
@@ -194,6 +195,7 @@ export function toJudgedRowViews(
   itemRows: readonly JudgeItemRowView[],
   visibleItemRows: readonly JudgeItemRowView[],
   stackCoverage: readonly StackCoverageItem[],
+  candidatesById: ReadonlyMap<string, SkillJudgeCandidate>,
   selectionKeys?: ReadonlyMap<string, string>,
 ): StackSkillRowView[] {
   const coverageById = new Map(
@@ -245,6 +247,23 @@ export function toJudgedRowViews(
             install?.reason ?? entry.rejection?.reason,
           ),
           covers: covers?.size ? [...covers] : null,
+        });
+      }
+      for (const [candidateId, install] of installs) {
+        if (candidates.has(candidateId)) continue;
+        const candidate = candidatesById.get(candidateId);
+        if (!candidate) continue;
+        const covers = coversByCandidate.get(candidateId);
+        candidates.set(candidateId, {
+          ...toRegistryCandidateView(
+            candidate.skill,
+            'chosen',
+            candidate.selectionKey,
+          ),
+          candidateId,
+          stage: install.stage,
+          reason: modelReason(install.stage, install.reason),
+          covers: covers ? [...covers] : null,
         });
       }
       for (const skill of row.manualCandidates) {

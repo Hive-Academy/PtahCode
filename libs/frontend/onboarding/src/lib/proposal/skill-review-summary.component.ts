@@ -60,7 +60,7 @@ let nextSummaryDetailsId = 0;
     PtahTableComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { 'data-testid': 'stack-coverage-strip' },
+  host: { 'data-testid': 'skill-review-summary' },
   templateUrl: './skill-review-summary.component.html',
   styles: `
     :host {
@@ -102,16 +102,21 @@ export class SkillReviewSummaryComponent {
     return [
       { label: 'Stack items', value: items },
       { label: 'Covered', value: covered },
-      { label: 'To build', value: build },
-      { label: 'No skill needed', value: noSkill },
+      ...(this.judge()
+        ? [
+            { label: 'To build', value: build },
+            { label: 'No skill needed', value: noSkill },
+          ]
+        : []),
       { label: 'Skills found', value: pool },
     ];
   });
 
   protected readonly summary = computed(() => {
     const judge = this.judge();
-    if (!judge || judge.method === 'none') {
-      return 'Sorted by registry installs. The AI did not judge these skills.';
+    if (!judge) return 'Showing registry order.';
+    if (judge.method === 'none') {
+      return `AI review is unavailable. Showing registry order (${judge.counts.notJudged} not judged).`;
     }
 
     const { decision, normal, notJudged } = judge.counts;

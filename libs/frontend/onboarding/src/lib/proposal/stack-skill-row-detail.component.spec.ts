@@ -134,7 +134,7 @@ describe('StackSkillRowDetailComponent', () => {
     });
     fixture.detectChanges();
     expect(searchOpener.disabled).toBe(true);
-    expect(document.activeElement).toBe(root.querySelector('h4'));
+    expect(document.activeElement).toBe(root.querySelector('h3'));
     expect(root.querySelector('[role="status"]')?.textContent).toContain(
       'Searching for “Angular”',
     );

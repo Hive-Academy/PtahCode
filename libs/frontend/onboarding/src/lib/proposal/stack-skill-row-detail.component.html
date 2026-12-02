@@ -178,9 +178,9 @@
 
   @if (mode() === 'judged' && searchState) {
     <section class="min-w-0" [attr.aria-busy]="searchState.searching">
-      <h4 #resultsHeading tabindex="-1" class="font-medium">
+      <h3 #resultsHeading tabindex="-1" class="font-medium">
         Results for “{{ searchState.query }}”
-      </h4>
+      </h3>
       @if (searchState.searching) {
         <p role="status">Searching for “{{ searchState.query }}”…</p>
       } @else if (searchState.error) {

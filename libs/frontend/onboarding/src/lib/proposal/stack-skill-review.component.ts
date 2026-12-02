@@ -363,6 +363,7 @@ export class StackSkillReviewComponent {
         store.itemRows(),
         store.visibleItemRows(),
         store.stackCoverage(),
+        store.candidateById(),
         store.selectionKeyByCandidateId(),
       );
     }

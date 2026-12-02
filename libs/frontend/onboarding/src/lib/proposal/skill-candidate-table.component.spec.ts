@@ -86,10 +86,37 @@ describe('SkillCandidateTableComponent', () => {
         .map((element) => element.textContent)
         .join(' '),
     ).toContain('12,400 installs');
+  });
 
-    const second = setup().root.querySelector('input');
-    expect(second?.id).not.toBe(checkbox?.id);
-    expect(second?.getAttribute('aria-describedby')).not.toBe(metaId);
+  it('gives the same candidate distinct checkbox and description ids in two tables', () => {
+    const ids = [setup().root, setup().root].map((root) => {
+      const checkbox = root.querySelector('input');
+      const descriptionId = checkbox?.getAttribute('aria-describedby');
+      expect(checkbox?.id).toBeTruthy();
+      expect(descriptionId).toBeTruthy();
+      expect(root.querySelector(`[id="${descriptionId}"]`)).not.toBeNull();
+      return { checkboxId: checkbox?.id, descriptionId };
+    });
+    expect(ids[0].checkboxId).not.toBe(ids[1].checkboxId);
+    expect(ids[0].descriptionId).not.toBe(ids[1].descriptionId);
+  });
+
+  it('keeps installed candidates selectable and describes the reinstall action', () => {
+    const { root } = setup([
+      entry,
+      { ...entry, candidateId: 'other', installed: false },
+    ]);
+    const [installed, available] = root.querySelectorAll('input');
+    const hint = 'Installed. Selecting it reinstalls it.';
+    expect(installed.disabled).toBe(false);
+    expect(
+      root.querySelector(`[id="${installed.getAttribute('aria-describedby')}"]`)
+        ?.textContent,
+    ).toContain(hint);
+    expect(
+      root.querySelector(`[id="${available.getAttribute('aria-describedby')}"]`)
+        ?.textContent,
+    ).not.toContain(hint);
   });
 
   it('emits the case-preserving selection key and disables selection while busy', () => {
