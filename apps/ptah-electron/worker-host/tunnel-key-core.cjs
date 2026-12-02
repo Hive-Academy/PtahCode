@@ -279,7 +279,11 @@ function makeHelper({ paths, run, io = fs, signal, pause }) {
       syncDirectory(dir);
     } finally {
       if (!renamed) {
-        io.unlinkSync(temp);
+        try {
+          io.unlinkSync(temp);
+        } catch {
+          // Preserve the failure that prevented publication.
+        }
       }
     }
   }
@@ -800,6 +804,12 @@ function makeHelper({ paths, run, io = fs, signal, pause }) {
     const lines = state.keys.map(keyLine);
     const index = lines.indexOf(keyLine(request));
     if (index < 0) {
+      requireState(
+        !state.keys.some(
+          ({ tag, blob }) => tag === request.tag || blob === request.blob,
+        ),
+        'key-conflict',
+      );
       return;
     }
     lines.splice(index, 1);

@@ -855,6 +855,7 @@ export const MachineSecurityStateSchema = z
     tunnel: z.enum(['normal', 'not-hardened', 'verified', 'cleanup-pending']),
     keyring: MachineKeyringStateSchema,
     credentialStorage: MachineCredentialStorageSchema,
+    remoteRevocation: z.literal('unknown').optional(),
   })
   .refine(
     ({ profile, profileState }) =>

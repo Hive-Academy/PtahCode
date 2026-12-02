@@ -471,6 +471,11 @@ it('uses fixed text for worker errors and maps SSH failures', () => {
   );
   expect(ssh).toMatchObject({ errorCode: 'MACHINE_VERSION_MISMATCH' });
   expect(ssh.message).not.toContain(secret);
+  const trust = mapMachineError(
+    new SshWorkerCommandError('trust-required', secret),
+  );
+  expect(trust).toMatchObject({ errorCode: 'MACHINE_TRUST_REQUIRED' });
+  expect(trust.message).not.toContain(secret);
 });
 
 it('logs an unknown machine error while returning fixed user text', () => {

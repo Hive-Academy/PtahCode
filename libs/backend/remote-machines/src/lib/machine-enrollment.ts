@@ -61,6 +61,7 @@ type NoIssuance = {
     | 'cleanup-pending'
     | 'invalid-selection'
     | 'operator-unavailable'
+    | 'trust-required'
     | 'worker-unreachable'
     | 'incompatible-worker'
     | 'code-rejected'
@@ -144,6 +145,7 @@ async function revokeWithDeadline(revokeSelf: () => Promise<void>) {
 
 function operatorFailure(error: unknown): NoIssuance {
   if (error instanceof SshWorkerCommandError) {
+    if (error.code === 'trust-required') return { status: 'trust-required' };
     if (error.code === 'operator-unavailable')
       return { status: 'operator-unavailable' };
     if (error.code === 'version-mismatch' || error.code === 'invalid-output') {
@@ -418,10 +420,13 @@ export class MachineEnrollment {
     try {
       await this.security.update(machineId, (record) => {
         if (record?.credential?.pending?.slot !== slotId) return record;
-        const committedSlot = record.credential.committedSlot;
+        const { committedSlot, remoteRevocation } = record.credential;
         return {
           ...record,
-          credential: committedSlot ? { committedSlot } : undefined,
+          credential:
+            committedSlot || remoteRevocation
+              ? { committedSlot, remoteRevocation }
+              : undefined,
         };
       });
       return 'removed';

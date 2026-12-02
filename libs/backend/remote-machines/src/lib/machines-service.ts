@@ -31,7 +31,10 @@ import {
   type WorkerMethodResult,
 } from '@ptah-extension/worker-protocol';
 import type { MachineRegistry, MachineRegistryData } from './machine-registry';
-import type { MachineTokenStore } from './machine-token-store';
+import {
+  MachineCredentialProtectionError,
+  type MachineTokenStore,
+} from './machine-token-store';
 import {
   MachineConnection,
   type MachineConnectionOptions,
@@ -150,6 +153,7 @@ export class MachineServiceError extends Error {
     readonly code:
       | 'MACHINE_NOT_FOUND_OR_FORBIDDEN'
       | 'MACHINE_PAIRING_REJECTED'
+      | 'MACHINE_RE_PAIR_REQUIRED'
       | 'MACHINE_UNREACHABLE',
     message: string,
     readonly enrollment?: MachineEnrollmentOutcome,
@@ -327,11 +331,18 @@ export class MachinesService {
     const policy = resolveMachineSecurityProfile(
       record?.profile ?? LEGACY_PROFILE,
     ).effective.tokenStorage;
-    const token: unknown = await this.options.tokens.get(
-      id,
-      policy,
-      record?.credential?.committedSlot,
-    );
+    const rePair = () =>
+      new MachineServiceError(
+        'MACHINE_RE_PAIR_REQUIRED',
+        'Pair the machine again to restore its credential.',
+      );
+    if (record?.credential?.remoteRevocation === 'unknown') throw rePair();
+    const token: unknown = await this.options.tokens
+      .get(id, policy, record?.credential?.committedSlot)
+      .catch((error: unknown) => {
+        if (error instanceof MachineCredentialProtectionError) throw rePair();
+        throw error;
+      });
     if (token !== undefined && typeof token !== 'string')
       throw blocked('Machine credential has an invalid format');
     return token;
@@ -595,19 +606,28 @@ export class MachinesService {
     this.active();
     let token: string | undefined;
     let record: MachineSecurityRecord | undefined;
+    let reason: Runtime['reason'];
     try {
       record = await this.options.security.read(entry.machineId);
       token = await this.readToken(entry.machineId, record);
-    } catch {
-      this.options.logger?.error(
-        'Could not load machine credential or security settings.',
-      );
+    } catch (error) {
+      if (
+        error instanceof MachineServiceError &&
+        error.code === 'MACHINE_RE_PAIR_REQUIRED'
+      ) {
+        reason = 're-pair-required';
+      } else {
+        this.options.logger?.error(
+          'Could not load machine credential or security settings.',
+        );
+      }
     }
     this.active();
     // Assign the transport after constructing its requirements. The callbacks run on use.
     const state = {
       entry,
       token,
+      reason,
       revision: this.retiredRevisions.get(entry.machineId) ?? 0,
       signal: new AbortController(),
       stateUpdate: 0,
@@ -705,11 +725,12 @@ export class MachinesService {
     );
     const hasCredential = Boolean(
       machine.token ||
-      record?.credential?.committedSlot ||
+      (record?.credential?.committedSlot && credentialStorage !== 'none') ||
       credentialStorage === 'keyring' ||
       credentialStorage === 'plaintext',
     );
     const rePair =
+      record?.credential?.remoteRevocation === 'unknown' ||
       machine.reason === 're-pair-required' ||
       machine.reason === 'worker-identity-changed';
     const cleanupPending = Boolean(
@@ -741,6 +762,7 @@ export class MachinesService {
             : 'not-hardened',
       keyring,
       credentialStorage,
+      remoteRevocation: record?.credential?.remoteRevocation,
     };
   }
 
@@ -796,11 +818,23 @@ export class MachinesService {
       const { machines } = await this.options.registry.read();
       if (!this.reconciled) {
         try {
-          // Reconcile metadata without replaying a remote change during boot.
-          await this.options.security.reconcile(
+          // Reconcile once per boot and leave live enrollment to its owner.
+          const pending = await this.options.security.reconcile(
             new Set(machines.map((item) => item.machineId)),
           );
           this.reconciled = true;
+          for (const [id, record] of pending) {
+            const slot = record.credential?.pending?.slot;
+            if (!slot || this.pairing.has(id)) continue;
+            try {
+              await this.options.tokens.deletePending(id, slot);
+              await this.options.security.recoverCredential(id, slot);
+            } catch {
+              this.options.logger?.error(
+                'Could not recover a staged machine credential.',
+              );
+            }
+          }
         } catch {
           this.options.logger?.error(
             'Could not reconcile machine security data.',
@@ -835,8 +869,8 @@ export class MachinesService {
         'Machine already added',
       );
     const entry = { machineId: randomUUID(), alias };
-    await this.options.registry.write({ machines: [...data.machines, entry] });
     await this.options.security.update(entry.machineId, () => ({ profile }));
+    await this.options.registry.write({ machines: [...data.machines, entry] });
     return this.create(entry);
   }
 
@@ -1662,6 +1696,7 @@ export class MachinesService {
         }
         const slot = record?.credential?.committedSlot;
         let credentialExisted: boolean;
+        let keepRuntime = false;
         try {
           try {
             const [credential, legacy] = await Promise.all([
@@ -1687,18 +1722,26 @@ export class MachinesService {
               machines: data.machines.filter((item) => item !== entry),
             });
           } catch {
+            keepRuntime = true;
+            if (machine) {
+              machine.token = undefined;
+              machine.connection.clearToken();
+              this.publish(machine);
+            }
             throw blocked(
               'Could not update the machine registry. Retry removal.',
               { reason: 'local-delete-failed' },
             );
           }
         } finally {
-          if (machine) {
-            this.retiredRevisions.set(machineId, machine.revision + 1);
-            machine.signal.abort();
-            machine.connection.dispose();
+          if (!keepRuntime) {
+            if (machine) {
+              this.retiredRevisions.set(machineId, machine.revision + 1);
+              machine.signal.abort();
+              machine.connection.dispose();
+            }
+            this.machines.delete(machineId);
           }
-          this.machines.delete(machineId);
         }
         this.retiredRevisions.delete(machineId);
         try {

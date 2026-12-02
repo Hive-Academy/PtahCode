@@ -11,6 +11,12 @@ type ValueProtection = ReturnType<
 
 const PREFERRED = 'keyring-preferred';
 
+export class MachineCredentialProtectionError extends Error {
+  constructor() {
+    super('Machine credential protection could not be verified');
+  }
+}
+
 export class MachineTokenStore {
   constructor(private readonly secrets: ISecretStorage) {}
 
@@ -88,7 +94,7 @@ export class MachineTokenStore {
       const protection = this.protection(key);
       if (protection === 'missing') return undefined;
       if (protection !== 'protected') {
-        throw new Error('Machine credential protection could not be verified');
+        throw new MachineCredentialProtectionError();
       }
     }
 

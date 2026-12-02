@@ -696,6 +696,37 @@ describeLinux('tunnel-key helper', () => {
     expect(fs.existsSync(h.dropIn)).toBe(false);
   });
 
+  it('restores prior authorized_keys bytes and ownership after a second install fails after rename', () => {
+    h.execute();
+    const prior = fs.readFileSync(h.keys);
+    const sync = h.io.fsyncSync;
+    let injected = false;
+    h.io.fsyncSync = (fd) => {
+      if (
+        !injected &&
+        h.io.fstatSync(fd).isDirectory() &&
+        h.read().includes(blob(2))
+      ) {
+        injected = true;
+        throw new Error('injected directory fsync failure');
+      }
+      sync(fd);
+    };
+    expect(() =>
+      h.execute(
+        'install',
+        encode({ ...request, tag: 'other', publicKey: `ssh-ed25519 ${blob(2)}` }),
+      ),
+    ).toThrow('injected directory fsync failure');
+    expect(fs.readFileSync(h.keys)).toEqual(prior);
+    const { mode, uid: owner, gid } = h.io.lstatSync(h.keys);
+    expect({ mode: mode & 0o777, uid: owner, gid }).toEqual({
+      mode: 0o600,
+      uid,
+      gid: uid,
+    });
+  });
+
   it('retries after a crash left the verified drop-in and account without a key', () => {
     h.execute();
     const config = fs.readFileSync(h.dropIn);
@@ -717,7 +748,18 @@ describeLinux('tunnel-key helper', () => {
     h.execute();
     h.execute('install', encode(other));
     h.calls.length = 0;
-    h.execute('remove', encode({ ...other, tag: request.tag }));
+    expect(() =>
+      h.execute('remove', encode({ ...other, tag: request.tag })),
+    ).toThrow('key-conflict');
+    expect(() =>
+      h.execute('remove', encode({ ...other, tag: 'different' })),
+    ).toThrow('key-conflict');
+    expect(() =>
+      h.execute(
+        'remove',
+        encode({ ...other, publicKey: `ssh-ed25519 ${blob(3)}` }),
+      ),
+    ).toThrow('key-conflict');
     expect(h.read()).toBe(
       keyLine(request.tag, blob(1)) + keyLine(other.tag, blob(2)),
     );
@@ -731,6 +773,33 @@ describeLinux('tunnel-key helper', () => {
     expect(h.calls.every((call) => /^(flock|getent|id) /.test(call))).toBe(
       true,
     );
+  });
+
+  it('preserves keys on a remove rename failure even when temp cleanup also fails', () => {
+    h.execute();
+    const prior = fs.readFileSync(h.keys);
+    h.io.renameSync = () => {
+      throw new Error('injected rename failure');
+    };
+    h.io.unlinkSync = () => {
+      throw new Error('injected temp cleanup failure');
+    };
+    expect(() => h.execute('remove')).toThrow('injected rename failure');
+    expect(fs.readFileSync(h.keys)).toEqual(prior);
+  });
+
+  it('can retry removal after directory fsync fails after rename', () => {
+    h.execute();
+    const sync = h.io.fsyncSync;
+    h.io.fsyncSync = (fd) => {
+      if (h.io.fstatSync(fd).isDirectory()) {
+        throw new Error('injected directory fsync failure');
+      }
+      sync(fd);
+    };
+    expect(() => h.execute('remove')).toThrow('injected directory fsync failure');
+    expect(h.read()).toBe('');
+    expect(() => h.execute('remove')).not.toThrow();
   });
 
   it('runs through a real advisory lock before reading concurrent writes', async () => {

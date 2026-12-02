@@ -549,6 +549,28 @@ describe('SshTunnelKeyProvisioner', () => {
     expect((await store.read(options.machineId))?.pendingCleanup).toBeDefined();
   });
 
+  it('retains the cleanup journal when the remove helper reports a key conflict', async () => {
+    const result = await sut.install(options);
+    expect(result).toMatchObject({ status: 'verified' });
+    const record = await store.read(options.machineId);
+    const tunnelKey = record?.tunnelKey ?? record?.pendingCleanup;
+    if (!tunnelKey) throw new Error('Missing tunnel key');
+    operator.mockResolvedValueOnce({
+      code: 1,
+      stdout: ready,
+      stderr: 'ptah-tunnel-key: key-conflict\n',
+    });
+    await expect(
+      sut.cleanup({ ...options, operationId: tunnelKey.operationId }),
+    ).resolves.toMatchObject({
+      status: 'pending',
+      operationId: tunnelKey.operationId,
+    });
+    expect((await store.read(options.machineId))?.pendingCleanup).toEqual(
+      tunnelKey,
+    );
+  });
+
   it('journals committed removal even when trust changes and clears it only after the original pinned retry', async () => {
     const result = await sut.install(options);
     if (result.status !== 'verified')

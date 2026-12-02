@@ -34,6 +34,8 @@ const USER_TEXT = {
   MACHINE_NOT_FOUND_OR_FORBIDDEN:
     'The machine or session was not found or access is denied.',
   MACHINE_PAIRING_REJECTED: 'The worker rejected pairing.',
+  MACHINE_RE_PAIR_REQUIRED: 'Pair the machine again to restore its credential.',
+  MACHINE_TRUST_REQUIRED: 'Verify the SSH host key before retrying.',
   SESSION_DRIVEN_ELSEWHERE: 'This session is driven elsewhere.',
   SESSION_DRIVER_LOCK_UNAVAILABLE: 'The session driver lock is unavailable.',
   MACHINE_UNREACHABLE: 'The machine is unreachable.',
@@ -53,6 +55,8 @@ export function mapMachineError(error: unknown): Error {
   if (error instanceof SshHostTrustError)
     return userError('MACHINE_UNREACHABLE');
   if (error instanceof MachineServiceError) return userError(error.code);
+  if (error instanceof SshWorkerCommandError && error.code === 'trust-required')
+    return userError('MACHINE_TRUST_REQUIRED');
   if (error instanceof SshWorkerCommandError)
     return userError(
       error.code === 'version-mismatch' || error.code === 'invalid-output'

@@ -234,7 +234,7 @@ it.each([
     'operator@worker.example.test: Permission denied (publickey).',
     'operator-unavailable',
   ],
-  ['Host key verification failed.', 'unreachable'],
+  ['Host key verification failed.', 'trust-required'],
 ])(
   'classifies SSH failures without exposing stderr (%p)',
   async (stderr, code) => {

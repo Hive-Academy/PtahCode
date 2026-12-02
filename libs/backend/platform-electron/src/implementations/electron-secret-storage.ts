@@ -17,6 +17,7 @@
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
+import { randomUUID } from 'node:crypto';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import type { IEvent, SecretChangeEvent } from '@ptah-extension/platform-core';
 import { createEvent } from '@ptah-extension/platform-core';
@@ -136,8 +137,9 @@ export class ElectronSecretStorage implements ISecretStorage {
         );
         stored = PLAIN_MARKER + value;
       }
-      this.secrets = { ...this.secrets, [key]: stored };
-      await this.persist(this.secrets);
+      const next = { ...this.secrets, [key]: stored };
+      await this.persist(next);
+      this.secrets = next;
     });
     this.fireChange({ key });
   }
@@ -169,8 +171,10 @@ export class ElectronSecretStorage implements ISecretStorage {
   async delete(key: string): Promise<void> {
     await this.enqueueWrite(async () => {
       if (!Object.hasOwn(this.secrets, key)) return;
-      delete this.secrets[key];
-      await this.persist(this.secrets);
+      const next = { ...this.secrets };
+      delete next[key];
+      await this.persist(next);
+      this.secrets = next;
       this.fireChange({ key });
     });
   }
@@ -192,12 +196,19 @@ export class ElectronSecretStorage implements ISecretStorage {
   private async persist(secrets: Record<string, string>): Promise<void> {
     const dir = path.dirname(this.filePath);
     await fsPromises.mkdir(dir, { recursive: true });
-    const tmpPath = this.filePath + '.tmp';
-    await fsPromises.writeFile(
-      tmpPath,
-      JSON.stringify(secrets, null, 2),
-      'utf-8',
-    );
-    await fsPromises.rename(tmpPath, this.filePath);
+    const tmpPath = path.join(dir, `.secrets-${randomUUID()}.tmp`);
+    const handle = await fsPromises.open(tmpPath, 'wx', 0o600);
+    try {
+      try {
+        await handle.writeFile(JSON.stringify(secrets, null, 2), 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fsPromises.rename(tmpPath, this.filePath);
+    } catch (error) {
+      await fsPromises.unlink(tmpPath).catch(() => undefined);
+      throw error;
+    }
   }
 }

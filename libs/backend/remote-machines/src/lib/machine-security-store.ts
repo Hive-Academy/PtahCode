@@ -43,6 +43,7 @@ const tunnelKeySchema = z.strictObject({
 const credentialJournalSchema = z
   .strictObject({
     committedSlot: referenceSchema.optional(),
+    remoteRevocation: z.literal('unknown').optional(),
     pending: z
       .strictObject({
         slot: referenceSchema,
@@ -130,6 +131,21 @@ export class MachineSecurityStore {
         throw new Error('Machine credential slot is no longer pending.');
       }
       return { ...record, credential: { committedSlot: slot } };
+    });
+  }
+
+  /** Call after deleting the staged slot during boot recovery. */
+  recoverCredential(machineId: string, slot: string): Promise<void> {
+    referenceSchema.parse(slot);
+    return this.update(machineId, (record) => {
+      if (record?.credential?.pending?.slot !== slot) return record;
+      return {
+        ...record,
+        credential: {
+          committedSlot: record.credential.committedSlot,
+          remoteRevocation: 'unknown',
+        },
+      };
     });
   }
 

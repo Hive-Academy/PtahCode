@@ -166,6 +166,19 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
     expect(Object.keys(parsed)).toContain('key');
   });
 
+  (process.platform === 'win32' ? it.skip : it)(
+    'publishes secrets with owner-only permissions',
+    async () => {
+      const provider = new ElectronSecretStorage(
+        storage,
+        createEncryptingSafeStorage(),
+      );
+      await provider.store('key', 'value');
+      const { mode } = await fs.stat(path.join(storage, 'secrets.json'));
+      expect(mode & 0o777).toBe(0o600);
+    },
+  );
+
   it('secrets survive a provider restart (file reload path)', async () => {
     const first = new ElectronSecretStorage(
       storage,
@@ -365,24 +378,35 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
       createEncryptingSafeStorage(),
     );
     await expect(provider.store('k1', 'v1')).rejects.toBeDefined();
+    await expect(provider.get('k1')).resolves.toBeUndefined();
     // Now remove the blocker so the next persist can succeed via the error
     // branch — the chain must not be permanently broken.
     await fs.rm(blocker, { force: true });
+    await provider.store('k1', 'v1');
+    const restarted = new ElectronSecretStorage(
+      unreachable,
+      createEncryptingSafeStorage(),
+    );
+    await expect(restarted.get('k1')).resolves.toBe('v1');
     await expect(provider.store('k2', 'v2')).resolves.toBeUndefined();
   });
 
   it('delete recovers when a previous persist rejected (then-error branch)', async () => {
-    const blocker = path.join(storage, 'blocker2');
-    await fs.writeFile(blocker, 'not-a-dir', 'utf-8');
-    const unreachable = path.join(blocker, 'nested');
-    const provider = new ElectronSecretStorage(
-      unreachable,
-      createEncryptingSafeStorage(),
-    );
-    // Seed in-memory so delete() does not early-return on missing key.
-    await expect(provider.store('to-del', 'x')).rejects.toBeDefined();
-    await fs.rm(blocker, { force: true });
+    const safeStorage = createEncryptingSafeStorage();
+    const provider = new ElectronSecretStorage(storage, safeStorage);
+    const file = path.join(storage, 'secrets.json');
+    const saved = path.join(storage, 'saved.json');
+    await provider.store('to-del', 'x');
+    await fs.rename(file, saved);
+    await fs.mkdir(file);
+    await expect(provider.delete('to-del')).rejects.toBeDefined();
+    await expect(provider.get('to-del')).resolves.toBe('x');
+    await fs.rmdir(file);
+    await fs.rename(saved, file);
     await expect(provider.delete('to-del')).resolves.toBeUndefined();
+    await expect(
+      new ElectronSecretStorage(storage, safeStorage).get('to-del'),
+    ).resolves.toBeUndefined();
   });
 
   it('get on a corrupted (non-base64) encrypted value returns undefined', async () => {

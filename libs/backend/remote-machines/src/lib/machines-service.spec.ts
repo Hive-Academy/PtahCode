@@ -313,7 +313,7 @@ async function fixture({
     connections.set(options.machineId, connection);
     return connection;
   });
-  const service = new MachinesService({
+  const options: MachinesServiceOptions = {
     registry,
     security,
     trust,
@@ -331,7 +331,9 @@ async function fixture({
     sshAliases,
     logger,
     ptahVersion: '1',
-  });
+  };
+  const service = new MachinesService(options);
+  let running = service;
   services.push(service);
   if (autoList) await service.list();
   function connection(id = 'local') {
@@ -341,6 +343,16 @@ async function fixture({
   }
   return {
     service,
+    restart() {
+      running.dispose();
+      running = new MachinesService({
+        ...options,
+        registry: new MachineRegistry(registry.path),
+        security: new MachineSecurityStore(security.path),
+      });
+      services.push(running);
+      return running;
+    },
     createConnection,
     broadcastMessage,
     sshAliases,
@@ -378,6 +390,119 @@ describe('MachinesService', () => {
       'host',
       'other',
     ]);
+  });
+
+  it('does not publish a registry row if the security write fails', async () => {
+    const { service, registry, security, restart } = await fixture();
+    const write = jest.spyOn(registry, 'write');
+    jest.spyOn(security, 'update').mockRejectedValueOnce(new Error('disk failed'));
+    await expect(service.add('other', strict)).rejects.toThrow('disk failed');
+    expect(write).not.toHaveBeenCalled();
+    await expect(restart().list()).resolves.toMatchObject({
+      machines: [{ alias: 'host' }],
+    });
+  });
+
+  it('keeps the chosen profile through a registry write failure and retires the orphan at boot', async () => {
+    const { service, registry, security, restart } = await fixture();
+    const write = jest
+      .spyOn(registry, 'write')
+      .mockRejectedValueOnce(new Error('disk failed'));
+    await expect(service.add('other', strict)).rejects.toThrow('disk failed');
+    const orphan = write.mock.calls[0][0].machines.find(
+      ({ alias }) => alias === 'other',
+    );
+    if (!orphan) throw new Error('Missing unpublished registry entry');
+    await expect(security.read(orphan.machineId)).resolves.toEqual({
+      profile: strict,
+    });
+    await expect(restart().list()).resolves.toMatchObject({
+      machines: [{ alias: 'host' }],
+    });
+    await expect(security.read(orphan.machineId)).resolves.toBeUndefined();
+  });
+
+  it('recovers a staged credential on restart and requires re-pairing', async () => {
+    const h = await fixture();
+    const stagedKey = 'remote-machine-pending:local:staged';
+    const committedKey = 'remote-machine-pending:local:committed';
+    h.data.set(stagedKey, 'staged-secret');
+    h.data.set(committedKey, 'committed-secret');
+    await h.security.update('local', (record) =>
+      record && {
+        ...record,
+        credential: {
+          committedSlot: 'committed',
+          pending: { slot: 'staged', issuedId: 'issued' },
+        },
+      },
+    );
+    const restarted = h.restart();
+    await expect(restarted.list()).resolves.toMatchObject({
+      machines: [
+        {
+          state: 'unpaired',
+          security: {
+            pairing: 're-pair-required',
+            remoteRevocation: 'unknown',
+            tunnel: 'normal',
+          },
+        },
+      ],
+    });
+    expect(h.removeSecret).toHaveBeenCalledWith(stagedKey);
+    expect(h.data.has(stagedKey)).toBe(false);
+    expect(h.data.get(committedKey)).toBe('committed-secret');
+    expect((await h.security.read('local'))?.credential).toEqual({
+      committedSlot: 'committed',
+      remoteRevocation: 'unknown',
+    });
+    expect(h.connection().connectMock).not.toHaveBeenCalled();
+    await expect(restarted.retry('local')).rejects.toMatchObject({
+      code: 'MACHINE_RE_PAIR_REQUIRED',
+    });
+    await expect(restarted.pair('local', code, pairOptions)).resolves.toMatchObject({
+      machine: { security: { pairing: 'paired' } },
+    });
+    expect(
+      (await h.security.read('local'))?.credential?.remoteRevocation,
+    ).toBeUndefined();
+  });
+
+  it('retains the staged journal after a failed boot deletion and recovers it on the next boot', async () => {
+    const pending = { slot: 'staged' };
+    const h = await fixture({
+      record: { profile: lan, pin, credential: { pending } },
+      autoList: false,
+    });
+    h.removeSecret.mockRejectedValueOnce(new Error('provider failed'));
+    await expect(h.service.list()).resolves.toMatchObject({
+      machines: [{ security: { tunnel: 'cleanup-pending' } }],
+    });
+    expect((await h.security.read('local'))?.credential?.pending).toEqual(pending);
+    await expect(h.restart().list()).resolves.toMatchObject({
+      machines: [{ security: { pairing: 're-pair-required', tunnel: 'normal' } }],
+    });
+    expect((await h.security.read('local'))?.credential?.pending).toBeUndefined();
+  });
+
+  it('requires re-pairing for an unmarked token under a keyring-required profile', async () => {
+    const h = await fixture({
+      oldToken: true,
+      protectedStorage: true,
+      record: {
+        profile: { preset: 'strict', overrides: {} },
+        pin,
+        tunnelKey,
+      },
+    });
+    await expect(h.service.list()).resolves.toMatchObject({
+      machines: [{ security: { pairing: 're-pair-required' } }],
+    });
+    await expect(h.service.retry('local')).rejects.toMatchObject({
+      code: 'MACHINE_RE_PAIR_REQUIRED',
+    });
+    expect(h.get).not.toHaveBeenCalled();
   });
 
   it('uses pinned status and discovery and binds All selection to that inventory', async () => {
@@ -1144,12 +1269,16 @@ describe('MachinesService parity regressions', () => {
       code: 'MACHINE_UNREACHABLE',
     });
     expect(h.data.has('remote-machine:local:token')).toBe(false);
-    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(dispose).not.toHaveBeenCalled();
     expect((await h.registry.read()).machines).toHaveLength(1);
     await expect(h.service.list()).resolves.toMatchObject({
       machines: [{ machineId: 'local', state: 'unpaired' }],
     });
-    expect(h.connection()).not.toBe(conn);
+    expect(h.connection()).toBe(conn);
+    await expect(h.service.remove('local')).resolves.toMatchObject({
+      removed: true,
+    });
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 
   it('serializes add and offline removal while deleting local credentials', async () => {

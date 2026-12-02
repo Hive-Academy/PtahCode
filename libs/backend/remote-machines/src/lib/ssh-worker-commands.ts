@@ -16,6 +16,7 @@ export class SshWorkerCommandError extends Error {
       | 'invalid-output'
       | 'invalid-options'
       | 'pin-required'
+      | 'trust-required'
       | 'operator-unavailable',
     message: string,
   ) {
@@ -217,6 +218,15 @@ export async function runSshWorkerCommand(
       if (settled) return;
       settled = true;
       cleanup();
+      if (code === 255 && /^Host key verification failed\.?\r?$/m.test(stderr)) {
+        reject(
+          new SshWorkerCommandError(
+            'trust-required',
+            'Verify the SSH host key before retrying.',
+          ),
+        );
+        return;
+      }
       if (
         code === 255 &&
         /^(?:[^\s]+: Permission denied(?: \([^\r\n]+\))?\.?|No more authentication methods to try\.)$/im.test(

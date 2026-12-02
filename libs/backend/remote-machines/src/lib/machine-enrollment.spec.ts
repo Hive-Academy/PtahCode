@@ -283,6 +283,17 @@ it('leaves manual selected enrollment available without an operator login', asyn
   });
 });
 
+it('requires renewed trust when SSH host verification fails during enrollment', async () => {
+  const f = await setup();
+  f.run.mockRejectedValue(
+    new workerCommands.SshWorkerCommandError('trust-required', 'SSH diagnostic'),
+  );
+  await expect(
+    f.enrollment.enroll({ ...f.request, operator, method: { kind: 'ssh' } }),
+  ).resolves.toEqual({ status: 'trust-required' });
+  expect(f.exchange).not.toHaveBeenCalled();
+});
+
 it('revalidates explicit All before exchange and again while the client is open', async () => {
   const f = await setup();
   await expect(f.enrollment.enroll(all(f.request))).resolves.toMatchObject({

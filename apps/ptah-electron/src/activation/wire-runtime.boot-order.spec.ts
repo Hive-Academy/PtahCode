@@ -295,11 +295,15 @@ describe('Electron Machines startup', () => {
         unpaired,
         pending,
       ]);
-      expect((await security.read(pending.machineId))?.credential).toEqual(
-        journal,
-      );
+      // Boot recovers the staged slot: the journal is cleared and re-pairing is required.
+      expect((await security.read(pending.machineId))?.credential).toEqual({
+        remoteRevocation: 'unknown',
+      });
       expect(calls.get('unpaired')).not.toHaveBeenCalled();
-      expect(deleteSecret).not.toHaveBeenCalled();
+      // Only the staged pending slot is deleted. Committed tokens stay.
+      expect(deleteSecret.mock.calls).toEqual([
+        ['remote-machine-pending:pending:retained-slot'],
+      ]);
       expect(store).not.toHaveBeenCalled();
       expect(sshCommand).not.toHaveBeenCalled();
       coordinator.abort();

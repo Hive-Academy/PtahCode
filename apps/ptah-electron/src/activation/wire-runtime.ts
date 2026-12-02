@@ -322,7 +322,11 @@ export async function reconnectRemoteMachines(
     // Retained cleanup belongs to recovery, not the reconnect path.
     await Promise.all(
       registered.map(async ({ machineId, security }) => {
-        if (security?.tunnel === 'cleanup-pending') return;
+        if (
+          security?.tunnel === 'cleanup-pending' ||
+          security?.pairing === 're-pair-required'
+        )
+          return;
         try {
           await machines.retry(machineId);
         } catch {
