@@ -1,0 +1,221 @@
+<ptah-table
+  #table
+  size="xs"
+  density="compact"
+  [label]="label()"
+  [columns]="tableColumns()"
+  [collapseBelow]="640"
+  class="text-[length:var(--ptah-text-hint-size)]"
+>
+  <thead>
+    <tr>
+      @for (column of tableColumns(); track column.id) {
+        @if (column.id === 'installs') {
+          <th scope="col" ptahColumn="installs" ptahNumeric>Installs</th>
+        } @else {
+          <th scope="col" [ptahColumn]="column.id">
+            <span
+              [class.sr-only]="column.id === 'select' || column.id === 'link'"
+            >
+              {{ column.label }}
+            </span>
+          </th>
+        }
+      }
+    </tr>
+  </thead>
+  <tbody>
+    @for (row of rows(); track row.candidateId) {
+      @let sourceInMeta =
+        !columnIds().has('source') || table.isColumnHidden('source');
+      @let installsInMeta =
+        !columnIds().has('installs') || table.isColumnHidden('installs');
+      @let reasonInMeta =
+        !columnIds().has('reason') || table.isColumnHidden('reason');
+      @let coversColumn = columnIds().has('covers');
+      @let coversInMeta =
+        coversColumn ? table.isColumnHidden('covers') : reasonInMeta;
+      @let idInMeta =
+        sourceInMeta ||
+        table.isColumnHidden('installs') ||
+        table.isColumnHidden('reason') ||
+        table.isColumnHidden('covers');
+      <ng-template #evidence>
+        @if (row.covers?.length) {
+          Covers:
+          @for (item of row.covers; track item; let last = $last) {
+            @if (item === highlightItem()) {
+              <strong>{{ item }}</strong>
+            } @else {
+              {{ item }}
+            }
+            @if (!last) {
+              ,
+            }
+          }
+        }
+        @if (row.rawEvidence) {
+          <span class="block">Evidence: {{ row.rawEvidence }}</span>
+        }
+      </ng-template>
+      <tr data-testid="skill-candidate-row">
+        @for (column of tableColumns(); track column.id) {
+          @switch (column.id) {
+            @case ('select') {
+              <td ptahColumn="select" class="w-1">
+                <input
+                  ptahCheckbox
+                  type="checkbox"
+                  [id]="row.id"
+                  [checked]="selectedKeys().has(row.selectionKey)"
+                  [disabled]="busy()"
+                  [attr.aria-label]="'Select ' + row.name"
+                  [attr.aria-describedby]="row.id + '-meta'"
+                  (change)="toggleSkill.emit(row.selectionKey)"
+                />
+              </td>
+            }
+            @case ('skill') {
+              <th
+                scope="row"
+                ptahColumn="skill"
+                class="candidate-skill w-full min-w-0 text-start font-normal"
+              >
+                <div
+                  class="flex min-w-0 flex-wrap items-center gap-x-[var(--ptah-gap-label)]"
+                >
+                  <span
+                    class="candidate-name font-medium"
+                    [title]="row.name + ' · ' + row.fullId"
+                    >{{ row.name }}</span
+                  >
+                  @if (row.installed) {
+                    <span ptahBadge appearance="outline" size="xs" tone="ok"
+                      >Installed</span
+                    >
+                  }
+                </div>
+                @if (row.description) {
+                  <span
+                    class="candidate-description block text-base-content-muted"
+                    >{{ row.description }}</span
+                  >
+                }
+                <span
+                  [id]="row.id + '-meta'"
+                  class="candidate-meta block text-[length:var(--ptah-text-caption-size)] text-base-content-muted"
+                >
+                  @if (row.installed) {
+                    <span class="block text-base-content-muted"
+                      >Installed. Selecting it reinstalls it.</span
+                    >
+                  }
+                  <span class="block" [class.sr-only]="!sourceInMeta"
+                    >Source: {{ row.sourceLabel }}</span
+                  >
+                  <span class="block" [class.sr-only]="!installsInMeta">{{
+                    row.exactInstalls
+                  }}</span>
+                  <span class="block sr-only">{{ row.outcomeLabel }}</span>
+                  <span
+                    class="block"
+                    [class.sr-only]="
+                      !reasonInMeta ||
+                      (!row.reason && !columnIds().has('reason'))
+                    "
+                  >
+                    {{ row.reason ?? row.outcomeLabel + '.' }}
+                  </span>
+                  @if (row.covers?.length || row.rawEvidence) {
+                    <span class="block" [class.sr-only]="!coversInMeta">
+                      <ng-container [ngTemplateOutlet]="evidence" />
+                    </span>
+                  }
+                  <span class="block" [class.sr-only]="!idInMeta"
+                    >Registry ID: {{ row.fullId }}</span
+                  >
+                </span>
+              </th>
+            }
+            @case ('source') {
+              <td ptahColumn="source" class="text-base-content-muted">
+                <span
+                  class="candidate-source block"
+                  [title]="row.sourceLabel"
+                  >{{ row.sourceLabel }}</span
+                >
+              </td>
+            }
+            @case ('installs') {
+              <td
+                ptahColumn="installs"
+                ptahNumeric
+                class="whitespace-nowrap"
+                [title]="row.exactInstalls"
+              >
+                <span aria-hidden="true">{{ row.shortInstalls }}</span>
+                <span class="sr-only">{{ row.exactInstalls }}</span>
+              </td>
+            }
+            @case ('outcome') {
+              <td ptahColumn="outcome">
+                <span
+                  ptahBadge
+                  appearance="outline"
+                  size="xs"
+                  [tone]="row.outcome === 'chosen' ? 'ok' : 'neutral'"
+                >
+                  {{ row.outcomeLabel }}
+                </span>
+              </td>
+            }
+            @case ('reason') {
+              <td
+                ptahColumn="reason"
+                class="candidate-detail text-base-content-muted"
+              >
+                {{ row.reason ?? row.outcomeLabel + '.' }}
+                @if (!coversColumn && (row.covers?.length || row.rawEvidence)) {
+                  <span class="block"
+                    ><ng-container [ngTemplateOutlet]="evidence"
+                  /></span>
+                }
+              </td>
+            }
+            @case ('covers') {
+              <td
+                ptahColumn="covers"
+                class="candidate-detail text-base-content-muted"
+              >
+                <ng-container [ngTemplateOutlet]="evidence" />
+              </td>
+            }
+            @case ('link') {
+              <td ptahColumn="link" class="w-1">
+                @if (row.url) {
+                  <a
+                    ptahIconButton
+                    size="xs"
+                    density="compact"
+                    [label]="'View ' + row.name + ' on skills.sh'"
+                    [href]="row.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <lucide-icon
+                      [img]="externalLink"
+                      class="size-ptah-icon-xs"
+                      aria-hidden="true"
+                    />
+                  </a>
+                } @else {
+                  <span class="sr-only">No registry page</span>
+                }
+              </td>
+            }
+          }
+        }
+      </tr>
+    }
+  </tbody>
+</ptah-table>
