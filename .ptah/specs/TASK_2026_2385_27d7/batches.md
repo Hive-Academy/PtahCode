@@ -34,7 +34,7 @@
 | 11 | C4 role admission and CLI executor grades | logic | 13.7k | 2 | skill-synthesis | COMPLETE (codex eefb4f1d) | 8, 9 | with 13 |
 | 12 | C4 harvester completion, fallback and strict match | logic | 23.5k | 2 | skill-synthesis | COMPLETE (codex d7387298) | 7, 10, 11 | with 6 |
 | 13 | C5 CLI phase derivation | logic | 5.5k | 2 | cli-agent-runtime | COMPLETE (codex 82a68f9b) | 8 | with 9, 10, 11 |
-| 14 | C8 Electron ledger binding and composition fixture | contract + test | 17k | 5 | ptah-electron, task-end-hook | IN_PROGRESS | 2, 4, 5, 6, 7, 12 | no (registry) |
+| 14 | C8 Electron ledger binding and composition fixture | contract + test | 17k | 5 | ptah-electron, task-end-hook | COMPLETE (codex a3a76eff) | 2, 4, 5, 6, 7, 12 | no (registry) |
 
 **Total batches: 14.** No BLOCKER.
 

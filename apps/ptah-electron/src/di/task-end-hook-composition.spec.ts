@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { resolve } from 'node:path';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
@@ -11,8 +12,9 @@ import {
   TASK_END_CURATOR_REASONS,
   type GitPrStatusResult,
 } from '@ptah-extension/shared';
-import { SKILL_SYNTHESIS_TOKENS } from '@ptah-extension/skill-synthesis';
+import { SKILL_SYNTHESIS_TOKENS, type TaskCompletionLedger } from '@ptah-extension/skill-synthesis';
 import {
+  READ_ONLY_GIT_VECTORS,
   TASK_END_TOKENS,
   type ActivityPort,
   type CensusPort,
@@ -49,6 +51,7 @@ const HOST_PORTS = [
   TASK_END_TOKENS.ACTIVITY_PORT,
   TASK_END_TOKENS.PR_STATUS_PORT,
   TASK_END_TOKENS.GIT_READ_RUNNER,
+  SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER,
 ] as const;
 
 const LIBRARY_TOKENS = [
@@ -87,6 +90,112 @@ const abortedSignal = (): AbortSignal => {
   controller.abort();
   return controller.signal;
 };
+
+describe('task completion ledger', () => {
+  const main = resolve('main checkout');
+  const linked = resolve('linked checkout');
+  const unverified = resolve('session path');
+  const token = SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER;
+
+  function fixture() {
+    const { c } = compose();
+    const detector = {
+      cachedRepoId: jest.fn((): string | null => null),
+      resolveRepoId: jest.fn(async (): Promise<string | null> => 'repo'),
+      resolveMainRoot: jest.fn(async (): Promise<string | null> => main),
+    };
+    const run = { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24', worktreePath: unverified };
+    const store = {
+      mergedTaskIds: jest.fn(() => new Set(['merged', 'deleted'])),
+      getCloseOutForTask: jest.fn((_repoId: string, taskId: string) => taskId === 'merged' ? run : null),
+    };
+    const workspace = { getWorkspaceFolders: jest.fn(() => [linked, main + '/', main]) };
+    const git = {
+      run: jest.fn(async () => ({
+        exitCode: 0,
+        stdout: `worktree ${main}\0\0worktree ${linked}\0\0worktree ${unverified}\0prunable stale\0\0`,
+        stderr: '',
+      })),
+    };
+    c.registerInstance(TASK_END_TOKENS.DETECTOR, detector);
+    c.registerInstance(TASK_END_TOKENS.STORE, store);
+    c.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspace);
+    c.registerInstance(TASK_END_TOKENS.GIT_READ_RUNNER, git);
+    return { ledger: c.resolve<TaskCompletionLedger>(token), detector, store, workspace, git };
+  }
+
+  it('maps only this repository’s merged rows and trusts only verified roots', async () => {
+    const { ledger, detector, store, git } = fixture();
+    await expect(ledger.readMerged(linked)).resolves.toEqual({
+      kind: 'ok',
+      repoKey: 'repo',
+      merged: new Map([['merged', { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24' }]]),
+      repositoryRoots: [main, linked],
+      memoryRoot: main + '/',
+    });
+    expect(detector.resolveRepoId).toHaveBeenCalledWith(linked);
+    expect(store.mergedTaskIds).toHaveBeenCalledWith('repo');
+    expect(store.getCloseOutForTask).toHaveBeenCalledWith('repo', 'deleted');
+    expect(git.run).toHaveBeenCalledWith(READ_ONLY_GIT_VECTORS.worktreeList(), main, {
+      timeoutMs: 5_000, maxOutputBytes: 4 * 1024 * 1024, signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('keeps an empty merge set available during a Git listing failure', async () => {
+    const { ledger, store, detector, workspace, git } = fixture();
+    detector.cachedRepoId.mockReturnValue('repo');
+    store.mergedTaskIds.mockReturnValue(new Set());
+    workspace.getWorkspaceFolders.mockReturnValue([linked]);
+    git.run.mockRejectedValue(new Error('worktree list failed'));
+    await expect(ledger.readMerged(linked)).resolves.toEqual({
+      kind: 'ok', repoKey: 'repo', merged: new Map(),
+      repositoryRoots: [main], memoryRoot: null,
+    });
+    expect(detector.resolveRepoId).not.toHaveBeenCalled();
+  });
+
+  it('reports unresolved engines, repository IDs and main checkouts', async () => {
+    const { ledger, detector, git } = fixture();
+    const missing = { kind: 'unavailable', reason: 'root-unresolved' };
+    detector.resolveRepoId.mockResolvedValueOnce(null);
+    await expect(ledger.readMerged(linked)).resolves.toEqual(missing);
+    detector.resolveMainRoot.mockResolvedValueOnce(null);
+    await expect(ledger.readMerged(linked)).resolves.toEqual(missing);
+    // Preserve the bound adapter while simulating absent engine registrations.
+    const composed = compose().c;
+    const unbound = composed.resolve<TaskCompletionLedger>(token);
+    composed.reset();
+    await expect(unbound.readMerged(linked)).resolves.toEqual(missing);
+    expect(git.run).not.toHaveBeenCalled();
+  });
+
+  it('returns error when the store throws', async () => {
+    const { ledger, store } = fixture();
+    store.mergedTaskIds.mockImplementation(() => { throw new Error('store failed'); });
+    await expect(ledger.readMerged(linked)).resolves.toEqual({ kind: 'unavailable', reason: 'error' });
+  });
+
+  it('bounds the read to five seconds and leaves requestRescan inert', async () => {
+    jest.useFakeTimers();
+    try {
+      const { ledger, detector, git } = fixture();
+      expect(ledger.requestRescan(linked)).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+      expect(detector.cachedRepoId).not.toHaveBeenCalled();
+      let finish!: (repoId: string) => void;
+      detector.resolveRepoId.mockReturnValue(new Promise((resolveRepoId) => { finish = resolveRepoId; }));
+      const pending = ledger.readMerged(linked);
+      await jest.advanceTimersByTimeAsync(5_000);
+      await expect(pending).resolves.toEqual({ kind: 'unavailable', reason: 'timeout' });
+      finish('repo');
+      await Promise.resolve();
+      expect(git.run).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
 
 describe('registerTaskEndHookComposition', () => {
   it('binds the seven host ports and the library tokens without resolving an engine', () => {

@@ -18,6 +18,7 @@
  * job, not this file's.
  */
 
+import { isAbsolute } from 'node:path';
 import type { DependencyContainer, InjectionToken } from 'tsyringe';
 import {
   SDK_TOKENS,
@@ -42,16 +43,23 @@ import {
   taskIdsInWorktreeName,
   type SessionOrganizationStore,
 } from '@ptah-extension/session-organization';
-import type {
-  GitPrStatusResult,
-  TaskEndCurationResult,
-  TaskEndCuratorReason,
+import {
+  normalizeWorkspaceRoot,
+  parseWorktreeList,
+  type GitPrStatusResult,
+  type TaskEndCurationResult,
+  type TaskEndCuratorReason,
 } from '@ptah-extension/shared';
 import {
   SKILL_SYNTHESIS_TOKENS,
+  type MergedLedgerRead,
+  type MergedTaskRecord,
   type SpecHarvesterService,
+  type TaskCompletionLedger,
 } from '@ptah-extension/skill-synthesis';
 import {
+  READ_ONLY_GIT_VECTORS,
+  ReadOnlyGit,
   TASK_END_TOKENS,
   registerTaskEndHook,
   type ActivityPort,
@@ -59,12 +67,14 @@ import {
   type CurationPort,
   type GitReadRunner,
   type HarvestPort,
+  type ITaskCloseOutStore,
   type PrStatusPort,
   type CloseOutPrStatusPort,
   type TaskCloseOutPrStatus,
   type SessionLinkPort,
   type TaskEndPrStatus,
   type TaskEndProbeResult,
+  type TaskEndTransitionDetector,
 } from '@ptah-extension/task-end-hook';
 import {
   TOKENS,
@@ -250,6 +260,90 @@ function createHarvestPort(container: DependencyContainer): HarvestPort {
         'spec harvester',
       );
       return harvester.harvestTask(workspaceRoot, taskId);
+    },
+  };
+}
+
+const READ_MERGED_TIMEOUT_MS = 5_000;
+const WORKTREE_LIST_MAX_BYTES = 4 * 1024 * 1024;
+
+function createCompletionLedger(container: DependencyContainer): TaskCompletionLedger {
+  async function read(workspaceRoot: string, signal: AbortSignal): Promise<MergedLedgerRead> {
+    try {
+      if (
+        !container.isRegistered(TASK_END_TOKENS.STORE, true) ||
+        !container.isRegistered(TASK_END_TOKENS.DETECTOR, true)
+      ) {
+        return { kind: 'unavailable', reason: 'root-unresolved' };
+      }
+
+      const detector = container.resolve<TaskEndTransitionDetector>(TASK_END_TOKENS.DETECTOR);
+      const repoId = detector.cachedRepoId(workspaceRoot) ?? await detector.resolveRepoId(workspaceRoot);
+      if (!repoId) return { kind: 'unavailable', reason: 'root-unresolved' };
+      signal.throwIfAborted();
+
+      const resolvedMainRoot = await detector.resolveMainRoot(workspaceRoot);
+      if (resolvedMainRoot === null) return { kind: 'unavailable', reason: 'root-unresolved' };
+      signal.throwIfAborted();
+
+      const mainRoot = normalizeWorkspaceRoot(resolvedMainRoot);
+      const rootKey = (root: string): string =>
+        process.platform === 'win32' ? normalizeWorkspaceRoot(root) : root;
+      const roots = new Map([[rootKey(resolvedMainRoot), resolvedMainRoot]]);
+      const git = new ReadOnlyGit(container.resolve<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER));
+      try {
+        const listed = await git.run(READ_ONLY_GIT_VECTORS.worktreeList(), resolvedMainRoot, {
+          timeoutMs: READ_MERGED_TIMEOUT_MS,
+          maxOutputBytes: WORKTREE_LIST_MAX_BYTES,
+          signal,
+        });
+        if (listed.exitCode === 0) {
+          for (const entry of parseWorktreeList(listed.stdout)) {
+            if (!entry.isBare && !entry.prunable && isAbsolute(entry.path)) {
+              roots.set(rootKey(entry.path), entry.path);
+            }
+          }
+        }
+      } catch {
+        // The detector already verified the main checkout.
+      }
+      signal.throwIfAborted();
+
+      const store = container.resolve<ITaskCloseOutStore>(TASK_END_TOKENS.STORE);
+      const merged = new Map<string, MergedTaskRecord>();
+      for (const taskId of store.mergedTaskIds(repoId)) {
+        const run = store.getCloseOutForTask(repoId, taskId);
+        if (run) merged.set(taskId, { prNumber: run.prNumber, prUrl: run.prUrl });
+      }
+
+      const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+      const memoryRoot = workspace.getWorkspaceFolders()
+        .find((folder) => normalizeWorkspaceRoot(folder) === mainRoot) ?? null;
+      return { kind: 'ok', repoKey: repoId, merged, repositoryRoots: [...roots.values()], memoryRoot };
+    } catch {
+      return { kind: 'unavailable', reason: 'error' };
+    }
+  }
+
+  return {
+    async readMerged(workspaceRoot) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<MergedLedgerRead>((resolve) => {
+        timer = setTimeout(() => {
+          resolve({ kind: 'unavailable', reason: 'timeout' });
+          controller.abort();
+        }, READ_MERGED_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      try {
+        return await Promise.race([read(workspaceRoot, controller.signal), timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    requestRescan(): void {
+      // PR 1a binds the port without scheduling a rescan.
     },
   };
 }
@@ -532,6 +626,9 @@ export function registerTaskEndHookComposition(
   });
   container.register<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER, {
     useValue: createGitReadRunner(container),
+  });
+  container.register<TaskCompletionLedger>(SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER, {
+    useValue: createCompletionLedger(container),
   });
   registerTaskEndHook(container);
 }
