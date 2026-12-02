@@ -1,4 +1,7 @@
 export const LANE_OUTCOME_TOKENS = {
+  BYPASS_STORE: Symbol.for('PtahLaneOutcomeRoutingBypassStore'),
+  BYPASS_RECORDER: Symbol.for('PtahLaneOutcomeRoutingBypassRecorder'),
+  BYPASS_READER: Symbol.for('PtahLaneOutcomeRoutingBypassReader'),
   /** Store provided by this library. */
   STORE: Symbol.for('PtahLaneOutcomeStore'),
   /** Recorder provided by this library. */

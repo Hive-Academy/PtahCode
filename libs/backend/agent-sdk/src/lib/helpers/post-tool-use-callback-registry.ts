@@ -7,6 +7,7 @@ import {
 
 export interface PostToolUsePayload {
   readonly toolName: string;
+  readonly toolUseId: string;
   readonly toolInput: unknown;
   readonly toolOutput: unknown;
   readonly exitCode: number | null;

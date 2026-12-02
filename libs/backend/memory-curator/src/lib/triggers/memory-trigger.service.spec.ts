@@ -471,6 +471,7 @@ function postToolUsePayload(
   overrides?: Partial<PostToolUsePayload>,
 ): PostToolUsePayload {
   return {
+    toolUseId: 'toolu-test',
     toolName: 'Bash',
     toolInput: { command: 'git commit -m "feat: hello"' },
     toolOutput: '',
@@ -2219,6 +2220,7 @@ describe('MemoryTriggerService — observation queue side effects', () => {
     const { service, postToolUse, queue } = buildService();
     service.start();
     postToolUse.fire({
+      toolUseId: 'toolu-test',
       toolName: 'Read',
       toolInput: { file_path: '/ws/src/index.ts' },
       toolOutput: 'file contents',
@@ -2236,6 +2238,7 @@ describe('MemoryTriggerService — observation queue side effects', () => {
     );
     queue.inserts.length = 0;
     postToolUse.fire({
+      toolUseId: 'toolu-test',
       toolName: 'Edit',
       toolInput: { file_path: '/ws/src/index.ts' },
       toolOutput: 'updated',
@@ -2835,6 +2838,7 @@ describe('MemoryTriggerService — capture gating and caches (TASK_2026_323)', (
     postToolUse.fire(postToolUsePayload());
     userPromptSubmit.fire(userPromptPayload());
     postToolUse.fire({
+      toolUseId: 'toolu-test',
       toolName: 'Read',
       toolInput: { file_path: '/a.ts' },
       toolOutput: 'file contents',

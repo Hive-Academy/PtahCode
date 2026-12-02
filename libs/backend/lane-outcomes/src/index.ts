@@ -1,5 +1,9 @@
 // Contracts and result schemas.
 export { LANE_OUTCOME_TOKENS } from './lib/di/tokens';
+export { registerRoutingBypassServices } from './lib/di/register-routing-bypass';
+export { SqliteRoutingBypassStore } from './lib/bypass/sqlite-routing-bypass.store';
+export { RoutingBypassRecorder, type RoutingBypassRecorderPort } from './lib/bypass/routing-bypass-recorder.service';
+export { RoutingBypassReader, WorkspaceUnresolved, type RoutingBypassReaderPort } from './lib/bypass/routing-bypass-reader.service';
 export type { LaneOutcomeLogger } from './lib/lane-outcome-logger';
 export {
   OutcomeTargetSchema,

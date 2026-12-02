@@ -266,6 +266,7 @@ describe('MemoryTriggerService integration — full event-loop', () => {
     service.start();
 
     postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Bash',
       toolInput: { command: 'git commit -m "x"' },
       toolOutput: '',
@@ -283,6 +284,7 @@ describe('MemoryTriggerService integration — full event-loop', () => {
     );
 
     postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Edit',
       toolInput: { command: 'noop' },
       toolOutput: '',

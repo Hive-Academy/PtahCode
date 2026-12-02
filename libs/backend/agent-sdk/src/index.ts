@@ -345,6 +345,8 @@ export {
   PostToolUseCallbackRegistry,
   type PostToolUseCallback,
   type PostToolUsePayload,
+  SubagentToolStartCallbackRegistry,
+  type SubagentToolStartPayload,
   PostToolUseHookHandler,
   SessionIdResolvedCallbackRegistry,
   AgentNoticeCallbackRegistry,

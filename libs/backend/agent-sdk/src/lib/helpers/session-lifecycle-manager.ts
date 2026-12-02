@@ -18,6 +18,7 @@ import { injectable, inject } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { ConfigManager } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
+import type { SubagentToolStartCallbackRegistry } from './subagent-tool-start-callback-registry';
 import {
   SessionId,
   AISessionConfig,
@@ -457,6 +458,8 @@ export class SessionLifecycleManager {
     private readonly adapterEvents: SdkAdapterEvents | null = null,
     @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
     private readonly agentNotices: AgentNoticeCallbackRegistry | null = null,
+    @inject(SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY, { isOptional: true })
+    private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -481,6 +484,7 @@ export class SessionLifecycleManager {
       this.subagentBudgetMonitor,
       this.idleCompaction,
       this.agentNotices,
+      this.subagentStarts,
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(

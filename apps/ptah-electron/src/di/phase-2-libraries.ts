@@ -112,6 +112,7 @@ import {
   LANE_OUTCOME_TOKENS,
   registerLaneOutcomeServices,
 } from '@ptah-extension/lane-outcomes';
+import { bindRoutingBypassPorts } from './routing-bypass-composition';
 import {
   registerAgentGenerationServices,
   AGENT_GENERATION_TOKENS,
@@ -555,6 +556,7 @@ export function registerPhase2Libraries(
       useValue: slowStatementSink,
     });
     registerPersistenceSqliteServices(container, logger);
+    bindRoutingBypassPorts(container, logger);
     registerReviewCore(container);
     registerReviewGithubServices(container);
     container.register<ReviewPublicationGuard>(REVIEW_GITHUB_TOKENS.PUBLICATION_GUARD, {

@@ -10,6 +10,7 @@
  * Registration uses singleton pattern to ensure consistent state across consumers.
  */
 
+import { SubagentToolStartCallbackRegistry } from '../helpers/subagent-tool-start-callback-registry';
 import {
   DependencyContainer,
   instanceCachingFactory,
@@ -452,6 +453,11 @@ export function registerSdkServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  container.register(
+    SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY,
+    { useClass: SubagentToolStartCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_CALLBACK_REGISTRY,
     { useClass: PostToolUseCallbackRegistry },

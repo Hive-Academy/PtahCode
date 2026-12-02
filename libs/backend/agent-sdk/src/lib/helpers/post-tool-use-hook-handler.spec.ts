@@ -312,6 +312,7 @@ describe('PostToolUseHookHandler', () => {
     expect(captured[0]).toEqual(
       expect.objectContaining({
         toolName: 'Bash',
+        toolUseId: 'tu-1',
         exitCode: 0,
         success: true,
         sessionId: 'sess-1',
