@@ -95,7 +95,9 @@ describe('motion preset CSS contract', () => {
     expect(panel).toMatch(/(?:^|;)\s*animation:\s*ptah-drawer-slide-in-right\b/);
     expect(drawer).toMatch(/\.ptah-drawer-panel-left\s*\{\s*animation-name:\s*ptah-drawer-slide-in-left/);
     expect(drawer).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.ptah-drawer-panel\s*\{\s*animation:\s*none/);
-    const backdrop = motion.match(/\.cdk-overlay-backdrop\.ptah-drawer-backdrop\s*\{[^}]+\}/)?.[0];
+    const backdrop = motion.match(
+      /\.cdk-overlay-backdrop:is\(\.ptah-modal-backdrop,\s*\.ptah-drawer-backdrop\)\s*\{[^}]+\}/,
+    )?.[0];
     expect(backdrop).toMatch(/backdrop-filter:\s*blur\(2px\)/);
     expect(backdrop).not.toMatch(/\banimation(?:-[\w-]+)?:/);
     expect(motion).toContain('.ptah-motion-leave:not(ptah-native-drawer)');
