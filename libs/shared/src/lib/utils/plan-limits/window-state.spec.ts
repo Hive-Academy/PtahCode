@@ -69,6 +69,15 @@ describe('provider reported full windows', () => {
   });
 });
 
+describe('unofficial full window', () => {
+  it('requires a fresh observation and future reset', () => {
+    const full = win({ used: { kind: 'percent', percent: 100 }, usedSource: 'provider-unofficial', lastResetAt: undefined });
+    expect(classifyWindow(full, ctx())).toBe('limit-reached');
+    expect(classifyWindow({ ...full, resetsAt: undefined }, ctx())).toBe('not-confirmed');
+    expect(classifyWindow({ ...full, observedAt: NOW - FRESHNESS_MS - 1 }, ctx())).toBe('aged');
+  });
+});
+
 describe('classifyOwnerEvidence / isActiveLimitEvidence', () => {
   it('is active before its reset and expired at and after it', () => {
     const evidence = hit({ resetsAt: NOW + MINUTE });

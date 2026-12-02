@@ -101,7 +101,7 @@ it('refuses auto approval, old Node, and SQLite failure before bootstrap', async
 });
 
 it.each(['SIGTERM', 'SIGINT'] as const)(
-  'starts a loopback WebSocket and stops on %s',
+  'starts a loopback WebSocket with yolo autopilot and stops on %s',
   async (signal) => {
     const home = await mkdtemp(join(tmpdir(), 'ptah-worker-host-'));
     await import('@ptah-extension/platform-core');
@@ -138,17 +138,17 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
       ),
       isRegistered: jest.fn((token: unknown) => token === SQLITE_CONNECTION),
     };
+    const call = jest
+      .fn<Promise<unknown>, [string, unknown?]>()
+      .mockResolvedValue({
+        success: true,
+        data: { enabled: true, permissionLevel: 'yolo' },
+      });
     const bootstrap = jest.fn(
       (options: { pushAdapter?: unknown }) =>
         ({
           container,
-          transport: {
-            // The only engine call before listening: the autopilot check.
-            call: jest.fn(async () => ({
-              success: true,
-              data: { enabled: false, permissionLevel: 'ask' },
-            })),
-          },
+          transport: { call },
           pushAdapter: options.pushAdapter,
           fireAndForget: { handlePermissionResponse: jest.fn() },
           logger: { info: jest.fn(), error: jest.fn(), warn: jest.fn() },
@@ -179,6 +179,9 @@ it.each(['SIGTERM', 'SIGINT'] as const)(
           throw new Error('Worker stopped before listening');
         }),
       ]);
+      expect(call.mock.calls.map(([method]) => method)).not.toContain(
+        'config:autopilot-get',
+      );
       socket = new WebSocket(`ws://${endpoint.host}:${endpoint.port}/rpc`);
       await new Promise<void>((resolve, reject) => {
         socket?.once('open', resolve);

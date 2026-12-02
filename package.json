@@ -31,6 +31,7 @@
     "test:shared": "nx test shared",
     "test:all": "nx run-many -t test",
     "test:watch": "nx run-many -t test --watch",
+    "lane-health": "cross-env ELECTRON_RUN_AS_NODE=1 electron scripts/lane-health.mjs",
     "test:native": "node scripts/test-native.mjs",
     "test:scripts": "jest --config=scripts/jest.config.ts",
     "test:e2e": "jest --config=e2e/jest.config.js --testPathPattern=e2e",

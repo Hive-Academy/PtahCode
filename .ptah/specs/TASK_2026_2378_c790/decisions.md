@@ -497,3 +497,137 @@ record) is committed as WIP on a new branch `fix/session-max-turns-settle`, in a
    same bug class as the already-fixed finding 4, on a different code path.
 A 5th codex review round is needed once both are fixed and covered by regression tests, following
 the same "verify RED against pre-fix code" discipline as D11's finding tests.
+
+## D15. Fifth-pass review (`review-codex-7.md`) finding 2: track pending delivery per promise
+
+**Decision**: remove the `SettledTurn.deliveryPending` field. `SessionSpawnerService` now keeps a
+`pendingDeliveries: WeakSet<Promise<void>>`. `trackDelivery(delivery)` adds each delivery promise
+and deletes it when the promise resolves or rejects. The age prune in `settle()` keeps an entry only
+while `st.delivery && pendingDeliveries.has(st.delivery)`.
+
+**Why**: the same-status refinement branch and the hook-after-result branch replace the turn's
+entry with a spread copy. The copy took `deliveryPending: true`, and the `.finally` cleared the
+flag only on the old object. The corrected entry therefore stayed "pending" and was never pruned.
+When pending state belongs to the promise, every copy that shares the promise also shares the state.
+
+**Options considered**: (a) mutate the entry in place instead of spreading it. Rejected because
+several branches rely on replacing the entry. (b) Re-read the current map entry in `.finally`.
+Rejected because the entry can be replaced again after the delivery lands. (c) Use a WeakSet keyed
+by promise. Chosen because it is not tied to entry identity and does not leak memory.
+
+**Evidence**: the round-4 test was extended in `session-spawner.service.spec.ts`
+(`[review-codex-4.md finding 1] ...`). After all deliveries are released, turns 4 and 5 settle, and
+the test asserts that turn 1's entry has been reclaimed. RED was checked by making `trackDelivery`
+never clear the mark (`Expected: false, Received: true`).
+
+**Reversible**: yes, local to the spawner.
+
+## D16. Fifth-pass review finding 4: resolve the cause at send time
+
+**Decision**: `SessionChildSettle` gains an optional `latestCause?: () => SessionEndCause |
+undefined`. The spawner's `deliverSettle` supplies it from `settledTurns.get(turn)`, but only while
+that entry's `status` equals the status of this call. A status flip still goes through the D10
+correction re-delivery. The notifier applies `withLatestCause(settle)` when it first builds the
+envelope. It applies it again right before `sendMessageToSession`, after the `forwardTarget` await,
+and rebuilds the envelope if the cause changed.
+
+**Why**: the turn's own `result` can change a hook's cause (for example `provider-error` to
+`max-turns`) while the notifier waits on the deliverable checks or the lineage read. Before this
+change, the live parent received the old cause, and only the held or recorded copies were
+corrected.
+
+**Evidence**: a new test, `[review-codex-7.md finding 4] sends the cause that became
+authoritative while the send waited`, is in `lane-completion-notifier.service.spec.ts`. It gates
+the handoff lineage read, flips the cause to `max-turns` during the wait, and asserts on the text
+passed to `sendMessageToSession` and on `envelope.cause`. RED was checked by making
+`withLatestCause` return `settle` unchanged.
+
+**Reversible**: yes; the port field is optional and additive.
+
+## D17. Fifth-pass review finding 3: disputed and scoped, no code change
+
+**Finding**: the result-first dedupe test passes pre-correlated turn ids and bypasses the SDK path
+that gives the late hook its id.
+
+**Decision**: no code change. The test is renamed to say that it covers pre-correlated turn ids
+only (`keeps the result outcome when a stale Stop for the same pre-correlated turn id lands after
+it`), and a comment points here.
+
+**Evidence that the hook's id is taken before the `result` is read**:
+- In the SDK, `sdk.mjs` `Query.readMessages` handles stdout lines in order. A `control_request` is
+  sent to `handleControlRequest(e)` without an await. That call runs `processControlRequest`, then
+  `handleHookCallbacks`, then the registered callback synchronously. The only await,
+  `initializeWritten`, matters only before init.
+- `stop-hook-handler.ts:108` and `stop-failure-hook-handler.ts:96` call `turnState.openTurn` with
+  no earlier `await` inside the callback. The hook's turn id is therefore assigned while the
+  hook-request line is processed, before any later stdout line (the `result`) is read. The result
+  transformer runs later still, in the consumer.
+- `Stop` is a blocking hook because it can return a block decision. The CLI must therefore wait for
+  its response before it ends the query and writes `result`.
+
+**Static check of the CLI (round 2, `review-codex-8.md` finding 3)**: the bundled CLI
+`node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe` (v0.3.329) embeds its JS source
+as text. Searched with `grep -a`. Minified names below are from that build only.
+- `Nht` is exported as `executeStopFailureHooks`, `c$e` as `executeStopHooks`.
+- Both `reason:"max_turns"` return sites in the query loop do the same three things in order: they
+  yield a `max_turns_reached` attachment, run `yield*Po(ctx, messages, {stopHookActive})`, and
+  return. Neither calls `Nht`.
+- `Po` is `async function*Po(e,o,{stopHookActive:r})`. It calls `c$e(..., "turn_end_reactions")`
+  and iterates it with `for await`. Block and `preventContinuation` results are logged and discarded.
+  So the max-turns exit awaits a Stop-hook pass before the query generator returns.
+- The SDK-output loop stores `Tt={turnCount,maxTurns}` when it sees the `max_turns_reached`
+  attachment. The `subtype:"error_max_turns"` result object is built from `Tt` in the result
+  construction that follows the loop.
+- Every `Nht(` call site found is on an API-error terminal path, as
+  `return yield X, Nht(X, A), ..., {reason: ...}`, and `Nht` is not awaited there.
+
+**Verified statically, v0.3.329**: a max-turns exit does not call `executeStopFailureHooks`. It
+runs the Stop hooks (turn-end reactions pass) and awaits them before the query returns, and the
+`error_max_turns` result is built after that. On the max-turns path there is no
+StopFailure-versus-result order to race.
+
+**Still not determined**: the order of the StopFailure hook request and the `result` line on the
+API-error paths. `Nht` is started before the query returns, but it is not awaited, and the code
+between the call and the `control_request` write was not traced. Not observed in a live run.
+If `result` can come first there, the late hook opens a new turn id and this test does not cover
+it. Closing this needs a live trace of an API-error turn, or tracing `Nht`'s dispatch to the
+stdout write. The same minified names may differ in another CLI version.
+
+**Reversible**: yes. If a trace shows result-first delivery on the API-error path, correlate at the
+query/turn boundary and add SDK-level tests for both orders through `openTurn`.
+
+## D18. Sixth-pass review (`review-codex-8.md`) additional finding: resolve the text at the adapter's admission boundary
+
+**Decision**: `AIMessageOptions` gains an optional, in-process `resolveContent?: () => string`.
+`SdkAgentAdapter.sendMessageToSession` forwards it through `SessionLifecycleManager` to
+`SessionStreamPump`. The pump calls it synchronously after the awaited `createUserMessage` and the
+require-idle block, immediately before it builds the follow-up record and pushes to the queue. When
+the text changed, `SdkMessageFactory.withText` (new, sync) replaces the string content, or the
+leading text block when attachments exist, and `content` takes the new text so the held-peer and
+follow-up records match. The dedupe fingerprint stays keyed on the `content` passed at call time.
+The notifier replaces the D16 pre-send rebuild with an `admitText()` closure. It re-reads the cause,
+rebuilds `envelope` when the cause changed, and returns its text. It is passed both as `content` and
+as `resolveContent`, so the envelope the notifier returns is the one the parent queue accepted.
+
+**Options considered**: (a) render the completion inside the adapter: rejected, the adapter would
+need the notifier's envelope builder and settle types; (b) build the SDK message synchronously:
+rejected, `createUserMessage` is async and shared by every send; (c) late-bound text callback: chosen,
+additive and optional.
+
+**Not changed**: the Codex and provider-session adapters read `text` synchronously at entry into
+their turn input. Their later awaits (`publishTurn`, `holdPeer`) come after the input is fixed, so
+call time is already their admission point.
+
+**Evidence**:
+- `session-stream-pump.service.spec.ts`, `SessionStreamPump — late-bound content (TASK_2026_2378
+  D18)`: gates `createUserMessage`, flips the cause, and asserts that the queued message text and
+  `heldPeer.content` carry `max-turns`.
+- `lane-completion-notifier.service.spec.ts`, `[review-codex-8.md] queues and records the cause
+  current at the adapter enqueue`: a fake adapter awaits a gate and then calls `resolveContent`.
+- `sdk-message-factory.spec.ts`, `SdkMessageFactory.withText`: the string case and the
+  leading-block case.
+- RED checked: with the pump using `content` instead of `resolveContent()`, the pump test fails
+  (`Received: "Cause: provider-error."`). With `resolveContent` removed from the notifier call, the
+  notifier test fails (the queued text lacks `Cause: max-turns.`).
+
+**Reversible**: yes; the option is optional and additive. Callers that do not pass it are unchanged.
