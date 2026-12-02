@@ -53,9 +53,24 @@ describe('kimiAcpProfile', () => {
     expect(kimiAcpProfile.buildMcpServers(options())).toEqual([]);
   });
 
-  it('declares no unverified vendor surface', () => {
-    expect(kimiAcpProfile.sessionConfig).toBeUndefined();
+  it('declares no unverified vendor surface beyond the model config option', () => {
     expect(kimiAcpProfile.extensions).toBeUndefined();
     expect(kimiAcpProfile.describeError).toBeUndefined();
+  });
+
+  describe('sessionConfig', () => {
+    const sessionConfig = kimiAcpProfile.sessionConfig;
+    if (!sessionConfig) throw new Error('kimiAcpProfile.sessionConfig missing');
+
+    it('sets the model as a binding config entry (#1587)', () => {
+      expect(sessionConfig({ model: 'kimi-code/k3.1-pro' })).toEqual([
+        { configId: 'model', value: 'kimi-code/k3.1-pro', binding: true },
+      ]);
+    });
+
+    it('applies nothing when no model is set', () => {
+      expect(sessionConfig({})).toEqual([]);
+      expect(sessionConfig({ reasoningEffort: 'high' })).toEqual([]);
+    });
   });
 });
