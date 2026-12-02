@@ -1,10 +1,10 @@
 import { inject, injectable } from 'tsyringe';
-import { GitHubReviewError, describeNetworkCause } from '@ptah-extension/review-github';
-import { CandidateFindingSchema, VerifierVerdictSchema, type IGitHubReviewPort, type RepoIdentity } from '@ptah-extension/review-contracts';
+import { ReviewPublicationStaleHeadError, describeNetworkCause } from '@ptah-extension/review-github';
+import { DEFAULT_MAX_CONCURRENT_PRS, CandidateFindingSchema, VerifierVerdictSchema, type IGitHubReviewPort, type RepoIdentity } from '@ptah-extension/review-contracts';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
 import { REVIEW_CORE_TOKENS } from '../di/tokens';
-import { ReviewQueueService, type ReviewQueueClaim } from './review-queue.service';
+import { ReviewQueueService, type ReviewQueueClaim, type ReviewReleaseStatus } from './review-queue.service';
 import { ReviewPolicyService } from './review-policy.service';
 import type { IReviewRepository, ReviewAttemptRecord, ReviewStageRecord } from './persistence/review-repository.interface';
 import { ReviewWorktreeService } from './context/review-worktree.service';
@@ -18,7 +18,8 @@ import { PublicationStageRunner } from './stages/publication-stage.runner';
 import { TRIAGE_STAGE, VERIFICATION_STAGE } from './stages/review-stage-keys';
 import type { ReviewLaneSelectionService } from './lanes/review-lane-selection.service';
 import { LANE_SETTINGS_UNAVAILABLE } from './lanes/review-lane-attempt';
-import { classifyReviewFailure, sanitizeReviewFailureMessage, type ReviewFailureStage } from './review-failure';
+import { classifyReviewFailure, sanitizeReviewFailureMessage, type ReviewFailure, type ReviewFailureStage } from './review-failure';
+import { ReviewStageDeadlineError, runReviewStageWithRetry, type ReviewStageRetryResult } from './review-stage-retry';
 import { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
 import type { ReviewSeverity, ReviewStatusCoverage } from './status/review-status-conclusion';
 
@@ -54,8 +55,37 @@ const verificationRetry = (verdicts: readonly { result: unknown }[]): string | n
   verdicts.some((entry) => laneSettingsUnavailable(entry.result)) ? LANE_SETTINGS_UNAVAILABLE : null;
 /** Attempt states that never run again; a retry makes a new attempt ID. */
 const ENDED_ATTEMPT_STATES: ReadonlySet<ReviewAttemptRecord['state']> = new Set(['completed', 'failed', 'cancelled']);
-/** An attempt gets its own review window; drain's deadline only limits new claims. */
+/** An attempt gets its own review window, independent of the drain's idle deadline. */
 const REVIEW_ATTEMPT_WINDOW_MS = 60 * 60_000;
+const REVIEW_POLL_WINDOW_MS = 60_000;
+const REVIEW_LEASE_MS = 60_000;
+const REVIEW_HEARTBEAT_MS = 20_000;
+/** Two missed beats (40 s) stay inside the 60 s lease. */
+const REVIEW_HEARTBEAT_MAX_ERRORS = 2;
+const REVIEW_REFILL_MS = 10_000;
+
+async function waitForReviewRefill(jobs: ReadonlySet<Promise<void>>, delay: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wake: (() => void) | undefined;
+  const refill = new Promise<void>((resolve) => {
+    wake = () => resolve();
+    timer = setTimeout(wake, delay);
+    signal?.addEventListener('abort', wake, { once: true });
+  });
+  try {
+    await Promise.race([...jobs, refill]);
+  } finally {
+    clearTimeout(timer);
+    if (wake) signal?.removeEventListener('abort', wake);
+  }
+}
+
+class ReviewStageRequeue extends Error {
+  constructor(readonly result: Extract<ReviewStageRetryResult<unknown>, { kind: 'requeue' }>) {
+    super(result.failure.message, { cause: result.error });
+  }
+}
 
 export class ReviewPollDisabledError extends Error {
   constructor() { super('Review repository is disabled'); }
@@ -93,7 +123,10 @@ export class ReviewOrchestratorService {
       throw new ReviewPollDisabledError();
     try {
       await this.environment.resolve(repo);
-      const count = await this.discovery.run(repo);
+      const result = await runReviewStageWithRetry((signal) => this.discovery.run(repo, signal),
+        { stage: 'discovery', deadline: new Date(Date.now() + REVIEW_POLL_WINDOW_MS) });
+      if (result.kind === 'requeue') throw result.error; // Discovery has no attempt lease; the next poll can retry.
+      const count = result.value;
       await this.repository.recordPoll(repo, true);
       return count;
     } catch (error: unknown) {
@@ -218,52 +251,100 @@ export class ReviewOrchestratorService {
   async drain(owner: string, deadlineMs: number, signal?: AbortSignal): Promise<number> {
     if (this.workerActive) return 0;
     this.workerActive = true;
+    const jobs = new Set<Promise<void>>();
     let count = 0;
     try {
-      while (!signal?.aborted && Date.now() < deadlineMs) {
-        const claim = await this.queue.claim(owner, 60_000);
-        if (!claim) break;
-        await this.process(claim, signal);
-        count++;
+      if (signal?.aborted || Date.now() >= deadlineMs) return 0;
+      const maxConcurrentPrs = (await this.settingsStore.getSettings())?.maxConcurrentPrs ?? DEFAULT_MAX_CONCURRENT_PRS;
+      await this.queue.reconcileStartup([]); // Reclaim expired leases, including leases left by other hosts.
+      while (!signal?.aborted && (Date.now() < deadlineMs || jobs.size > 0)) {
+        if (jobs.size >= maxConcurrentPrs) {
+          await Promise.race(jobs);
+          continue;
+        }
+        try {
+          const claim = await this.queue.claim(owner, REVIEW_LEASE_MS, maxConcurrentPrs);
+          if (claim) {
+            const job = this.process(claim, signal).catch((error: unknown) => {
+              this.logger.error('Review job finalization failed', new Error(sanitizeReviewFailureMessage(
+                error instanceof Error ? error.message : 'Unknown review job error')));
+            }).finally(() => jobs.delete(job));
+            jobs.add(job);
+            count++;
+            continue;
+          }
+          if (jobs.size === 0) break;
+          // A sibling job can hold the drain for an hour; free PRs whose lease expired meanwhile.
+          await this.queue.reconcileStartup([]);
+        } catch (error: unknown) {
+          this.logger.error('Review queue claim failed', new Error(sanitizeReviewFailureMessage(
+            error instanceof Error ? error.message : 'Unknown review claim error')));
+        }
+        const delay = jobs.size > 0 ? REVIEW_REFILL_MS : Math.min(REVIEW_REFILL_MS, deadlineMs - Date.now());
+        if (delay > 0) await waitForReviewRefill(jobs, delay, signal);
       }
       return count;
-    } finally { this.workerActive = false; }
+    } finally {
+      await Promise.allSettled(jobs);
+      this.workerActive = false;
+    }
   }
 
-  private async process(claim: ReviewQueueClaim, signal?: AbortSignal): Promise<void> {
-    let status: 'succeeded' | 'partial' | 'failed' | 'superseded' = 'succeeded';
+  private async process(claim: ReviewQueueClaim, workerSignal?: AbortSignal): Promise<void> {
+    if (workerSignal?.aborted) return;
+    const leaseController = new AbortController();
+    const signal = workerSignal ? AbortSignal.any([workerSignal, leaseController.signal]) : leaseController.signal;
+    const { attemptId, lease: { owner }, generation } = claim;
+    let status: ReviewReleaseStatus = 'succeeded';
+    let requeue: ReviewStageRequeue['result'] | undefined;
+    let failure: ReviewFailure | undefined;
     let acceptedSeverities: ReviewSeverity[] = [];
     let publicationBlocked = false;
     // What a partial status can claim: zero until the lens stage reports.
     let coverage: ReviewStatusCoverage = { completedLenses: 0, totalLenses: 0, published: false };
     let failureStage: ReviewFailureStage = 'discovery';
     let attemptDeadline = Date.now() + REVIEW_ATTEMPT_WINDOW_MS;
-    // Guard checks are outside pipeline stages; retain 'other' if one throws.
+    const retry = async <T>(run: (stageSignal: AbortSignal, deadline: number) => Promise<T>): Promise<T> => {
+      const deadline = attemptDeadline;
+      const result = await runReviewStageWithRetry((stageSignal) => run(stageSignal, deadline),
+        { stage: failureStage, deadline: new Date(deadline), signal });
+      if (result.kind === 'requeue') throw new ReviewStageRequeue(result);
+      return result.value;
+    };
     const guard = async (): Promise<boolean> => {
       const previous = failureStage;
       failureStage = 'other';
-      const result = await this.guard(claim, signal);
+      const result = await retry((stageSignal) => this.guard(claim, stageSignal));
       failureStage = previous;
       return result;
     };
-    const pendingHeartbeats = new Set<Promise<void>>();
+    let pendingHeartbeat: Promise<void> | undefined;
+    let heartbeatErrors = 0;
     const heartbeat = setInterval(() => {
-      if (signal?.aborted) return;
-      const pending = this.queue.heartbeat(claim.attemptId, claim.lease.owner, 60_000).then((renewed) => {
-        if (renewed) attemptDeadline = Date.now() + REVIEW_ATTEMPT_WINDOW_MS;
-      }).catch(() => {
-        this.logger.error('Review lease heartbeat failed', new Error('Review lease heartbeat failed'));
-      });
-      pendingHeartbeats.add(pending);
-      void pending.finally(() => pendingHeartbeats.delete(pending));
-    }, 20_000);
+      if (signal.aborted || pendingHeartbeat) return;
+      pendingHeartbeat = (async () => {
+        try {
+          if (await this.queue.heartbeat(attemptId, owner, REVIEW_LEASE_MS)) {
+            heartbeatErrors = 0;
+            attemptDeadline = Date.now() + REVIEW_ATTEMPT_WINDOW_MS;
+          } else {
+            leaseController.abort();
+          }
+        } catch {
+          // One failed write (e.g. a locked database) still leaves the lease valid until the next beat.
+          heartbeatErrors++;
+          this.logger.error('Review lease heartbeat failed', new Error('Review lease heartbeat failed'));
+          if (heartbeatErrors >= REVIEW_HEARTBEAT_MAX_ERRORS) leaseController.abort();
+        }
+      })().finally(() => { pendingHeartbeat = undefined; });
+    }, REVIEW_HEARTBEAT_MS);
     heartbeat.unref();
     try {
       await this.statuses?.claimed(claim, this.lenses.selectedLensCount);
       if (signal?.aborted) { status = 'partial'; return; }
       if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'context';
-      const context = await this.stage(claim, 'context', 0, ContextSchema, () => this.context.run(claim, attemptDeadline, signal), signal);
+      const context = await this.stage(claim, 'context', 0, ContextSchema, () => retry((stageSignal, deadline) => this.context.run(claim, deadline, stageSignal)), signal);
       if (!context) { status = 'partial'; return; }
       if (signal?.aborted) { status = 'partial'; return; }
       if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
@@ -271,15 +352,15 @@ export class ReviewOrchestratorService {
       // One lane-choice state per attempt: lane settings and catalogs are read once, the lane list per role.
       const lanes = this.laneSelection.beginAttempt(signal);
       const triage = await this.stage(claim, TRIAGE_STAGE.name, TRIAGE_STAGE.ordinal, z.unknown(),
-        () => this.triage.run(claim, context, attemptDeadline, lanes, signal), signal, triageRetry);
+        () => retry((stageSignal, deadline) => this.triage.run(claim, context, deadline, lanes, stageSignal)), signal, triageRetry);
       if (!triage) { status = 'partial'; return; }
       if (typeof triage === 'object' && 'status' in triage && triage.status === 'partial' &&
           'reason' in triage && triage.reason === 'deadline') { status = 'partial'; return; }
       if (!triage || (typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'partial')) status = 'partial';
       if (signal?.aborted) { status = 'partial'; return; }
       if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
-      const lensResults = await this.lenses.run(claim, context, attemptDeadline, lanes, signal,
-        (completed, total) => this.statuses?.lensCompleted(claim, completed, total) ?? Promise.resolve());
+      const lensResults = await retry((stageSignal, deadline) => this.lenses.run(claim, context, deadline, lanes, stageSignal,
+        (completed, total) => this.statuses?.lensCompleted(claim, completed, total) ?? Promise.resolve()));
       coverage = { completedLenses: lensResults.filter((entry) => entry.result.status === 'completed').length,
         totalLenses: lensResults.length, published: false };
       if (context.coverage.some((entry) => entry === 'diff-truncated' || entry.startsWith('prompt:truncated:'))) status = 'partial';
@@ -289,7 +370,7 @@ export class ReviewOrchestratorService {
       if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'verification';
       const verdicts = await this.stage(claim, VERIFICATION_STAGE.name, VERIFICATION_STAGE.ordinal, VerificationSchema,
-        () => this.verification.run(claim, context, lensResults, attemptDeadline, lanes, signal), signal, verificationRetry);
+        () => retry((stageSignal, deadline) => this.verification.run(claim, context, lensResults, deadline, lanes, stageSignal)), signal, verificationRetry);
       if (!verdicts) { status = 'partial'; return; }
       if (verdicts.some((entry) => entry.verification === 'unavailable')) status = 'partial';
       acceptedSeverities = verdicts.filter((entry) => entry.result.status === 'completed' &&
@@ -297,67 +378,57 @@ export class ReviewOrchestratorService {
       if (signal?.aborted) { status = 'partial'; return; }
       if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'publication';
-      publicationBlocked = !this.policy.publication(await this.environment.settings(),
-        await this.environment.baseConfig(claim.repo, context.baseSha), claim.repo).allowed;
+      publicationBlocked = !await retry(async () => this.policy.publication(await this.environment.settings(),
+        await this.environment.baseConfig(claim.repo, context.baseSha), claim.repo).allowed);
       const publication = await this.stage(claim, 'publication', 4, z.object({ artifactPath: z.string(), exportPath: z.string(),
-        acceptedCount: z.number(), suppressedCount: z.number() }), () => this.publication.run(claim, context, lensResults, verdicts, signal,
-          typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'completed',
-          completedTriageFamily(triage)), signal);
+        acceptedCount: z.number(), suppressedCount: z.number() }), () => retry((stageSignal) =>
+          this.publication.run(claim, context, lensResults, verdicts, stageSignal,
+            typeof triage === 'object' && triage !== null && 'status' in triage && triage.status === 'completed',
+            completedTriageFamily(triage))), signal);
       if (!publication) status = 'partial';
       // A policy-blocked publication returns without posting anything.
       else coverage = { ...coverage, published: !publicationBlocked };
     } catch (error: unknown) {
-      if (signal?.aborted) {
+      if (signal.aborted || error instanceof ReviewStageDeadlineError) {
         status = 'partial';
+      } else if (error instanceof ReviewPublicationStaleHeadError) {
+        status = 'superseded';
       } else {
+        if (error instanceof ReviewStageRequeue) requeue = error.result;
         status = 'failed';
-        const failure = classifyReviewFailure(error, failureStage);
-        const cause = error !== null && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
+        failure = requeue?.failure ?? classifyReviewFailure(error, failureStage);
+        const original = requeue ? requeue.error : error;
+        const cause = original !== null && typeof original === 'object' && 'cause' in original ? original.cause : undefined;
         const causeCode = describeNetworkCause(cause);
-        this.logger.error(new Error('Review attempt failed: ' + failure.message), { attemptId: claim.attemptId, ...failure,
+        this.logger.error(new Error('Review attempt failed: ' + failure.message), { attemptId, ...failure,
           ...(causeCode && /^[\w.-]{1,80}$/.test(causeCode) ? { causeCode } : {}) });
-        try {
-          await this.repository.saveFailure(claim.attemptId, failure);
-        } catch (_saveError: unknown) {
-          this.logger.error('Review failure persistence failed', new Error('Review failure persistence failed'));
-        }
       }
     } finally {
       clearInterval(heartbeat);
-      await Promise.allSettled(pendingHeartbeats);
-      // Only a released attempt has ended. An aborted one keeps src/ because it is requeued and resumes.
-      if (!signal?.aborted && await this.queue.release(claim.attemptId, claim.lease.owner, status)) {
-        try {
-          await this.statuses?.finished(claim, status === 'failed' ? 'failed' : status === 'partial' ? 'partial' :
-            status === 'superseded' ? 'cancelled' : publicationBlocked ? 'publication-blocked' : 'complete', acceptedSeverities,
-            coverage);
-        } finally { await this.releaseAttemptSource(claim); }
+      await pendingHeartbeat;
+      if (!signal.aborted) {
+        const ended = requeue
+          // The terminal result already commits the failure and releases the lease in the queue transaction.
+          ? await this.queue.requeue(attemptId, owner, { generation: generation ?? 0, failure: requeue.failure,
+            rateLimitDueAt: requeue.dueAt.toISOString() }) === 'terminal'
+          : await this.queue.release(attemptId, owner, status, { generation, ...(failure && { terminalFailure: true, failure }) });
+        if (ended) {
+          try {
+            await this.statuses?.finished(claim, status === 'failed' ? 'failed' : status === 'partial' ? 'partial' :
+              status === 'superseded' ? 'cancelled' : publicationBlocked ? 'publication-blocked' : 'complete', acceptedSeverities,
+              coverage);
+          } finally { await this.releaseAttemptSource(claim); }
+        }
       }
     }
   }
 
-  private async guard(claim: ReviewQueueClaim, signal?: AbortSignal): Promise<boolean> {
-    if (signal?.aborted) return false;
+  private async guard(claim: ReviewQueueClaim, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
     await resolveReviewRoots(this.environment, claim.repo);
-    if (signal?.aborted) return false;
-    let pull: Awaited<ReturnType<IGitHubReviewPort['getPull']>>;
-    for (let attempt = 1;; attempt++) {
-      try { pull = await this.github.getPull(claim.repo, claim.prNumber, signal); break; }
-      catch (error: unknown) {
-        if (signal?.aborted) return false;
-        if (!(error instanceof GitHubReviewError) || attempt >= 2 ||
-          !(error.code === 'timeout' || error.code === 'http' && (error.status == null || error.status >= 500))) throw error;
-        this.logger.warn(`Review guard retry ${attempt}: ${error.code}`);
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, 1000);
-          function done(): void { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); }
-          signal?.addEventListener('abort', done, { once: true });
-          if (signal?.aborted) done();
-        });
-        if (signal?.aborted) return false;
-      }
-    }
-    if (signal?.aborted) return false;
+    signal.throwIfAborted();
+    const pull = await this.github.getPull(claim.repo, claim.prNumber, signal);
+    signal.throwIfAborted();
     if (pull.headSha !== claim.headSha) return false;
     const settings = await this.environment.settings();
     if (signal?.aborted) return false;
@@ -405,7 +476,7 @@ export class ReviewOrchestratorService {
       await this.repository.saveStage({ ...row, state: 'completed', endedAt: new Date().toISOString(), outcome: 'completed', artifactPath });
       return value;
     } catch (error: unknown) {
-      if (signal?.aborted) await interrupt();
+      if (signal?.aborted || error instanceof ReviewStageRequeue || error instanceof ReviewStageDeadlineError) await interrupt();
       else await this.repository.saveStage({ ...row, state: 'failed', endedAt: new Date().toISOString(), errorSummary: sanitizeReviewFailureMessage(error instanceof Error ? error.message : 'Unknown stage error') });
       throw error;
     }

@@ -10,6 +10,12 @@
         "passWithNoTests": true
       }
     },
+    "ssh-security-integration": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npx jest --config libs/backend/remote-machines/jest.config.ts --runInBand --coverage=false --testPathIgnorePatterns=/node_modules/ --runTestsByPath libs/backend/remote-machines/src/lib/ssh-security.integration.spec.ts"
+      }
+    },
     "typecheck": {
       "executor": "nx:run-commands",
       "options": {

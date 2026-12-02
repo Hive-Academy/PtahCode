@@ -29,6 +29,7 @@ import {
   PTAH_CLI_PERMISSION_CAPABILITIES,
   getPtahCliLaneProvider,
   isProviderSessionProviderId,
+  laneDeliverablesPlanRefusal,
 } from '@ptah-extension/shared';
 import {
   Logger,
@@ -772,6 +773,10 @@ export class PtahCliRegistry {
       network?: import('@ptah-extension/shared').LaneNetworkMode;
       parentLevel?: import('@ptah-extension/shared').LanePermissionMode;
       resumePolicy?: EffectiveLanePolicy;
+      /** Declared deliverables, checked against the EFFECTIVE resolved
+       *  permission right below: a lane resolved to `plan` can never write
+       *  them (`laneDeliverablesPlanRefusal`). */
+      deliverables?: readonly string[];
       phase?: import('@ptah-extension/shared').PhaseDispatchV1;
       /**
        * Manager pause probe. Every provider route here launches through the
@@ -809,6 +814,20 @@ export class PtahCliRegistry {
       { permission: options?.permission, network: options?.network, parentLevel: options?.parentLevel, resumePolicy: options?.resumePolicy },
       this.laneWorkspace?.getConfiguration<unknown>('ptah', 'agentOrchestration.cliLaneDefaults', {}) ?? {},
     );
+
+    // The resolved EFFECTIVE permission, not just the raw request: a parent
+    // ceiling or a saved `cliLaneDefaults` entry can resolve to 'plan' even
+    // when the request itself never said so. This is the authoritative
+    // check for the ptahCliId pipeline, mirroring `AgentProcessManager
+    // .doSpawn`'s check for the system-CLI pipeline, before any SDK handle
+    // starts.
+    const deliverablesRefusal = laneDeliverablesPlanRefusal({
+      permission: lanePolicy.requested?.permission,
+      deliverables: options?.deliverables,
+    });
+    if (deliverablesRefusal !== undefined) {
+      throw new Error(deliverablesRefusal);
+    }
 
     if (!agentConfig.enabled) {
       this.logger.warn(`[PtahCliRegistry] spawnAgent: agent disabled: ${id}`);

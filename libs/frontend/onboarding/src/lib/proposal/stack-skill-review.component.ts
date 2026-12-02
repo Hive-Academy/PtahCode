@@ -382,21 +382,24 @@ export class StackSkillReviewComponent {
   );
   protected readonly stackMessage = computed<StackSkillTableMessage | null>(
     () => {
-      if (this.loadError()) {
-        return {
-          kind: 'error',
-          text:
-            this.error() ??
-            'Could not load the skill review. Check your connection, then try again.',
-        };
-      }
       const store = this.store();
+      // Check the in-flight first load before `loadError`: the host sets
+      // `loadError` optimistically (true) when a first load starts, before
+      // the request has had a chance to succeed or fail.
       if (this.loading() && !store?.judge() && !this.detectedItems().length) {
         return {
           kind: 'loading',
           text: this.stackLoading()
             ? 'Loading your stack…'
             : 'Finding skills for your stack…',
+        };
+      }
+      if (this.loadError()) {
+        return {
+          kind: 'error',
+          text:
+            this.error() ??
+            'Could not load the skill review. Check your connection, then try again.',
         };
       }
       if (this.summarySource() === 'none' && !this.visibleRows().length) {

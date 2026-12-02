@@ -5,7 +5,7 @@ import { RepoIdentitySchema, ShaSchema, rightAnchorKey } from '@ptah-extension/r
 import { PLATFORM_TOKENS, type ISecretStorage } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_GITHUB_TOKEN_KEY, REVIEW_GITHUB_TOKENS } from '../di/tokens';
-import { describeNetworkCause, GitHubReviewError } from './github-review.error';
+import { checkGitHubAuthorization, describeNetworkCause, GitHubReviewError, ReviewPublicationStaleHeadError } from './github-review.error';
 import { boundedBody, MAX_BODY_CHARS } from './github-body-budget';
 
 const API = 'https://api.github.com';
@@ -23,7 +23,14 @@ const reviewResponse = z.object({
 });
 const replyThreadId = z.string().regex(/^[1-9][0-9]{0,18}$/);
 const replyBody = z.string().trim().min(1).max(MAX_BODY_CHARS);
-const targetSchema = z.object({ repo: RepoIdentitySchema, number: positiveId, headSha: ShaSchema });
+const targetSchema = z.object({ repo: RepoIdentitySchema, number: positiveId, headSha: ShaSchema,
+  generation: z.number().int().nonnegative().optional() });
+
+export function publicationReviewMarkers(target: PublicationTarget, attemptId?: string): string[] {
+  const markers = [reviewMarker(target.headSha)];
+  if (target.generation && attemptId) markers.push(`<!-- ptah-review:generation:${attemptId}:${target.generation} -->`);
+  return markers;
+}
 
 /** The composition root supplies live policy; false blocks every write. */
 export interface ReviewPublicationGuard {
@@ -69,10 +76,19 @@ function bodyWithFindings(base: string, findings: readonly PublicationInlineComm
   }
   return { body, ids };
 }
+export interface PublicationMutationContext {
+  readonly attemptId: string;
+  /** Synchronous check immediately before sending each mutation. */
+  readonly assertCurrent: () => void;
+  readonly reconcileReview?: boolean;
+  readonly onWalkthrough?: (comment: GitHubIssueComment) => void;
+}
+
 export interface IGitHubReviewPublicationPort {
   updateProgress?(target: PublicationTarget, summary: string): Promise<GitHubIssueComment>;
   publish(target: PublicationTarget, walkthrough: string, overview: string,
-    candidates: PublicationInlineComment[], validRightAnchors: ReadonlySet<string>): Promise<PublicationResult>;
+    candidates: PublicationInlineComment[], validRightAnchors: ReadonlySet<string>,
+    context?: PublicationMutationContext): Promise<PublicationResult>;
 }
 
 /** Posts an operator reply under a published finding comment. Every write passes the publication guard. */
@@ -98,22 +114,26 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
       throw new GitHubReviewError('publication-unavailable', 'Review publication is paused');
     }
     const pull = await this.reader.getPull(target.repo, target.number);
-    if (pull.state !== 'open' || pull.headSha !== target.headSha) {
-      throw new GitHubReviewError('publication-unavailable', 'Pull request head is no longer current');
-    }
+    if (pull.headSha !== target.headSha)
+      throw new ReviewPublicationStaleHeadError(target.headSha, target.generation, pull.headSha);
+    if (pull.state !== 'open')
+      throw new GitHubReviewError('publication-unavailable', 'Pull request is no longer open');
     if (!await this.guard.mayPublish(target)) {
       throw new GitHubReviewError('publication-unavailable', 'Review publication is paused');
     }
   }
 
-  private async request(target: PublicationTarget, method: 'POST' | 'PATCH', suffix: string, payload: object): Promise<Response> {
+  private async request(target: PublicationTarget, method: 'POST' | 'PATCH', suffix: string, payload: object,
+    context?: PublicationMutationContext): Promise<Response> {
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
+    context?.assertCurrent();
     await this.check(target);
+    context?.assertCurrent();
     const started = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
-    let response: Response;
+    let status: number | undefined;
     try {
       const received = await this.fetcher(`${API}/repos/${target.repo.owner}/${target.repo.name}${suffix}`, {
         method, signal: controller.signal, body: JSON.stringify(payload),
@@ -121,27 +141,25 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
           'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28',
           'User-Agent': 'PtahReview/1.0' },
       });
-      const body = await received.text();
-      if (body.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
-      response = new Response(body, { status: received.status, headers: received.headers });
+      status = received.status;
+      checkGitHubAuthorization(received);
+      if (!received.ok) {
+        // Release the body without delaying rejection or replaying the mutation. A failed
+        // cancel cannot change the error response that is returned to the caller.
+        // degradation-audit: optional-capability - releasing an error body is best effort
+        void received.body?.cancel().catch(() => undefined);
+        return received;
+      }
+      const body = [204, 205].includes(received.status) ? null : await received.text();
+      if (body !== null && body.length > MAX_BYTES)
+        throw new GitHubReviewError('malformed-response', 'GitHub response is too large', undefined, received.status);
+      return new Response(body, { status, headers: received.headers });
     } catch (error: unknown) {
       if (error instanceof GitHubReviewError) throw error;
       this.logger.warn(`[review-github] attempt=1 path=/repos/${target.repo.owner}/${target.repo.name}${suffix.split('?')[0]} elapsedMs=${Date.now() - started} timedOut=${controller.signal.aborted} cause=${describeNetworkCause(error)}`);
-      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub mutation timed out', undefined, undefined, [], error);
-      throw new GitHubReviewError('http', 'GitHub mutation failed', undefined, undefined, [], error);
+      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub mutation timed out', undefined, status, [], error);
+      throw new GitHubReviewError('http', 'GitHub mutation failed', undefined, status, [], error, 'network');
     } finally { clearTimeout(timer); }
-    if (response.status === 401) throw new GitHubReviewError('authentication', 'GitHub bot authentication failed');
-    const remaining = response.headers.get('x-ratelimit-remaining');
-    const retryAfter = response.headers.get('retry-after');
-    if (response.status === 429 || (response.status === 403 && (remaining === '0' || retryAfter !== null))) {
-      const seconds = retryAfter === null ? NaN : Number(retryAfter);
-      const reset = Number(response.headers.get('x-ratelimit-reset'));
-      const at = Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000
-        : Number.isFinite(reset) && reset > 0 ? reset * 1000 : Date.now() + 60_000;
-      throw new GitHubReviewError('rate-limit', 'GitHub requests are deferred', new Date(at));
-    }
-    if (response.status === 403) throw new GitHubReviewError('permission', 'GitHub bot lacks permission');
-    return response;
   }
 
   private async json<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
@@ -151,7 +169,7 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
       if (parsed.success) return parsed.data;
     } catch { // Invalid JSON becomes a typed malformed-response error below.
     }
-    throw new GitHubReviewError('malformed-response', 'GitHub returned an invalid mutation response');
+    throw new GitHubReviewError('malformed-response', 'GitHub returned an invalid mutation response', undefined, response.status);
   }
 
   private async ownWalkthrough(target: PublicationTarget): Promise<GitHubIssueComment | undefined> {
@@ -194,44 +212,54 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
       : boundedBody(progress, [walkthroughMarker]);
     const suffix = existing ? `/issues/comments/${existing.id}` : `/issues/${target.number}/comments`;
     const response = await this.request(target, existing ? 'PATCH' : 'POST', suffix, { body });
-    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`);
+    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`, undefined, response.status);
     const raw = await this.json(response, issueResponse);
     return { id: raw.id, body: raw.body, authorLogin: raw.user.login, createdAt: raw.created_at };
   }
 
   async publish(targetInput: PublicationTarget, walkthrough: string, overview: string,
-    candidates: PublicationInlineComment[], validRightAnchors: ReadonlySet<string>): Promise<PublicationResult> {
+    candidates: PublicationInlineComment[], validRightAnchors: ReadonlySet<string>,
+    context?: PublicationMutationContext): Promise<PublicationResult> {
     const target = targetSchema.parse(targetInput);
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
+    context?.assertCurrent();
     const content = [walkthrough, overview, ...candidates.map(x => x.body)].join('\n');
     if (content.replace(/\\(?=[_-])/g, '').includes(token))
       throw new GitHubReviewError('publication-unavailable', 'Publication contains a secret');
     const existing = await this.ownWalkthrough(target);
+    const markers = publicationReviewMarkers(target, context?.attemptId);
+    const walkthroughMarkers = [walkthroughMarker, markers[0]];
     let walkthroughBody: string;
     try {
-      walkthroughBody = boundedBody(walkthrough, [walkthroughMarker]);
+      walkthroughBody = boundedBody(walkthrough, walkthroughMarkers);
     } catch (error) {
       if (!(error instanceof GitHubReviewError) || error.code !== 'publication-unavailable') throw error;
       // Intentional: publish a minimal walkthrough when its body cannot fit the marker.
       this.logger.warn('Review walkthrough exceeded GitHub body limit; publishing minimal walkthrough');
-      walkthroughBody = boundedBody('Walkthrough omitted because of GitHub comment limit.', [walkthroughMarker]);
+      walkthroughBody = boundedBody('Walkthrough omitted because of GitHub comment limit.', walkthroughMarkers);
     }
     let publishedWalkthrough: GitHubIssueComment;
     if (existing?.body === walkthroughBody) {
       publishedWalkthrough = existing;
     } else {
       const response = await this.request(target, existing ? 'PATCH' : 'POST',
-        existing ? `/issues/comments/${existing.id}` : `/issues/${target.number}/comments`, { body: walkthroughBody });
-      if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`);
+        existing ? `/issues/comments/${existing.id}` : `/issues/${target.number}/comments`, { body: walkthroughBody }, context);
+      if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`, undefined, response.status);
       const raw = await this.json(response, issueResponse);
       publishedWalkthrough = { id: raw.id, body: raw.body, authorLogin: raw.user.login, createdAt: raw.created_at };
     }
+    context?.onWalkthrough?.(publishedWalkthrough);
+    context?.assertCurrent();
     const reviews = await this.ownReviews(target);
-    const marker = reviewMarker(target.headSha);
-    const alreadyPosted = new Set(reviews.flatMap(review =>
+    const findingIds = (review: GitHubReview): string[] =>
       [review.body, ...review.threads.map(thread => thread.body)].flatMap(body =>
-        [...body.matchAll(/<!-- ptah-review:finding:([^>]+) -->/g)].map(match => match[1]))));
+        [...body.matchAll(/<!-- ptah-review:finding:([^>]+) -->/g)].map(match => match[1]));
+    const alreadyPosted = new Set(reviews.flatMap(findingIds));
+    const matching = reviews.filter(review => markers.every(marker => review.body.includes(marker)));
+    const requested = new Set(candidates.map(candidate => candidate.findingId));
+    const reconciled = context?.reconcileReview
+      ? [...new Set(matching.flatMap(findingIds).filter(id => requested.has(id)))] : [];
     const unique = new Set<string>();
     const fresh = candidates.filter(candidate => {
       if (!candidate.findingId || unique.has(candidate.findingId) || alreadyPosted.has(candidate.findingId)) return false;
@@ -244,9 +272,9 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
     const deferred = fresh.filter(x => !selected.has(x.findingId));
     const followUpMarkers = [...overview.matchAll(/<!-- ptah-review:(?:addressed|reopened):([^>]+) -->/g)]
       .map(match => match[0]);
-    const complete = reviews.find(review => review.body.includes(marker) &&
+    const complete = matching.find(review =>
       followUpMarkers.every(followUp => review.body.includes(followUp)));
-    if (fresh.length === 0 && complete) return { walkthrough: publishedWalkthrough, review: complete, deferred, publishedFindingIds: [] };
+    if (fresh.length === 0 && complete) return { walkthrough: publishedWalkthrough, review: complete, deferred, publishedFindingIds: reconciled };
     const comments: (GitHubInlineComment & { side: 'RIGHT' })[] = [];
     const inlineReady: PublicationInlineComment[] = [];
     for (const candidate of inline) {
@@ -264,38 +292,38 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
     const bodyCandidates = deferred;
     let normal: { body: string; ids: string[] };
     try {
-      normal = bodyWithFindings(overview, bodyCandidates, [...followUpMarkers, marker]);
+      normal = bodyWithFindings(overview, bodyCandidates, [...followUpMarkers, ...markers]);
     } catch (error) {
       if (!(error instanceof GitHubReviewError) || error.code !== 'publication-unavailable') throw error;
       // Intentional: preserve the head marker when an overview cannot fit in the review body.
       this.logger.warn('Review overview exceeded GitHub body limit; publishing minimal overview');
-      normal = bodyWithFindings('Review overview omitted because of GitHub comment limit.', bodyCandidates, [marker]);
+      normal = bodyWithFindings('Review overview omitted because of GitHub comment limit.', bodyCandidates, markers);
     }
     const suffix = `/pulls/${target.number}/reviews`;
     let response = await this.request(target, 'POST', suffix,
-      { commit_id: target.headSha, event: 'COMMENT', body: normal.body, comments });
+      { commit_id: target.headSha, event: 'COMMENT', body: normal.body, comments }, context);
     let publishedIds = [...normal.ids, ...inlineReady.map(x => x.findingId)];
     if (response.status === 422 && comments.length) {
       // GitHub rejected an anchor. Recheck head and policy before the body-only fallback.
       let moved: { body: string; ids: string[] };
       try {
         moved = bodyWithFindings(`${overview}\n\nInline anchors rejected by GitHub:`, fresh,
-          [...followUpMarkers, marker]);
+          [...followUpMarkers, ...markers]);
       } catch (error) {
         if (!(error instanceof GitHubReviewError) || error.code !== 'publication-unavailable') throw error;
         // Intentional: keep the head marker and retry a minimal review after an oversized overview.
         this.logger.warn('Review fallback overview exceeded GitHub body limit; publishing minimal overview');
-        moved = bodyWithFindings('Inline anchors rejected by GitHub.', fresh, [marker]);
+        moved = bodyWithFindings('Inline anchors rejected by GitHub.', fresh, markers);
       }
       response = await this.request(target, 'POST', suffix, { commit_id: target.headSha,
-        event: 'COMMENT', body: moved.body, comments: [] });
+        event: 'COMMENT', body: moved.body, comments: [] }, context);
       publishedIds = moved.ids;
     }
-    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`);
+    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`, undefined, response.status);
     const raw = await this.json(response, reviewResponse);
     return { walkthrough: publishedWalkthrough,
       review: { id: raw.id, body: raw.body ?? '', submittedAt: raw.submitted_at ?? '', threads: [] }, deferred,
-      publishedFindingIds: publishedIds };
+      publishedFindingIds: [...reconciled, ...publishedIds] };
   }
 
   /** Replies to the top-level review comment `threadId`. The guard and the current-head check apply. */
@@ -311,7 +339,7 @@ export class GithubReviewPublicationAdapter implements IGitHubReviewPublicationP
       throw new GitHubReviewError('publication-unavailable', 'Publication contains a secret');
     const response = await this.request(target, 'POST',
       `/pulls/${target.number}/comments/${commentId.data}/replies`, { body: text.data });
-    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`);
+    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`, undefined, response.status);
     const raw = await this.json(response, issueResponse);
     return { id: raw.id, body: raw.body, authorLogin: raw.user.login, createdAt: raw.created_at };
   }

@@ -19,7 +19,8 @@ import { SessionRegistry } from './session-registry.service';
 import { takeAwaitingEcho } from './echo-identity';
 import { randomUUID } from 'node:crypto';
 import { SessionStreamPump } from './session-stream-pump.service';
-import type { SdkMessageFactory } from '../sdk-message-factory';
+import 'reflect-metadata';
+import { SdkMessageFactory } from '../sdk-message-factory';
 import type { SDKMessage, SDKUserMessage } from '../../types/sdk-types/claude-sdk.types';
 
 const TAB = 'tab_pump' as SessionId;
@@ -388,7 +389,10 @@ function makeDeferredMessageFactory(): {
       }),
   );
   return {
-    factory: { createUserMessage } as unknown as SdkMessageFactory,
+    factory: {
+      createUserMessage,
+      withText: SdkMessageFactory.prototype.withText,
+    } as unknown as SdkMessageFactory,
     createUserMessage,
     release: (index: number) => releases[index](),
   };
@@ -632,6 +636,31 @@ describe('SessionStreamPump — require-idle admission (TASK_2026_538)', () => {
     expect(record?.messageQueue.map(({ message }) => textOf(message))).toEqual([
       'follow-up',
     ]);
+  });
+});
+
+describe('SessionStreamPump — late-bound content (TASK_2026_2378 D18)', () => {
+  it('queues the text the sender holds at enqueue, not the text at call time', async () => {
+    const h = makeDeferredHarness();
+    let cause = 'provider-error';
+    const resolveContent = jest.fn(() => `Cause: ${cause}.`);
+    const sent = h.pump.sendMessage(TAB, resolveContent(), undefined, undefined, {
+      origin: { kind: 'peer', from: 'ptah-session:child' },
+      resolveContent,
+    });
+    await flush();
+    expect(h.createUserMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'Cause: provider-error.' }),
+    );
+    // The child's result refines the cause while the message is prepared.
+    cause = 'max-turns';
+    h.release(0);
+    await sent;
+
+    const queue = h.registry.find(TAB as string)?.messageQueue ?? [];
+    expect(queue).toHaveLength(1);
+    expect(textOf(queue[0].message)).toBe('Cause: max-turns.');
+    expect(queue[0].heldPeer?.content).toBe('Cause: max-turns.');
   });
 });
 

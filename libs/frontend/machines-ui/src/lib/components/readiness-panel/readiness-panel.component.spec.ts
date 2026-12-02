@@ -285,6 +285,64 @@ describe('ReadinessPanelComponent', () => {
     );
   });
 
+  it('keeps same-ID remote and local checks, their fixes and the full report distinct', async () => {
+    const { fixture, clipboard } = await setup(
+      ok(
+        result({
+          remote: {
+            ready: false,
+            checks: [
+              {
+                id: 'lock',
+                label: 'Remote driver lock',
+                status: 'fail',
+                detail: 'Remote detail',
+                fix: 'remote fix',
+              },
+            ],
+          },
+          local: {
+            ready: true,
+            checks: [
+              {
+                id: 'lock',
+                label: 'Local driver lock',
+                status: 'warn',
+                detail: 'Local detail',
+                fix: 'local fix',
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    const [remote, local] = checks(fixture);
+    expect([remote.dataset['checkId'], local.dataset['checkId']]).toEqual([
+      'remote-lock',
+      'local-lock',
+    ]);
+    remote.querySelector('button')?.click();
+    local.querySelector('button')?.click();
+    q(fixture, 'readiness-copy-report')?.click();
+
+    expect(clipboard.copy.mock.calls).toEqual([
+      ['remote fix'],
+      ['local fix'],
+      [
+        [
+          'Horus: readiness check',
+          'Not ready: 2 of 2 checks need your attention. Sessions cannot start on Horus until they pass.',
+          'Fail · Remote driver lock',
+          '  Remote detail',
+          '  Fix: remote fix',
+          'Warning · Local driver lock',
+          '  Local detail',
+          '  Fix: local fix',
+        ].join('\n'),
+      ],
+    ]);
+  });
+
   it('ignores an older answer after Check again', async () => {
     const { fixture, store } = await setup();
     let resolveFirst: (

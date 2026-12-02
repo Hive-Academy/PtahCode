@@ -361,6 +361,42 @@ describe('GithubReviewAdapter', () => {
     } finally { jest.useRealTimers(); }
   });
 
+  it.each([[401, 'authentication'], [403, 'permission'], [406, 'http']] as const)(
+    'preserves HTTP %s on REST and GraphQL errors', async (status, code) => {
+      const fetcher = jest.fn().mockImplementation(async () => response({}, status));
+      const { adapter } = setup(fetcher);
+      await expect(adapter.getPull(repo, 4)).rejects.toMatchObject({ code, status });
+      await expect(adapter['graphql']('query { viewer { login } }', {})).rejects.toMatchObject({ code, status });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    });
+
+  it('honors a GraphQL rate limit and retries read-only GraphQL 5xx responses', async () => {
+    jest.useFakeTimers();
+    try {
+      const fetcher = jest.fn()
+        .mockResolvedValueOnce(response({}, 503))
+        .mockResolvedValueOnce(response({}, 403, { 'Retry-After': '60' }));
+      const { adapter } = setup(fetcher);
+      const expected = Date.now() + 60_000;
+      const result = adapter['graphql']('query { viewer { login } }', {}).catch((error: unknown) => error);
+      await jest.runAllTimersAsync();
+      expect(await result).toMatchObject({ code: 'rate-limit', status: 403, retryAt: expect.any(Date) });
+      expect((await result as GitHubReviewError).retryAt?.getTime()).toBeGreaterThanOrEqual(expected);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('surfaces a GraphQL rate-limit error even when the HTTP response is successful', async () => {
+    const retryAt = new Date(Math.ceil(Date.now() / 1000) * 1000 + 60_000);
+    const fetcher = jest.fn().mockResolvedValue(response(
+      { errors: [{ message: 'Request deferred', type: 'RATE_LIMITED' }] }, 200, { 'Retry-After': retryAt.toUTCString() }));
+    const { adapter } = setup(fetcher);
+    await expect(adapter['graphql']('query { viewer { login } }', {})).rejects.toMatchObject({
+      code: 'rate-limit', status: 200, retryAt,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('describes only sanitized network codes or names', () => {
     expect(describeNetworkCause({ name: 'TypeError', cause: { code: 'ECONNRESET' } })).toBe('ECONNRESET');
     expect(describeNetworkCause({ name: 'TypeError' })).toBe('TypeError');

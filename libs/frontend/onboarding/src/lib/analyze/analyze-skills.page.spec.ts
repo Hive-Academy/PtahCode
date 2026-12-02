@@ -830,7 +830,7 @@ describe('AnalyzeSkillsPage', () => {
     expect(call).toHaveBeenCalledWith(
       'wizard:preview-skills-for-consent',
       { skills: ['owner/repo/angular'] },
-      { timeout: 300_000 },
+      { timeout: 165_000 },
     );
     expect(fixture.componentInstance.state.stage()).toBe('consent');
     call.mockImplementationOnce((method: string, params: unknown) => {
@@ -986,7 +986,7 @@ describe('AnalyzeSkillsPage', () => {
     expect(call).toHaveBeenCalledWith(
       'wizard:install-skills-with-consent',
       expect.objectContaining({ workspacePath: '/ws' }),
-      { timeout: 900_000 },
+      { timeout: 165_000 },
     );
     expect(page.state.installed()).toEqual([]);
     expect(page.skillsInstalled()).toBe(false);

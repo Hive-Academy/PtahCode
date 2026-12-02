@@ -20,6 +20,7 @@ import { statusUnavailableNoticeTitle } from './git-status-unavailable-label';
 
 const CONDITION = 'git-status-unavailable';
 const RETRY = 'retry';
+const MAX_PRESENTED_OUTAGES = 32;
 
 /** Keeps the workspace's git warning live independently of the review shell. */
 @Injectable({ providedIn: 'root' })
@@ -28,6 +29,13 @@ export class GitStatusAttentionService implements NoticeActionHandler {
   private readonly layout = inject(ElectronLayoutService);
   private readonly notifications = inject(NotificationService);
   private previousKey: string | null = null;
+  /**
+   * Per notice key, the outage (`GitStatusService.outageId`) whose snackbar
+   * was eligible to show, i.e. listed in `snackbars` after publication.
+   * Switching away resolves the notice, so switching back re-creates it; for
+   * the same outage it must not toast again on every switch back.
+   */
+  private readonly presentedOutages = new Map<string, number>();
 
   constructor() {
     // The review shell owns the git push gate (it closes with the dock);
@@ -36,19 +44,24 @@ export class GitStatusAttentionService implements NoticeActionHandler {
     effect(() => {
       const path = this.gitStatus.activeWorkspacePath();
       const reason = this.gitStatus.statusUnavailable();
+      const outage = this.gitStatus.outageId();
       const visible = this.layout.editorPanelVisible();
       const key = path ? attentionConditionKey(path, CONDITION) : null;
 
       untracked(() => {
-        if (this.previousKey && this.previousKey !== key) {
+        const switched = this.previousKey !== key;
+        if (this.previousKey && switched) {
           this.notifications.resolve(this.previousKey, undefined, 'git');
         }
         this.previousKey = key;
         if (!key || !path) return;
         if (!reason) {
+          this.presentedOutages.delete(key);
           this.notifications.resolve(key, undefined, 'git');
           return;
         }
+        const alreadyPresented =
+          switched && outage !== null && this.presentedOutages.get(key) === outage;
 
         // Apply suppression before publication so a visible dock never has
         // an active snackbar, even during a synchronous notification update.
@@ -65,9 +78,29 @@ export class GitStatusAttentionService implements NoticeActionHandler {
           actions: [{ id: RETRY, label: 'Retry' }],
           actionable: true,
           soundEligible: false,
+          // Each outage gets its own presentation: a new one re-arms a
+          // snackbar that expired or was dismissed for the previous outage.
+          presentationKey: outage === null ? undefined : `outage-${outage}`,
         });
+        if (alreadyPresented) {
+          this.notifications.dismissPresentation(key);
+        } else if (
+          outage !== null &&
+          this.notifications.snackbars().some((item) => item.key === key)
+        ) {
+          this.rememberPresented(key, outage);
+        }
       });
     });
+  }
+
+  private rememberPresented(key: string, outage: number): void {
+    this.presentedOutages.delete(key);
+    this.presentedOutages.set(key, outage);
+    const oldest = this.presentedOutages.keys().next().value;
+    if (this.presentedOutages.size > MAX_PRESENTED_OUTAGES && oldest !== undefined) {
+      this.presentedOutages.delete(oldest);
+    }
   }
 
   canHandle(key: string, actionId: string): boolean {

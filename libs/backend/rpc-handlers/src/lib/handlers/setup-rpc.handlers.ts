@@ -21,7 +21,10 @@ import {
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  normalizeWorkspaceRoot,
+} from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
   IFileSystemProvider,
@@ -291,6 +294,14 @@ export class SetupRpcHandlers {
   ] as const satisfies readonly RpcMethodName[];
 
   private readonly skillInstallRuns = new Map<string, AbortController>();
+  /**
+   * Guards against a renderer retry (after its RPC call times out and it
+   * clears its local run state) racing a still-running install for the same
+   * workspace: a new `installRunId` would not be caught by `skillInstallRuns`.
+   * Keyed by {@link normalizeWorkspaceRoot} so the explicit-path and
+   * omitted-path branches above resolve to the same key for one workspace.
+   */
+  private readonly activeInstallWorkspaces = new Set<string>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -1396,16 +1407,22 @@ export class SetupRpcHandlers {
       const skillNames = [...new Set(skills)];
       const results: PromiseSettledResult<SkillPreview>[] = [];
       let nextIndex = 0;
+      let failed = false;
       const previewAt = async (index: number): Promise<void> => {
         try {
           const value = await previewSkill(skillNames[index]);
           results[index] = { status: 'fulfilled', value };
         } catch (reason) {
           results[index] = { status: 'rejected', reason };
+          failed = true;
         }
       };
+      // Stop claiming new work once any skill has failed: the error is
+      // reported in input order below regardless of which worker hit it, so
+      // running the rest only burns CLI time behind it.
       const previewSkills = async (): Promise<void> => {
-        while (nextIndex < skillNames.length) await previewAt(nextIndex++);
+        while (nextIndex < skillNames.length && !failed)
+          await previewAt(nextIndex++);
       };
       // The first `npx skills` run can install the CLI into the shared npx
       // cache. Run it alone so parallel runs do not race on a cold cache.
@@ -1574,9 +1591,17 @@ export class SetupRpcHandlers {
           'WORKSPACE_NOT_OPEN',
         );
       }
+      const workspaceKey = normalizeWorkspaceRoot(workspaceRoot);
+      if (this.activeInstallWorkspaces.has(workspaceKey)) {
+        throw new RpcUserError(
+          'A skill install is already running for this workspace.',
+          'INVALID_PARAMS',
+        );
+      }
 
       const controller = new AbortController();
       if (installRunId) this.skillInstallRuns.set(installRunId, controller);
+      this.activeInstallWorkspaces.add(workspaceKey);
       try {
         return await this.installConsentSkills(
           params,
@@ -1585,6 +1610,7 @@ export class SetupRpcHandlers {
         );
       } finally {
         if (installRunId) this.skillInstallRuns.delete(installRunId);
+        this.activeInstallWorkspaces.delete(workspaceKey);
       }
     });
   }

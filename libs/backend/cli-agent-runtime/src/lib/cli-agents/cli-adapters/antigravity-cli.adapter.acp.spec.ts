@@ -928,6 +928,20 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         .map((segment) => segment.content);
     }
 
+    it('projects the observed quota notice sent as an agent message before end_turn', async () => {
+      const wording = '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n';
+      const lane = await startLane(TOOL_USE, () => 'result', { mcpPort: undefined }, {
+        script: (agent) => agent.handle('session/prompt', async (params, fake) => {
+          await fake.sessionUpdate(String(params['sessionId']), { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: wording } });
+          return { result: { stopReason: 'end_turn' } };
+        }),
+      });
+      await expect(lane.handle.done).resolves.toBe(0);
+      expect(lane.segments).toContainEqual({ type: 'text', content: wording });
+      expect(classifyLaneLimit({ cliOrProvider: 'antigravity', texts: [wording], observedAt: 0 })).toMatchObject({ failureKind: 'quota', resetsAt: (123 * 3600 + 26 * 60 + 56) * 1000 });
+      lane.handle.abort.abort();
+    });
+
     it('keeps the RESOURCE_EXHAUSTED wording, so the quota classifier reads it', async () => {
       const wording = 'Error 429 RESOURCE_EXHAUSTED: quota exceeded, reset after 144h24m50s.';
       const errors = await failedLane({ message: wording });

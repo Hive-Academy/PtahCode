@@ -13,10 +13,10 @@ import {
 } from '@angular/core';
 import {
   PtahBadgeDirective,
-  PtahButtonDirective,
   PtahCheckboxDirective,
   PtahDetailCellDirective,
   PtahDetailRowDirective,
+  PtahIconButtonDirective,
   PtahTableMessageCellDirective,
   PtahNumericCellDirective,
   PtahTableColumnDirective,
@@ -71,10 +71,10 @@ let nextTableId = 0;
     DecimalPipe,
     NgTemplateOutlet,
     PtahBadgeDirective,
-    PtahButtonDirective,
     PtahCheckboxDirective,
     PtahDetailCellDirective,
     PtahDetailRowDirective,
+    PtahIconButtonDirective,
     PtahTableMessageCellDirective,
     PtahNumericCellDirective,
     PtahTableColumnDirective,

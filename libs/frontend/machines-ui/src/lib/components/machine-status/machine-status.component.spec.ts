@@ -63,4 +63,29 @@ describe('MachineStatusComponent', () => {
   it('is not interactive', () => {
     expect(render('connected').querySelector('button')).toBeNull();
   });
+
+  it.each([
+    ['not-hardened', 'Not hardened'],
+    ['cleanup-pending', 'Cleanup pending'],
+  ] as const)(
+    'masks an obsolete Connected label and shows %s independently',
+    (tunnelKey, label) => {
+      TestBed.configureTestingModule({ imports: [MachineStatusComponent] });
+      const fixture = TestBed.createComponent(MachineStatusComponent);
+      fixture.componentRef.setInput('state', 'connected');
+      fixture.componentRef.setInput('label', 'Connected');
+      fixture.componentRef.setInput('security', {
+        connectivity: 'blocked',
+        tunnelKey,
+      });
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(
+        host.querySelector('[data-state="blocked"]')?.textContent?.trim(),
+      ).toBe('Blocked');
+      expect(host.querySelector('[data-marker="blocked"] path')).not.toBeNull();
+      expect(host.textContent).not.toContain('Connected');
+      expect(host.textContent).toContain(label);
+    },
+  );
 });

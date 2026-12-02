@@ -100,6 +100,92 @@ describe('SessionTurnStateRegistry', () => {
     });
   });
 
+  describe('hasHookSnapshot (TASK_2026_2378)', () => {
+    it('is false for an unknown session and creates no record', () => {
+      expect(registry.hasHookSnapshot(SESSION)).toBe(false);
+      expect(registry.get(SESSION)).toBeUndefined();
+    });
+
+    it('is false while generating without a hook snapshot', () => {
+      registry.markGenerating(SESSION);
+      expect(registry.hasHookSnapshot(SESSION)).toBe(false);
+    });
+
+    it('is true after a Stop or a StopFailure snapshot and false once settled', () => {
+      registry.markGenerating(SESSION);
+      registry.recordStop(SESSION, {
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'completed',
+      });
+      expect(registry.hasHookSnapshot(SESSION)).toBe(true);
+      registry.settleTurn(SESSION, null);
+      expect(registry.hasHookSnapshot(SESSION)).toBe(false);
+
+      registry.markGenerating(SESSION);
+      registry.recordFailure(SESSION, {
+        error: 'server_error',
+        terminalReason: null,
+      });
+      expect(registry.hasHookSnapshot(SESSION)).toBe(true);
+    });
+  });
+
+  describe('openTurn (TASK_2026_2378 D11)', () => {
+    it('peekOpenTurn is undefined for an unknown session and creates no record', () => {
+      expect(registry.peekOpenTurn(SESSION)).toBeUndefined();
+      expect(registry.get(SESSION)).toBeUndefined();
+    });
+
+    it('returns the same id to every caller while the turn stays open', () => {
+      registry.markGenerating(SESSION);
+      const first = registry.openTurn(SESSION);
+      registry.recordStop(SESSION, {
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: null,
+      });
+      expect(registry.openTurn(SESSION)).toBe(first);
+    });
+
+    it('closes on settleTurn/forceIdle so the next open allocates fresh', () => {
+      const first = registry.openTurn(SESSION);
+      registry.settleTurn(SESSION, null);
+      expect(registry.peekOpenTurn(SESSION)).toBeUndefined();
+
+      const second = registry.openTurn(SESSION);
+      expect(second).toBeGreaterThan(first);
+      registry.forceIdle(SESSION);
+      expect(registry.peekOpenTurn(SESSION)).toBeUndefined();
+    });
+
+    it('keeps the live generating side\'s id across rekey', () => {
+      const id = registry.openTurn('tab-1');
+      registry.markGenerating('tab-1');
+      registry.rekey('tab-1', SESSION);
+      expect(registry.peekOpenTurn(SESSION)).toBe(id);
+    });
+
+    it('[review-codex-3.md finding 1] a hook that opens the turn before the stream consumer calls markGenerating, and a result that reads it after, see the same id', () => {
+      // The Stop/StopFailure hook fires on its own channel before our stream
+      // consumer has processed the turn's first chunk — nothing has called
+      // markGenerating yet when the hook asks for the turn's id.
+      const hookId = registry.openTurn(SESSION);
+      // The consumer catches up and processes the chunk.
+      registry.markGenerating(SESSION);
+      // The result arrives last (one per query) and reads the id again.
+      const resultId = registry.openTurn(SESSION);
+      expect(resultId).toBe(hookId);
+    });
+
+    it('[supersedes D10 addendum] two consecutive pre-chunk failures each get their own id, since settleTurn closes the turn regardless of whether a chunk ever streamed', () => {
+      const firstFailureId = registry.openTurn(SESSION); // turn A opens pre-chunk
+      registry.settleTurn(SESSION, null); // turn A's result settles it, closing the turn
+      const secondFailureId = registry.openTurn(SESSION); // turn B opens pre-chunk
+      expect(secondFailureId).toBeGreaterThan(firstFailureId);
+    });
+  });
+
   describe('settleTurn', () => {
     it('prefers the failure recap and consumes it before the next turn', () => {
       registry.recordStop(SESSION, {

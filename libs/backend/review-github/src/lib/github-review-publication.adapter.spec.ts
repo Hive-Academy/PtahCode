@@ -1,3 +1,4 @@
+import { ReviewPublicationStaleHeadError } from './github-review.error';
 import type { ISecretStorage } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -111,6 +112,61 @@ describe('GithubReviewPublicationAdapter', () => {
     await expect(env.adapter.updateProgress(target, 'progress')).rejects.toMatchObject({
       code: 'http', message: 'GitHub mutation failed', cause });
     expect(env.fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[401, 'authentication'], [403, 'permission'], [406, 'http'], [503, 'http'], [429, 'rate-limit']] as const)(
+    'preserves mutation HTTP %s and sends exactly once', async (status, code) => {
+      const env = setup();
+      env.fetcher.mockResolvedValue(reply({}, status, status === 429 ? { 'Retry-After': '60' } : {}));
+      await expect(env.adapter.updateProgress(target, 'progress')).rejects.toMatchObject({ code, status });
+      expect(env.fetcher).toHaveBeenCalledTimes(1);
+    });
+
+  it('fences a generation change during the last remote preflight', async () => {
+    const env = setup();
+    const fenced = { ...target, generation: 2 };
+    const stale = new ReviewPublicationStaleHeadError(headSha, 2);
+    let moved = false;
+    env.guard.mayPublish.mockImplementationOnce(async () => true).mockImplementationOnce(async () => {
+      moved = true;
+      return true;
+    });
+    await expect(env.adapter.publish(fenced, 'Walkthrough', 'Overview', [], new Set(), {
+      attemptId: 'attempt', assertCurrent: () => { if (moved) throw stale; },
+    })).rejects.toBe(stale);
+    expect(env.fetcher).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a lost review response on the same generation and patches one walkthrough on a new head', async () => {
+    const env = setup();
+    const fenced = { ...target, generation: 2 };
+    const context = { attemptId: 'attempt', assertCurrent: jest.fn(), reconcileReview: true };
+    const finding = { findingId: 'one', path: 'src/a.ts', line: 1, body: 'Finding' };
+    const anchors = new Set([rightAnchorKey(finding.path, finding.line)]);
+    const write = env.fetcher.getMockImplementation();
+    if (!write) throw new Error('Missing fixture fetcher');
+    env.fetcher.mockImplementationOnce(write).mockImplementationOnce(async (...args: unknown[]) => {
+      await write(...args);
+      throw new Error('connection closed after commit');
+    });
+    await expect(env.adapter.publish(fenced, 'Walkthrough', 'Overview', [finding], anchors, context))
+      .rejects.toMatchObject({ transport: 'network' });
+    const reconciled = await env.adapter.publish(fenced, 'Walkthrough', 'Overview', [finding], anchors, context);
+    expect(reconciled.review?.id).toBe(9);
+    expect(reconciled.publishedFindingIds).toEqual(['one']);
+    expect(env.writes.map(write => write.method)).toEqual(['POST', 'POST']);
+
+    const next = 'b'.repeat(40);
+    jest.mocked(env.reader.getPull).mockImplementation(async () => ({ state: 'open', headSha: next }) as Awaited<ReturnType<IGitHubReviewPort['getPull']>>);
+    await env.adapter.publish({ ...fenced, headSha: next, generation: 3 }, `Updated for ${next}`, 'New overview', [], anchors, context);
+    expect(env.writes.map(write => write.method)).toEqual(['POST', 'POST', 'PATCH', 'POST']);
+    expect(env.comments).toHaveLength(1);
+    expect(env.comments[0].body.match(/ptah-review:walkthrough/g)).toHaveLength(1);
+    expect(env.comments[0].body).toContain(`ptah-review:head:${next}`);
+    expect(env.comments[0].body).not.toContain(headSha);
+    expect(env.writes[3].body).toMatchObject({
+      commit_id: next, body: expect.stringContaining('ptah-review:generation:attempt:3'),
+    });
   });
 
   it('preserves a mutation timeout cause without retrying', async () => {

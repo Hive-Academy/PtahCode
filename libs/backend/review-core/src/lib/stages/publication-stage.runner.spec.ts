@@ -1,3 +1,4 @@
+import { ReviewPublicationStaleHeadError } from '@ptah-extension/review-github';
 import { MIGRATIONS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -97,6 +98,11 @@ describe('PublicationStageRunner', () => {
     const publicationMigration = MIGRATIONS.find((entry) => entry.version === 66);
     if (!publicationMigration?.sql) throw new Error('Review publication migration missing');
     db.exec(publicationMigration.sql);
+    for (const version of [67, 68, 69, 74, 83]) {
+      const sql = MIGRATIONS.find(entry => entry.version === version)?.sql;
+      if (!sql) throw new Error(`Review migration ${version} missing`);
+      db.exec(sql);
+    }
     const repoId = 'hive-academy/ptahcode';
     db.prepare(`INSERT INTO review_repositories (repo_id, owner, name, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`)
       .run(repoId, 'Hive-Academy', 'PtahCode');
@@ -106,9 +112,17 @@ describe('PublicationStageRunner', () => {
       VALUES ('attempt-1', ?, 1, ?, 0, 'automatic', 'running', 1)`).run(repoId, sha);
     db.prepare(`INSERT INTO review_stages (attempt_id, stage, ordinal, state)
       VALUES ('attempt-1', 'publication', 4, 'running')`).run();
+    db.prepare('UPDATE review_attempts SET lease_owner = ?, lease_expires_at = ? WHERE attempt_id = ?')
+      .run(claim.lease.owner, Date.now() + 60_000, claim.attemptId);
+    const fencedClaim = { ...claim, generation: 0 };
+    let moveDuringWrite = false;
     const writes = new Map<string, string>();
     const fs: ReviewArtifactFileSystem = { realpath: async (path) => path,
-      writeFile: async (path, data) => { writes.set(path, data); await writeFile(path, data); },
+      writeFile: async (path, data) => {
+        writes.set(path, data);
+        await writeFile(path, data);
+        if (moveDuringWrite) db.prepare('UPDATE review_attempts SET target_generation = 1 WHERE attempt_id = ?').run(claim.attemptId);
+      },
       readFile: async () => 'Observed behavior' };
     const runner = new PublicationStageRunner(new ReviewArtifactWriter(fs), new ReviewPolicyService(), {
       resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings, baseConfig: async () => null,
@@ -121,7 +135,7 @@ describe('PublicationStageRunner', () => {
     const suppressed = { ...accepted, finding: { ...stored, title: 'Disproved' }, verification: 'unavailable' as const,
       result: { status: 'partial' as const, reason: 'deadline' } };
     const testContext = { ...context, attemptRoot };
-    await runner.run(claim, testContext, [], [accepted, suppressed]);
+    await runner.run(fencedClaim, testContext, [], [accepted, suppressed]);
     stored.confidence = 0.4;
     const livePublisher = new ReviewPublicationService({ db },
       new PublicationOutboxService({ db }, { publish: jest.fn() }), new ReviewPolicyService());
@@ -129,7 +143,7 @@ describe('PublicationStageRunner', () => {
       resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings,
       baseConfig: async () => null,
     }, { db }, livePublisher);
-    const publication = await injectedRunner.run(claim, testContext, [], [accepted, suppressed]);
+    const publication = await injectedRunner.run(fencedClaim, testContext, [], [accepted, suppressed]);
     const exportBytes = await readFile(publication.exportPath);
     expect(db.prepare('SELECT content_hash, size_bytes FROM review_artifacts WHERE attempt_id = ?').get(claim.attemptId))
       .toEqual({ content_hash: createHash('sha256').update(exportBytes).digest('hex'), size_bytes: exportBytes.length });
@@ -143,6 +157,11 @@ describe('PublicationStageRunner', () => {
       title: 'Broken retry', verification: 'cross-family', confidence: 0.4, fixPrompt: 'Release pending request',
     });
     expect(rows[0]?.payload_json).not.toContain('Disproved');
+    moveDuringWrite = true;
+    await expect(runner.run(fencedClaim, testContext, [], [])).rejects.toBeInstanceOf(ReviewPublicationStaleHeadError);
+    expect(await readFile(publication.exportPath)).toEqual(exportBytes);
+    expect(db.prepare('SELECT path FROM review_artifacts WHERE attempt_id = ?').all(claim.attemptId))
+      .toEqual([{ path: publication.exportPath }]);
     db.close();
     await rm(attemptRoot, { recursive: true, force: true });
   });
