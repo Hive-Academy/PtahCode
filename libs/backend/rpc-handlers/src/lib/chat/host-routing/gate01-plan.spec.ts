@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { tmpdir } from 'node:os';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { extractPhases, planHash, resolveSpecFile } from './gate01-plan';
@@ -41,7 +42,7 @@ describe('Gate 0.1 plan file containment', () => {
   let outside: string;
 
   beforeEach(async () => {
-    fixture = await mkdtemp(path.join(process.cwd(), '.ptah', 'b6-containment-'));
+    fixture = await mkdtemp(path.join(tmpdir(), 'b6-containment-'));
     root = path.join(fixture, 'workspace');
     specs = path.join(root, '.ptah', 'specs');
     outside = path.join(fixture, 'outside');

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import { REMINDER_PHASES } from '@ptah-extension/lane-routing';
+import { SPEC_ROOT_SEGMENTS } from '@ptah-extension/shared';
 
 type PhaseKind = (typeof REMINDER_PHASES)[number][1];
 type Phase = { id: string; kind: PhaseKind };
@@ -131,7 +132,7 @@ export function specFileParts(workspaceRoot: string, candidate: string): [string
   if (!path.isAbsolute(workspaceRoot)) return null;
   const separator = process.platform === 'win32' ? /[\\/]/ : /\//;
   if (candidate.split(separator).includes('..')) return null;
-  const specs = path.resolve(workspaceRoot, '.ptah', 'specs');
+  const specs = path.resolve(workspaceRoot, ...SPEC_ROOT_SEGMENTS);
   const segments = relativeSegments(specs, path.resolve(workspaceRoot, candidate));
   if (segments?.length !== 2 || !TASK_ID.test(segments[0])) return null;
   return [segments[0], segments[1]];
@@ -159,7 +160,7 @@ export async function resolveSpecFile(
   if (!parts) return { reason: 'path-rejected' };
   try {
     const root = await realpath(workspaceRoot);
-    const specs = await realpath(path.resolve(workspaceRoot, '.ptah', 'specs'));
+    const specs = await realpath(path.resolve(workspaceRoot, ...SPEC_ROOT_SEGMENTS));
     if (!relativeSegments(root, specs)) return { reason: 'path-rejected' };
     const file = await realpath(path.resolve(workspaceRoot, candidate));
     const segments = relativeSegments(specs, file);

@@ -59,7 +59,14 @@ import {
   type ScopeConversation,
 } from '@ptah-extension/lane-routing';
 import { buildRouteCandidateSource, IDE_CAPABILITIES_TOKEN } from '@ptah-extension/vscode-lm-tools';
-import { loggableErrorName } from '@ptah-extension/shared';
+import {
+  BATCHES_FILE,
+  CARRIER_FILE,
+  IMPLEMENTATION_PLAN_FILE,
+  LEGACY_BATCHES_FILE,
+  SPEC_ROOT_SEGMENTS,
+  loggableErrorName,
+} from '@ptah-extension/shared';
 import { SESSION_ORGANIZATION_TOKENS, type SessionOrganizationService } from '@ptah-extension/session-organization';
 import { TASK_SPECS_TOKENS, parseTaskFile, type TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
 import { Gate01Runner } from './gate01.runner';
@@ -253,7 +260,7 @@ export class HostRoutingCoordinator {
         const input = event.toolInput;
         if (!input || typeof input !== 'object' || !('file_path' in input) || typeof input.file_path !== 'string') return;
         const parts = specFileParts(event.workspaceRoot, input.file_path);
-        if (parts?.[1] !== 'batches.md' && parts?.[1] !== 'tasks.md') return;
+        if (parts?.[1] !== BATCHES_FILE && parts?.[1] !== LEGACY_BATCHES_FILE) return;
         this.admitGate(event.sessionId, {
           kind: 'task', root: event.workspaceRoot, taskId: parts[0], triggerFile: input.file_path,
         });
@@ -354,7 +361,7 @@ export class HostRoutingCoordinator {
         };
         const carrier = (name: string) => resolve(
           (trigger.kind === 'task' ? trigger.root : root) ?? '',
-          '.ptah', 'specs', taskId ?? '', name,
+          ...SPEC_ROOT_SEGMENTS, taskId ?? '', name,
         );
         // T2 contract (R2-6): containment is checked against the canonical session root, so a
         // task status change written under another root (for example `ptah_task_update` with a
@@ -372,7 +379,7 @@ export class HostRoutingCoordinator {
             return null;
           }
         }
-        const text = trigger.kind === 'approval' ? trigger.plan : await load(carrier('implementation-plan.md'));
+        const text = trigger.kind === 'approval' ? trigger.plan : await load(carrier(IMPLEMENTATION_PLAN_FILE));
         if (text === null) return null;
         const normalized = normalizePlan(text);
         if (!normalized.trim()) {
@@ -382,7 +389,7 @@ export class HostRoutingCoordinator {
         const labels = state.lastLabels;
         let taskType = labels?.taskType.value;
         if (taskId) {
-          const task = await load(carrier('task.md'));
+          const task = await load(carrier(CARRIER_FILE));
           const parsed = task === null ? null : parseTaskFile(taskId, task);
           taskType = parsed?.kind === 'task' ? parsed.task.type ?? undefined : undefined;
         }

@@ -40,3 +40,9 @@
 - #1627 merged to main (b74ca19973). After B6 is committed: merge origin/main, then push.
 - Coordinator reminder: 0084_bots lands in v2; after electron-v2.0.0 is published, renumber our migrations above origin/main's highest (likely 0085/0086) before merging.
 - B6 lane finished (89af9787, CLI session 01a2386e-44b9-7a93-8f80-6fa67fa59db8): focused checks green; Claude code-logic-reviewer writing review-b6.md. Then: fix findings, commit B6 + CI fixes, merge origin/main (#1627), push, watch CI.
+- B6 committed a54f89662e (review-b6.md: major fixed via root-mismatch contract + test).
+  Merged origin/main (#1627) as 8caf78a77d; audit passes locally; pushed. PR body updated
+  (REST; `gh pr edit` fails on Projects classic deprecation). PR still draft, CI pending.
+- Remaining: CI green on head -> `gh pr ready 1615` -> wait for coordinator's v2.0.0 announce ->
+  merge origin/main, renumber migrations above main's highest (0084_bots lands in v2) ->
+  focused migration specs -> push -> CI green -> merge with --match-head-commit -> report.

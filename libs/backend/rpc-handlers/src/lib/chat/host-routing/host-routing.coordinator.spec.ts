@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 /**
  * HostRoutingCoordinator — scope state machine, one pre-flight per revision,
  * one nudge per revision, and the Gate 2 carry-forward (TASK_2026_857,
@@ -447,7 +448,7 @@ function harness(options: {
 
 describe('HostRoutingCoordinator', () => {
   it('filters T3 writes, retries a missing plan and attributes subagent edits to the parent session', async () => {
-    const root = await mkdtemp(join(process.cwd(), '.ptah', 'b6-trigger-'));
+    const root = await mkdtemp(join(tmpdir(), 'b6-trigger-'));
     const taskId = 'TASK_2026_2379_60cb';
     const relative = join('.ptah', 'specs', taskId);
     try {
@@ -510,8 +511,8 @@ describe('HostRoutingCoordinator', () => {
   });
 
   it('discards a T2 transition written under a root other than the session root as root-mismatch', async () => {
-    const sessionRoot = await mkdtemp(join(process.cwd(), '.ptah', 'b6-session-'));
-    const taskRoot = await mkdtemp(join(process.cwd(), '.ptah', 'b6-taskroot-'));
+    const sessionRoot = await mkdtemp(join(tmpdir(), 'b6-session-'));
+    const taskRoot = await mkdtemp(join(tmpdir(), 'b6-taskroot-'));
     const taskId = 'TASK_2026_2379_60cb';
     const relative = join('.ptah', 'specs', taskId);
     try {
@@ -704,7 +705,7 @@ describe('HostRoutingCoordinator', () => {
   });
 
   it.each([true, false])('holds pre-flight during a deferred T2 plan read (already in flight: %s)', async (alreadyInFlight) => {
-    const root = await mkdtemp(join(process.cwd(), '.ptah', 'b6-trigger-'));
+    const root = await mkdtemp(join(tmpdir(), 'b6-trigger-'));
     const taskId = 'TASK_2026_2379_60cb';
     const taskDir = join(root, '.ptah', 'specs', taskId);
     const planPath = join(taskDir, 'implementation-plan.md');
