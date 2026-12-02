@@ -137,6 +137,7 @@ export interface MachineSecurityFlowViewModel {
     readonly confirmation: MachinesHostKeyConfirmResult | null;
     readonly stale: boolean;
     readonly editorMatch: 'unchecked' | 'match' | 'mismatch';
+    readonly editorConfirmed?: boolean;
   };
   readonly tunnel: {
     readonly installed: MachinesTunnelInstallResult | null;
@@ -214,6 +215,7 @@ function emptyHostKey(): MachineSecurityFlowViewModel['hostKey'] {
     confirmation: null,
     stale: false,
     editorMatch: 'unchecked',
+    editorConfirmed: false,
   };
 }
 
@@ -365,6 +367,47 @@ export class MachinesStore {
   public readonly selectedMachineSecurity = computed(() => {
     const id = this._securityFlow()?.machineId;
     return id ? this.securityView(id) : null;
+  });
+  private readonly securityEditorPolicyChanged = computed(() => {
+    const flow = this._securityFlow();
+    return (
+      flow?.kind === 'editor' &&
+      flow.editor.effective?.effective.hostKey !==
+        this.selectedMachineSecurity()?.effectiveProfile?.effective.hostKey
+    );
+  });
+  public readonly securityEditorNeedsHostKey = computed(() => {
+    const flow = this._securityFlow();
+    return (
+      flow?.kind === 'editor' &&
+      (flow.hostKey.stale ||
+        flow.hostKey.observation !== null ||
+        this.securityEditorPolicyChanged())
+    );
+  });
+  public readonly canApplySecurityProfile = computed(() => {
+    const flow = this._securityFlow();
+    if (
+      flow?.kind !== 'editor' ||
+      !flow.editor.changed ||
+      !flow.editor.draft ||
+      this.selectedMachineSecurity()?.revision == null ||
+      flow.pending.length > 0
+    )
+      return false;
+    if (!this.securityEditorNeedsHostKey()) return true;
+    const { observation, stale, editorMatch, editorConfirmed } = flow.hostKey;
+    if (stale || observation?.status !== 'observed') return false;
+    switch (flow.editor.effective?.effective.hostKey) {
+      case 'paste':
+        return editorMatch === 'match';
+      case 'confirm':
+        return editorConfirmed === true;
+      case 'auto-pin':
+        return true;
+      default:
+        return false;
+    }
   });
 
   public readonly machines: Signal<readonly RemoteMachine[]> =
@@ -843,6 +886,7 @@ export class MachinesStore {
     if (flow?.kind !== 'editor' || this.cannotCloseSecurityFlow()) return;
     this.invalidateSecurityChecks({
       editor: editorModel(flow.editor.saved, profile),
+      hostKey: { ...this.retiredEditorHostKey(flow), expectedFingerprint: '' },
     });
   }
 
@@ -857,6 +901,13 @@ export class MachinesStore {
       )
     )
       return;
+    if (flow.kind === 'editor') {
+      this.invalidateSecurityChecks({
+        editor: { ...flow.editor, applyResult: null },
+        hostKey: { ...this.retiredEditorHostKey(flow), expectedFingerprint },
+      });
+      return;
+    }
     this.invalidateSecurityChecks({
       hostKey: {
         ...flow.hostKey,
@@ -882,15 +933,28 @@ export class MachinesStore {
     ) {
       return Promise.resolve(BUSY_SECURITY);
     }
-    this.invalidateSecurityChecks({
-      hostKey: {
-        ...emptyHostKey(),
-        expectedFingerprint: flow.hostKey.expectedFingerprint,
-      },
-    });
+    const params =
+      'draftId' in target ||
+      !this.securityEditorPolicyChanged() ||
+      !flow.editor.draft
+        ? target
+        : { ...target, proposedProfile: flow.editor.draft };
+    this.invalidateSecurityChecks(
+      flow.kind === 'editor'
+        ? {
+            editor: { ...flow.editor, applyResult: null },
+            hostKey: { ...this.retiredEditorHostKey(flow), stale: true },
+          }
+        : {
+            hostKey: {
+              ...emptyHostKey(),
+              expectedFingerprint: flow.hostKey.expectedFingerprint,
+            },
+          },
+    );
     return this.runSecurity(
       'host-key-observe',
-      () => this.api.hostKeyObserve(target),
+      () => this.api.hostKeyObserve(params),
       (observation, current) => ({
         hostKey: { ...current.hostKey, observation, stale: false },
       }),
@@ -1265,8 +1329,12 @@ export class MachinesStore {
   public checkEditorFingerprint(): boolean {
     const flow = this._securityFlow();
     if (flow?.kind !== 'editor' || flow.pending.length) return false;
-    const { observation, expectedFingerprint } = flow.hostKey;
-    if (observation?.status !== 'observed' || !expectedFingerprint.trim())
+    const { observation, expectedFingerprint, stale } = flow.hostKey;
+    if (
+      stale ||
+      observation?.status !== 'observed' ||
+      !expectedFingerprint.trim()
+    )
       return false;
     const match = expectedFingerprint.trim() === observation.fingerprint;
     this.patchSecurityFlow({
@@ -1277,6 +1345,22 @@ export class MachinesStore {
       },
     });
     return match;
+  }
+
+  public confirmEditorFingerprint(): boolean {
+    const flow = this._securityFlow();
+    if (
+      flow?.kind !== 'editor' ||
+      flow.pending.length ||
+      flow.editor.effective?.effective.hostKey !== 'confirm' ||
+      flow.hostKey.stale ||
+      flow.hostKey.observation?.status !== 'observed'
+    )
+      return false;
+    this.patchSecurityFlow({
+      hostKey: { ...flow.hostKey, editorConfirmed: true },
+    });
+    return true;
   }
 
   public applySecurityProfile(): Promise<
@@ -1291,26 +1375,18 @@ export class MachinesStore {
       !flow.machineId ||
       !profile ||
       !flow.editor.changed ||
-      security?.revision == null ||
-      flow.hostKey.stale
+      security?.revision == null
     )
       return Promise.resolve(BLOCKED_SECURITY);
     if (flow.pending.length) return Promise.resolve(BUSY_SECURITY);
-    const { observation, editorMatch } = flow.hostKey;
+    if (!this.canApplySecurityProfile())
+      return Promise.resolve(BLOCKED_SECURITY);
+    const { observation, expectedFingerprint } = flow.hostKey;
     const observationId =
       observation?.status === 'observed'
         ? observation.observationId
         : undefined;
-    const policy = flow.editor.effective?.effective.hostKey;
-    if (
-      policy !== security.effectiveProfile?.effective.hostKey &&
-      !observationId
-    ) {
-      return Promise.resolve(BLOCKED_SECURITY);
-    }
-    const paste = policy === 'paste';
-    if (observation?.status === 'observed' && paste && editorMatch !== 'match')
-      return Promise.resolve(BLOCKED_SECURITY);
+    const paste = flow.editor.effective?.effective.hostKey === 'paste';
     const machineId = flow.machineId;
     const revision = security.revision;
     return this.runSecurity(
@@ -1320,7 +1396,10 @@ export class MachinesStore {
           machineId,
           revision,
           profile,
-          ...(observationId ? { observationId } : {}),
+          ...(observationId !== undefined ? { observationId } : {}),
+          ...(paste && observationId !== undefined
+            ? { expectedFingerprint: expectedFingerprint.trim() }
+            : {}),
         }),
       (applyResult, current) => {
         if (applyResult.status === 'applied')
@@ -1329,12 +1408,39 @@ export class MachinesStore {
           applyResult.status === 'applied'
             ? editorModel(profile, profile)
             : current.editor;
-        return { editor: { ...editor, applyResult } };
+        const retire =
+          applyResult.status === 'fingerprint-mismatch' ||
+          applyResult.status === 'stale' ||
+          (applyResult.status === 'trust-required' &&
+            observationId !== undefined);
+        return {
+          editor: { ...editor, applyResult },
+          ...(retire
+            ? {
+                hostKey: { ...this.retiredEditorHostKey(current), stale: true },
+              }
+            : applyResult.status === 'applied'
+              ? { hostKey: emptyHostKey() }
+              : {}),
+        };
       },
       (result) =>
         result.status !== 'applied' ||
         this.matchesMachineResult(result.machine, machineId),
     );
+  }
+
+  private retiredEditorHostKey(
+    flow: MachineSecurityFlowViewModel,
+  ): MachineSecurityFlowViewModel['hostKey'] {
+    return {
+      ...emptyHostKey(),
+      expectedFingerprint: flow.hostKey.expectedFingerprint,
+      stale:
+        flow.hostKey.stale ||
+        flow.hostKey.observation !== null ||
+        flow.pending.includes('host-key-observe'),
+    };
   }
 
   private matchesMachineResult(

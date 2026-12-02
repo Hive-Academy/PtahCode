@@ -6,6 +6,7 @@ import {
   type MachineSecurityProfile,
   type MachineSecurityState,
   type MachineSummary,
+  type MachinesHostKeyObserveResult,
   type MachinesInventoryResult,
   type MachinesListResult,
   type MachinesStoragePreflightResult,
@@ -86,6 +87,7 @@ function setup() {
     draftCancel: jest.fn().mockResolvedValue(ok({ status: 'not-needed' })),
     hostKeyObserve: jest.fn(),
     hostKeyConfirm: jest.fn(),
+    profileApply: jest.fn(),
     tunnelInstall: jest.fn(),
     tunnelCleanup: jest.fn(),
     inventory: jest.fn(),
@@ -438,6 +440,22 @@ const SECURITY_PROFILE: MachineSecurityProfile = {
   preset: 'remote-vps',
   overrides: {},
 };
+const EDITOR_FINGERPRINT = 'SHA256:' + 'A'.repeat(43);
+const STRICT_PROFILE: MachineSecurityProfile = {
+  preset: 'strict',
+  overrides: {},
+};
+function editorObservation(
+  observationId: string,
+): MachinesHostKeyObserveResult {
+  return {
+    status: 'observed',
+    observationId,
+    fingerprint: EDITOR_FINGERPRINT,
+    host: 'horus',
+    port: 22,
+  };
+}
 const SECURITY: MachineSecurityState = {
   revision: 4,
   profileState: 'configured',
@@ -827,5 +845,174 @@ describe('MachinesStore enrollment boundaries', () => {
       stale: true,
       confirmation: null,
     });
+  });
+
+  it('GA7 binds a LAN-to-Remote observation to the proposed policy and requires confirmation', async () => {
+    const { store, api } = await securitySetup();
+    api.list.mockResolvedValueOnce(
+      ok({
+        machines: [
+          {
+            ...HORUS,
+            security: {
+              ...SECURITY,
+              profile: { preset: 'trusted-lan', overrides: {} },
+            },
+          },
+        ],
+      }),
+    );
+    await store.loadMachines();
+    store.openSecurityFlow({ kind: 'editor', machineId: MACHINE_ID });
+    store.setSecurityProfile(SECURITY_PROFILE);
+    api.hostKeyObserve.mockResolvedValueOnce(
+      ok(editorObservation('remote-observation')),
+    );
+    api.profileApply.mockResolvedValueOnce(
+      ok({
+        status: 'applied',
+        machine: {
+          ...HORUS,
+          state: 'reconnecting',
+          security: { ...SECURITY, revision: 5 },
+        },
+      }),
+    );
+
+    await store.observeSecurityHostKey();
+    expect(api.hostKeyObserve).toHaveBeenCalledWith({
+      machineId: MACHINE_ID,
+      revision: 4,
+      proposedProfile: SECURITY_PROFILE,
+    });
+    await expect(store.applySecurityProfile()).resolves.toEqual({
+      ok: false,
+      refused: 'blocked',
+    });
+    expect(store.confirmEditorFingerprint()).toBe(true);
+    expect(store.canApplySecurityProfile()).toBe(true);
+    await expect(store.applySecurityProfile()).resolves.toMatchObject({
+      ok: true,
+      value: { status: 'applied' },
+    });
+    expect(api.profileApply).toHaveBeenCalledWith({
+      machineId: MACHINE_ID,
+      revision: 4,
+      profile: SECURITY_PROFILE,
+      observationId: 'remote-observation',
+    });
+    expect(api.hostKeyConfirm).not.toHaveBeenCalled();
+    expect(store.securityFlow()?.hostKey.observation).toBeNull();
+  });
+
+  it('GA10 sends trimmed paste proof, retires a host mismatch and distinguishes a stale host reply', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'editor', machineId: MACHINE_ID });
+    store.setSecurityProfile(STRICT_PROFILE);
+    store.setExpectedFingerprint(`  ${EDITOR_FINGERPRINT}  `);
+    api.hostKeyObserve
+      .mockResolvedValueOnce(ok(editorObservation('first')))
+      .mockResolvedValueOnce(ok(editorObservation('second')));
+    api.profileApply
+      .mockResolvedValueOnce(ok({ status: 'fingerprint-mismatch' }))
+      .mockResolvedValueOnce(ok({ status: 'stale' }));
+
+    await store.observeSecurityHostKey();
+    expect(store.canApplySecurityProfile()).toBe(false);
+    expect(store.checkEditorFingerprint()).toBe(true);
+    await expect(store.applySecurityProfile()).resolves.toEqual({
+      ok: true,
+      value: { status: 'fingerprint-mismatch' },
+    });
+    expect(api.profileApply).toHaveBeenCalledWith({
+      machineId: MACHINE_ID,
+      revision: 4,
+      profile: STRICT_PROFILE,
+      observationId: 'first',
+      expectedFingerprint: EDITOR_FINGERPRINT,
+    });
+    expect(store.securityFlow()?.editor.applyResult?.status).toBe(
+      'fingerprint-mismatch',
+    );
+    expect(store.securityFlow()?.hostKey.observation).toBeNull();
+    expect(store.checkEditorFingerprint()).toBe(false);
+    expect(store.canApplySecurityProfile()).toBe(false);
+
+    await store.observeSecurityHostKey();
+    expect(store.securityFlow()?.editor.applyResult).toBeNull();
+    expect(store.canApplySecurityProfile()).toBe(false);
+    expect(store.checkEditorFingerprint()).toBe(true);
+    await expect(store.applySecurityProfile()).resolves.toEqual({
+      ok: true,
+      value: { status: 'stale' },
+    });
+    expect(store.securityFlow()?.editor.applyResult?.status).toBe('stale');
+    expect(store.canApplySecurityProfile()).toBe(false);
+  });
+
+  it('GA10 discards delayed observations after input edits, restoration and re-reads', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'editor', machineId: MACHINE_ID });
+    store.setSecurityProfile(STRICT_PROFILE);
+    store.setExpectedFingerprint(EDITOR_FINGERPRINT);
+    const beforeTextEdit = deferredResult<MachinesHostKeyObserveResult>();
+    const beforeProfileEdit = deferredResult<MachinesHostKeyObserveResult>();
+    const beforeReread = deferredResult<MachinesHostKeyObserveResult>();
+    api.hostKeyObserve
+      .mockReturnValueOnce(beforeTextEdit.promise)
+      .mockReturnValueOnce(beforeProfileEdit.promise)
+      .mockReturnValueOnce(beforeReread.promise)
+      .mockResolvedValue(ok(editorObservation('current')));
+
+    const textRead = store.observeSecurityHostKey();
+    store.setExpectedFingerprint('edited');
+    store.setExpectedFingerprint(EDITOR_FINGERPRINT);
+    beforeTextEdit.resolve(ok(editorObservation('retired-text')));
+    await expect(textRead).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(store.checkEditorFingerprint()).toBe(false);
+
+    const profileRead = store.observeSecurityHostKey();
+    store.setSecurityProfile(SECURITY_PROFILE);
+    store.setSecurityProfile(STRICT_PROFILE);
+    beforeProfileEdit.resolve(ok(editorObservation('retired-profile')));
+    await expect(profileRead).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(store.canApplySecurityProfile()).toBe(false);
+
+    store.setExpectedFingerprint(EDITOR_FINGERPRINT);
+    const oldRead = store.observeSecurityHostKey();
+    await store.observeSecurityHostKey();
+    beforeReread.resolve(ok(editorObservation('retired-reread')));
+    await expect(oldRead).resolves.toEqual({ ok: false, refused: 'stale' });
+    expect(store.securityFlow()?.hostKey.observation).toMatchObject({
+      observationId: 'current',
+    });
+    expect(store.canApplySecurityProfile()).toBe(false);
+    expect(store.checkEditorFingerprint()).toBe(true);
+
+    store.setExpectedFingerprint('edited');
+    store.setExpectedFingerprint(EDITOR_FINGERPRINT);
+    expect(store.securityFlow()?.hostKey.observation).toBeNull();
+    expect(store.canApplySecurityProfile()).toBe(false);
+  });
+
+  it('retains the saved pin without proof when the effective host-key policy stays the same', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'editor', machineId: MACHINE_ID });
+    const profile: MachineSecurityProfile = {
+      ...SECURITY_PROFILE,
+      overrides: { hostKey: 'confirm' },
+    };
+    store.setSecurityProfile(profile);
+    api.profileApply.mockResolvedValueOnce(ok({ status: 'cleanup-pending' }));
+
+    expect(store.securityEditorNeedsHostKey()).toBe(false);
+    expect(store.canApplySecurityProfile()).toBe(true);
+    await store.applySecurityProfile();
+    expect(api.profileApply).toHaveBeenCalledWith({
+      machineId: MACHINE_ID,
+      revision: 4,
+      profile,
+    });
+    expect(api.hostKeyObserve).not.toHaveBeenCalled();
   });
 });

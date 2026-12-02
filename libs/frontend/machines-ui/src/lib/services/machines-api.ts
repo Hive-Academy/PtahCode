@@ -3,10 +3,14 @@ import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
 import { MACHINES_RPC_PARAMS_SCHEMAS } from '@ptah-extension/shared';
 import type {
   MachineResult,
+  MachinesHostKeyObserveParams,
+  MachinesHostKeyObserveResult,
   MachinesRpcMethodRegistry,
   MachinesListResult,
   MachinesPermissionRespondParams,
   MachinesPermissionRespondResult,
+  MachinesProfileApplyParams,
+  MachinesProfileApplyResult,
   MachinesReadinessResult,
   MachinesRemoveResult,
   MachinesSessionAttachResult,
@@ -165,8 +169,8 @@ export class MachinesApi {
   }
 
   public hostKeyObserve(
-    params: MachinesRpcMethodRegistry['machines:hostKey.observe']['params'],
-  ) {
+    params: MachinesHostKeyObserveParams,
+  ): Promise<RpcResult<MachinesHostKeyObserveResult>> {
     return this.securityCall('machines:hostKey.observe', params);
   }
 
@@ -201,8 +205,8 @@ export class MachinesApi {
   }
 
   public profileApply(
-    params: MachinesRpcMethodRegistry['machines:profile.apply']['params'],
-  ) {
+    params: MachinesProfileApplyParams,
+  ): Promise<RpcResult<MachinesProfileApplyResult>> {
     return this.securityCall('machines:profile.apply', params);
   }
 

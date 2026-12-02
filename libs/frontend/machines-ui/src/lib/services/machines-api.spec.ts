@@ -3,6 +3,7 @@ import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
 import { MachinesApi } from './machines-api';
 
 const profile = { preset: 'trusted-lan', overrides: {} } as const;
+const strictProfile = { preset: 'strict', overrides: {} } as const;
 const draft = { draftId: 'draft-1', revision: 2 };
 const machine = { machineId: 'm', revision: 5 };
 const selection = {
@@ -20,6 +21,30 @@ describe('MachinesApi', () => {
       providers: [{ provide: ClaudeRpcService, useValue: { call } }],
     });
     api = TestBed.inject(MachinesApi);
+  });
+
+  it('passes paste proof and returns the host fingerprint mismatch', async () => {
+    const response = new RpcResult(true, { status: 'fingerprint-mismatch' });
+    const params = {
+      ...machine,
+      profile: strictProfile,
+      observationId: 'obs',
+      expectedFingerprint: 'SHA256:' + 'A'.repeat(43),
+    };
+    call.mockResolvedValueOnce(response);
+    expect(await api.profileApply(params)).toBe(response);
+    expect(call).toHaveBeenCalledWith('machines:profile.apply', params);
+  });
+
+  it('refuses paste proof outside the paste policy before calling the host', async () => {
+    const result = await api.profileApply({
+      ...machine,
+      profile,
+      observationId: 'obs',
+      expectedFingerprint: 'SHA256:' + 'A'.repeat(43),
+    });
+    expect(result.isSuccess()).toBe(false);
+    expect(call).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -80,6 +105,12 @@ describe('MachinesApi', () => {
       () => api.hostKeyConfirm({ target: machine, observationId: 'obs' }),
       'machines:hostKey.confirm',
       { target: machine, observationId: 'obs' },
+    ],
+    [
+      'hostKeyObserve for a proposed profile',
+      () => api.hostKeyObserve({ ...machine, proposedProfile: strictProfile }),
+      'machines:hostKey.observe',
+      { ...machine, proposedProfile: strictProfile },
     ],
     [
       'tunnelInstall',
