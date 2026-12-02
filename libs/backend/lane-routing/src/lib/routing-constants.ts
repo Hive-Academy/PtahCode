@@ -238,6 +238,7 @@ export const BLEND_PRIOR_WEIGHT = 10;
 /** `sinceMs = now - OUTCOME_WINDOW_MS` for routing rates. */
 export const OUTCOME_WINDOW_DAYS = 90;
 export const OUTCOME_WINDOW_MS = OUTCOME_WINDOW_DAYS * MS_PER_DAY;
+export const BYPASS_READ_TIMEOUT_MS = 2_000;
 
 function assertRoutingConstantInvariants(): void {
   const strongToGood = SEED_LABEL_SCORE.strong - SEED_LABEL_SCORE.good;

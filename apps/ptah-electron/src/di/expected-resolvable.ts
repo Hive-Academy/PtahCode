@@ -22,6 +22,7 @@ import {
   DisplayWindowRpcHandlers,
   GitWindowRpcHandlers,
   ReviewRpcHandlers,
+  RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
 } from '@ptah-extension/rpc-handlers';
 import { SKILL_FILE_WRITER_TOKEN } from '@ptah-extension/skill-synthesis';
@@ -65,6 +66,7 @@ export const EXPECTED_RESOLVABLE = [
   DisplayWindowRpcHandlers,
   GitWindowRpcHandlers,
   ReviewRpcHandlers,
+  RoutingEvidenceRpcHandlers,
   UsageRpcHandlers,
 ] as const;
 
@@ -95,6 +97,7 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   // Null default from registerChatServices; the provider-session binding
   // replaces it with the probe before AuthRpcHandlers resolves (P8).
   ['PROVIDER_SESSION_AUTH_STATUS', CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS],
+  ['ROUTING_EVIDENCE_SERVICE', LANE_ROUTING_TOKENS.ROUTING_EVIDENCE_SERVICE],
   ['HOST_ROUTING_SETTING', LANE_ROUTING_TOKENS.HOST_ROUTING_SETTING],
   ['DECISION_GUARD', LANE_ROUTING_TOKENS.DECISION_GUARD],
   ['LANE_TASK_KIND_CLASSIFIER', LANE_ROUTING_TOKENS.TASK_KIND_CLASSIFIER],

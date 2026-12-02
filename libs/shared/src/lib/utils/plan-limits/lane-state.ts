@@ -15,7 +15,7 @@ import type {
   QuotaOwnerRef,
 } from '../../types/plan-limit.types';
 import type { ProviderAccountUsageStatus } from '../../types/rpc/rpc-providers.types';
-import { modelPoolKeyForModel, modelPoolKeyForScope, modelPoolKeys, normalizeModelPoolWindow } from './model-pools';
+import { MODEL_POOLS, modelPoolKeyForModel, modelPoolKeyForScope, modelPoolKeys, normalizeModelPoolWindow } from './model-pools';
 import {
   activeEstimatedExhaustion,
   activeWindowExhaustion,
@@ -125,7 +125,7 @@ export interface ApplicableLimits {
   readonly ownerEvidence: readonly OwnerLimitEvidence[];
   readonly cooldown?: PlanLimitCooldown;
   /** Per-pool limits when the requested model could not be resolved. */
-  readonly poolAlternatives?: readonly ApplicableLimits[];
+  readonly poolAlternatives?: readonly (ApplicableLimits & Pick<LanePoolState, 'poolKey' | 'label'>)[];
 }
 
 function hasModelScopedLimits(
@@ -171,7 +171,11 @@ export function applicableLimits(
 
   return {
     ...limitsForScope(normalized, modelScope),
-    poolAlternatives: poolKeys.map((key) => limitsForScope(normalized, modelScope, key)),
+    poolAlternatives: Object.entries(MODEL_POOLS[providerId] ?? {}).map(([poolKey, pool]) => ({
+      ...limitsForScope(normalized, modelScope, poolKey),
+      poolKey,
+      label: pool.label,
+    })),
   };
 }
 
@@ -277,6 +281,12 @@ export interface LaneStateResult {
   readonly reasons: readonly LaneStateReason[];
   /** Every applicable window with its state, in snapshot order. */
   readonly windows: readonly ClassifiedWindow[];
+  readonly poolAlternatives?: readonly LanePoolState[];
+}
+
+export interface LanePoolState extends LaneStateResult {
+  readonly poolKey: string;
+  readonly label: string;
 }
 
 /** Lane context: the window context plus a failed lookup, if any. */
@@ -379,11 +389,15 @@ export function classifyLaneState(
   ctx: LaneStateContext,
 ): LaneStateResult {
   if (limits?.poolAlternatives?.length) {
-    return limits.poolAlternatives
-      .map((pool) => classifyLaneState(pool, ctx))
-      .reduce((worst, next) =>
-        laneStateSeverity[next.state] > laneStateSeverity[worst.state] ? next : worst,
-      );
+    const poolAlternatives = limits.poolAlternatives.map((pool): LanePoolState => ({
+      ...classifyLaneState(pool, ctx),
+      poolKey: pool.poolKey,
+      label: pool.label,
+    }));
+    const worst = poolAlternatives.reduce((current, next) =>
+      laneStateSeverity[next.state] > laneStateSeverity[current.state] ? next : current,
+    );
+    return { state: worst.state, reasons: worst.reasons, windows: worst.windows, poolAlternatives };
   }
   if (limits === undefined) {
     const reasons: LaneStateReason[] =

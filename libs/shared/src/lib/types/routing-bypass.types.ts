@@ -26,6 +26,8 @@ export interface AgentRoutingBypassSession extends AgentRoutingBypassCounts {
 export interface AgentRoutingBypass {
   readonly totals: AgentRoutingBypassCounts;
   readonly sessions: readonly AgentRoutingBypassSession[];
+  /** Queue saturation degrades the process-lifetime audit without dropping events. */
   readonly degraded: boolean;
+  /** Invalid, unattributable or failed writes in this process. Saturation alone leaves this at zero. */
   readonly droppedCount: number;
 }

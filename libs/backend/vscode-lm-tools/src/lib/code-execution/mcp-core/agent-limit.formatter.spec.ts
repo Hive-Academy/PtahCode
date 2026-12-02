@@ -22,6 +22,7 @@ import {
   unknownCause,
   type AgentLimit,
 } from './agent-limit.formatter';
+import { formatAgentList } from './mcp-response-formatter';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -973,4 +974,27 @@ describe('unknown causes and the gate-aware spawn block (cli-lane-limits)', () =
       '> WARNING: codex is in a cooldown, a retry delay. The spawn was forced past the limit gate.',
     );
   });
+});
+
+it('shows both model pools with independent resets and groups each pool by its own state', () => {
+  const limit = lane(cliRow('antigravity'), snapshot({
+    owner: { ...snapshot().owner, providerId: 'antigravity' },
+    windows: [
+      { ...FIVE_HOUR_ROOM, group: 'Claude and GPT models', used: { kind: 'percent', percent: 100 } },
+      { ...FIVE_HOUR_ROOM, group: 'Gemini Models', resetsAt: NOW + HOUR },
+    ],
+  }));
+  expect(formatLimitColumn(limit, NOW)).toContain('Claude and GPT: AT LIMIT');
+  expect(formatLimitColumn(limit, NOW)).toContain('Gemini: confirmed room');
+  const roster = formatAgentList([limit.row], undefined, [limit]).split('### Plan limits')[0];
+  expect(roster).toContain('**Total:** 1');
+  expect(roster).toMatch(/^\|.*antigravity.*Claude and GPT: AT LIMIT.*\|$/m);
+  expect(roster).toMatch(/^\|.*antigravity.*Gemini: confirmed room.*\|$/m);
+  expect(formatPlanLimitRows([limit], NOW)).toMatchObject([
+    ['antigravity · Claude and GPT', '5-hour session', '100%', expect.any(String), expect.stringContaining('16:40'), expect.any(String)],
+    ['antigravity · Gemini', '5-hour session', '38%', expect.any(String), expect.stringContaining('13:00'), expect.any(String)],
+  ]);
+  const alternatives = formatAlternatives([limit], { now: NOW });
+  expect(alternatives).toMatch(/\*\*Confirmed room:\*\*\n- antigravity · Gemini: .*38%.*13:00/);
+  expect(alternatives).toMatch(/\*\*At limit:\*\*\n- antigravity · Claude and GPT: .*100%.*16:40/);
 });

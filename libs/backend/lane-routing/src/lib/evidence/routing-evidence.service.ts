@@ -1,5 +1,8 @@
 import {
   OUTCOME_TASK_KINDS,
+  loggableErrorName,
+  type AgentRoutingBypass,
+  type AgentRoutingEvidencePool,
   type AgentGetRoutingEvidenceResult,
   type AgentRoutingEvidenceKey,
   type AgentRoutingEvidenceLane,
@@ -24,11 +27,15 @@ import {
   type FunnelCounts,
 } from '../matrix/choice-evidence';
 import { laneCandidateId, resolveLaneFamily } from '../ranking/candidate.types';
-import { OUTCOME_WINDOW_DAYS, OUTCOME_WINDOW_MS } from '../routing-constants';
+import type { LaneRoutingLogger } from '../lane-routing-logger';
+import type { RoutingBypassReaderPort } from './routing-bypass.port';
+import { BYPASS_READ_TIMEOUT_MS, OUTCOME_WINDOW_DAYS, OUTCOME_WINDOW_MS } from '../routing-constants';
 
 interface RoutingEvidenceDependencies {
   readonly catalog: Pick<LaneCatalogSnapshotReader, 'get'> & Pick<LaneCatalogRefresher, 'refreshIfDue'>;
   readonly outcomeReader?: LaneOutcomeReader;
+  readonly bypassReader?: RoutingBypassReaderPort;
+  readonly logger?: Pick<LaneRoutingLogger, 'warn'>;
   readonly performanceRouting: { isEnabled(): boolean };
   readonly now?: () => number;
 }
@@ -62,7 +69,10 @@ type ModelCells = ReadonlyMap<string, readonly ChoiceCell[]>;
 export class RoutingEvidenceService {
   constructor(private readonly deps: RoutingEvidenceDependencies) {}
 
-  async read(rows: readonly CliDetectionResult[]): Promise<AgentGetRoutingEvidenceResult> {
+  async read(
+    rows: readonly CliDetectionResult[],
+    poolsByLane?: ReadonlyMap<CliDetectionResult, readonly AgentRoutingEvidencePool[]>,
+  ): Promise<AgentGetRoutingEvidenceResult> {
     const { catalog, outcomeReader, performanceRouting } = this.deps;
     if (outcomeReader?.recentWorkspaceOutcomes === undefined || !outcomeReader.isPersistent()) {
       throw new Error('Routing evidence requires a readable workspace outcome store');
@@ -74,13 +84,13 @@ export class RoutingEvidenceService {
     const snapshots = [...laneRows].map(([laneId, row]) => {
       const entry = catalog.get(laneId);
       if (row.installed && !row.disabled) catalog.refreshIfDue(row, nowMs);
-      return { laneId, family: resolveLaneFamily(row), entry };
+      return { laneId, family: resolveLaneFamily(row), entry, pools: poolsByLane?.get(row) };
     });
     const summaries = await outcomeReader.recentWorkspaceOutcomes({ sinceMs: nowMs - OUTCOME_WINDOW_MS });
     const evidence = deriveChoiceEvidence(summaries, nowMs);
     const byFamily = indexCells(evidence.cells());
 
-    const lanes = snapshots.map(({ laneId, family, entry }): AgentRoutingEvidenceLane => ({
+    const lanes = snapshots.map(({ laneId, family, entry, pools }): AgentRoutingEvidenceLane => ({
       laneId,
       family,
       catalog: {
@@ -89,6 +99,7 @@ export class RoutingEvidenceService {
         lastOkAt: entry?.lastOkAt ?? null,
         modelCount: entry?.models.length ?? 0,
       },
+      ...(pools && pools.length > 1 ? { pools } : {}),
       models: modelViews(entry?.models ?? [], byFamily.get(family)),
     }));
     return {
@@ -97,7 +108,30 @@ export class RoutingEvidenceService {
       lanes,
       laneFunnels: evidence.laneFunnels(),
       decisionModels: evidence.decisionModels(),
+      bypass: await this.readBypass(nowMs - OUTCOME_WINDOW_MS),
     };
+  }
+
+  private async readBypass(sinceMs: number): Promise<AgentRoutingBypass | null> {
+    const { bypassReader, logger } = this.deps;
+    if (!bypassReader) return null;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), BYPASS_READ_TIMEOUT_MS);
+      });
+      const bypass = await Promise.race([bypassReader.readBypass({ sinceMs }), timeout]);
+      if (bypass === null) {
+        logger?.warn('Routing bypass read failed', { errorName: 'Timeout' });
+      }
+      return bypass;
+    } catch (error: unknown) {
+      logger?.warn('Routing bypass read failed', { errorName: loggableErrorName(error) });
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

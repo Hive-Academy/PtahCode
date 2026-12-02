@@ -327,7 +327,7 @@ function dashboardEvidence(): AgentGetRoutingEvidenceResult {
     }
     return { laneId, family, funnel };
   });
-  return { windowDays: 30, performanceRouting: true, lanes, laneFunnels, decisionModels: [] };
+  return { windowDays: 30, performanceRouting: true, lanes, laneFunnels, decisionModels: [], bypass: null };
 }
 
 async function setDashboardTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {

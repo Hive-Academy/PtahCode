@@ -161,6 +161,7 @@ export {
   type LaneAlternatives,
   type LaneLimitState,
   type LaneLookupFailure,
+  type LanePoolState,
   type LaneStateContext,
   type LaneStateReason,
   type LaneStateResult,

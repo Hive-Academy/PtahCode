@@ -31,6 +31,7 @@ import {
 import { DecisionGuard } from '../decision-model/decision-guard';
 import { SkillRankingCallerService } from '../decision-model/skill-ranking-caller.service';
 import type { StructuredDecisionCompleter } from '../decision-model/structured-decision.port';
+import type { RoutingBypassReaderPort } from '../evidence/routing-bypass.port';
 import { RoutingEvidenceService } from '../evidence/routing-evidence.service';
 import { DecisionModelFailureClassifier } from '../failure-class/decision-model-failure-classifier';
 import type { LaneModelListing } from '../lane-model-listing.port';
@@ -258,6 +259,8 @@ export function registerLaneRoutingServices(
             c,
             LANE_ROUTING_TOKENS.LANE_OUTCOME_READER,
           ),
+          bypassReader: optional<RoutingBypassReaderPort>(c, LANE_ROUTING_TOKENS.ROUTING_BYPASS_READER),
+          logger: c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
           performanceRouting: new PerformanceRoutingSetting(
             c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
             c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
