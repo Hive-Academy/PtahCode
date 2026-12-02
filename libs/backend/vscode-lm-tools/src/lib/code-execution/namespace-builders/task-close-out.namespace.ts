@@ -6,13 +6,27 @@ export interface CloseOutRunLike {
   readonly runId: string;
   readonly taskId: string;
   readonly mainRoot: string;
+  readonly identityConflict?: {
+    readonly fields: readonly { field: string; stored: string; incoming: string }[];
+    readonly observedAt: number;
+  } | null;
   readonly steps: readonly {
     readonly step: string;
     readonly state: string;
     readonly reason: string | null;
     readonly attempts: number;
+    readonly waits: number;
+    readonly detail: string | null;
   }[];
 }
+
+type CloseOutStartLike =
+  | { readonly kind: 'run'; readonly record: CloseOutRunLike }
+  | {
+      readonly kind: 'conflict';
+      readonly record: CloseOutRunLike;
+      readonly fields: readonly ('prUrl' | 'mainRoot')[];
+    };
 
 export interface TaskCloseOutServiceLike {
   start(input: {
@@ -26,7 +40,7 @@ export interface TaskCloseOutServiceLike {
     merged: true;
     sessionIds: string[];
     autoRemoveMergedWorktreeAndBranch: boolean;
-  }, manual?: boolean): CloseOutRunLike;
+  }, manual?: boolean): CloseOutStartLike;
   status(runId: string): CloseOutRunLike | null;
   cleanupCompleted(
     runId: string,
@@ -75,6 +89,7 @@ export function buildTaskCloseOutNamespace(
     return {
       state,
       reason: step?.reason ?? null,
+      detail: step?.detail ?? null,
       retryable: state === 'failed' || state === 'blocked',
     };
   };
@@ -138,7 +153,7 @@ export function buildTaskCloseOutNamespace(
             status: 'refused',
             reason: 'A merged PR could not be confirmed.',
           };
-        const run = service.start({
+        const result = service.start({
           repoId,
           taskId,
           prNumber: pr.number,
@@ -150,7 +165,16 @@ export function buildTaskCloseOutNamespace(
           sessionIds: links.map((link) => link.sessionId),
           autoRemoveMergedWorktreeAndBranch: deps.allowRemoval?.() === true,
         }, true);
-        return { status: 'accepted', runId: run.runId };
+        const runId = result.record.runId;
+        if (result.kind === 'conflict') {
+          return {
+            status: 'refused',
+            reason: 'identity-conflict',
+            runId,
+            fields: result.fields,
+          };
+        }
+        return { status: 'accepted', runId };
       } catch (error: unknown) {
         deps.logger?.error(
           '[task-close-out] start failed',
@@ -168,6 +192,7 @@ export function buildTaskCloseOutNamespace(
           ? {
               status: 'found',
               runId: run.runId,
+              identityConflict: run.identityConflict ?? null,
               outcomes: {
                 memory: outcome(run, 'memory'),
                 learning: outcome(run, 'learning'),
