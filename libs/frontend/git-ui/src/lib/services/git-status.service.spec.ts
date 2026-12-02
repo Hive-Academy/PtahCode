@@ -959,11 +959,18 @@ describe('GitStatusService keeps last good data when status is unavailable (TASK
       // /ws/b is untouched ...
       expect(service.branchName()).toBe('b-main');
       expect(service.isStale()).toBe(false);
-      // ... and /ws/a's cache did not pick up the late failure.
-      mockRpcCall.mockClear();
-      service.switchWorkspace('/ws/a');
-      expect(service.isStale()).toBe(false);
-      expect(service.files()).toEqual(GOOD_FILES);
+      expect(service.statusUnavailable()).toBeNull();
+      // ... and switching back inside the timeout backoff, which skips the
+      // re-read, shows /ws/a's kept data as stale rather than as current
+      // (#1602).
+      const realNow = Date.now;
+      jest.spyOn(Date, 'now').mockReturnValue(realNow() + 6_000);
+      try {
+        service.switchWorkspace('/ws/a');
+        expectKeptAndStale('timeout');
+      } finally {
+        (Date.now as jest.Mock).mockRestore();
+      }
     });
 
     it('still backs off a root whose timeout resolves only after the user switched away (#1602)', async () => {
@@ -999,6 +1006,183 @@ describe('GitStatusService keeps last good data when status is unavailable (TASK
       } finally {
         (Date.now as jest.Mock).mockRestore();
       }
+    });
+
+    it('shows a never-read root whose timeout resolved after switch-away as unavailable, not "not a Git repository" (#1602)', async () => {
+      let finishA: (value: unknown) => void = () => undefined;
+      mockRpcCall.mockImplementationOnce(
+        () => new Promise((resolve) => (finishA = resolve)),
+      );
+      service.switchWorkspace('/ws/a');
+
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+
+      finishA({ success: false, error: 'RPC timeout: git:info' });
+      await flush();
+
+      mockRpcCall.mockClear();
+      service.switchWorkspace('/ws/a');
+      expect(mockRpcCall).not.toHaveBeenCalled();
+      expect(service.isGitRepo()).toBe(false);
+      expect(service.statusUnavailable()).toBe('timeout');
+      expect(service.staleReason()).toBeNull();
+      expect(service.isLoading()).toBe(false);
+    });
+
+    it('replaces a saved no-data timeout marker with a later failure, and a good Retry clears it (#1602)', async () => {
+      let finishA: (value: unknown) => void = () => undefined;
+      mockRpcCall.mockImplementationOnce(
+        () => new Promise((resolve) => (finishA = resolve)),
+      );
+      service.switchWorkspace('/ws/a');
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+      finishA({ success: false, error: 'RPC timeout: git:info' });
+      await flush();
+      service.switchWorkspace('/ws/a');
+      expect(service.statusUnavailable()).toBe('timeout');
+      service.switchWorkspace('/ws/b');
+
+      const realNow = Date.now;
+      jest
+        .spyOn(Date, 'now')
+        .mockReturnValue(realNow() + GitStatusService.TIMEOUT_BACKOFF_MS + 1_000);
+      try {
+        mockRpcCall.mockClear();
+        mockRpcCall.mockResolvedValue({ success: false, error: 'boom' });
+        service.switchWorkspace('/ws/a');
+        await flush();
+        expect(mockRpcCall).toHaveBeenCalledTimes(1);
+        expect(service.isGitRepo()).toBe(false);
+        expect(service.statusUnavailable()).toBe('error');
+        expect(service.staleReason()).toBeNull();
+
+        mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+        await service.refresh();
+        expect(service.statusUnavailable()).toBeNull();
+        expect(service.isGitRepo()).toBe(true);
+      } finally {
+        (Date.now as jest.Mock).mockRestore();
+      }
+    });
+
+    it.each(['retry', 'watcher push'] as const)(
+      'ignores an older read that times out after a newer healthy %s (#1602)',
+      async (newer) => {
+        await loadGood();
+        service.startListening();
+        await flush();
+        let finishOlder: (value: unknown) => void = () => undefined;
+        mockRpcCall.mockImplementationOnce(
+          () => new Promise((resolve) => (finishOlder = resolve)),
+        );
+        const older = service.refresh();
+        const healthy = gitInfo({ branch: GOOD_BRANCH, files: GOOD_FILES });
+        if (newer === 'retry') {
+          mockRpcCall.mockResolvedValueOnce(rpcOk(healthy));
+          await service.refresh();
+        } else {
+          push(healthy, '/ws/a');
+        }
+        finishOlder({ success: false, error: 'RPC timeout: git:info' });
+        await older;
+        expect(service.statusUnavailable()).toBeNull();
+
+        mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+        service.switchWorkspace('/ws/b');
+        await flush();
+        const realNow = Date.now;
+        // Past the 5 s cache freshness, inside the 30 s timeout backoff.
+        jest.spyOn(Date, 'now').mockReturnValue(realNow() + 6_000);
+        try {
+          mockRpcCall.mockClear();
+          mockRpcCall.mockResolvedValue(rpcOk(healthy));
+          service.switchWorkspace('/ws/a');
+          expect(service.statusUnavailable()).toBeNull();
+          expect(service.files()).toEqual(GOOD_FILES);
+          expect(mockRpcCall).toHaveBeenCalledTimes(1);
+        } finally {
+          (Date.now as jest.Mock).mockRestore();
+        }
+      },
+    );
+
+    it('keeps a healthy Retry that resolves after an older unavailable watcher push arrived (#1602)', async () => {
+      await loadGood();
+      service.startListening();
+      await flush();
+      let finishRetry: (value: unknown) => void = () => undefined;
+      mockRpcCall.mockImplementationOnce(
+        () => new Promise((resolve) => (finishRetry = resolve)),
+      );
+      const retry = service.refresh();
+      push(unavailable('timeout'), '/ws/a');
+      expect(service.statusUnavailable()).toBe('timeout');
+
+      finishRetry(rpcOk(gitInfo({ branch: GOOD_BRANCH, files: GOOD_FILES })));
+      await retry;
+      expect(service.statusUnavailable()).toBeNull();
+      expect(service.files()).toEqual(GOOD_FILES);
+    });
+
+    it('ends the outage of a root whose healthy Retry resolves after the user switched away (#1602)', async () => {
+      await loadGood();
+      const timeout = { success: false, error: 'RPC timeout: git:info' };
+      mockRpcCall.mockResolvedValue(timeout);
+      await service.refresh();
+      const first = service.outageId();
+      expect(first).not.toBeNull();
+
+      let finishRetry: (value: unknown) => void = () => undefined;
+      mockRpcCall.mockImplementationOnce(
+        () => new Promise((resolve) => (finishRetry = resolve)),
+      );
+      const retry = service.refresh();
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+      finishRetry(rpcOk(gitInfo({ branch: GOOD_BRANCH, files: GOOD_FILES })));
+      await retry;
+
+      mockRpcCall.mockResolvedValue(timeout);
+      service.switchWorkspace('/ws/a');
+      await flush();
+      await service.refresh();
+      expect(service.statusUnavailable()).toBe('timeout');
+      expect(service.outageId()).not.toBeNull();
+      expect(service.outageId()).not.toBe(first);
+    });
+
+    it('keeps the outage id for an unchanged outage and advances it when an inactive root recovers and fails again (#1602)', async () => {
+      await loadGood();
+      expect(service.outageId()).toBeNull();
+      mockRpcCall.mockResolvedValue({
+        success: false,
+        error: 'RPC timeout: git:info',
+      });
+      await service.refresh();
+      const first = service.outageId();
+      expect(first).not.toBeNull();
+
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+      expect(service.outageId()).toBeNull();
+      service.switchWorkspace('/ws/a');
+      expect(service.outageId()).toBe(first);
+
+      service.switchWorkspace('/ws/b');
+      service.startListening();
+      await flush();
+      push(gitInfo({ branch: GOOD_BRANCH, files: GOOD_FILES }), '/ws/a');
+      push(unavailable('timeout'), '/ws/a');
+      service.switchWorkspace('/ws/a');
+      expect(service.statusUnavailable()).toBe('timeout');
+      expect(service.outageId()).not.toBeNull();
+      expect(service.outageId()).not.toBe(first);
     });
 
     it('discards a thrown failure superseded by a newer same-workspace read', async () => {
