@@ -474,64 +474,6 @@ describe('LanesTableDetailComponent', () => {
     ).toHaveLength(0);
   });
 
-  it('shows the Copilot auto-approve switch row; a flip writes copilotAutoApprove (P-66)', async () => {
-    const saveSettings = jest.fn(async () => true);
-    const orchestration = signal({
-      status: 'ready',
-      data: { copilotAutoApprove: false },
-      error: null,
-    });
-    TestBed.configureTestingModule({
-      providers: [
-        {
-          provide: ProvidersSettingsStateService,
-          useValue: {
-            orchestration,
-            commit: signal({
-              status: 'saved',
-              saved: [],
-              unsaved: [],
-              unconfirmed: [],
-              refreshFailed: false,
-              message: null,
-            }),
-            reviewContext: () => ({ scopeKey: 'workspace', activePath: '/ws' }),
-            saveSettings,
-            refreshOrchestration: jest.fn(async () => undefined),
-          },
-        },
-        SettingsSaveFeedbackService,
-      ],
-    });
-    const copilot = {
-      ...row(),
-      id: 'copilot',
-      cli: 'copilot' as const,
-      name: 'Copilot',
-      codexStatusLine: null,
-    };
-    const { fixture, host } = mount(copilot);
-    const terms = Array.from(
-      host.querySelectorAll('[data-testid="cli-provider-facts"] dt'),
-    ).map((dt) => dt.textContent?.trim());
-    expect(terms).toContain('Auto-approve');
-    const toggle = host.querySelector<HTMLInputElement>(
-      '[data-testid="lane-detail-auto-approve"] [data-testid="copilot-auto-approve"]',
-    )!;
-    expect(toggle.getAttribute('aria-label')).toBe(
-      'Auto-approve Copilot tool calls',
-    );
-    toggle.click();
-    for (let i = 0; i < 8; i += 1) await Promise.resolve();
-    fixture.detectChanges();
-    expect(saveSettings).toHaveBeenCalledWith(
-      { orchestration: { copilotAutoApprove: true } },
-      { scopeKey: 'workspace', activePath: '/ws' },
-    );
-    // The toast, Undo and read-back rules of this write: copilot-auto-approve-toggle.component.spec.ts.
-    TestBed.inject(SettingsSaveFeedbackService).dismiss();
-  });
-
   it('shows no auto-approve row for other CLIs', () => {
     expect(
       mount().host.querySelector('[data-testid="lane-detail-auto-approve"]'),

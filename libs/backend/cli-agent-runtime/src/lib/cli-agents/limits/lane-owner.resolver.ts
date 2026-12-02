@@ -11,6 +11,7 @@
  * - opencode — the OpenCode Go subscription when the store holds a Go key and
  *   the model is not another provider's; otherwise the CLI's credential store.
  * - antigravity, grok — the CLI's own credential store.
+ * - copilot — unknown until the CLI supplies a verified owner scope.
  * - ptah-cli on Claude — the account the lane's own `accountInfo()` returned.
  * - ptah-cli on Ollama Cloud — the fingerprint of the lane's stored key,
  *   unknown for the placeholder.
@@ -31,6 +32,8 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   AUTH_PROVIDERS_TOKENS,
+  quotaOwnerRefFromKey,
+  unknownOwnerKey,
   type ClaudeAccountInfo,
   type ProviderOwnerResolver,
 } from '@ptah-extension/auth-providers';
@@ -49,6 +52,11 @@ export type LaneOwnerSource = Pick<
   | 'ownerForClaudeAccount'
   | 'ownerForPtahCli'
 >;
+
+/** The CLI has not supplied an account or a verified credential-store scope. */
+export function copilotLaneOwner(): QuotaOwnerRef {
+  return quotaOwnerRefFromKey(unknownOwnerKey('copilot-cli', 'copilot-acp'));
+}
 
 /**
  * The owner a run should carry after `candidate` is offered.
@@ -123,10 +131,14 @@ export class LaneOwnerResolver {
           return this.owners.ownerForOpenCode(model);
         case 'antigravity':
           return this.owners.ownerForAntigravity();
+        case 'copilot':
+          return copilotLaneOwner();
         case 'grok':
           // The Grok reader itself answers no-usage-source for API-key and
           // custom auth, so an unconditional owner only lets hits be filed.
           return this.owners.ownerForCliStore('grok');
+        case 'kimi':
+          return this.owners.ownerForCliStore('kimi');
         default:
           return undefined;
       }

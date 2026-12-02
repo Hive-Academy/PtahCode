@@ -11,7 +11,7 @@ CLI agents are external command-line assistants that PtahCode runs as lanes. The
 
 ## Supported CLIs
 
-PtahCode detects these system CLIs when they are installed: **Codex**, **Copilot**, **Cursor**, **Antigravity**, **OpenCode**, **Pi**, **Grok**, and **Claude**.
+PtahCode detects these system CLIs when they are installed: **Codex**, **Copilot**, **Cursor**, **Antigravity**, **OpenCode**, **Pi**, **Grok**, **Kimi**, and **Claude**. The Copilot lane uses the official Copilot CLI in ACP mode and follows the lane permission policy. Sign in through the CLI before running the lane. See [GitHub Copilot](/providers/copilot/). Kimi uses the official Kimi Code CLI in ACP mode (`kimi acp`). Sign in through the Kimi CLI before starting a lane.
 
 A **Ptah CLI** agent is not a binary. It is an Anthropic-compatible provider that you configure.
 
@@ -45,7 +45,6 @@ The parent can continue to work, or spawn more lanes, while lanes run. The MCP t
 
 - `ptah_agent_list` — discover lane availability and messaging capabilities
 - `ptah_agent_spawn` — start a CLI lane with a `task`
-- `ptah_agent_wait` — block until lanes end
 - `ptah_agent_status` — a one-time status check, for example to get the CLI Session ID for resume
 - `ptah_agent_read` — fetch captured stdout/stderr, including output so far for a running lane; `tail` limits the returned lines
 - `ptah_agent_message` — send a follow-up instruction mid-run. It reports back which of four delivery modes

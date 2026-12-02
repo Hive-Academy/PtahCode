@@ -2,21 +2,37 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  inject,
   input,
   output,
   signal,
   viewChildren,
   type ElementRef,
 } from '@angular/core';
-import { InboxRowDirective, PtahButtonDirective, PtahInputDirective } from '@ptah-extension/ui';
-import type {
-  MachinesError,
-  RemoteMachine,
+import {
+  InboxRowDirective,
+  PtahButtonDirective,
+  PtahInputDirective,
+} from '@ptah-extension/ui';
+import type { MachineSecurityPreset } from '@ptah-extension/shared';
+import {
+  MachinesStore,
+  type MachineSecurityViewModel,
+  type MachinesError,
+  type RemoteMachine,
 } from '../../services/machines-store';
 import { DisplayTextPipe, displayText } from '../../utils/display-text';
 import { durationText } from '../../utils/machine-copy';
-import { MACHINE_STATE_INK } from '../machine-status/machine-status.component';
-import { MachineStatusComponent } from '../machine-status/machine-status.component';
+import {
+  MACHINE_STATE_INK,
+  MachineStatusComponent,
+} from '../machine-status/machine-status.component';
+
+const PROFILE_LABELS: Readonly<Record<MachineSecurityPreset, string>> = {
+  'trusted-lan': 'Trusted LAN',
+  'remote-vps': 'Remote / VPS',
+  strict: 'Strict',
+};
 
 interface MachineRow {
   readonly machineId: string;
@@ -24,6 +40,9 @@ interface MachineRow {
   /** Accessible name and visible name, display-safe. */
   readonly name: string;
   readonly meta: string;
+  readonly connectivity: MachineSecurityViewModel['connectivity'];
+  readonly profileLabel: string | null;
+  readonly securityHints: readonly string[];
 }
 
 /**
@@ -34,7 +53,7 @@ interface MachineRow {
  * the page header only, not in this pane, and the footer line is gone
  * (machines-ux.md: the static footer carried no action).
  *
- * Each row follows the prototype: the machine name alone on the first line
+ * Each row starts with the machine name
  * (the SSH alias stays in the detail pane, and the search still matches it),
  * then one line in the state's ink with the state marker, its label and the
  * last-seen text ("now", "12 s ago"). The state label is never truncated, and
@@ -56,13 +75,15 @@ interface MachineRow {
     InboxRowDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'flex flex-col gap-4' },
+  host: { class: 'flex min-w-0 flex-col gap-4' },
   template: `
     <h2 class="text-sm font-semibold text-base-content">Machines</h2>
 
     <input
       type="search"
-      ptahInput size="sm" class="w-full"
+      ptahInput
+      size="sm"
+      class="w-full"
       aria-label="Search machines"
       placeholder="Search machines"
       data-testid="machine-list-search"
@@ -78,9 +99,18 @@ interface MachineRow {
         data-testid="machine-list-loading"
       >
         <span class="sr-only">Loading machines…</span>
-        <span class="skeleton h-10 rounded-xl" aria-hidden="true"></span>
-        <span class="skeleton h-10 rounded-xl" aria-hidden="true"></span>
-        <span class="skeleton h-10 rounded-xl" aria-hidden="true"></span>
+        <span
+          class="skeleton h-10 rounded-xl motion-reduce:animate-none"
+          aria-hidden="true"
+        ></span>
+        <span
+          class="skeleton h-10 rounded-xl motion-reduce:animate-none"
+          aria-hidden="true"
+        ></span>
+        <span
+          class="skeleton h-10 rounded-xl motion-reduce:animate-none"
+          aria-hidden="true"
+        ></span>
       </p>
     } @else if (error(); as failure) {
       <div
@@ -115,6 +145,7 @@ interface MachineRow {
     } @else if (visibleRows().length === 0) {
       <p
         class="text-xs text-base-content-muted"
+        role="status"
         data-testid="machine-list-no-match"
       >
         No machine matches "{{ query() }}".
@@ -132,26 +163,48 @@ interface MachineRow {
             [attr.tabindex]="i === focusIndex() ? 0 : -1"
             [attr.data-machine-id]="row.machineId"
             data-testid="machine-row"
-            (focus)="activeIndex.set(i)"
+            (focus)="activeId.set(row.machineId)"
             (keydown)="onKeydown($event)"
             (click)="selected.emit(row.machineId)"
           >
             <span
-              class="block truncate text-sm font-medium text-base-content"
+              class="block text-sm font-medium text-base-content [overflow-wrap:anywhere]"
               >{{ row.name }}</span
             >
             <span
-              class="flex items-center gap-2 text-xs"
-              [class]="stateInk[row.machine.state]"
+              class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs"
+              [class]="
+                row.connectivity === 'blocked'
+                  ? 'text-state-err'
+                  : stateInk[row.connectivity]
+              "
             >
               <ptah-machine-status
-                [state]="row.machine.state"
+                [state]="
+                  row.connectivity === 'blocked' ? 'unpaired' : row.connectivity
+                "
+                [label]="row.connectivity === 'blocked' ? 'Blocked' : null"
                 class="shrink-0"
               />
               @if (row.meta) {
                 <span data-testid="machine-row-meta">· {{ row.meta }}</span>
               }
             </span>
+            @if (row.profileLabel || row.securityHints.length) {
+              <span
+                class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-base-content-muted [overflow-wrap:anywhere]"
+                data-testid="machine-row-security"
+              >
+                @if (row.profileLabel) {
+                  <span>{{ row.profileLabel }}</span>
+                }
+                @for (hint of row.securityHints; track hint) {
+                  <span class="font-semibold text-base-content">{{
+                    hint
+                  }}</span>
+                }
+              </span>
+            }
           </button>
         }
       </div>
@@ -170,7 +223,9 @@ export class MachineListComponent {
   public readonly retryLoad = output<void>();
 
   protected readonly stateInk = MACHINE_STATE_INK;
-  protected readonly activeIndex = signal<number | null>(null);
+  protected readonly activeId = signal<string | null>(null);
+
+  private readonly store = inject(MachinesStore);
 
   /** The client-side filter text over name and SSH alias. */
   protected readonly query = signal('');
@@ -179,12 +234,28 @@ export class MachineListComponent {
     viewChildren<ElementRef<HTMLButtonElement>>('rowButton');
 
   protected readonly rows = computed<readonly MachineRow[]>(() =>
-    this.machines().map((machine) => ({
-      machineId: machine.machineId,
-      machine,
-      name: displayText(machine.displayName) || displayText(machine.alias),
-      meta: this.metaLine(machine),
-    })),
+    this.machines().map((machine) => {
+      // Legacy rows can lack a security snapshot.
+      const security = machine.security
+        ? this.store.machineSecurity(machine.machineId)()
+        : null;
+      const profile = security?.profile;
+      const presetLabel = profile ? PROFILE_LABELS[profile.preset] : null;
+      const profileLabel =
+        presetLabel && security?.effectiveProfile?.custom
+          ? `Custom (based on ${presetLabel})`
+          : presetLabel;
+
+      return {
+        machineId: machine.machineId,
+        machine,
+        name: displayText(machine.displayName) || displayText(machine.alias),
+        meta: this.metaLine(machine),
+        connectivity: security?.connectivity ?? machine.state,
+        profileLabel,
+        securityHints: security ? this.securityHints(security) : [],
+      };
+    }),
   );
 
   protected readonly visibleRows = computed<readonly MachineRow[]>(() => {
@@ -199,11 +270,13 @@ export class MachineListComponent {
 
   /** The row holding the list's single Tab stop. */
   protected readonly focusIndex = computed(() => {
-    const count = this.visibleRows().length;
-    if (count === 0) return -1;
-    const active = this.activeIndex();
-    if (active !== null && active < count) return active;
-    const selected = this.visibleRows().findIndex(
+    const visible = this.visibleRows();
+    if (visible.length === 0) return -1;
+    const active = visible.findIndex(
+      (row) => row.machineId === this.activeId(),
+    );
+    if (active !== -1) return active;
+    const selected = visible.findIndex(
       (row) => row.machineId === this.selectedId(),
     );
     return selected === -1 ? 0 : selected;
@@ -211,7 +284,8 @@ export class MachineListComponent {
 
   protected onSearch(event: Event): void {
     const target = event.target;
-    if (target instanceof HTMLInputElement) {
+    if (target instanceof HTMLInputElement && target.value !== this.query()) {
+      this.activeId.set(null);
       this.query.set(target.value);
     }
   }
@@ -237,8 +311,24 @@ export class MachineListComponent {
         return;
     }
     event.preventDefault();
-    this.activeIndex.set(next);
     this.rowButtons()[next]?.nativeElement.focus();
+  }
+
+  private securityHints(security: MachineSecurityViewModel): readonly string[] {
+    const hints: string[] = [];
+    if (security.hostTrust === 'changed') hints.push('Host key changed');
+    if (security.hostTrust === 'unverified') hints.push('Host key not trusted');
+    if (security.hostTrust === 'pending-first-connect')
+      hints.push('Auto-pin pending');
+    if (security.tunnelKey === 'cleanup-pending') hints.push('Cleanup pending');
+    if (security.tunnelKey === 'not-hardened') hints.push('Not hardened');
+    if (security.credentialStorage?.keyring === 'unavailable') {
+      hints.push('Keyring unavailable');
+    }
+    if (security.credentialStorage?.protection === 'plaintext') {
+      hints.push('Plaintext credential storage');
+    }
+    return hints;
   }
 
   /** The prototype's second line: last seen, or the state's own hint. */

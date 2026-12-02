@@ -828,7 +828,7 @@ describe('TeamBuilderRunCoordinator', () => {
       ...req,
       recordId: 'setup-tb-old',
     });
-    expect(competing).toEqual({ kind: 'ignored' });
+    expect(competing).toEqual({ kind: 'ignored', reason: 'workspace-busy' });
     expect(records.get('setup-tb-old')?.status).toBe('failed');
 
     finishPrompt({ isSuccess: () => true, data: { prompt: 'PREAMBLE' } });
@@ -1035,7 +1035,7 @@ describe('TeamBuilderRunCoordinator', () => {
       ownerDecision: null,
       attachmentSnapshot: makeSnapshot(),
     });
-    expect(competing).toEqual({ kind: 'ignored' });
+    expect(competing).toEqual({ kind: 'ignored', reason: 'workspace-busy' });
 
     // Switch back to /ws-b and let the dispatched send succeed.
     workspaceRoot.set('/ws-b');

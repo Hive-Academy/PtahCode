@@ -1,10 +1,10 @@
 /**
  * Provider Proxy Pool (Phase 3 — per-session isolated proxy providers)
  *
- * Owns one running translation/OAuth proxy instance PER effective provider
+ * Owns one running translation proxy instance PER effective provider
  * configuration (provider id + credential fingerprint), shared by every
  * workspace that resolves to that same configuration. Concurrent workspaces
- * that select DIFFERENT proxy-based providers (Copilot, OpenRouter,
+ * that select DIFFERENT proxy-based providers (OpenRouter,
  * Sakana, LM Studio, or any user-defined `lane: 'openai'` entry) run on
  * distinct ephemeral ports; two workspaces on the SAME provider configuration
  * share one proxy instead of each starting its own.
@@ -22,8 +22,8 @@
  *   resolve to. Credentials and endpoint overrides are machine-wide (secret
  *   storage, `provider.<id>.baseUrl`), so workspaces on one provider resolve
  *   to the same configuration.
- * - The AUTH STATE is SHARED: Copilot/OpenRouter proxies receive the SAME
- *   injected auth-service singletons the strategies use, so machine-global OAuth
+ * - The AUTH STATE is SHARED: OpenRouter uses the same
+ *   injected auth-service singleton as the API key strategy, so machine-global OAuth
  *   token state (single-flight refresh, file watcher) is never cloned. Sakana is
  *   key-bound at construction (per the workspace-resolved key) via the existing
  *   `createSakanaProxyForKey` factory. LM Studio is keyless. A custom
@@ -77,16 +77,6 @@ import {
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ITranslationProxy } from '../translation';
 import {
-  CopilotTranslationProxy,
-  COPILOT_PROXY_TOKEN_PLACEHOLDER,
-  type ICopilotAuthService,
-} from '../providers/copilot';
-import {
-  KimiCodeTranslationProxy,
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-  type IKimiCodeAuthService,
-} from '../providers/kimi-code';
-import {
   OpenRouterTranslationProxy,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   type IOpenRouterAuthService,
@@ -117,7 +107,7 @@ interface ProxyPoolEntry {
    * makes it reusable.
    */
   retiredFor: Set<string>;
-  /** The running translation/OAuth proxy instance (holds no auth state itself). */
+  /** The running translation proxy instance (holds no auth state itself). */
   proxy: ITranslationProxy;
   /** `http://127.0.0.1:<port>` the SDK points `ANTHROPIC_BASE_URL` at. */
   baseUrl: string;
@@ -194,12 +184,8 @@ export class ProviderProxyPool {
     private readonly configManager: ConfigManager,
     @inject(TOKENS.AUTH_SECRETS_SERVICE)
     private readonly authSecrets: IAuthSecretsService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuth: ICopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH)
     private readonly openRouterAuth: IOpenRouterAuthService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH)
-    private readonly kimiCodeAuth: IKimiCodeAuthService,
   ) {}
 
   private key(providerId: string, credentialKey: string): string {
@@ -495,26 +481,6 @@ export class ProviderProxyPool {
     customBaseUrl: string | undefined,
   ): Promise<{ proxy: ITranslationProxy; authToken: string } | undefined> {
     switch (providerId) {
-      case 'github-copilot': {
-        await this.ensureCopilotReady();
-        return {
-          proxy: new CopilotTranslationProxy(this.logger, this.copilotAuth),
-          authToken: COPILOT_PROXY_TOKEN_PLACEHOLDER,
-        };
-      }
-      case 'kimi-code': {
-        // The credential is resolved per request by the shared Kimi Code
-        // auth service, so one proxy serves every scope (constant key).
-        await this.ensureKimiCodeReady();
-        return {
-          proxy: new KimiCodeTranslationProxy(
-            this.logger,
-            this.kimiCodeAuth,
-            this.configManager,
-          ),
-          authToken: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-        };
-      }
       case 'openrouter': {
         return {
           proxy: new OpenRouterTranslationProxy(
@@ -641,42 +607,6 @@ export class ProviderProxyPool {
     return own.length > 0 ? own : undefined;
   }
 
-  /**
-   * Best-effort Copilot readiness — mirrors the minimum the OAuthProxyStrategy
-   * does before use (silent restore of persisted GitHub token) WITHOUT touching
-   * the global AuthEnv / `process.env`. Never throws: an unauthenticated proxy
-   * simply surfaces a 401 to the SDK until the user connects, at which point the
-   * SAME shared singleton is authenticated for every isolated proxy at once.
-   */
-  private async ensureCopilotReady(): Promise<void> {
-    try {
-      if (!(await this.copilotAuth.isAuthenticated())) {
-        await this.copilotAuth.tryRestoreAuth();
-      }
-    } catch (error: unknown) {
-      this.logger.warn(
-        '[ProviderProxyPool] Copilot readiness check failed (proxy will 401 until authenticated).',
-        { error: error instanceof Error ? error.message : String(error) },
-      );
-    }
-  }
-
-  /**
-   * Best-effort Kimi Code readiness — starts the shared credentials watcher
-   * (so a later `kimi login` is detected) and refreshes the CLI login if
-   * possible. A failure leaves the stored key (if any) to serve requests.
-   */
-  private async ensureKimiCodeReady(): Promise<void> {
-    try {
-      this.kimiCodeAuth.startWatching();
-      await this.kimiCodeAuth.ensureFresh();
-    } catch (error: unknown) {
-      this.logger.warn(
-        '[ProviderProxyPool] Kimi Code readiness check failed (proxy answers 401 until signed in).',
-        { error: error instanceof Error ? error.name : 'unknown' },
-      );
-    }
-  }
 
   /**
    * Release `workspacePath` from every proxy (all providers), bound or

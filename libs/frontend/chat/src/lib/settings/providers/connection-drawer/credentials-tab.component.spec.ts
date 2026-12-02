@@ -386,28 +386,27 @@ describe('CredentialsTabComponent', () => {
     });
   });
 
-  it('GitHub Copilot shows the account and signs out after an inline confirm (#12)', () => {
-    const signOut = jest.fn();
-    fixture.componentInstance.signOutRequested.subscribe(signOut);
-    render({ connection: connection({ id: 'github-copilot', name: 'GitHub Copilot', authMode: 'oauth', hasKey: false, accountLabel: 'octocat' }), kind: 'oauth' });
-    expect(query('credentials-account')?.textContent?.trim()).toBe('octocat');
-    query('credentials-sign-out')?.click(); fixture.detectChanges();
-    expect(signOut).not.toHaveBeenCalled();
-    query('credentials-sign-out-confirm-button')?.click();
-    expect(signOut).toHaveBeenCalledTimes(1);
+  it('directs signed-out Copilot users to the CLI and rechecks status on request', () => {
+    const action = jest.fn();
+    fixture.componentInstance.externalActionRequested.subscribe(action);
+    render({ connection: connection({ id: 'copilot-cli', name: 'GitHub Copilot', authMode: 'cli', configured: false, hasKey: false }) });
+    expect(query('credentials-provider-session')?.textContent).toContain('/login');
+    expect(query('credentials-sign-out')).toBeNull();
+    query('credentials-provider-session-check')?.click();
+    expect(action).toHaveBeenCalledWith('cli-check');
   });
 
   it('OpenAI Codex shows token-expired copy and in-app sign-in (#13)', () => {
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
     render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
-    expect(query('credentials-codex-copy')?.textContent).toContain('~/.codex/auth.json has expired');
+    expect(query('credentials-codex-copy')?.textContent).toContain('Codex CLI sign-in has expired');
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
     query('credentials-open-login')?.click();
     expect(action).toHaveBeenCalledWith('sign-in');
     render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: false }) });
-    expect(query('credentials-codex-copy')?.textContent).toContain('uses the Codex login');
+    expect(query('credentials-codex-copy')?.textContent).toContain('reads the Codex CLI sign-in');
   });
 
   it('offers deferred Agent behavior after sign-in even while Codex is signed out', async () => {
@@ -546,93 +545,9 @@ describe('CredentialsTabComponent', () => {
     expect(query<HTMLInputElement>('credentials-new-key')?.value).toBe('');
   });
 
-  describe('Kimi Code: CLI sign-in first, stored key as fallback', () => {
-    const kimi = (overrides: Partial<ProvidersConnection> = {}) => connection({
-      id: 'kimi-code', name: 'Kimi Code', authMode: 'oauth', hasKey: false, credentialSource: 'none', ...overrides,
-    });
-    const status = () => query('credentials-kimi-status')?.textContent?.trim();
-
-    it.each<[string, Partial<ProvidersConnection>, string]>([
-      ['cli-login', { credentialSource: 'cli-login', configured: true }, 'Connected via Kimi Code CLI'],
-      ['stale', { credentialSource: 'none', tokenStale: true }, 'Kimi Code CLI login expired'],
-      ['stale with a key', { credentialSource: 'api-key', tokenStale: true, hasKey: true }, 'Kimi Code CLI login expired · using the stored API key'],
-      ['api-key', { credentialSource: 'api-key', hasKey: true }, 'Using the stored API key'],
-      ['none', { credentialSource: 'none' }, 'Not signed in'],
-    ])('names the credential in use as text, not only a colour (%s)', (_label, overrides, text) => {
-      render({ connection: kimi(overrides), kind: 'oauth' });
-      expect(status()).toBe(text);
-      expect(query('credentials-kimi-status')?.querySelector('[aria-hidden="true"]')).not.toBeNull();
-    });
-
-    it('signs in in the app, checks again, and copies kimi login', async () => {
-      const writeText = jest.fn(async () => undefined);
-      Object.assign(navigator, { clipboard: { writeText } });
-      const action = jest.fn();
-      fixture.componentInstance.externalActionRequested.subscribe(action);
-      render({ connection: kimi(), kind: 'oauth' });
-      expect(query('credentials-kimi-copy')?.textContent).toContain('~/.kimi-code');
-      query('credentials-kimi-sign-in')?.click();
-      expect(action).toHaveBeenLastCalledWith('sign-in');
-      query('credentials-kimi-check')?.click();
-      expect(action).toHaveBeenLastCalledWith('cli-check');
-      const copy = query('credentials-copy-kimi-login');
-      expect(copy?.getAttribute('aria-label')).toBe('Copy kimi login');
-      copy?.click(); await flush();
-      expect(writeText).toHaveBeenCalledWith('kimi login');
-      expect(query('credentials-kimi-cancel')).toBeNull();
-    });
-
-    it('while the sign-in runs, shows the link and the code and offers Cancel instead of Sign in', () => {
-      const action = jest.fn();
-      fixture.componentInstance.externalActionRequested.subscribe(action);
-      render({ connection: kimi(), kind: 'oauth', kimiLogin: {
-        status: 'awaiting-browser', verificationUrl: 'https://auth.example.test/device?code=FAKE-1234', userCode: 'FAKE-1234',
-        browserOpened: false,
-      } });
-      const link = query<HTMLAnchorElement>('kimi-login-url');
-      expect(link?.getAttribute('href')).toBe('https://auth.example.test/device?code=FAKE-1234');
-      expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
-      expect(link?.textContent?.trim()).toBe('https://auth.example.test/device?code=FAKE-1234');
-      expect(query('kimi-login-code')?.textContent?.trim()).toBe('FAKE-1234');
-      expect(query('kimi-login-copy-url')?.getAttribute('aria-label')).toBe('Copy sign-in link');
-      expect(query('kimi-login-copy-code')?.getAttribute('aria-label')).toBe('Copy sign-in code');
-      expect(query('kimi-login-status')?.textContent).toContain('Open the link below');
-      expect(query('credentials-kimi-sign-in')).toBeNull();
-      expect(isDisabledControl(query<HTMLButtonElement>('credentials-kimi-check'))).toBe(true);
-      query('credentials-kimi-cancel')?.click();
-      expect(action).toHaveBeenCalledWith('sign-in-cancel');
-    });
-
-    it('a missing CLI shows the fixed failure, the install link and the key option', () => {
-      render({ connection: kimi(), kind: 'oauth', kimiLogin: {
-        status: 'failed', errorCode: 'not-installed',
-      } });
-      expect(query('kimi-login-status')?.getAttribute('role')).toBe('alert');
-      expect(query('kimi-login-status')?.textContent).toContain('The Kimi Code CLI is not installed on this machine.');
-      expect(query('kimi-login-install-link')?.getAttribute('href')).toMatch(/^https:\/\//);
-      expect(query('credentials-kimi-sign-in')).not.toBeNull();
-      expect(query('credentials-key')).not.toBeNull();
-    });
-
-    it('reuses the stored-key block as the optional fallback key, checked as an API key', () => {
-      render({ connection: kimi({ hasKey: true, credentialSource: 'api-key' }), kind: 'oauth', setup: SETUP });
-      const block = query('credentials-key');
-      expect(block?.textContent).toContain('Optional API key');
-      expect(query('credentials-fallback-key-copy')?.textContent?.trim()).toBe('Used only when the Kimi Code CLI is not signed in.');
-      expect(query('credentials-replace')).not.toBeNull();
-      expect(query('credentials-delete')).not.toBeNull();
-      query('credentials-replace')?.click(); fixture.detectChanges();
-      typeKey('fake-kimi-key');
-      query('credentials-verify')?.click(); fixture.detectChanges();
-      expect(probe.calls[0]).toMatchObject({ providerId: 'kimi-code', authMode: 'apiKey' });
-      expect(replaceKeyDraft(kimi(), { key: 'fake-kimi-key', probeId: 'p' }, SETUP).authMode).toBe('apiKey');
-    });
-
-    it('an api-key connection keeps its plain label', () => {
-      render();
-      expect(query('credentials-key')?.textContent).toContain('Stored API key');
-      expect(query('credentials-fallback-key-copy')).toBeNull();
-      expect(query('credentials-kimi')).toBeNull();
-    });
+  it('an api-key connection keeps its plain stored-key label, with no fallback copy', () => {
+    render();
+    expect(query('credentials-key')?.textContent).toContain('Stored API key');
+    expect(query('credentials-fallback-key-copy')).toBeNull();
   });
 });

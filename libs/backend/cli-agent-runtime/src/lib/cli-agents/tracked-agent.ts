@@ -26,6 +26,11 @@ export interface TrackedAgent {
   /** Warning withheld at a turn boundary; attached to the next parent message once. */
   heldBudgetWarning?: string;
   /**
+   * Set when `stop()` stamps the terminal status, before it awaits the kill.
+   * Continuations are refused from then on; `subprocessReleased` follows.
+   */
+  stopInProgress?: boolean;
+  /**
    * Latest Ptah ask or pause per monitor (TASK_2026_2297, P4). Budget and repeat notices stay
    * latched until the lane settles; an inactivity notice is cleared by real output. Kept in
    * sync with `info.actionNotice` through {@link setLaneAdmission}.

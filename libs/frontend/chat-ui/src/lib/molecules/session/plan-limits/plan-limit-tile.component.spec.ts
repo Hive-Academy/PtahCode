@@ -123,7 +123,7 @@ describe('PlanLimitTileComponent', () => {
     expect(balance.textContent).toContain('12.50 remaining');
   });
 
-  it('clamps provider-reported individual remaining percent in plan tiles', () => {
+  it('clamps and rounds provider-reported individual remaining percent in plan tiles', () => {
     const now = Date.UTC(2026, 10, 2, 12);
     const owner: PlanLimitOwnerSnapshot = {
       owner: { key: 'provider#account:hash', providerId: 'provider', identityKind: 'account', label: 'Account' },
@@ -131,13 +131,14 @@ describe('PlanLimitTileComponent', () => {
       allowances: [
         { bucketId: 'high', label: 'Plan', individual: { limit: '100', used: '0', remainingPercent: 140 } },
         { bucketId: 'low', label: 'Other', individual: { limit: '100', used: '100', remainingPercent: -20 } },
+        { bucketId: 'fractional', label: 'Fractional', individual: { limit: '100', used: '54.46', remainingPercent: 45.540000000000006 } },
       ],
     };
     const plan = sessionPlan({
       sessionId: 's', sessionOwnerKey: owner.owner.key, sessionModelScope: null,
       owners: [owner], laneRuns: [], now, time: { timeZone: 'UTC' },
     }, { now, time: { timeZone: 'UTC' }, lane: { now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS } });
-    expect(plan.tiles.map((tile) => tile.value)).toEqual(['100% remaining', '0% remaining']);
+    expect(plan.tiles.map((tile) => tile.value)).toEqual(['100% remaining', '0% remaining', '45.54% remaining']);
   });
 
   function button(root: HTMLElement): HTMLButtonElement {

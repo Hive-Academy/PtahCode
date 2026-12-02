@@ -15,7 +15,7 @@ const validConfig = {
   detectedClis: [{ cli: 'codex', installed: true, messagingMode: 'none' }],
   disabledClis: [], preferredAgentOrder: [], cliLaneDefaults: {},
   codexModel: '', copilotModel: '', cursorModel: '', codexReasoningEffort: '', copilotReasoningEffort: '',
-  maxConcurrentAgents: 3, copilotAutoApprove: true, cursorApiKeyConfigured: false,
+  maxConcurrentAgents: 3, cursorApiKeyConfigured: false,
   cursorApiKeyStored: false, cursorApiKeyEnvSet: false,
 };
 const validLane = { cli: 'codex', installed: true, messagingMode: 'none' };

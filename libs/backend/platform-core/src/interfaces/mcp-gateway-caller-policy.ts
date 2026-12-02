@@ -8,7 +8,7 @@
  *
  * | Caller                         | Gateway tools when                         |
  * | ------------------------------ | ------------------------------------------ |
- * | `session` (Claude session)     | `privileged` and `gatewayApproval: true`   |
+ * | `session` (chat session)       | `privileged` and `gatewayApproval: true`   |
  * | `internal-query` (cron, other) | `privileged` and `includeConnectors: true` |
  * | `agent` (CLI lane)             | `privileged`                               |
  * | `lane-report`, `read-only`     | never                                      |
@@ -30,14 +30,22 @@ import type {
 import type { McpGatewayScope } from './mcp-gateway.interface';
 
 /**
- * The caller fields the policy reads. Both {@link McpCallerBinding} and
- * {@link McpGatewayScope} satisfy it structurally.
+ * The policy fields carried by a gateway scope.
  */
 export interface McpGatewayCaller {
   readonly kind: McpCallerBindingKind;
   readonly capability: McpCallerCapability;
   readonly gatewayApproval?: boolean;
   readonly includeConnectors?: boolean;
+}
+
+function hasGatewayApproval(
+  approval: McpCallerBinding['gatewayApproval'],
+): boolean {
+  return (
+    approval?.mode === 'host-prompted' ||
+    (approval?.mode === 'per-call-callback' && typeof approval.prompt === 'function')
+  );
 }
 
 /** `true` when `caller` may list and call gateway tools at all. */
@@ -67,8 +75,7 @@ export function isGatewayCallerPermitted(
 
 /**
  * Scope of an interactive Claude session: a privileged `session` caller with
- * `gatewayApproval`, the same shape as the credential the session options
- * builder mints when a gateway is bound.
+ * `gatewayApproval` projected from a host-prompted credential.
  */
 export function sessionGatewayScope(workspaceRoot: string): McpGatewayScope {
   return {
@@ -87,7 +94,7 @@ export function sessionGatewayScope(workspaceRoot: string): McpGatewayScope {
 export function internalQueryGatewayScope(
   workspaceRoot: string,
   includeConnectors: boolean,
-): McpGatewayScope {
+): Omit<McpGatewayScope, 'gatewayApproval'> {
   return {
     kind: 'internal-query',
     capability: 'privileged',
@@ -111,7 +118,7 @@ export function gatewayScopeFromBinding(
     capability: binding.capability,
     ...(root !== undefined ? { workspaceRoot: root } : {}),
     ...(binding.gatewayApproval !== undefined
-      ? { gatewayApproval: binding.gatewayApproval }
+      ? { gatewayApproval: hasGatewayApproval(binding.gatewayApproval) }
       : {}),
     ...(binding.includeConnectors !== undefined
       ? { includeConnectors: binding.includeConnectors }

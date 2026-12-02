@@ -418,13 +418,14 @@ describe('brand slug tables', () => {
       openrouter: 'openrouter',
       ollama: 'ollama',
       'ollama-cloud': 'ollama',
-      'kimi-code': 'moonshot',
+      kimi: 'moonshot',
       'z-ai': 'zdotai',
       'lm-studio': 'lm-studio',
       xai: 'xai',
       openai: 'openai',
       'openai-codex': 'codex',
       'github-copilot': 'github-copilot',
+      'copilot-cli': 'github-copilot',
     });
     for (const slug of Object.values(PROVIDER_BRAND_SLUGS)) {
       expect(Object.hasOwn(PROVIDER_BRAND_ART, slug)).toBe(true);

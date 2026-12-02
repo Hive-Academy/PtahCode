@@ -105,15 +105,13 @@ describe('plan-tile details', () => {
       expect(planLimitReasonLabel('cli-not-signed-in', 'grok')).toBe(
         'Sign in to the Grok CLI (run grok login)',
       );
-      expect(planLimitReasonLabel('cli-not-signed-in', 'kimi-code')).toBe(
+      expect(planLimitReasonLabel('cli-not-signed-in', 'z-ai')).toBe(
         'Sign in to the provider CLI',
       );
     });
 
     it('never names Antigravity for a shared reason of another provider', () => {
       const shared: PlanLimitStatusReason[] = [
-        'no-oauth',
-        'no-local-server',
         'cli-unavailable',
         'cli-not-found',
         'cli-timeout',
@@ -135,9 +133,6 @@ describe('plan-tile details', () => {
       }
       expect(planLimitReasonLabel('cli-parse-failed', 'grok')).toBe(
         'Grok CLI usage output not recognized',
-      );
-      expect(planLimitReasonLabel('no-oauth', 'anthropic')).toBe(
-        'Not signed in (OAuth)',
       );
     });
 
@@ -161,11 +156,13 @@ describe('plan-tile details', () => {
       );
     });
 
-    it('returns null for an unknown or absent reason', () => {
+    it('uses a generic label for persisted reasons and null for an absent reason', () => {
       // The compiled union is exhaustive; a runtime value a newer backend
       // sends must still fall back to null, never to a fabricated sentence.
-      const unknown = 'some-new-reason' as PlanLimitStatusReason;
-      expect(planLimitReasonLabel(unknown, 'antigravity')).toBeNull();
+      for (const reason of ['no-oauth', 'no-local-server']) {
+        expect(planLimitReasonLabel(reason as PlanLimitStatusReason, 'antigravity'))
+          .toBe('Provider usage unavailable');
+      }
       expect(planLimitReasonLabel(undefined, 'antigravity')).toBeNull();
     });
 

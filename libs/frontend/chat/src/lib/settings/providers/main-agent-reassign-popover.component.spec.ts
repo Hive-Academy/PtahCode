@@ -630,11 +630,53 @@ describe('MainAgentReassignPopoverComponent', () => {
       expect(selectControl('main-agent-provider').value()).toBe('first');
     });
 
+    it('keeps an uninstalled Copilot driver selected and labels it Not installed', async () => {
+      const copilot = connection('copilot-cli', 'GitHub Copilot', 'cli');
+      state.connections.set(
+        ready([connection('first', 'First'), copilot]),
+      );
+      const copilotRoute = { id: copilot.id, type: 'cli' } as const;
+      const route = {
+        ...ROUTE,
+        providers: [
+          ...ROUTE.providers,
+          { ...copilotRoute, status: 'not-installed' } as const,
+        ],
+      };
+      state.route.set(ready(route));
+      await flush();
+      expect(
+        options('main-agent-provider').map((option) => option.value),
+      ).not.toContain(copilot.id);
+
+      state.route.set(
+        ready({ ...route, driverProviderId: copilot.id, ready: false }),
+      );
+      await flush();
+      expect(selectControl('main-agent-provider').value()).toBe(copilot.id);
+      expect(options('main-agent-provider')).toContainEqual({
+        value: copilot.id,
+        label: 'GitHub Copilot \u00b7 CLI login \u00b7 Not installed',
+      });
+
+      state.route.set(
+        ready({
+          ...ROUTE,
+          providers: [...ROUTE.providers, { ...copilotRoute, status: 'connected' }],
+        }),
+      );
+      await flush();
+      expect(options('main-agent-provider')).toContainEqual({
+        value: copilot.id,
+        label: 'GitHub Copilot \u00b7 CLI login',
+      });
+    });
+
     it('renders the registry-derived Kimi OAuth option in the provider trigger listbox', async () => {
       state.connections.set(
         ready([
           connection('first', 'First'),
-          connection('kimi-code', 'Kimi Code', 'oauth'),
+          connection('z-ai', 'Kimi Code', 'oauth'),
         ]),
       );
       state.route.set(
@@ -642,7 +684,7 @@ describe('MainAgentReassignPopoverComponent', () => {
           ...ROUTE,
           providers: [
             ...ROUTE.providers,
-            { id: 'kimi-code', type: 'oauth', status: 'connected' },
+            { id: 'z-ai', type: 'oauth', status: 'connected' },
           ],
         } as ProvidersEffectiveRoute),
       );

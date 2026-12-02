@@ -6,7 +6,6 @@ import {
   AppStateManager,
   ProvidersSettingsStateService,
   type ProvidersConnection,
-  type ProvidersExternalAuth,
   type ProvidersSettingsCommit,
   type ProvidersSettingsSection,
 } from '@ptah-extension/core';
@@ -53,11 +52,11 @@ const connection = (
 const CONNECTIONS: ProvidersConnection[] = [
   connection('anthropic', 'Claude API', 'apiKey'),
   connection('claude-cli', 'Claude (Subscription)', 'cli'),
-  connection('kimi-code', 'Kimi Code', 'oauth'),
+  connection('z-ai', 'Kimi Code', 'oauth'),
   connection('requesty', 'Requesty', 'apiKey'),
   connection('ollama-cloud', 'Ollama Cloud', 'local-native'),
   connection('ollama', 'Ollama', 'local-native'),
-  connection('github-copilot', 'GitHub Copilot', 'oauth'),
+  connection('copilot-cli', 'GitHub Copilot', 'cli'),
   connection('openai-codex', 'OpenAI Codex', 'oauth'),
   { ...connection('openrouter', 'OpenRouter', 'apiKey'), hasKey: false, configured: false },
 ];
@@ -67,9 +66,6 @@ class StateStub {
   readonly connections = signal<
     ProvidersSettingsSection<ProvidersConnection[]>
   >(ready(CONNECTIONS));
-  readonly externalAuth = signal<
-    ProvidersSettingsSection<ProvidersExternalAuth>
-  >({ status: 'unloaded', data: null, error: null });
   readonly contextNow = signal<typeof CONTEXT | null>(CONTEXT);
   readonly reviewContext = jest.fn(() => this.contextNow());
   readonly cliAgents = signal<
@@ -82,32 +78,6 @@ class StateStub {
       if (this.outcome === 'refused') return false;
       this.commit.set({ ...idle, status: this.outcome });
       return true;
-    },
-  );
-  /** What the host's sign-in leads to. */
-  signIn: 'signed-in' | 'idle' | 'error' = 'signed-in';
-  readonly performExternalAuth = jest.fn(
-    async (providerId: string, _action: string) => {
-      if (this.signIn === 'error') {
-        this.externalAuth.set({
-          status: 'error',
-          data: null,
-          error: 'Could not load this section. Retry.',
-        });
-        return;
-      }
-      this.externalAuth.set(
-        ready({
-          providerId,
-          signInState: this.signIn,
-          accountLabel: null,
-          cliInstalled: null,
-          message:
-            this.signIn === 'signed-in'
-              ? 'Sign-in detected. Verify the connection before using it.'
-              : 'Login has not been confirmed.',
-        }),
-      );
     },
   );
 }
@@ -252,7 +222,7 @@ describe('AddCliInstanceModalComponent', () => {
       expect(el().querySelectorAll('ptah-settings-toast').length).toBe(0);
     });
 
-    it('offers Claude API and excludes OpenAI Codex, with each modality', () => {
+    it('offers Claude API and excludes native Copilot and Codex, with each modality', () => {
       const options = Array.from(
         selectControl('add-cli-instance-provider').options() ?? [],
       ).map((option) => option.label);
@@ -264,7 +234,6 @@ describe('AddCliInstanceModalComponent', () => {
         'Requesty · API key',
         'Ollama Cloud · Local server',
         'Ollama · Local server',
-        'GitHub Copilot · OAuth',
       ]);
     });
 
@@ -367,32 +336,6 @@ describe('AddCliInstanceModalComponent', () => {
       expect(submit()?.disabled).toBe(false);
     });
 
-    it('makes the key optional for Kimi Code, which falls back to the shared connection (apiKeyFallback)', async () => {
-      type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
-      expect(dialog()?.textContent).toContain(
-        'API key (optional)',
-      );
-      expect(q('add-cli-instance-key-help')?.textContent?.trim()).toBe(
-        "Optional. Leave empty to use your Kimi Code connection (CLI sign-in, or the provider's stored key as fallback). A key entered here is used instead.",
-      );
-      expect(q('add-cli-instance-key')).not.toBeNull();
-      expect(submit()?.disabled).toBe(false);
-      submit()?.click();
-      await flush();
-      expect(state.saveSettings).toHaveBeenCalledWith(
-        {
-          cli: [
-            {
-              action: 'create',
-              params: { name: 'Kimi-2', providerId: 'kimi-code', apiKey: '' },
-            },
-          ],
-        },
-        CONTEXT,
-      );
-    });
-
     it.each([
       [
         'claude-cli',
@@ -422,7 +365,7 @@ describe('AddCliInstanceModalComponent', () => {
 
     it('creates through saveSettings, then closes and drops the key (no Undo for a create)', async () => {
       type('add-cli-instance-name', ' Kimi-2 ');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       submit()?.click();
       await flush();
@@ -431,7 +374,7 @@ describe('AddCliInstanceModalComponent', () => {
           cli: [
             {
               action: 'create',
-              params: { name: 'Kimi-2', providerId: 'kimi-code', apiKey: KEY },
+              params: { name: 'Kimi-2', providerId: 'z-ai', apiKey: KEY },
             },
           ],
         },
@@ -457,7 +400,7 @@ describe('AddCliInstanceModalComponent', () => {
     it('stays open with the form and key after a failed create (D15)', async () => {
       state.outcome = 'failed';
       type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       submit()?.click();
       await flush();
@@ -477,134 +420,9 @@ describe('AddCliInstanceModalComponent', () => {
       expect(fixture.componentInstance.closed).toBe(0);
     });
 
-    it('holds GitHub Copilot until its inline sign-in reports signed-in (#47)', async () => {
-      type('add-cli-instance-name', 'Copilot-agent');
-      state.signIn = 'idle';
-      choose('github-copilot');
-      await flush();
-      expect(q('add-cli-instance-key')).toBeNull();
-      expect(q('add-cli-instance-copilot-state')?.textContent?.trim()).toBe(
-        'Awaiting sign-in',
-      );
-      expect(submit()?.disabled).toBe(true);
-      q<HTMLButtonElement>('add-cli-instance-copilot-login')?.click();
-      await flush();
-      expect(state.performExternalAuth).toHaveBeenCalledWith(
-        'github-copilot',
-        'sign-in',
-      );
-      expect(submit()?.disabled).toBe(true);
-      state.signIn = 'error';
-      q<HTMLButtonElement>('add-cli-instance-copilot-login')?.click();
-      await flush();
-      expect(q('add-cli-instance-copilot-message')?.getAttribute('role')).toBe(
-        'alert',
-      );
-      expect(q('add-cli-instance-copilot-login')?.textContent?.trim()).toBe(
-        'Retry login with GitHub',
-      );
-      state.signIn = 'signed-in';
-      q<HTMLButtonElement>('add-cli-instance-copilot-login')?.click();
-      await flush();
-      expect(q('add-cli-instance-copilot-state')?.textContent?.trim()).toBe(
-        'Signed in',
-      );
-      expect(submit()?.disabled).toBe(false);
-      submit()?.click();
-      await flush();
-      // The host contract's non-secret OAuth marker is added by the state service; the form sends no key.
-      expect(state.saveSettings).toHaveBeenCalledWith(
-        {
-          cli: [
-            {
-              action: 'create',
-              params: {
-                name: 'Copilot-agent',
-                providerId: 'github-copilot',
-                apiKey: '',
-              },
-            },
-          ],
-        },
-        CONTEXT,
-      );
-    });
-
-    it("does not count another provider's sign-in as Copilot's", () => {
-      state.performExternalAuth.mockImplementationOnce(async () => undefined);
-      state.externalAuth.set(
-        ready({
-          providerId: 'openai-codex',
-          signInState: 'signed-in',
-          accountLabel: null,
-          cliInstalled: null,
-          message: null,
-        }),
-      );
-      type('add-cli-instance-name', 'Copilot-agent');
-      choose('github-copilot');
-      expect(submit()?.disabled).toBe(true);
-    });
-
-    it('M6: an earlier Copilot sign-in in the shared store never counts; choosing Copilot re-reads the sign-in', async () => {
-      state.externalAuth.set(
-        ready({
-          providerId: 'github-copilot',
-          signInState: 'signed-in',
-          accountLabel: null,
-          cliInstalled: null,
-          message: null,
-        }),
-      );
-      // Open the form with that stale data still in the store: Copilot is not chosen yet, nothing reads it.
-      state.performExternalAuth.mockImplementationOnce(async () => {
-        state.externalAuth.set({ status: 'loading', data: null, error: null });
-      });
-      type('add-cli-instance-name', 'Copilot-agent');
-      choose('github-copilot');
-      expect(state.performExternalAuth).toHaveBeenCalledWith(
-        'github-copilot',
-        'cli-check',
-      );
-      fixture.detectChanges();
-      expect(q('add-cli-instance-copilot-state')?.textContent?.trim()).toBe(
-        'Checking sign-in…',
-      );
-      expect(submit()?.disabled).toBe(true);
-      state.signIn = 'idle';
-      await state.performExternalAuth('github-copilot', 'cli-check');
-      fixture.detectChanges();
-      expect(q('add-cli-instance-copilot-state')?.textContent?.trim()).toBe(
-        'Awaiting sign-in',
-      );
-      expect(submit()?.disabled).toBe(true);
-      // A fresh signed-in read enables Create.
-      state.signIn = 'signed-in';
-      choose('ollama');
-      choose('github-copilot');
-      await flush();
-      expect(q('add-cli-instance-copilot-state')?.textContent?.trim()).toBe(
-        'Signed in',
-      );
-      expect(submit()?.disabled).toBe(false);
-    });
-
-    it('M6: a reopened form forgets the previous open sign-in', async () => {
-      type('add-cli-instance-name', 'Copilot-agent');
-      choose('github-copilot');
-      await flush();
-      expect(submit()?.disabled).toBe(false);
-      fixture.componentInstance.open.set(false);
-      fixture.detectChanges();
-      fixture.componentInstance.open.set(true);
-      fixture.detectChanges();
-      expect(q('add-cli-instance-copilot')).toBeNull();
-      expect(q('add-cli-instance-copilot-state')).toBeNull();
-    });
-
     it('S2: switching provider drops the typed key; a hidden key field is never submitted', async () => {
       type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       choose('ollama-cloud');
       expect(q<HTMLInputElement>('add-cli-instance-key')?.value).toBe('');
@@ -671,7 +489,7 @@ describe('AddCliInstanceModalComponent', () => {
 
     it('closes from Cancel and drops the typed key; a save already running still reports through the toast', async () => {
       type('add-cli-instance-name', 'Kimi-2');
-      choose('kimi-code');
+      choose('z-ai');
       type('add-cli-instance-key', KEY);
       let release: (value: boolean) => void = () => undefined;
       state.saveSettings.mockImplementationOnce(
@@ -703,14 +521,8 @@ describe('AddCliInstanceModalComponent', () => {
     const GLM: CliInstanceEditTarget = {
       id: 'glm-1',
       name: 'Glm',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       providerName: 'Kimi Code',
-    };
-    const COPILOT_AGENT: CliInstanceEditTarget = {
-      id: 'cp-1',
-      name: 'Cop',
-      providerId: 'github-copilot',
-      providerName: 'GitHub Copilot',
     };
 
     it('shows the name and a replacement key; the provider is fixed', () => {
@@ -877,25 +689,5 @@ describe('AddCliInstanceModalComponent', () => {
       expect(submit()?.disabled).toBe(true);
     });
 
-    it('M6: editing a Copilot instance shows no sign-in panel while Copilot is signed in, and shows it when signed out', () => {
-      create(COPILOT_AGENT);
-      expect(q('add-cli-instance-copilot')).toBeNull();
-      expect(q('add-cli-instance-key')).toBeNull();
-      state.connections.set(
-        ready(
-          CONNECTIONS.map((entry) =>
-            entry.id === 'github-copilot'
-              ? { ...entry, configured: false }
-              : entry,
-          ),
-        ),
-      );
-      fixture.detectChanges();
-      expect(q('add-cli-instance-copilot')?.textContent).toContain(
-        'GitHub Copilot is signed out.',
-      );
-      type('add-cli-instance-name', 'Cop-2');
-      expect(submit()?.disabled).toBe(false);
-    });
   });
 });

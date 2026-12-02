@@ -45,6 +45,7 @@ import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
 import { laneAccountFields } from '../lane-resume-gate';
 import type { LaneOwnerResolver } from './lane-owner.resolver';
 import { planOwnerRead, snapshotWithoutRead } from './plan-owner-read';
+import { antigravityGroupPool, antigravityModelPool } from './antigravity-pool';
 
 /**
  * The route fingerprint a lane's owner is remembered under: `undefined` for
@@ -220,15 +221,18 @@ export class LaneLimitLookupService {
     allowCliFallback: boolean,
   ): Promise<LaneOutcome> {
     try {
-      // Grok still has a real quota owner for rate-limit evidence and local usage.
-      const grokOwner = row.cli === 'grok' ? row.quotaOwner ?? (await this.ownerOf(row)) : undefined;
-      if (NO_USAGE_SOURCE_CLIS.has(row.cli) && !grokOwner) {
+      // Preserve Grok session usage and ledger evidence for both CLI-store owners.
+      const cliStoreOwner =
+        row.cli === 'grok' || row.cli === 'kimi'
+          ? row.quotaOwner ?? (await this.ownerOf(row))
+          : undefined;
+      if (NO_USAGE_SOURCE_CLIS.has(row.cli) && !cliStoreOwner) {
         const owner: QuotaOwnerRef = { key: `${row.cli}#unknown:no-usage-source`,
           providerId: row.cli, identityKind: 'unknown', label: `${row.cli} account` };
         return { kind: 'read', read: { owner, snapshot: { owner, status: 'no-usage-source',
           windowSetEstablished: false, windows: [], ownerEvidence: [] } } };
       }
-      const owner = grokOwner ?? row.quotaOwner ?? (await this.ownerOf(row));
+      const owner = cliStoreOwner ?? row.quotaOwner ?? (await this.ownerOf(row));
       if (!owner) return { kind: 'read', read: {} };
       const plan = planOwnerRead(owner, {
         ptahCliId: row.ptahCliId,
@@ -267,7 +271,7 @@ export class LaneLimitLookupService {
     if (row.cli !== 'ptah-cli') {
       return this.owners.resolveOwnerForLane(row.cli, row.model);
     }
-    if ((row.providerId === 'ollama-cloud' || row.providerId === 'kimi-code') && row.ptahCliId) {
+    if (row.providerId === 'ollama-cloud' && row.ptahCliId) {
       return this.owners.ownerForPtahCliKey(row.ptahCliId, row.providerId);
     }
     // An account-bound lane reads only the owner remembered under its own
@@ -306,13 +310,22 @@ export class LaneLimitLookupService {
       };
     }
     const { owner, snapshot } = outcome.read;
+    const scopedSnapshot = row.cli === 'antigravity' && snapshot
+      ? { ...snapshot, windows: snapshot.windows.map((window) => {
+          const modelScope = antigravityGroupPool(window.group);
+          return modelScope ? { ...window, modelScope } : window.group ? { ...window, modelScope: `unmapped:${window.group}` } : window;
+        }) }
+      : snapshot;
+    const modelScope = row.cli === 'antigravity'
+      ? antigravityModelPool(row.model ?? row.modelScope)
+      : row.modelScope;
     return {
       row,
       lookup: owner ? 'ok' : 'no-owner',
       ...(owner && { owner }),
       ...(snapshot && { snapshot }),
       state: classifyLaneState(
-        snapshot ? applicableLimits(snapshot, row.modelScope) : undefined,
+        scopedSnapshot ? applicableLimits(scopedSnapshot, modelScope) : undefined,
         ctx,
       ),
     };

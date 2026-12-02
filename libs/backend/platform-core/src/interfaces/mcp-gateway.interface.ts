@@ -33,7 +33,7 @@ export interface McpGatewayScope {
   readonly capability: McpCallerCapability;
   /** Workspace whose intents, project files and deny list are sourced. */
   readonly workspaceRoot?: string;
-  /** See `McpCallerBinding.gatewayApproval`. */
+  /** Eligibility projected from the session credential. */
   readonly gatewayApproval?: boolean;
   /** See `McpCallerBinding.includeConnectors`. */
   readonly includeConnectors?: boolean;
@@ -115,12 +115,6 @@ export interface IMcpGateway {
    * cache only; it never connects.
    */
   status(scope: McpGatewayScope): McpGatewayServerStatus[];
-
-  /**
-   * File-declared server names under `root` that the gateway serves, plus
-   * same-key losers, so the CLI's own copies can be switched off.
-   */
-  servedFileServerNames(root: string): Promise<string[]>;
 
   /** Fires when any scope's tool list may have changed. */
   onToolsChanged(listener: () => void): IDisposable;

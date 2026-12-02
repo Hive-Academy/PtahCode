@@ -3,9 +3,7 @@ import {
   CustomProviderEntryChangesSchema,
   CustomProviderEntryInputSchema,
   getAnthropicProvider,
-  MESSAGE_TYPES,
   getProviderSessionProfile,
-  type KimiCodeLoginState,
   type AuthCancelDraftVerificationParams,
   type AuthCancelDraftVerificationResult,
   type AuthSaveSettingsParams,
@@ -48,14 +46,6 @@ import type {
   SaveOperation,
 } from './providers-settings.types';
 import { WorkspaceScopeService } from './workspace-scope.service';
-import type { MessageHandler } from './message-router.types';
-import {
-  KIMI_CODE_ID,
-  acceptsKimiLogin,
-  isFinalKimiLogin,
-  parseKimiLoginState,
-} from './kimi-code-login';
-import { AuthStateService } from './auth-state.service';
 import { CodexSignInService } from './codex-sign-in.service';
 
 /**
@@ -73,9 +63,8 @@ const CHECK_TIMEOUT_MS = 35000;
 const SWITCH_MAIN_AGENT_FIRST = 'Switch the main agent first.';
 const CLAUDE_API_DELETE_BLOCKED = 'Claude API is the main-agent route. Select another main-agent route before you delete this key.';
 const SIGN_IN_DETECTED = 'Sign-in detected. Verify the connection before using it.';
-const KIMI_NOT_CONFIRMED =
-  'Kimi Code sign-in has not been confirmed. Sign in again, or run kimi login in a terminal, then choose Check again.';
-const KIMI_CANCEL_FAILED = 'Kimi Code sign-in could not be cancelled. Retry.';
+const COPILOT_CLI_INSTALL_SIGN_IN =
+  'Install the Copilot CLI. Launch `copilot` in a terminal and run `/login`, then choose Check again.';
 
 /** What connection setup needs from the page state that owns the other sections. */
 export interface ProvidersConnectionSetupHooks {
@@ -87,7 +76,7 @@ export interface ProvidersConnectionSetupHooks {
   readonly commit: ProvidersCommitHooks;
   /** Re-read after an external sign-in, in parallel. */
   refreshConnections(): Promise<void>;
-  refreshRoute(): Promise<void>;
+  refreshRoute(refresh?: boolean): Promise<void>;
   /** Effective main-agent route; removing a custom connection checks its driver. */
   route(): ProvidersSettingsSection<ProvidersEffectiveRoute>;
   /** Refreshes the shared auth-state signals after a confirmed main-agent change. */
@@ -109,16 +98,6 @@ const METADATA_FIELDS = {
   pricing: 'Custom connection pricing',
 } as const;
 
-/** Kimi Code is signed in through its CLI login, not through a fallback key, and the login is not stale. */
-function kimiSignedIn(
-  status: Pick<
-    RpcMethodResult<'auth:getAuthStatus'>,
-    'kimiCodeAuthenticated' | 'kimiCodeTokenStale'
-  >,
-): boolean {
-  return status.kimiCodeAuthenticated === true && !status.kimiCodeTokenStale;
-}
-
 function samePricing(
   stored: CustomProviderPricing | null | undefined,
   requested: CustomProviderPricing | null | undefined,
@@ -134,20 +113,12 @@ function samePricing(
  * Connection setup for the Providers page: the draft probe (one generation counter for verify,
  * cancel and abort), external sign-in, and the staged connect/activate operations handed to
  * `ProvidersCommitService`. A caller-owned credential is never copied into a signal.
- *
- * Kimi Code signs in inside the app: `auth:kimiCodeLogin` starts `kimi login` on the host and returns at
- * once; its progress arrives as `auth:kimiCodeLoginStatus` pushes, which this service handles
- * (`MESSAGE_HANDLERS`). A final `succeeded` re-reads the auth status, connections and route.
  */
 @Injectable({ providedIn: 'root' })
-export class ProvidersConnectionSetupService implements MessageHandler {
-  readonly handledMessageTypes = [
-    MESSAGE_TYPES.AUTH_KIMI_CODE_LOGIN_STATUS,
-  ] as const;
+export class ProvidersConnectionSetupService {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly commits = inject(ProvidersCommitService);
   private readonly workspace = inject(WorkspaceScopeService);
-  private readonly authState = inject(AuthStateService);
   private readonly codexSignIn = inject(CodexSignInService);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
@@ -166,19 +137,6 @@ export class ProvidersConnectionSetupService implements MessageHandler {
 
   readonly verification = sectionView(this.probeStore, this.workspace);
   readonly externalAuth = sectionView(this.externalAuthStore, this.workspace);
-  private readonly kimiLoginState = signal<KimiCodeLoginState | null>(null);
-  /**
-   * The in-app Kimi Code sign-in: the host's last snapshot (fixed copy only, an `https:` URL only).
-   * Machine-wide, so not scoped to the workspace. Null before a sign-in ran in this webview.
-   */
-  readonly kimiCodeLogin = this.kimiLoginState.asReadonly();
-  /**
-   * The loaded Providers page (`registerKimiLoginOwner`, or the page that started the sign-in); a
-   * finished sign-in re-reads its connections and route, also when it completes after a reload.
-   */
-  private kimiOwner: ProvidersConnectionSetupHooks | null = null;
-  /** Explicit starts and cancels; a start response from an earlier one is discarded. */
-  private kimiAttempt = 0;
   private readonly checkState = signal<
     (ProvidersConnectionCheck & { readonly scopeKey: string }) | null
   >(null);
@@ -220,8 +178,13 @@ export class ProvidersConnectionSetupService implements MessageHandler {
       // `require()` throws a fixed message; the host's error text never enters state.
       status = 'failed';
     }
-    // Re-read before publishing, so "Checking…" lasts until the recorded result can be shown.
-    await hooks.refreshRoute();
+    // A completed Claude check already refreshed the shared login reader.
+    // Keep the spinner until the route carries that result.
+    if (providerId === 'claude-cli' && status === 'done') {
+      await hooks.refreshRoute(false);
+    } else {
+      await hooks.refreshRoute();
+    }
     if (generation === this.checkGeneration)
       this.checkState.set({ providerId, status, scopeKey });
   }
@@ -249,18 +212,12 @@ export class ProvidersConnectionSetupService implements MessageHandler {
       });
       return;
     }
-    if (providerId === KIMI_CODE_ID && action !== 'cli-check') {
-      this.kimiOwner = hooks;
-      return action === 'sign-in-cancel'
-        ? this.cancelKimiLogin()
-        : this.startKimiLogin();
-    }
     const sessionProfile = providerId
       ? getProviderSessionProfile(providerId)
       : undefined;
     if (providerId && sessionProfile && action !== 'sign-in-cancel') {
-      // A provider session signs in through its own CLI, outside Ptah: re-read its status row and show the
-      // row's sign-in hint until it reports a usable sign-in.
+      // The CLI owns sign-in. Copilot's explicit check refreshes the host's
+      // verdict before the status row is read.
       this.externalAuthStore.scopeKey = this.workspace.scopeKey();
       this.externalAuthStore.value.set({
         status: 'loading',
@@ -270,20 +227,25 @@ export class ProvidersConnectionSetupService implements MessageHandler {
       await this.read(
         this.externalAuthStore,
         async (): Promise<ProvidersExternalAuth> => {
+          if (sessionProfile === 'copilot' && action === 'cli-check') {
+            await this.require('auth:checkConnection', { providerId }, CHECK_TIMEOUT_MS);
+          }
           const result = await this.require('auth:getAuthStatus', { providerId });
           if (generation !== this.externalAuthGeneration)
             throw new Error('Superseded sign-in');
           const row = result.providerSessionStatus?.[sessionProfile];
-          const signedIn = row?.installed === true && row.authenticated;
+          const signedIn = row?.installed === true && row.authenticated && !row.authenticationCheckedOnOpen;
           return {
             ...empty,
             signInState: signedIn ? 'signed-in' : 'idle',
             cliInstalled: row?.installed ?? null,
             message: signedIn
               ? SIGN_IN_DETECTED
-              : row?.authenticationCheckedOnOpen
-                ? 'CLI ready (sign-in checked by ACP on open).'
-                : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
+              : row?.installed === true && row.authenticationCheckedOnOpen
+                ? `Not verified. ACP checks sign-in when a session opens. ${row.signInHint}`
+                : providerId === 'copilot-cli' && row?.installed !== true
+                  ? COPILOT_CLI_INSTALL_SIGN_IN
+                  : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
           };
         },
       );
@@ -293,9 +255,7 @@ export class ProvidersConnectionSetupService implements MessageHandler {
     if (
       action === 'sign-in-cancel' ||
       !providerId ||
-      !['github-copilot', 'openai-codex', 'claude-cli', KIMI_CODE_ID].includes(
-        providerId,
-      ) ||
+      !['openai-codex', 'claude-cli'].includes(providerId) ||
       (providerId === 'claude-cli' && action !== 'cli-check')
     ) {
       ++this.externalAuthStore.generation;
@@ -354,21 +314,18 @@ export class ProvidersConnectionSetupService implements MessageHandler {
     await this.read(
       this.externalAuthStore,
       async (): Promise<ProvidersExternalAuth> => {
-        if (action !== 'cli-check') {
-          const result = await this.require('auth:copilotLogin', {}, 310000);
-          if (!result.success) throw new Error('Sign-in unavailable');
-        }
-        const result = await this.require('auth:getAuthStatus', { providerId });
+        const [result, claudeLogin] = await Promise.all([
+          this.require('auth:getAuthStatus', { providerId }),
+          providerId === 'claude-cli'
+            ? this.require('provider:getAmbientClaudeStatus', { provider: 'claude', refresh: true })
+            : undefined,
+        ]);
         if (generation !== this.externalAuthGeneration)
           throw new Error('Superseded sign-in');
         const signedIn =
-          providerId === 'github-copilot'
-            ? result.copilotAuthenticated === true
-            : providerId === 'openai-codex'
-              ? result.codexAuthenticated === true && !result.codexTokenStale
-              : providerId === KIMI_CODE_ID
-                ? kimiSignedIn(result)
-                : false;
+          providerId === 'openai-codex'
+            ? result.codexAuthenticated === true && !result.codexTokenStale
+            : claudeLogin?.ok === true && claudeLogin.status.state === 'connected';
         return {
           ...empty,
           signInState: signedIn ? 'signed-in' : 'idle',
@@ -378,145 +335,11 @@ export class ProvidersConnectionSetupService implements MessageHandler {
               : null,
           message: signedIn
             ? SIGN_IN_DETECTED
-            : providerId === KIMI_CODE_ID
-              ? KIMI_NOT_CONFIRMED
-              : 'Login has not been confirmed. Complete external login, then check again.',
+            : 'Login has not been confirmed. Complete external login, then check again.',
         };
       },
     );
     await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
-  }
-
-  /**
-   * Registers the page state whose connections and route a finished Kimi sign-in re-reads. The page
-   * calls it when it opens, so a sign-in that ends after a reload (no local start) still refreshes
-   * it. Registration does no I/O and starts nothing.
-   */
-  registerKimiLoginOwner(hooks: ProvidersConnectionSetupHooks): void {
-    this.kimiOwner = hooks;
-  }
-
-  /** `auth:kimiCodeLoginStatus`: a malformed snapshot is dropped, so it never reaches view state. */
-  handleMessage(message: { type: string; payload?: unknown }): void {
-    if (message.type !== MESSAGE_TYPES.AUTH_KIMI_CODE_LOGIN_STATUS) return;
-    const state = parseKimiLoginState(message.payload);
-    if (state) void this.applyKimiLogin(state);
-  }
-
-  /**
-   * Starts the in-app sign-in. The host returns as soon as `kimi login` runs (or with the sign-in
-   * already running, which recovers its URL and code after a reload); progress comes as pushes.
-   * A response that settles after a newer start or cancel is discarded, and a failed or rejected
-   * response goes through the same ordering as a push, so it never replaces a final phase that a
-   * push already delivered.
-   */
-  private async startKimiLogin(): Promise<void> {
-    const attempt = ++this.kimiAttempt;
-    const current = this.kimiLoginState();
-    // A running sign-in keeps its snapshot: the host returns that one instead of starting another.
-    // An explicit start is the only step out of a final phase.
-    if (!current || isFinalKimiLogin(current))
-      this.kimiLoginState.set({ status: 'starting' });
-    this.setKimiExternalAuth({ signInState: 'in-flight', message: null });
-    let response: RpcMethodResult<'auth:kimiCodeLogin'>;
-    try {
-      response = await this.require('auth:kimiCodeLogin', {});
-    } catch {
-      // `require()` throws a fixed message; the host text never reaches state.
-      response = { success: false };
-    }
-    if (attempt !== this.kimiAttempt) return;
-    const state = parseKimiLoginState(response.state);
-    // Not started: only the status and `errorCode` are kept; the UI shows its own copy.
-    const next: KimiCodeLoginState | null = response.success
-      ? state
-      : state?.status === 'failed'
-        ? state
-        : { status: 'failed' };
-    if (next) await this.applyKimiLogin(next);
-  }
-
-  /**
-   * Stops the running sign-in; its `cancelled` push then ends it. When the host had no sign-in
-   * running (`cancelled: false`), a running phase shown here is stale and is cleared.
-   */
-  private async cancelKimiLogin(): Promise<void> {
-    let cancelled: boolean;
-    try {
-      const result = await this.require('auth:kimiCodeLoginCancel', {});
-      cancelled = result.cancelled === true;
-    } catch {
-      // degradation-audit: reported - the card shows the cancel failure and
-      // keeps the sign-in in flight; host error text is never rendered.
-      this.setKimiExternalAuth({
-        signInState: 'in-flight',
-        message: KIMI_CANCEL_FAILED,
-      });
-      return;
-    }
-    if (cancelled || isFinalKimiLogin(this.kimiLoginState())) return;
-    ++this.kimiAttempt;
-    this.kimiLoginState.set(null);
-    this.setKimiExternalAuth({ signInState: 'idle', message: null });
-  }
-
-  /**
-   * Applies one snapshot (push or start response) under `acceptsKimiLogin`: a final phase stays
-   * until an explicit new start, so only the first step into a final phase ends a sign-in.
-   */
-  private async applyKimiLogin(next: KimiCodeLoginState): Promise<void> {
-    if (!acceptsKimiLogin(this.kimiLoginState(), next)) return;
-    this.kimiLoginState.set(next);
-    if (!isFinalKimiLogin(next)) {
-      this.setKimiExternalAuth({ signInState: 'in-flight', message: null });
-      return;
-    }
-    if (next.status !== 'succeeded') {
-      this.setKimiExternalAuth({
-        signInState: next.status === 'failed' ? 'failed' : 'idle',
-        message: null,
-      });
-      return;
-    }
-    await this.finishKimiLogin();
-  }
-
-  /**
-   * A `succeeded` sign-in is confirmed from the auth status. The shared auth state then re-reads,
-   * whether or not the Providers page is loaded, and a loaded page re-reads its connections and route.
-   */
-  private async finishKimiLogin(): Promise<void> {
-    const signedIn = await this.require('auth:getAuthStatus', {
-      providerId: KIMI_CODE_ID,
-    }).then(kimiSignedIn, () => false);
-    this.setKimiExternalAuth({
-      signInState: signedIn ? 'signed-in' : 'idle',
-      message: signedIn ? SIGN_IN_DETECTED : KIMI_NOT_CONFIRMED,
-    });
-    const owner = this.kimiOwner;
-    await Promise.all([
-      this.authState.refreshAuthStatus(),
-      ...(owner ? [owner.refreshConnections(), owner.refreshRoute()] : []),
-    ]);
-  }
-
-  /** The Kimi sign-in's external-auth snapshot; it supersedes any other provider's in-flight sign-in. */
-  private setKimiExternalAuth(
-    patch: Pick<ProvidersExternalAuth, 'signInState' | 'message'>,
-  ): void {
-    ++this.externalAuthGeneration;
-    ++this.externalAuthStore.generation;
-    this.externalAuthStore.scopeKey = this.workspace.scopeKey();
-    this.externalAuthStore.value.set({
-      status: 'ready',
-      error: null,
-      data: {
-        providerId: KIMI_CODE_ID,
-        accountLabel: null,
-        cliInstalled: null,
-        ...patch,
-      },
-    });
   }
 
   /**
@@ -735,7 +558,7 @@ export class ProvidersConnectionSetupService implements MessageHandler {
       hooks.commit,
       () =>
         activation !== 'use-main-agent' ||
-        this.authWritable(hooks, draft.saveTo, !nativeAnthropic),
+        this.authWritable(hooks, draft.saveTo, !nativeAnthropic || isProviderSessionProviderId(draft.providerId)),
     );
     if (committed && activation === 'use-main-agent' && this.commits.commit().status === 'saved') {
       await hooks.refreshAuthStatus();
@@ -834,11 +657,13 @@ export class ProvidersConnectionSetupService implements MessageHandler {
     if (previous) void this.abortProbe(previous);
     this.probeStore.value.set({ status: 'unloaded', data: null, error: null });
     await this.read(this.probeStore, async () => {
-      const result = await this.require(
-        'auth:verifyDraftConnection',
-        params,
-        Math.max(30000, params.timeoutMs ?? 30000) + 5000,
-      );
+      const result = isProviderSessionProviderId(params.providerId)
+        ? await this.verifyProviderSession(params)
+        : await this.require(
+            'auth:verifyDraftConnection',
+            params,
+            Math.max(30000, params.timeoutMs ?? 30000) + 5000,
+          );
       if (
         generation !== this.probeGeneration ||
         result.probeId !== params.probeId
@@ -852,6 +677,37 @@ export class ProvidersConnectionSetupService implements MessageHandler {
         this.verifiedProviderId = params.providerId;
     }
   }
+  private async verifyProviderSession(
+    params: AuthVerifyDraftConnectionParams,
+  ): Promise<AuthVerifyDraftConnectionResult> {
+    const check = await this.require(
+      'auth:checkConnection',
+      { providerId: params.providerId },
+      CHECK_TIMEOUT_MS,
+    );
+    const deferred = check.reason === 'authentication-deferred';
+    // A deferred sign-in passes the setup gate only. The draft carries the flag and the
+    // "Not verified" detail, and the Providers route keeps the connection unverified.
+    return {
+      probeId: params.probeId,
+      outcome: deferred ? 'verified' : check.status,
+      ...(deferred && { authenticationCheckedOnOpen: true as const }),
+      reason: deferred || check.status === 'verified'
+        ? null
+        : check.reason === 'signed-out' ? 'credential-rejected' : 'unclassified',
+      detail: check.reason === 'not-installed'
+        ? 'Install the CLI and check again.'
+        : deferred
+          ? params.providerId === 'copilot-cli'
+            ? 'Not verified. Launch copilot in a terminal and run /login if prompted.'
+            : 'Not verified. ACP checks sign-in when a session opens.'
+          : null,
+      checkedAt: check.checkedAt,
+      latencyMs: check.latencyMs,
+      modelUsed: null,
+    };
+  }
+
   async cancelVerification(
     params?: AuthCancelDraftVerificationParams,
   ): Promise<AuthCancelDraftVerificationResult> {
@@ -923,26 +779,6 @@ export class ProvidersConnectionSetupService implements MessageHandler {
             ).providers.find((entry) => entry.provider === providerId);
             return row?.hasApiKey !== true && row?.keyUnreadable !== true;
           },
-        },
-      ],
-      context,
-      hooks.commit,
-    );
-  }
-
-  disconnectCopilot(
-    context: ProvidersEditContext,
-    hooks: ProvidersConnectionSetupHooks,
-  ): Promise<boolean> {
-    return this.commits.run(
-      [
-        {
-          fields: ['GitHub Copilot sign-in'],
-          write: async () =>
-            (await this.require('auth:copilotLogout', {})).success,
-          readBack: async () =>
-            (await this.require('auth:getAuthStatus', {}))
-              .copilotAuthenticated !== true,
         },
       ],
       context,
@@ -1166,7 +1002,7 @@ export class ProvidersConnectionSetupService implements MessageHandler {
 
   /**
    * Mirrors the host's `connectionCheckKind` (rpc-handlers `connection-check.ts`): the Claude API key, custom
-   * entries, the Claude CLI, GitHub Copilot, OpenAI Codex, Kimi Code and key-required remote providers. Local servers and
+   * entries, provider sessions, OpenAI Codex and key-required remote providers. Local servers and
    * key-optional routes are not checkable there.
    */
   private hostCheckable(
@@ -1186,9 +1022,7 @@ export class ProvidersConnectionSetupService implements MessageHandler {
       !!entry.nativeAuth ||
       !!entry.providerSession ||
       !!entry.isCustom ||
-      providerId === 'github-copilot' ||
       providerId === 'openai-codex' ||
-      providerId === KIMI_CODE_ID ||
       ((entry.authType ?? 'apiKey') === 'apiKey' && !entry.isLocal)
     );
   }

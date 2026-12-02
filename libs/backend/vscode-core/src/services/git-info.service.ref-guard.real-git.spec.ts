@@ -226,6 +226,25 @@ describe('GitInfoService ref guard (real git)', () => {
       expect(git(newPath, 'branch', '--show-current').trim()).toBe('wt-new');
       expect(worktreeCount(repo)).toBe(3);
     });
+
+    it('adds a worktree for a remote-only branch with its upstream configured', async () => {
+      const repo = makeRepo();
+      const remote = makeRepo();
+      const target = path.join(makeTempDir('ptah-wt-'), 'remote-only');
+      git(remote, 'branch', 'remote-only', 'HEAD^');
+      git(repo, 'remote', 'add', 'origin', remote);
+      git(repo, 'fetch', '-q', 'origin');
+      const expectedHead = git(repo, 'rev-parse', 'origin/remote-only').trim();
+      expect(branches(repo)).not.toContain('remote-only');
+
+      await expect(
+        service.addWorktree(repo, { branch: 'remote-only', path: target }),
+      ).resolves.toEqual({ success: true, worktreePath: target });
+      expect(git(target, 'rev-parse', 'HEAD').trim()).toBe(expectedHead);
+      expect(git(target, 'rev-parse', '--abbrev-ref', '@{upstream}').trim()).toBe(
+        'origin/remote-only',
+      );
+    });
   });
 
   describe('removeWorktree', () => {

@@ -43,6 +43,12 @@ interface CronJobFormState {
   workspaceRoot: string;
   timezone: string;
   enabled: boolean;
+  /** Empty string = keep the runner's own default (25). */
+  maxTurns: string;
+  /** Empty string = follow the workspace's active provider. */
+  providerId: string;
+  /** Empty string = the resolved default for whichever provider runs. */
+  model: string;
 }
 
 /** The fields that can block a save, in the order they appear in the form. */
@@ -111,6 +117,9 @@ function toFormState(
       workspaceRoot: defaultWorkspaceRoot ?? '',
       timezone: detectedTimezone,
       enabled: true,
+      maxTurns: '',
+      providerId: '',
+      model: '',
     };
   }
   return {
@@ -120,6 +129,9 @@ function toFormState(
     workspaceRoot: job.workspaceRoot ?? '',
     timezone: job.timezone,
     enabled: job.enabled,
+    maxTurns: job.maxTurns === null ? '' : String(job.maxTurns),
+    providerId: job.providerId ?? '',
+    model: job.model ?? '',
   };
 }
 
@@ -291,6 +303,57 @@ function toFormState(
             [disabled]="saving()"
             [value]="form().workspaceRoot"
             (input)="patch({ workspaceRoot: controlValue($event) })"
+          />
+        </ptah-field>
+
+        <ptah-field
+          label="Max turns"
+          hint="Optional. Leave it empty to keep the default (25); up to 200."
+        >
+          <input
+            type="number"
+            ptahInput
+            min="1"
+            max="200"
+            step="1"
+            data-testid="cron-form-max-turns"
+            [disabled]="saving()"
+            [value]="form().maxTurns"
+            (input)="patch({ maxTurns: controlValue($event) })"
+          />
+        </ptah-field>
+
+        <ptah-field
+          label="Provider"
+          hint="Optional. Leave it empty to follow the workspace's active provider. A provider with no background route (e.g. Codex) is refused."
+        >
+          <input
+            type="text"
+            ptahInput
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono"
+            data-testid="cron-form-provider-id"
+            [disabled]="saving()"
+            [value]="form().providerId"
+            (input)="patch({ providerId: controlValue($event) })"
+          />
+        </ptah-field>
+
+        <ptah-field
+          label="Model"
+          hint="Optional. Leave it empty for the resolved default."
+        >
+          <input
+            type="text"
+            ptahInput
+            autocomplete="off"
+            spellcheck="false"
+            class="font-mono"
+            data-testid="cron-form-model"
+            [disabled]="saving()"
+            [value]="form().model"
+            (input)="patch({ model: controlValue($event) })"
           />
         </ptah-field>
 
@@ -586,6 +649,9 @@ export class CronJobFormComponent {
 
   private toParams(f: CronJobFormState): CronCreateParams {
     const workspaceRoot = f.workspaceRoot.trim();
+    const providerId = f.providerId.trim();
+    const model = f.model.trim();
+    const maxTurns = f.maxTurns.trim();
     return {
       name: f.name.trim(),
       cronExpr: f.cronExpr.trim(),
@@ -593,6 +659,9 @@ export class CronJobFormComponent {
       workspaceRoot: workspaceRoot.length === 0 ? null : workspaceRoot,
       timezone: f.timezone,
       enabled: f.enabled,
+      maxTurns: maxTurns.length === 0 ? null : Number(maxTurns),
+      providerId: providerId.length === 0 ? null : providerId,
+      model: model.length === 0 ? null : model,
     };
   }
 
@@ -614,6 +683,15 @@ export class CronJobFormComponent {
     }
     if (!loaded || values.enabled !== loaded.enabled) {
       patch.enabled = values.enabled;
+    }
+    if (!loaded || values.maxTurns !== loaded.maxTurns) {
+      patch.maxTurns = values.maxTurns;
+    }
+    if (!loaded || values.providerId !== loaded.providerId) {
+      patch.providerId = values.providerId;
+    }
+    if (!loaded || values.model !== loaded.model) {
+      patch.model = values.model;
     }
     return patch;
   }

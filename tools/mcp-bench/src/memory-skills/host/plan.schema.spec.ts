@@ -85,8 +85,8 @@ describe('memory-skills plan schema', () => {
           'provider.openai-codex.oauthTokenEndpoint':
             'http://127.0.0.1:9/oauth/token',
         },
-      }),
-    ).toEqual([]);
+      }).some((message) => /looks like a secret/.test(message)),
+    ).toBe(true);
   });
 
   it('requires replay mode in CI', () => {

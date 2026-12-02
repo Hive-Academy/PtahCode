@@ -253,7 +253,7 @@
   --ptah-select-group-fg: oklch(var(--bcm, var(--bc)));
 
   /* Focus ring: an outline with an outline offset (the offset is transparent).
-     The shared glass focus color when glass is on, else the theme primary. */
+     Defaults to the shared glass focus color or theme primary. */
   --ptah-focus-ring-width: 2px;
   --ptah-focus-ring-offset: 2px;
   --ptah-focus-ring-color: var(--glass-focus, oklch(var(--p)));
@@ -321,6 +321,11 @@
   --ptah-z-menu: 50;
   --ptah-z-dialog: 60;
   --ptah-z-overlay: 1000;
+}
+
+/* Anubis light needs a darker focus ring against its base surfaces. */
+:root[data-theme='anubis-light']:not([data-glass='on']) {
+  --ptah-focus-ring-color: oklch(48% 0.11 181);
 }
 
 /* ---- ptah-meter tokens (isolated block, TASK_2026_1011_946d) ---- */

@@ -13,7 +13,10 @@ import {
   isSafeExternalUrl,
   isSameDocumentNavigation,
 } from './navigation-policy';
-import { isAllowedArtifactFrameUrl } from './artifact-frame-guard';
+import {
+  isAllowedArtifactFrameUrl,
+  isAllowedRendererBlobFrameUrl,
+} from './artifact-frame-guard';
 
 /** Saved window bounds shape for type-safe persistence. */
 export interface WindowBounds {
@@ -74,7 +77,11 @@ function openExternalSafely(targetUrl: string): void {
  */
 export function installNavigationGuard(window: BrowserWindow): void {
   window.webContents.on('will-frame-navigate', (event) => {
-    if (!event.isMainFrame && !isAllowedArtifactFrameUrl(event.url)) {
+    if (
+      !event.isMainFrame &&
+      !isAllowedArtifactFrameUrl(event.url) &&
+      !isAllowedRendererBlobFrameUrl(event.url)
+    ) {
       event.preventDefault();
     }
   });

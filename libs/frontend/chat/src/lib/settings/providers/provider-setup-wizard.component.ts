@@ -65,13 +65,11 @@ import type {
   AuthCancelDraftVerificationResult,
   AuthVerifyDraftConnectionParams,
   AuthVerifyDraftConnectionResult,
-  KimiCodeLoginState,
   ProbeFailureReason,
   ProviderModelTier,
   SettingScope,
 } from '@ptah-extension/shared';
 import { injectAppScopeName, saveTargetLabels } from './app-scope-label';
-import { KimiCodeLoginProgressComponent } from './connection-drawer/kimi-code-login-progress.component';
 
 /** One of the five wizard steps. */
 export type WizardStepId = 'provider' | 'credential' | 'verify' | 'models' | 'scope';
@@ -261,7 +259,7 @@ let PROBE_COUNTER = 0;
 
 /** Auth mode of a registry entry, from its own flags — no id branching. */
 function deriveAuthMode(entry: AnthropicProvider): WizardAuthMode {
-  if (entry.nativeAuth) return 'cli';
+  if (entry.nativeAuth || entry.providerSession) return 'cli';
   if (entry.authType === 'oauth') return 'oauth';
   if (entry.isLocal) return entry.requiresProxy ? 'local-proxy' : 'local-native';
   return 'apiKey';
@@ -269,7 +267,7 @@ function deriveAuthMode(entry: AnthropicProvider): WizardAuthMode {
 
 /** Auth-method line of a provider entry on the Provider step. */
 function authSummaryFor(entry: AnthropicProvider): string {
-  if (entry.nativeAuth) return 'CLI subscription login';
+  if (entry.nativeAuth || entry.providerSession) return 'CLI subscription login';
   if (entry.authType === 'oauth') return 'Sign-in with your provider account';
   if (entry.isLocal) {
     return entry.supportsOptionalApiKey
@@ -281,7 +279,7 @@ function authSummaryFor(entry: AnthropicProvider): string {
 
 /** Structural mark fallback for a provider entry — flag driven, not id driven. */
 function markFallbackFor(entry: AnthropicProvider): ProviderMarkLucideIcon {
-  if (entry.nativeAuth) return 'Terminal';
+  if (entry.nativeAuth || entry.providerSession) return 'Terminal';
   return entry.isLocal ? 'Server' : 'Bot';
 }
 
@@ -301,7 +299,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
   standalone: true,
   imports: [
     LucideAngularModule, NativeDrawerComponent, MotionStageDirective, ProviderMarkComponent, ProviderModelPickerComponent,
-    KimiCodeLoginProgressComponent,
     NativeModalComponent,
     PtahAlertComponent,
     PtahBadgeDirective,
@@ -769,9 +766,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     >
                       Waiting for sign-in…
                     </p>
-                    <div class="mt-2">
-                      <ptah-kimi-code-login-progress [state]="signInProgress()" [installUrl]="selectedEntry()?.helpUrl ?? null" />
-                    </div>
                     <button
                       type="button"
                       ptahButton variant="ghost" class="mt-2"
@@ -797,9 +791,6 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       >
                         Sign-in was not completed. Try again.
                       </p>
-                      <div class="mt-2">
-                        <ptah-kimi-code-login-progress [state]="signInProgress()" [installUrl]="selectedEntry()?.helpUrl ?? null" />
-                      </div>
                     }
                     @if (keyFallbackAvailable()) {
                       <button
@@ -816,10 +807,25 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   </div>
                 }
                 @case ('cli') {
-                   <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  @if (cliInstalled() === false) {
+                   <div class="ptah-motion-panel mt-3" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
+                  @if (selectedEntry()?.providerSession && signInState() !== 'signed-in') {
+                    @if (selectedEntry()?.providerSession === 'copilot') {
+                      <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                        Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.
+                      </p>
+                    } @else {
+                      <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                        Install the {{ displayName() }} CLI or sign in through it.
+                      </p>
+                    }
+                    <button type="button" ptahButton class="mt-2"
+                      [busy]="signInState() === 'in-flight'"
+                      (click)="emitExternalAction('cli-check')" data-testid="wizard-cli-check">
+                      Check again
+                    </button>
+                  } @else if (cliInstalled() === false) {
                     <p
-                      class="mt-3 text-sm text-base-content"
+                      class="text-sm text-base-content"
                       role="alert"
                       data-testid="wizard-cli-not-installed"
                     >
@@ -835,11 +841,11 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       Check again
                     </button>
                   } @else if (signInState() === 'signed-in') {
-                    <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-in">
+                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-in">
                       Signed in
                     </p>
                   } @else {
-                    <p class="mt-3 text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
                       Sign in to {{ displayName() }}, then verify this connection.
                     </p>
                     <button
@@ -1061,8 +1067,12 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                 Testing {{ displayName() }} · {{ authModeLabel() }}{{ verifyDestinationSuffix() }}
               </p>
               <p class="mt-1 text-xs text-base-content-muted" data-testid="wizard-verify-usage">
-                The verification runs one small test request on this connection. It may count
-                against provider usage.
+                @if (selectedEntry()?.providerSession) {
+                  This checks the CLI installation and sign-in status.
+                } @else {
+                  The verification runs one small test request on this connection. It may count
+                  against provider usage.
+                }
               </p>
               @if (probeChecking()) {
                 <div
@@ -1098,13 +1108,19 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   data-testid="wizard-verify-success"
                 >
                   <lucide-angular [img]="CheckIcon" class="h-4 w-4 text-base-content" aria-hidden="true" />
-                  <span class="text-sm font-semibold text-base-content">Connection verified.</span>
+                  <span class="text-sm font-semibold text-base-content">
+                    {{ authenticationCheckedOnOpen() ? 'The CLI checks sign-in when a session opens.' : 'Connection verified.' }}
+                  </span>
                 </div>
                 <p
                   class="mt-1 text-xs text-base-content-muted"
                   data-testid="wizard-verify-meta"
                 >
-                  Checked {{ checkedAtLabel() }}
+                  @if (authenticationCheckedOnOpen()) {
+                    {{ probeDetail() }}
+                  } @else {
+                    Checked {{ checkedAtLabel() }}
+                  }
                   @if (latencyLabel(); as latency) {
                     · {{ latency }}
                   }
@@ -1185,7 +1201,12 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
             <div class="ptah-motion-panel" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave" data-testid="wizard-step-models">
               @if (!tiersApply()) {
                 <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-native">
-                  Claude chooses its own default models for this connection. No model mapping is needed.
+                  @if (selectedEntry()?.providerSession) {
+                    {{ selectedEntry()?.name }} uses the model selected in the {{ selectedEntry()?.name }} CLI.
+                    Ptah cannot map model tiers for this connection yet.
+                  } @else {
+                    Claude chooses its own default models for this connection. No model mapping is needed.
+                  }
                 </p>
               } @else {
               <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-copy">
@@ -1508,8 +1529,6 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly contextChanged = input(false);
   readonly commitDetail = input('');
   readonly externalMessage = input<string | null>(null);
-  /** Live progress of an in-app sign-in (Kimi Code): phase, link and code. Null for other providers. */
-  readonly signInProgress = input<KimiCodeLoginState | null>(null);
   readonly initialSetup = input<{ providerId: string; baseUrl: string | null; tiers: { sonnet: string | null; opus: string | null; haiku: string | null }; customName?: string; customProtocol?: 'openai' | 'anthropic' } | null>(null);
 
   // ------------------------------------------------------------ draft state
@@ -1677,7 +1696,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       summary: authSummaryFor(entry),
       description: entry.description,
       connected: connectedIds.has(entry.id),
-      signIn: !!entry.nativeAuth || entry.authType === 'oauth',
+      signIn: !entry.providerSession && (!!entry.nativeAuth || entry.authType === 'oauth'),
       fallback: markFallbackFor(entry),
     }));
     options.unshift({
@@ -1791,7 +1810,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
       case 'oauth':
         return this.signInState() === 'signed-in';
       case 'cli':
-        return this.cliInstalled() === true;
+        return this.selectedEntry()?.providerSession
+          ? this.signInState() === 'signed-in'
+          : this.cliInstalled() === true;
       case 'local-native':
       case 'local-proxy':
         return this.baseUrlError() === null;
@@ -1810,6 +1831,9 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     return startedAt === null ? null : Math.max(0, Math.floor((this.now() - startedAt) / 1000));
   });
 
+  protected readonly authenticationCheckedOnOpen = computed(
+    () => this._probeResult()?.authenticationCheckedOnOpen === true,
+  );
   protected readonly probeDetail = computed<string | null>(() => this._probeResult()?.detail ?? null);
 
   protected readonly destinationHostname = computed<string>(() => {
@@ -1929,6 +1953,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   });
 
   protected readonly probeReviewLabel = computed<string>(() => {
+    if (this.authenticationCheckedOnOpen()) return 'Sign-in checked when a session opens';
     switch (this._probeState()) {
       case 'verified':
         return `Verified · checked ${this.checkedAtLabel()}`;

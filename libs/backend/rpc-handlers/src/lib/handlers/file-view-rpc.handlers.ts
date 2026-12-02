@@ -5,9 +5,10 @@
  * folders the user has open, anything that is not a regular file, anything
  * over {@link FILE_VIEW_MAX_BYTES}, and anything that is not decodable text.
  *
- * `file:viewBinary` is the display-panel image and PDF read. It uses the same
- * root policy with the PDF ceiling, then sniffs magic bytes. SVG is refused.
- * The extension and any caller MIME are ignored.
+ * `file:viewBinary` is the display-panel image, PDF, video and audio read.
+ * It uses the same root policy with the largest of the four type ceilings,
+ * then sniffs magic bytes. SVG is refused. The extension and any caller MIME
+ * are ignored.
  *
  * Two rules govern what leaves this class:
  *
@@ -45,6 +46,8 @@ import {
   BINARY_SNIFF_BYTES,
   binaryPayloadWithinCap,
   fileViewBinaryCap,
+  fileViewBinaryKind,
+  fileViewBinaryMaxCapBytes,
   sniffFileViewBinary,
 } from './file-view-binary';
 import { FileLinkRootPolicy } from './file-link-root-policy';
@@ -188,7 +191,7 @@ export class FileViewRpcHandlers {
     let resolution;
     try {
       resolution = await this.policy.resolveForView(parsed.data, {
-        maxBytes: fileViewBinaryCap('application/pdf'),
+        maxBytes: fileViewBinaryMaxCapBytes(),
       });
     } catch (error: unknown) {
       this.logger.warn('[file:viewBinary] policy failed', {
@@ -221,7 +224,7 @@ export class FileViewRpcHandlers {
         // The larger of the checked size and the open handle's size: a file
         // that was over the cap when it was checked stays refused.
         const size = Math.max(verification.size, resolution.sizeBytes);
-        if (size > fileViewBinaryCap('application/pdf'))
+        if (size > fileViewBinaryMaxCapBytes())
           return this.refuseBinary('too-large', resolution.lexicalPath, size);
         const header = await readPrefix(handle, BINARY_SNIFF_BYTES);
         mime = sniffFileViewBinary(header);
@@ -265,7 +268,7 @@ export class FileViewRpcHandlers {
         .relative(resolution.root, resolution.lexicalPath)
         .replace(/\\/g, '/'),
       mime,
-      kind: mime === 'application/pdf' ? 'pdf' : 'image',
+      kind: fileViewBinaryKind(mime),
       sizeBytes: bytes.byteLength,
       dataBase64: bytes.toString('base64'),
     };

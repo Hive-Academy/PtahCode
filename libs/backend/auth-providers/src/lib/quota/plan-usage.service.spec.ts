@@ -149,10 +149,6 @@ function harness(storageOverride?: IStateStorage) {
     { readPlanUsage },
     { getAccountUsage },
     now,
-    {
-      resolveRequestCredential: async () => ({ kind: 'apiKey', apiKey: 'kimi-shared' }),
-      forceRefresh: async () => false,
-    },
     cliReader,
   );
   return {
@@ -529,28 +525,6 @@ describe('PlanUsageService', () => {
     expect(snapshot.individualAllowance?.remainingPercent).toBe(90);
     expect(snapshot.resetCreditsAvailable).toBe(true);
     expect(snapshot.upsellAvailable).toBe(true);
-  });
-  it('registers Kimi and lets its reader resolve a direct lane key', async () => {
-    const mockFetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
-      ok: true, status: 200,
-      json: async () => ({ usages: {
-        limit_5h: { used_ratio: 0.1 }, limit_7d: { used_ratio: 0.2 },
-      } }),
-    } as Response);
-    try {
-      const h = harness();
-      const snapshot = await h.service.getOwnerSnapshot({
-        providerId: 'kimi-code',
-        ownerRef: quotaOwnerRefFromKey(credentialOwnerKey('kimi-code', SECRET)),
-        credentialRef: { kind: 'ptah-cli-key', ptahCliId: 'kimi-1' },
-      });
-      expect(snapshot.status).toBe('available');
-      expect(snapshot.windows.map((window) => window.key)).toEqual(['five_hour', 'weekly']);
-      expect(h.resolve).toHaveBeenCalledTimes(1);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-    } finally {
-      mockFetch.mockRestore();
-    }
   });
   describe('dispatch and merge', () => {
     it('reads Claude through the probe for the target session and records the windows in the ledger', async () => {
@@ -1606,6 +1580,20 @@ describe('CLI fallback service opt-in', () => {
     await h.service.getOwnerSnapshot(target, { allowCliFallback: true });
     expect(reader).toHaveBeenNthCalledWith(1, expect.objectContaining({ allowCliFallback: false }));
     expect(reader).toHaveBeenNthCalledWith(2, expect.objectContaining({ allowCliFallback: true }));
+  });
+});
+
+describe('Kimi reader registration', () => {
+  it('dispatches kimi targets to a registered reader that refuses a foreign CLI-store owner', async () => {
+    const h = harness();
+    const target = { providerId: 'kimi', ownerRef: quotaOwnerRefFromKey(
+      cliStoreOwnerKey('kimi', 'synthetic-not-this-machine')) };
+    const snapshot = await h.service.getOwnerSnapshot(target);
+    // The registered reader's owner guard ran (an unregistered provider reads
+    // provider-unsupported); the guard answers before any process could start.
+    expect(snapshot.status).toBe('service-unavailable');
+    expect(snapshot.windowSetEstablished).toBe(false);
+    expect(snapshot.windows).toEqual([]);
   });
 });
 

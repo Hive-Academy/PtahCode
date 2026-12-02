@@ -52,7 +52,7 @@ class MockProvidersSettingsStateService {
       { id: 'ollama', name: 'Ollama', authMode: 'local-native', hasKey: false },
       { id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false },
       { id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false },
-      { id: 'kimi-code', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
+      { id: 'z-ai', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
     ] satisfies Pick<ProvidersConnection, 'id' | 'name' | 'authMode' | 'hasKey'>[]).map((connection) => ({
       ...connection,
       configured: true,
@@ -469,12 +469,81 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(document.activeElement).toBe(trigger(modelSelect('setup')));
   });
 
+  it("loads Setup's own active provider for 'Active provider (default)', not the main route's OpenRouter (#1546)", async () => {
+    // A fresh Claude Code profile: Setup follows the workspace and resolves to direct Anthropic,
+    // while the main route reports another provider.
+    mockState.setupModel.set({
+      status: 'ready',
+      data: {
+        state: { kind: 'unset', effective: { provider: 'anthropic', model: 'sonnet' } },
+        committed: null,
+        commitSeq: 0,
+      },
+      error: null,
+    });
+    const route = mockState.routeStore().data;
+    if (!route) throw new Error('Missing initial route');
+    mockState.routeStore.set({ status: 'ready', data: { ...route, driverProviderId: 'openrouter' }, error: null });
+    await openRow('setup');
+
+    expect(selectValue(providerSelect('setup'))).toBe('');
+    expect(trigger(providerSelect('setup')).textContent).toContain('(inherited)');
+    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenRouter');
+    expect(mockModelsLoader.listModels.mock.calls).toEqual([['anthropic']]);
+    expect(options(modelSelect('setup')).map(({ value }) => value)).toEqual(
+      expect.arrayContaining(['claude-3-5-sonnet', 'claude-3-5-haiku']),
+    );
+
+    // A model picked under "Active provider (default)" follows the active provider instead of
+    // pinning the one it currently resolves to, so a later provider change is still followed (#1559).
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: '', model: 'claude-3-5-haiku' });
+  });
+
+  it("does not inherit or save a workspace provider Setup cannot run, and offers a supported one instead (#1544)", async () => {
+    // The main connection is Codex: Setup cannot use it, but must not silently pin it either.
+    mockState.setupModel.set({
+      status: 'ready',
+      data: {
+        state: {
+          kind: 'invalid',
+          source: 'workspace',
+          cause: 'provider-unsupported',
+          provider: 'openai-codex',
+          model: null,
+        },
+        committed: null,
+        commitSeq: 0,
+      },
+      error: null,
+    });
+    await openRow('setup');
+
+    expect(query(fixture, 'setup-model-issue')?.textContent).toContain(
+      'uses OpenAI Codex, which Setup cannot run. Choose Claude or another Anthropic-compatible provider.',
+    );
+    expect(trigger(providerSelect('setup')).textContent).not.toContain('OpenAI Codex');
+    expect(mockModelsLoader.listModels).not.toHaveBeenCalledWith('openai-codex');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(true);
+
+    // Picking a supported provider explicitly still saves normally.
+    await choose(providerSelect('setup'), 'anthropic');
+    await choose(modelSelect('setup'), 'claude-3-5-haiku');
+    expect(button(fixture, 'setup-save')?.disabled).toBe(false);
+    button(fixture, 'setup-save')?.click();
+    await flushSave();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'anthropic', model: 'claude-3-5-haiku' });
+  });
+
   it('keeps provider and model choices local until Save, then shows the receipt and can Undo to Unset', async () => {
     const originalCalls = mockRpc.call.mock.calls.length;
     await openRow('setup');
     expect(button(fixture, 'setup-save')?.disabled).toBe(true);
-    expect(options(providerSelect('setup')).map((option) => option.value))
-      .not.toContain('openai-codex');
+    expect(options(providerSelect('setup')).find((option) => option.value === 'openai-codex')?.disabled)
+      .toBe(true);
     await choose(providerSelect('setup'), 'anthropic');
     expect(mockState.commitSetupPair).not.toHaveBeenCalled();
     expect(mockState.saveSettings).not.toHaveBeenCalled();
@@ -936,9 +1005,12 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const optionValues = (id: BackgroundConsumerId) =>
       options(providerSelect(id)).map((o) => o.value);
 
-    it('does not offer Codex to the curator, but still to Enhancement', async () => {
+    it('lists Codex disabled for the curator (#1586), but enabled for Enhancement', async () => {
       await openRow('memory-curator');
-      expect(optionValues('memory-curator')).not.toContain('openai-codex');
+      expect(options(providerSelect('memory-curator')).find((o) => o.value === 'openai-codex')).toMatchObject({
+        label: 'OpenAI Codex (not supported here)',
+        disabled: true,
+      });
       expect(query(fixture, 'readiness-alert-memory-curator')).toBeNull();
       component['cancelEdit']();
       await settle();
@@ -974,7 +1046,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       const alert = query(fixture, 'readiness-alert-memory-curator');
       expect(alert?.getAttribute('role')).toBe('alert');
       expect(query(fixture, 'readiness-message-memory-curator')?.textContent?.trim()).toBe(
-        'Memory curation cannot run on OpenAI Codex. Choose another provider. Not saved.',
+        'Memory curator cannot run on OpenAI Codex. Choose another provider. Not saved.',
       );
       expect(query(fixture, 'readiness-setup-memory-curator')).toBeNull();
     });

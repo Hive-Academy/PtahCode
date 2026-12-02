@@ -472,8 +472,8 @@ describe.each([
       );
       const sentence =
         _name === 'protocol'
-          ? 'No parent session or exclusive external owner: completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.'
-          : 'External completion: check the next tool result for a Completion ID block, or call agent_wait to wait. Use agent_status / agent_read.';
+          ? 'No parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'
+          : 'External completion: check the next tool result for a Completion ID block, or re-check with agent_status / agent_read at most 5 times, each at least 60 s apart.';
       expect(result.text.includes(sentence)).toBe(!owner);
       if (!owner) {
         expect(logger.warn).toHaveBeenCalledWith(

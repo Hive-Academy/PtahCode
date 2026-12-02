@@ -1,10 +1,28 @@
-import { resolve } from 'node:path';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { RepoIdentity } from '@ptah-extension/review-contracts';
-import { Logger } from '@ptah-extension/vscode-core';
+import { inspectWorktreeNodeModules, Logger, unlinkWorktreeNodeModules, withWorktreeMutationLease } from '@ptah-extension/vscode-core';
+import type { ReviewAttemptRecord } from '../persistence/review-repository.interface';
 import { classifyReviewFailure } from '../review-failure';
 import type { IReviewCommandRunner, IReviewContextFiles, ReviewCommandResult } from './review-context.ports';
 import { ReviewWorktreeService } from './review-worktree.service';
+
+jest.mock('@ptah-extension/vscode-core', () => ({
+  ...jest.requireActual('@ptah-extension/vscode-core'),
+  inspectWorktreeNodeModules: jest.fn(),
+  unlinkWorktreeNodeModules: jest.fn(),
+  withWorktreeMutationLease: jest.fn(),
+}));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.mocked(withWorktreeMutationLease).mockImplementation(async (_root, operation) => operation('/repo/.git'));
+  const linkPath = resolve('/attempts', 'attempt-1', 'src', 'node_modules');
+  jest.mocked(inspectWorktreeNodeModules).mockResolvedValue({ status: 'absent', linkPath });
+  jest.mocked(unlinkWorktreeNodeModules).mockResolvedValue({ status: 'absent', linkPath });
+});
 
 const repo: RepoIdentity = { owner: 'Hive-Academy', name: 'PtahCode' };
 const sha = 'a'.repeat(40);
@@ -41,9 +59,15 @@ describe('ReviewWorktreeService.create', () => {
     expect(run.mock.calls.some((call) => call[2][0] === 'fetch')).toBe(false);
   });
 
-  it('fetches a missing PR head and rechecks the commit', async () => {
+  it('fetches and verifies a missing PR head before acquiring the worktree lease', async () => {
     let probes = 0;
     const { service, run } = setup((args) => {
+      if (args[0] === 'cat-file' || args[0] === 'fetch') {
+        expect(withWorktreeMutationLease).not.toHaveBeenCalled();
+      }
+      if (args[0] === 'worktree' && args[1] === 'add') {
+        expect(withWorktreeMutationLease).toHaveBeenCalledTimes(1);
+      }
       if (args[0] === 'cat-file') return ++probes === 1 ? { ...ok(), exitCode: 1 } : ok();
       return args[0] === 'rev-parse' ? ok(sha) : ok();
     });
@@ -58,12 +82,12 @@ describe('ReviewWorktreeService.create', () => {
     expect(classifyReviewFailure(failure, 'context')).toMatchObject({ code: 'head-missing', message: 'PR head commit is unavailable after fetch' });
   });
 
-  it('classifies worktree add timeout and cleans up the attempt', async () => {
+  it('classifies worktree add timeout and leaves the checkout for reconciliation', async () => {
     const { service, run, remove } = setup((args) => args[0] === 'worktree' && args[1] === 'add' ? { ...ok(), timedOut: true } : ok());
     const failure = await service.create(repo, '/repo', '/attempts', 'attempt-1', sha, 7).catch((error: unknown) => error);
     expect(classifyReviewFailure(failure, 'context').code).toBe('git-timeout');
-    expect(remove).toHaveBeenCalledWith(resolve('/attempts', 'attempt-1'));
-    expect(run.mock.calls.some((call) => call[2][0] === 'worktree' && call[2][1] === 'prune')).toBe(true);
+    expect(remove).not.toHaveBeenCalled();
+    expect(run.mock.calls.some((call) => ['remove', 'prune'].includes(call[2][1]))).toBe(false);
   });
 
   it('classifies non-zero checkout and redacts stderr', async () => {
@@ -113,11 +137,26 @@ describe('ReviewWorktreeService.snapshot', () => {
 describe('ReviewWorktreeService.releaseSource', () => {
   const src = resolve('/attempts', 'attempt-1', 'src');
 
+  it('stops before Git or attempt-directory removal if the dependency guard refuses', async () => {
+    const { service, files, remove, run } = setup(() => ok());
+    jest.mocked(files.exists).mockResolvedValue(true);
+    jest.mocked(unlinkWorktreeNodeModules).mockRejectedValueOnce(new Error('Unexpected dependency target'));
+    const root = resolve('/attempts', 'attempt-1');
+    await expect(service.cleanup(repo, '/repo', { root, src, out: resolve(root, 'out'), meta: resolve(root, 'meta') }))
+      .rejects.toThrow('Unexpected dependency target');
+    expect(withWorktreeMutationLease).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it('removes only the src worktree and keeps out/ and meta/', async () => {
     const { service, run, remove, files } = setup(() => ok());
     jest.mocked(files.exists).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     await expect(service.releaseSource(repo, '/repo', '/attempts', 'attempt-1')).resolves.toBe(true);
     expect(run).toHaveBeenCalledWith(repo, 'git', ['worktree', 'remove', '--force', src], '/repo', 180_000);
+    expect(unlinkWorktreeNodeModules).toHaveBeenCalledWith('/repo', src, expect.any(Function));
+    expect(jest.mocked(unlinkWorktreeNodeModules).mock.invocationCallOrder[0])
+      .toBeLessThan(run.mock.invocationCallOrder[0]);
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -159,4 +198,99 @@ describe('ReviewWorktreeService.listAttemptSources', () => {
     const { service } = setup(() => ({ ...ok(), exitCode: 1 }));
     await expect(service.listAttemptSources(repo, '/repo', '/attempts')).rejects.toThrow('Git worktree list failed');
   });
+});
+
+
+describe('ReviewWorktreeService dependency removal', () => {
+  const attempt: ReviewAttemptRecord = {
+    attemptId: 'attempt-1', repoId: 'hive-academy/ptahcode', prNumber: 7, headSha: sha,
+    attemptNumber: 1, trigger: 'manual', state: 'completed',
+    queuedAt: '', startedAt: null, endedAt: null,
+  };
+
+  it.each(['owned directory', 'managed link', 'escaped directory'] as const)(
+    'guards a review scratch worktree with an %s',
+    async (kind) => {
+      const temporary = await fs.realpath(await fs.mkdtemp(resolve(tmpdir(), 'ptah-review-deps-')));
+      const checkout = resolve(temporary, 'repo');
+      const attempts = resolve(temporary, 'attempts');
+      const root = resolve(attempts, attempt.attemptId);
+      const source = resolve(root, 'src');
+      const primaryDeps = resolve(checkout, 'node_modules');
+      const outside = resolve(temporary, 'outside');
+      const leaf = resolve(source, 'node_modules');
+      const leafOnDisk = kind === 'escaped directory' ? resolve(outside, 'node_modules') : leaf;
+      const sentinel = resolve(primaryDeps, '.bin', 'sentinel');
+      const type = process.platform === 'win32' ? 'junction' : 'dir';
+      const actual = jest.requireActual<typeof import('@ptah-extension/vscode-core')>('@ptah-extension/vscode-core');
+      jest.mocked(unlinkWorktreeNodeModules).mockImplementation(actual.unlinkWorktreeNodeModules);
+      jest.mocked(inspectWorktreeNodeModules).mockImplementation(actual.inspectWorktreeNodeModules);
+
+      async function removeIfPresent(entry: string): Promise<void> {
+        const info = await fs.lstat(entry).catch((error: unknown) => {
+          if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (info?.isSymbolicLink() && type !== 'junction') await fs.unlink(entry);
+        else if (info) await fs.rmdir(entry);
+      }
+
+      try {
+        await fs.mkdir(resolve(primaryDeps, '.bin'), { recursive: true });
+        await fs.writeFile(sentinel, 'preserve me');
+        await fs.mkdir(root, { recursive: true });
+        if (kind === 'escaped directory') {
+          await fs.mkdir(outside);
+          await fs.symlink(outside, source, type);
+        } else {
+          await fs.mkdir(source);
+        }
+        if (kind === 'managed link') await fs.symlink(primaryDeps, leaf, type);
+        else await fs.mkdir(leafOnDisk);
+
+        const run: IReviewCommandRunner['run'] = async (_repo, _command, args) => {
+          if (args[0] === 'rev-parse') return ok(sha);
+          if (args[1] === 'list') {
+            return ok([
+              `worktree ${checkout}`, `HEAD ${sha}`, 'branch refs/heads/main', '',
+              `worktree ${source}`, `HEAD ${sha}`, 'detached', '', '',
+            ].join(' '));
+          }
+          if (args[1] === 'remove') {
+            if (kind === 'managed link') {
+              await expect(fs.lstat(leaf)).rejects.toMatchObject({ code: 'ENOENT' });
+            } else {
+              await fs.rmdir(leaf);
+            }
+            await fs.rmdir(source);
+          }
+          return ok();
+        };
+        const commands = { run: jest.fn(run) };
+        const files: IReviewContextFiles = {
+          mkdir: jest.fn(), read: jest.fn(), remove: jest.fn(),
+          exists: async (entry) => Boolean(await fs.lstat(entry).catch(() => undefined)),
+        };
+        const logger = Object.create(Logger.prototype) as Logger;
+        logger.error = jest.fn();
+        const service = new ReviewWorktreeService(commands, files, logger, { getAttempt: async () => attempt });
+        const removal = service.releaseSource(repo, checkout, attempts, attempt.attemptId);
+        if (kind === 'escaped directory') {
+          await expect(removal).rejects.toThrow('linked or non-directory path component');
+          expect((await fs.lstat(leafOnDisk)).isDirectory()).toBe(true);
+          expect(commands.run.mock.calls.some(call => call[2][1] === 'remove')).toBe(false);
+        } else {
+          await expect(removal).resolves.toBe(true);
+          await expect(fs.lstat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+        expect(await fs.readdir(resolve(primaryDeps, '.bin'))).toEqual(['sentinel']);
+        expect(await fs.readFile(sentinel, 'utf8')).toBe('preserve me');
+      } finally {
+        await removeIfPresent(leafOnDisk);
+        for (const entry of [source, outside, root, attempts]) await removeIfPresent(entry);
+        await fs.rm(sentinel, { force: true });
+        for (const entry of [dirname(sentinel), primaryDeps, checkout, temporary]) await removeIfPresent(entry);
+      }
+    },
+  );
 });

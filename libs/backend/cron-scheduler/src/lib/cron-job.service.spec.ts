@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { JobId } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { CronJobService } from './cron-job.service';
 import type { CronScheduler } from './cron-scheduler';
 import { CronJobValidationError, type CronJobValidationField } from './errors';
@@ -56,6 +57,9 @@ function makeJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
     nextRunAt: 1_700_000_600_000,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
     ...overrides,
   };
 }
@@ -113,6 +117,42 @@ describe('CronJobService', () => {
     );
   });
 
+  it.each(['C:x', '\\\\server\\file', '/file', '\\file', 'a/../b', 'a\\..\\b'])(
+    'rejects file path %s on create and update',
+    (file) => {
+      const requiredOutputs = [{ kind: 'file' as const, path: file }];
+      const workspaceRoot = path.resolve('workspace');
+      expectValidationError(
+        () =>
+          service.create(
+            { ...validInput, requiredOutputs, workspaceRoot },
+            { kind: 'user' },
+          ),
+        'requiredOutputs',
+      );
+      expectValidationError(
+        () => service.update(JOB_ID, { requiredOutputs, workspaceRoot }),
+        'requiredOutputs',
+      );
+    },
+  );
+
+  it('requires a root for file outputs across partial updates', () => {
+    const requiredOutputs = [{ kind: 'file' as const, path: 'report' }];
+    expectValidationError(
+      () =>
+        service.create({ ...validInput, requiredOutputs }, { kind: 'user' }),
+      'requiredOutputs',
+    );
+    scheduler.get.mockReturnValue(
+      makeJob({ requiredOutputs, workspaceRoot: path.resolve('workspace') }),
+    );
+    expectValidationError(
+      () => service.update(JOB_ID, { workspaceRoot: null }),
+      'requiredOutputs',
+    );
+  });
+
   describe('create', () => {
     it("passes a 'user' creator through and returns the job DTO", () => {
       const job = makeJob({ lastRunStatus: 'succeeded' });
@@ -129,6 +169,9 @@ describe('CronJobService', () => {
         workspaceRoot: null,
         enabled: undefined,
         createdBy: { kind: 'user' },
+        maxTurns: undefined,
+        providerId: undefined,
+        model: undefined,
       });
       expect(dto).toEqual({
         id: JOB_ID,
@@ -144,20 +187,32 @@ describe('CronJobService', () => {
         nextRunAt: job.nextRunAt,
         createdBy: { kind: 'user' },
         lastRunStatus: 'succeeded',
+        maxTurns: null,
+        providerId: null,
+        model: null,
       });
     });
 
     it("passes a 'session' creator through with its sessionId", () => {
       const creator = { kind: 'session', sessionId: 'session-42' } as const;
-      const workspaceRoot = path.resolve('/home/user/project');
+      const workspaceRoot = normalizeWorkspaceRoot(
+        path.resolve('/home/user/project'),
+      );
+      const requiredOutputs = [{ kind: 'file', path: 'report.md' } as const];
       scheduler.create.mockReturnValue(
-        makeJob({ createdBy: creator, workspaceRoot, lastRunStatus: 'failed' }),
+        makeJob({
+          createdBy: creator,
+          workspaceRoot,
+          requiredOutputs,
+          lastRunStatus: 'failed',
+        }),
       );
 
       const dto = service.create(
         {
           ...validInput,
           timezone: 'America/New_York',
+          requiredOutputs,
           workspaceRoot,
           enabled: false,
         },
@@ -167,6 +222,7 @@ describe('CronJobService', () => {
       expect(scheduler.create).toHaveBeenCalledWith(
         expect.objectContaining({
           timezone: 'America/New_York',
+          requiredOutputs,
           workspaceRoot,
           enabled: false,
           createdBy: { kind: 'session', sessionId: 'session-42' },
@@ -176,6 +232,7 @@ describe('CronJobService', () => {
         kind: 'session',
         sessionId: 'session-42',
       });
+      expect(dto.requiredOutputs).toEqual(requiredOutputs);
       expect(dto.lastRunStatus).toBe('failed');
       expect(dto.workspaceRoot).toBe(workspaceRoot);
     });
@@ -256,6 +313,63 @@ describe('CronJobService', () => {
     });
   });
 
+  describe('maxTurns / providerId / model (#1531 Phase A)', () => {
+    it('passes a valid budget and provider through to the scheduler', () => {
+      scheduler.create.mockReturnValue(
+        makeJob({ maxTurns: 80, providerId: 'z-ai', model: 'glm-5.3' }),
+      );
+
+      service.create(
+        { ...validInput, maxTurns: 80, providerId: 'z-ai', model: 'glm-5.3' },
+        { kind: 'user' },
+      );
+
+      expect(scheduler.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxTurns: 80,
+          providerId: 'z-ai',
+          model: 'glm-5.3',
+        }),
+      );
+    });
+
+    it.each([
+      ['a zero maxTurns', { maxTurns: 0 }, 'maxTurns'],
+      ['a non-integer maxTurns', { maxTurns: 1.5 }, 'maxTurns'],
+      ['a maxTurns above the ceiling', { maxTurns: 201 }, 'maxTurns'],
+      ['an empty providerId', { providerId: '  ' }, 'providerId'],
+      ['an unknown providerId', { providerId: 'not-a-real-provider' }, 'providerId'],
+      // Direct Anthropic is a workspace-wide auth-method choice, not a
+      // per-provider credential — Phase A does not support pinning it.
+      ['direct Anthropic as providerId', { providerId: 'anthropic' }, 'providerId'],
+      // Codex has no Claude-SDK route (#1530): rejected at save time, not
+      // left to fail on every fire.
+      ['Codex as providerId', { providerId: 'openai-codex' }, 'providerId'],
+      ['an empty model', { model: '  ' }, 'model'],
+      ['a model above the limit', { model: 'm'.repeat(201) }, 'model'],
+    ] as const)('rejects %s on create and update', (_label, override, field) => {
+      expectValidationError(
+        () => service.create({ ...validInput, ...override }, { kind: 'user' }),
+        field,
+      );
+      expect(scheduler.create).not.toHaveBeenCalled();
+      expectValidationError(() => service.update(JOB_ID, override), field);
+      expect(scheduler.update).not.toHaveBeenCalled();
+    });
+
+    it('clears a previously-set budget/provider/model with null', () => {
+      scheduler.update.mockReturnValue(makeJob());
+
+      service.update(JOB_ID, { maxTurns: null, providerId: null, model: null });
+
+      expect(scheduler.update).toHaveBeenCalledWith(JOB_ID, {
+        maxTurns: null,
+        providerId: null,
+        model: null,
+      });
+    });
+  });
+
   describe('update', () => {
     it('validates a new expression against the stored timezone and delegates', () => {
       scheduler.get.mockReturnValue(makeJob({ timezone: 'Europe/Berlin' }));
@@ -316,6 +430,36 @@ describe('CronJobService', () => {
         () => service.update(BAD_ID, { name: 'renamed' }),
         'id',
       );
+      expect(scheduler.update).not.toHaveBeenCalled();
+    });
+
+    it('leaves an unknown id with file outputs to the scheduler not-found path', () => {
+      scheduler.get.mockReturnValue(null);
+      scheduler.update.mockImplementation(() => {
+        throw new Error('job not found');
+      });
+      const requiredOutputs = [{ kind: 'file', path: 'report.md' } as const];
+
+      expect(() => service.update(JOB_ID, { requiredOutputs })).toThrow(
+        'job not found',
+      );
+      expect(scheduler.update).toHaveBeenCalledWith(
+        JOB_ID,
+        expect.objectContaining({ requiredOutputs }),
+      );
+    });
+
+    it('rejects a verdict marker with outer whitespace or a line break', () => {
+      scheduler.get.mockReturnValue(makeJob());
+      for (const marker of [' VERDICT: PASS', 'VERDICT: PASS ', 'A\nB']) {
+        expectValidationError(
+          () =>
+            service.update(JOB_ID, {
+              requiredOutputs: [{ kind: 'verdict', marker }],
+            }),
+          'requiredOutputs',
+        );
+      }
       expect(scheduler.update).not.toHaveBeenCalled();
     });
   });

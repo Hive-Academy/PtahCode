@@ -2,7 +2,7 @@
  * Non-chat guards for provider-session providers (plan S-2 and R2-2): every
  * Claude-SDK path refuses a provider-session id with the deliberate
  * refusal, and global auth configuration never starts another provider's
- * flow (Copilot OAuth) for it.
+ * flow for it.
  *
  * `antigravity-cli` is the live registry's provider-session entry, named
  * "Antigravity" in every user-facing message.
@@ -24,7 +24,6 @@ import type {
   ConfigManager,
   IAuthSecretsService,
   Logger,
-  SentryService,
 } from '@ptah-extension/vscode-core';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type { InternalQueryService } from '@ptah-extension/agent-sdk';
@@ -107,8 +106,8 @@ describe('providerSessionNativeRuntimeRequired', () => {
     expect(
       isProviderSessionNativeRuntimeRefusal(
         new AuthRequiredError(
-          providerSessionNativeRuntimeRequiredMessage('github-copilot'),
-          { providerId: 'github-copilot' },
+          providerSessionNativeRuntimeRequiredMessage('not-a-provider'),
+          { providerId: 'not-a-provider' },
         ),
       ),
     ).toBe(false);
@@ -161,9 +160,7 @@ function providerAuthResolver(activeProviderId: string): {
     } as unknown as ProviderModelsService,
     { ensureProxy } as unknown as CuratorProxyManagerType,
     {} as never,
-    {} as never,
     new ProviderQuotaStore(),
-    {} as never,
   );
   return { resolver, ensureProxy };
 }
@@ -193,13 +190,11 @@ describe('ProviderAuthResolver refuses provider-session ids', () => {
 
 describe('CuratorProxyManager refuses provider-session ids', () => {
   it('never starts a curator proxy', async () => {
-    const proxies = [proxy(), proxy(), proxy(), proxy()];
+    const proxies = [proxy(), proxy(), proxy()];
     const manager = new CuratorProxyManager(
       logger(),
-      proxies[0],
       proxies[1],
       proxies[2],
-      proxies[3],
     );
     expectRefusal(await manager.ensureProxy(PROVIDER).catch((e: unknown) => e));
     for (const p of proxies) expect(p.start).not.toHaveBeenCalled();
@@ -213,8 +208,6 @@ describe('ProviderProxyPool refuses provider-session ids', () => {
       logger(),
       { get: jest.fn() } as unknown as ConfigManager,
       { getProviderKey } as unknown as IAuthSecretsService,
-      {} as never,
-      {} as never,
       {} as never,
     );
     const error = await pool
@@ -291,49 +284,22 @@ describe('DraftVerificationService reports the provider-session refusal', () => 
 });
 
 function oauthStrategy() {
-  const copilotAuth = {
-    isAuthenticated: jest.fn(async () => true),
-    getAuthState: jest.fn(),
-    login: jest.fn(),
-  };
-  const copilotProxy = { ...proxy(), start: jest.fn() };
   const codexAuth = {
-    stopWatchingAuthFile: jest.fn(),
+    getBillingMode: jest.fn(),
     clearCache: jest.fn(),
   };
-  const kimiCodeAuth = {
-    startWatching: jest.fn(),
-    stopWatching: jest.fn(),
-    ensureFresh: jest.fn(),
-    getStatus: jest.fn(),
-    clearCache: jest.fn(),
-  };
-  const strategy = new OAuthProxyStrategy(
-    logger(),
-    copilotAuth as never,
-    copilotProxy as never,
-    codexAuth as never,
-    {} as ProviderModelsService,
-    { captureException: jest.fn() } as unknown as SentryService,
-    kimiCodeAuth as never,
-    proxy(),
-  );
-  return { strategy, copilotAuth, copilotProxy, kimiCodeAuth };
+  return new OAuthProxyStrategy(codexAuth as never);
 }
 
 describe('OAuthProxyStrategy with a provider-session id', () => {
-  it('returns an unconfigured, native-owned result before the Copilot branch', async () => {
-    const { strategy, copilotAuth, copilotProxy, kimiCodeAuth } =
-      oauthStrategy();
+  it('returns an unconfigured, native-owned result', async () => {
+    const strategy = oauthStrategy();
     const authEnv: AuthEnv = {};
     const result = await strategy.configure({ providerId: PROVIDER, authEnv });
     expect(result).toEqual({
       configured: false,
       details: ['Antigravity authentication is owned by its native runtime.'],
     });
-    expect(copilotAuth.isAuthenticated).not.toHaveBeenCalled();
-    expect(copilotProxy.start).not.toHaveBeenCalled();
-    expect(kimiCodeAuth.startWatching).not.toHaveBeenCalled();
     expect(authEnv).toEqual({});
   });
 });
@@ -388,7 +354,7 @@ describe('AuthManager with a provider-session active provider', () => {
     return { unit, strategies };
   }
 
-  it('configureAuthentication does not start a Copilot flow', async () => {
+  it('configureAuthentication leaves sign-in to the native runtime', async () => {
     const { unit, strategies } = manager({ value: PROVIDER });
 
     const result = await unit.configureAuthentication('thirdParty', {
@@ -408,7 +374,7 @@ describe('AuthManager with a provider-session active provider', () => {
   });
 
   it('tears down the previous strategy on a switch and starts none', async () => {
-    const providerId = { value: 'github-copilot' };
+    const providerId = { value: 'openai-codex' };
     const { unit, strategies } = manager(providerId);
     await unit.configureAuthentication('thirdParty');
     expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(1);

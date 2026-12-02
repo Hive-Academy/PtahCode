@@ -1,3 +1,4 @@
+import { formatNumber } from '@angular/common';
 import { type UsageAmount, type UsageMetric, type UsageState, type UsageTotal, usageState } from './session-usage-totals';
 
 type UsageFigure = UsageAmount | Pick<UsageTotal, 'value' | 'state' | 'causes'>;
@@ -30,7 +31,7 @@ function visibleMarker(figure: UsageFigure): string {
 }
 
 /** Truncate the reported decimal digits without a binary floating-point multiplication. */
-function floorDecimal(value: number, decimals: number, scale = 0): string {
+export function floorDecimal(value: number, decimals: number, scale = 0): string {
   const [mantissa, exponent = '0'] = String(value).split('e');
   const [integer, fraction = ''] = mantissa.split('.');
   const digits = integer + fraction;
@@ -39,6 +40,20 @@ function floorDecimal(value: number, decimals: number, scale = 0): string {
   const padded = units.padStart(decimals + 1, '0');
   const whole = padded.slice(0, padded.length - decimals).replace(/^0+(?=\d)/, '');
   return decimals === 0 ? whole : `${whole}.${padded.slice(-decimals)}`;
+}
+
+/**
+ * A known positive minimum, truncated to `decimals` and widened (up to 8 decimals)
+ * when truncation would hide it as zero. Never rounds above `value`.
+ */
+export function floorLowerBound(value: number, decimals: number): { value: number; decimals: number } {
+  let places = decimals;
+  let shown = Number(floorDecimal(value, places));
+  while (value > 0 && shown === 0 && places < 8) {
+    places += 1;
+    shown = Number(floorDecimal(value, places));
+  }
+  return { value: shown, decimals: places };
 }
 
 export function formatUsageTokens(figure: UsageFigure): string {
@@ -64,10 +79,24 @@ export function formatUsageCost(figure: UsageFigure): string {
 export function usageDetailsText(figure: UsageFigure, metric: UsageMetric, scope: string): string {
   let spoken = `${metric === 'cost' ? 'Cost' : 'Tokens'} unavailable`;
   if (figure.value !== null) {
-    const value = figure.value.toLocaleString('en-US', { maximumSignificantDigits: 21 });
-    const [whole, fraction = ''] = value.split('.');
-    const reported = metric === 'cost' ? `$${whole}.${fraction.padEnd(2, '0')}` : `${value} tokens`;
-    spoken = `${SPOKEN_MARKERS[stateOf(figure)]}${reported}`;
+    const state = stateOf(figure);
+    // A lower bound must never round above the known subtotal, so it truncates.
+    const lowerBound = state === 'lower-bound' || state === 'both';
+    const value = figure.value;
+    const base = metric === 'cost' ? (value > 0 && value < 1 ? 3 : 2) : 0;
+    const { value: shown, decimals } = !lowerBound
+      ? { value, decimals: base }
+      : metric === 'cost'
+        ? floorLowerBound(value, base)
+        : { value: Number(floorDecimal(value, 0)), decimals: 0 };
+    if (metric === 'cost' && !lowerBound && value > 0 && value < 0.0005) {
+      spoken = `${SPOKEN_MARKERS[state]}less than $0.001`;
+    } else {
+      const reported = metric === 'cost'
+        ? `$${formatNumber(shown, 'en-US', `1.2-${Math.max(2, decimals)}`)}`
+        : `${formatNumber(shown, 'en-US', '1.0-0')} tokens`;
+      spoken = `${SPOKEN_MARKERS[state]}${reported}`;
+    }
   }
   return [`${scope}: ${spoken}`, ...figure.causes].join('. ');
 }

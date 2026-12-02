@@ -1,0 +1,27 @@
+Verdict: approved
+
+The #1602 merge gate passes. The revised delta suppresses repeated switch fetches and repeat snackbars for a retained timeout outage. The remaining races require overlapping observations or cache churn, and the explicit Retry path remains available.
+
+### Earlier findings
+
+1. **Serious — healthy Retry lost after switch-away. Closed.** At `git-status.service.ts:734`, an accepted healthy result with usable data reaches `applyGitInfo` even after its root becomes inactive. The inactive branch updates that root's cache and clears its outage ID. The generation check still prevents stale-generation publication to the active root. The added spec switches away during Retry, resolves it successfully and checks that another timeout receives a new ID.
+2. **Moderate — expired inline warning recorded as shown. Closed.** At `git-status-attention.service.ts:85`, the service records the ID after upsert only if the key appears in `snackbars()`. That list filters out expired, dismissed and suppressed presentations. The fake-timer spec expires the warning while the dock is open, verifies dock hide produces no snackbar, then verifies a subsequent return can show it.
+3. **Moderate — watcher delivery drops a successful read. Closed.** At `git-status.service.ts:799`, the ordering guard rejects a failure only if the root has a newer healthy sequence. Healthy outcomes pass that guard, and `Math.max` keeps a delayed healthy result from rolling the failure watermark backward. The inverse watcher-order spec now exercises healthy Retry after an unavailable push. The earlier Retry and watcher cases still cover a delayed timeout after a healthy observation.
+4. **Moderate — changed reason reuses a dismissed presentation. Closed.** At `git-status-attention.service.ts:83`, the outage ID changes the presentation key. `NotificationService.upsert` clears presentation dismissal and starts a clock if the previous clock is gone. The new spec checks an active-root reason change after expiry and subsequent switch-back deduplication. When a clock is still running, the new presentation uses its remaining time.
+
+A repeated outage is dismissed synchronously after upsert, preserving the Recent row and its Retry action. Dock suppression is set before upsert. Retry still bypasses the switch timeout backoff. The no-data replacement and healthy-read marker clearing from the prior round remain in the diff.
+
+### Follow-up findings
+
+- **Moderate — inactive RPC results can overwrite a newer failure. Follow-up.** `libs/frontend/git-ui/src/lib/services/git-status.service.ts:742` and `:805`. (1) Start a read for A and switch to B. (2) A newer unavailable watcher update for A reaches the cache. (3) The older RPC returns a different, structured unavailable result. With no newer healthy observation, it is accepted and overwrites A's cached reason and can change its outage ID. The inactive branch checks payload shape, which also accepts structured failures. Restrict inactive RPC publication to healthy results as described in the revision, or use host observation order to reconcile both sources. This requires distinct overlapping failure outcomes and leaves explicit Retry available.
+- **Moderate — an older failed RPC can clear a newer timeout backoff. Follow-up.** `libs/frontend/git-ui/src/lib/services/git-status.service.ts:734` and `:805`. (1) Start two reads of A. (2) The newer read times out and records backoff. (3) The older read returns a non-timeout transport error. Without a newer healthy observation it clears the timestamp before losing the generation check. Switching back past cache freshness can cause an extra eager read. Track backoff mutation order separately from the healthy watermark and test this sequence. This overlap can forfeit one backoff interval. The ordinary repeated A/B switch after a single timeout remains covered.
+- **Minor — replaced presentations can inherit the active clock. Follow-up.** `libs/frontend/core/src/lib/services/notification.service.ts:93`. (1) The first warning has a live clock. (2) Retry changes the outage reason shortly before that clock expires. (3) The new presentation is eligible but can expire almost immediately on the old deadline. If each outage needs a full display interval, restart the clock on a presentation-key change for Git warnings and add a near-expiry test.
+
+### Documented follow-ups accepted for this gate
+
+- Returning to A without starting a new read can leave an existing healthy response behind the live generation guard, so the next read or push supplies recovery. A late healthy result can also overwrite a newer healthy cache observation while A is inactive. A host observation sequence and per-root request ownership would let a later change address both cases.
+- A warning that expires while inline-suppressed first toasts on the next eligible return. The 12-root cache and 32-entry presentation bounds can allow a still-failing root to toast again after eviction.
+
+### Not checked
+
+Static review of all four working-tree diffs against HEAD, the revision note, the context follow-up and the relevant notification code. I compared the status-service change against local `origin/main`. I did not run Jest, Nx, builds, serve or end-to-end checks, independently verify the revision's test logs, inspect Electron rendering or animations, dispatch Retry from the live Recent UI, or check remote PR state.

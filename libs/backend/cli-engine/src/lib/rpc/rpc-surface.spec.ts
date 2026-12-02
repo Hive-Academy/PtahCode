@@ -77,6 +77,17 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'machines:sessions',
   'machines:sshAliases',
   'machines:workspaces',
+  'machines:draft.create',
+  'machines:draft.update',
+  'machines:draft.cancel',
+  'machines:draft.save',
+  'machines:hostKey.observe',
+  'machines:hostKey.confirm',
+  'machines:tunnel.install',
+  'machines:tunnel.cleanup',
+  'machines:inventory',
+  'machines:storage.preflight',
+  'machines:profile.apply',
   // Claude account management (TASK_2026_712 D30) — `providerAccounts`
   // capability is Electron-only, see expected-absent.ts.
   'provider:addAccount',
@@ -118,7 +129,9 @@ const manifestMethods = RPC_HANDLER_MANIFEST.flatMap((entry) => [
 ]).sort();
 const liveMethodNames = new Set<string>(manifestMethods);
 export const CLI_EXPECTED_ABSENT_METHODS: readonly string[] =
-  EXPECTED_ABSENT_METHOD_NAMES.filter((name) => liveMethodNames.has(name));
+  EXPECTED_ABSENT_METHOD_NAMES.filter((name) =>
+    liveMethodNames.has(name),
+  ).sort();
 
 describe('CLI RPC surface', () => {
   const surface = deriveRpcSurface(createCliRpcHostProfile('cli'));

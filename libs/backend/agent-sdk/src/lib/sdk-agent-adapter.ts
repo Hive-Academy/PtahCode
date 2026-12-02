@@ -1,4 +1,9 @@
-import type { ProviderAccountSelection, PhaseDispatchV1, PhaseSkillV1, TurnStopCause } from '@ptah-extension/shared';
+import type {
+  ProviderAccountSelection,
+  PhaseDispatchV1,
+  PhaseSkillV1,
+  TurnStopCause,
+} from '@ptah-extension/shared';
 import { namedAccountRefusal } from './helpers/session-lifecycle/session-query-executor.service';
 import * as path from 'path';
 import * as os from 'os';
@@ -158,10 +163,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * `initialized` is a LATCH, not a flight marker: it is only assigned after
    * `configureAuthentication` and `findExecutable()` have both returned, so
    * the whole expensive window used to be re-entrant. Four call sites can
-   * re-enter it — the config-change and auth-file watchers, `reset()`, and
-   * host activation — and the boot OAuth token refresh writes `~/.codex/auth.json`
-   * while the first pass is still running, so the adapter raced itself on
-   * every cold start with an expired token.
+   * re-enter it: the config-change and auth-file watchers, `reset()`, and
+   * host activation.
    *
    * Same shape as `AuthManager.configureAuthentication`: hold the promise,
    * hand it to the second caller, clear it in a `finally` so a FAILED init
@@ -245,7 +248,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
   >();
   private readonly pendingBudgetCompactions = new Map<
     string,
-    { postCompactionContextTokens: number | null; effectiveAutoCompactWindowTokens: number | null }
+    {
+      postCompactionContextTokens: number | null;
+      effectiveAutoCompactWindowTokens: number | null;
+    }
   >();
 
   constructor(
@@ -312,7 +318,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
     >,
     @inject(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER, { isOptional: true })
     private readonly compactionConfigProvider: {
-      getConfig(): Pick<ReturnType<CompactionConfigProvider['getConfig']>, 'enabled' | 'contextTokenThreshold' | 'envWindow'>;
+      getConfig(): Pick<
+        ReturnType<CompactionConfigProvider['getConfig']>,
+        'enabled' | 'contextTokenThreshold' | 'envWindow'
+      >;
     } | null = null,
     /** Carries subagent and overdue notices to the host UI (TASK_2026_2310). */
     @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
@@ -709,6 +718,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * the guard.
    */
   private async doInitialize(context?: AuthOperationContext): Promise<boolean> {
+    let authResult:
+      | Awaited<ReturnType<IAuthEnvProvider['configureAuthentication']>>
+      | undefined;
     try {
       this.logger.info('[SdkAgentAdapter] Initializing SDK adapter...');
 
@@ -716,7 +728,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       // credential-aware default (a missing `authMethod` uses the connected
       // Claude CLI login when no API key exists). `resolveActiveAuth()` then
       // reports that same resolved method.
-      const authResult =
+      authResult =
         context === undefined
           ? await this.authManager.configureAuthentication()
           : await this.authManager.configureAuthentication(undefined, context);
@@ -726,19 +738,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         providerId: active.providerId,
       };
 
-      if (!authResult.configured) {
-        this.runtimeState.setHealth({
-          status: 'error' as ProviderStatus,
-          lastCheck: Date.now(),
-          errorMessage: authResult.errorMessage,
-        });
-        this.events.emitInitialized({
-          success: false,
-          timestamp: Date.now(),
-        });
-        return false;
-      }
-
+      // Explicit-auth one-shots share CLI discovery even if main-chat auth fails.
       this.logger.info(
         '[SdkAgentAdapter] Detecting Claude CLI installation...',
       );
@@ -775,6 +775,19 @@ export class SdkAgentAdapter implements IAgentAdapter {
             new Error(`cli.js missing at ${bundledCliPath}`),
           );
         }
+      }
+
+      if (!authResult.configured) {
+        this.runtimeState.setHealth({
+          status: 'error' as ProviderStatus,
+          lastCheck: Date.now(),
+          errorMessage: authResult.errorMessage,
+        });
+        this.events.emitInitialized({
+          success: false,
+          timestamp: Date.now(),
+        });
+        return false;
       }
 
       this.initialized = true;
@@ -834,7 +847,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.runtimeState.setHealth({
         status: 'error' as ProviderStatus,
         lastCheck: Date.now(),
-        errorMessage: errorObj.message,
+        errorMessage:
+          authResult?.configured === false
+            ? authResult.errorMessage
+            : errorObj.message,
       });
       this.events.emitInitialized({ success: false, timestamp: Date.now() });
       return false;
@@ -1055,7 +1071,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
     },
-  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }> {
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  > {
     if (!this.initialized) {
       throw this.notInitializedError();
     }
@@ -1185,43 +1203,51 @@ export class SdkAgentAdapter implements IAgentAdapter {
       this.recordPendingUserActivity(trackingId, resolvedProjectPath);
     }
 
-    return Object.assign(this.streamTransformer.transform({
-      sdkQuery,
-      sessionId: trackingId,
-      initialModel,
-      runToken: sessionToken,
-      usageCostSource,
-      accountingAuthEnv,
-      capacityRoute,
-      statsGeneration: statsLease.generation,
-      onSessionIdResolved: sessionIdCallback,
-      onResultStats: this.wrapResultStatsForActivity(
-        trackingId,
-        this.callbacks.getResultStats(),
-      ),
-      onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-      onTurnEnd: this.releaseTurnOnResult(trackingId),
-      turnIdentity: {
-        takeAtResult: (result) =>
-          this.sessionLifecycle.takeResultClientMessageId(trackingId, result),
-        wasLastResultInterruptedLate: () =>
-          this.sessionLifecycle.wasLastResultInterruptedLate(trackingId),
-        takeInterruptRetirement: () =>
-          this.sessionLifecycle.takeInterruptRetirement(trackingId),
-        takeDisplacedRetirement: () =>
-          this.sessionLifecycle.takeDisplacedRetirement(trackingId),
-        subscribeRetirement: (wake) =>
-          this.sessionLifecycle.subscribeRetirement(trackingId, wake),
-      },
-      onCompactBoundary: this.recordBudgetCompaction,
-      tabId: config?.tabId,
-      activityWatchdog,
-      ...this.rememberStreamTap(sdkQuery, trackingId, {
-        onMessage,
-        onStreamEnd,
-        beforeLiveStatsDispose,
-      }, capacityRoute?.kind === 'native'),
-    }), toolProfileApplied ? { toolProfileApplied: true as const } : {});
+    return Object.assign(
+      this.streamTransformer.transform({
+        sdkQuery,
+        sessionId: trackingId,
+        initialModel,
+        runToken: sessionToken,
+        usageCostSource,
+        accountingAuthEnv,
+        capacityRoute,
+        statsGeneration: statsLease.generation,
+        onSessionIdResolved: sessionIdCallback,
+        onResultStats: this.wrapResultStatsForActivity(
+          trackingId,
+          this.callbacks.getResultStats(),
+        ),
+        onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
+        onTurnEnd: this.releaseTurnOnResult(trackingId),
+        turnIdentity: {
+          takeAtResult: (result) =>
+            this.sessionLifecycle.takeResultClientMessageId(trackingId, result),
+          wasLastResultInterruptedLate: () =>
+            this.sessionLifecycle.wasLastResultInterruptedLate(trackingId),
+          takeInterruptRetirement: () =>
+            this.sessionLifecycle.takeInterruptRetirement(trackingId),
+          takeDisplacedRetirement: () =>
+            this.sessionLifecycle.takeDisplacedRetirement(trackingId),
+          subscribeRetirement: (wake) =>
+            this.sessionLifecycle.subscribeRetirement(trackingId, wake),
+        },
+        onCompactBoundary: this.recordBudgetCompaction,
+        tabId: config?.tabId,
+        activityWatchdog,
+        ...this.rememberStreamTap(
+          sdkQuery,
+          trackingId,
+          {
+            onMessage,
+            onStreamEnd,
+            beforeLiveStatsDispose,
+          },
+          capacityRoute?.kind === 'native',
+        ),
+      }),
+      toolProfileApplied ? { toolProfileApplied: true as const } : {},
+    );
   }
 
   endSession(sessionId: SessionId, cause: SessionEndCause = 'unknown'): void {
@@ -1357,14 +1383,21 @@ export class SdkAgentAdapter implements IAgentAdapter {
                 modelClass: nativeAnthropic ? 'claude' : 'proxied',
               }).effectiveWindow
             : null;
-          const override = this.sessionLifecycle.find(ownerId as string)?.autoCompactOverride;
+          const override = this.sessionLifecycle.find(
+            ownerId as string,
+          )?.autoCompactOverride;
           const sample = {
             postCompactionContextTokens:
-              typeof post === 'number' && Number.isFinite(post) && post >= 0 ? post : null,
+              typeof post === 'number' && Number.isFinite(post) && post >= 0
+                ? post
+                : null,
             effectiveAutoCompactWindowTokens:
-              override ?? configuredWindow ??
-              this.sessionLifecycle.getLastContextUsage(message.session_id)?.autoCompactThreshold ??
-              this.sessionLifecycle.getLastContextUsage(ownerId as string)?.autoCompactThreshold ??
+              override ??
+              configuredWindow ??
+              this.sessionLifecycle.getLastContextUsage(message.session_id)
+                ?.autoCompactThreshold ??
+              this.sessionLifecycle.getLastContextUsage(ownerId as string)
+                ?.autoCompactThreshold ??
               null,
           };
           this.pendingBudgetCompactions.set(ownerId as string, sample);
@@ -1448,7 +1481,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
       admissionDeadline?: number;
       knownSessionChild?: boolean;
     },
-  ): Promise<AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }> {
+  ): Promise<
+    AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
+  > {
     if (!this.initialized) {
       throw this.notInitializedError();
     }
@@ -1506,34 +1541,59 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const mcpServerRunning = config?.mcpServerRunning ?? true;
     const storedMetadata = await this.metadataStore.get(sessionId);
     const storedPhase = storedMetadata?.phase;
-    const restoredPhase = storedPhase === undefined
-      ? undefined
-      : PhaseDispatchSchema.safeParse(storedPhase);
+    const restoredPhase =
+      storedPhase === undefined
+        ? undefined
+        : PhaseDispatchSchema.safeParse(storedPhase);
     if (restoredPhase && !restoredPhase.success) {
-      this.logger.warn('[SdkAgentAdapter] Stored session phase is malformed; refusing resume', { sessionId });
-      throw new SdkError('Cannot resume a session with malformed phase metadata');
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase is malformed; refusing resume',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot resume a session with malformed phase metadata',
+      );
     }
     const storedPhaseState = storedMetadata?.phaseState;
-    if (storedPhaseState !== undefined &&
-        !storedPhaseStateSchema.safeParse(storedPhaseState).success) {
-      this.logger.warn('[SdkAgentAdapter] Stored session phase state is malformed; refusing resume', { sessionId });
+    if (
+      storedPhaseState !== undefined &&
+      !storedPhaseStateSchema.safeParse(storedPhaseState).success
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase state is malformed; refusing resume',
+        { sessionId },
+      );
       throw new SdkError('Cannot resume a session with malformed phase state');
     }
     if (config?.knownSessionChild && !storedMetadata && !config.phase) {
-      this.logger.warn('[SdkAgentAdapter] Child metadata is absent; refusing resume', { sessionId });
+      this.logger.warn(
+        '[SdkAgentAdapter] Child metadata is absent; refusing resume',
+        { sessionId },
+      );
       throw new SdkError('Cannot resume a child without phase metadata');
     }
-    if ((config?.knownSessionChild || storedMetadata?.isChildSession === true) &&
-        storedPhaseState === undefined && !config?.phase &&
-        !this.phaseBySession.has(sessionId as string)) {
-      this.logger.warn('[SdkAgentAdapter] Legacy child phase cannot be proven; refusing resume', { sessionId });
+    if (
+      (config?.knownSessionChild || storedMetadata?.isChildSession === true) &&
+      storedPhaseState === undefined &&
+      !config?.phase &&
+      !this.phaseBySession.has(sessionId as string)
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Legacy child phase cannot be proven; refusing resume',
+        { sessionId },
+      );
       throw new SdkError('Cannot resume a legacy child without phase evidence');
     }
     if (storedPhaseState === 'present' && !storedPhase && !config?.phase) {
-      this.logger.warn('[SdkAgentAdapter] Child phase metadata is missing; refusing resume', { sessionId });
+      this.logger.warn(
+        '[SdkAgentAdapter] Child phase metadata is missing; refusing resume',
+        { sessionId },
+      );
       throw new SdkError('Cannot resume a child with missing phase metadata');
     }
-    const phase = config?.phase ?? (restoredPhase?.success ? restoredPhase.data : undefined) ??
+    const phase =
+      config?.phase ??
+      (restoredPhase?.success ? restoredPhase.data : undefined) ??
       this.phaseBySession.get(sessionId as string) ??
       (config?.tabId ? this.phaseBySession.get(config.tabId) : undefined);
     const enhancedPromptsContent = config?.enhancedPromptsContent;
@@ -1624,7 +1684,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       authEnvOverride: effectiveAuthEnv,
       admissionDeadline: config?.admissionDeadline,
     });
-    if (config?.phase) this.phaseBySession.set(sessionId as string, config.phase);
+    if (config?.phase)
+      this.phaseBySession.set(sessionId as string, config.phase);
     this.statsOwner.beginRun(
       sessionId as string,
       statsRun.generation,
@@ -1689,43 +1750,51 @@ export class SdkAgentAdapter implements IAgentAdapter {
       });
     };
 
-    return Object.assign(this.streamTransformer.transform({
-      sdkQuery,
-      sessionId,
-      initialModel,
-      runToken: sessionToken,
-      usageCostSource,
-      accountingAuthEnv,
-      capacityRoute,
-      statsGeneration: statsRun.generation,
-      onSessionIdResolved: resumeCallback,
-      onResultStats: this.wrapResultStatsForActivity(
+    return Object.assign(
+      this.streamTransformer.transform({
+        sdkQuery,
         sessionId,
-        this.callbacks.getResultStats(),
-      ),
-      onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-      onTurnEnd: this.releaseTurnOnResult(sessionId),
-      turnIdentity: {
-        takeAtResult: (result) =>
-          this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
-        wasLastResultInterruptedLate: () =>
-          this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
-        takeInterruptRetirement: () =>
-          this.sessionLifecycle.takeInterruptRetirement(sessionId),
-        takeDisplacedRetirement: () =>
-          this.sessionLifecycle.takeDisplacedRetirement(sessionId),
-        subscribeRetirement: (wake) =>
-          this.sessionLifecycle.subscribeRetirement(sessionId, wake),
-      },
-      onCompactBoundary: this.recordBudgetCompaction,
-      tabId: config?.tabId,
-      activityWatchdog,
-      ...this.rememberStreamTap(sdkQuery, sessionId, {
-        onMessage,
-        onStreamEnd,
-        beforeLiveStatsDispose,
-      }, capacityRoute?.kind === 'native'),
-    }), toolProfileApplied ? { toolProfileApplied: true as const } : {});
+        initialModel,
+        runToken: sessionToken,
+        usageCostSource,
+        accountingAuthEnv,
+        capacityRoute,
+        statsGeneration: statsRun.generation,
+        onSessionIdResolved: resumeCallback,
+        onResultStats: this.wrapResultStatsForActivity(
+          sessionId,
+          this.callbacks.getResultStats(),
+        ),
+        onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
+        onTurnEnd: this.releaseTurnOnResult(sessionId),
+        turnIdentity: {
+          takeAtResult: (result) =>
+            this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
+          wasLastResultInterruptedLate: () =>
+            this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+          takeInterruptRetirement: () =>
+            this.sessionLifecycle.takeInterruptRetirement(sessionId),
+          takeDisplacedRetirement: () =>
+            this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+          subscribeRetirement: (wake) =>
+            this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+        },
+        onCompactBoundary: this.recordBudgetCompaction,
+        tabId: config?.tabId,
+        activityWatchdog,
+        ...this.rememberStreamTap(
+          sdkQuery,
+          sessionId,
+          {
+            onMessage,
+            onStreamEnd,
+            beforeLiveStatsDispose,
+          },
+          capacityRoute?.kind === 'native',
+        ),
+      }),
+      toolProfileApplied ? { toolProfileApplied: true as const } : {},
+    );
   }
 
   isSessionActive(sessionId: SessionId): boolean {
@@ -1841,9 +1910,16 @@ export class SdkAgentAdapter implements IAgentAdapter {
         blankToUndefined(providerId),
       ] as const;
       if (phase) {
-        await this.metadataStore.create(...metadataArgs, pluginConfigAncestorRoots, phase);
+        await this.metadataStore.create(
+          ...metadataArgs,
+          pluginConfigAncestorRoots,
+          phase,
+        );
       } else if (pluginConfigAncestorRoots !== undefined) {
-        await this.metadataStore.create(...metadataArgs, pluginConfigAncestorRoots);
+        await this.metadataStore.create(
+          ...metadataArgs,
+          pluginConfigAncestorRoots,
+        );
       } else {
         await this.metadataStore.create(...metadataArgs);
       }
@@ -2005,6 +2081,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         admission: options?.admission,
         clientMessageId: options?.clientMessageId,
         queueIntent: options?.queueIntent,
+        resolveContent: options?.resolveContent,
       },
     );
   }
@@ -2103,31 +2180,62 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const prepared: { run: RunPreparation | null } = { run: null };
     const slashMetadata = await this.metadataStore.get(sessionId);
     const storedSlashPhase = slashMetadata?.phase;
-    const slashPhase = storedSlashPhase === undefined
-      ? undefined : PhaseDispatchSchema.safeParse(storedSlashPhase);
+    const slashPhase =
+      storedSlashPhase === undefined
+        ? undefined
+        : PhaseDispatchSchema.safeParse(storedSlashPhase);
     if (slashPhase && !slashPhase.success) {
-      this.logger.warn('[SdkAgentAdapter] Stored session phase is malformed; refusing slash relaunch', { sessionId });
-      throw new SdkError('Cannot relaunch a session with malformed phase metadata');
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase is malformed; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot relaunch a session with malformed phase metadata',
+      );
     }
     const slashPhaseState = slashMetadata?.phaseState;
-    if (slashPhaseState !== undefined &&
-        !storedPhaseStateSchema.safeParse(slashPhaseState).success) {
-      this.logger.warn('[SdkAgentAdapter] Stored session phase state is malformed; refusing slash relaunch', { sessionId });
-      throw new SdkError('Cannot relaunch a session with malformed phase state');
+    if (
+      slashPhaseState !== undefined &&
+      !storedPhaseStateSchema.safeParse(slashPhaseState).success
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Stored session phase state is malformed; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot relaunch a session with malformed phase state',
+      );
     }
     if (slashPhaseState === 'present' && !slashPhase?.success) {
-      this.logger.warn('[SdkAgentAdapter] Child phase metadata is missing; refusing slash relaunch', { sessionId });
+      this.logger.warn(
+        '[SdkAgentAdapter] Child phase metadata is missing; refusing slash relaunch',
+        { sessionId },
+      );
       throw new SdkError('Cannot relaunch a child with missing phase metadata');
     }
-    if (config.knownSessionChild && !slashMetadata && !this.phaseBySession.has(sessionId as string)) {
-      this.logger.warn('[SdkAgentAdapter] Child metadata is absent; refusing slash relaunch', { sessionId });
+    if (
+      config.knownSessionChild &&
+      !slashMetadata &&
+      !this.phaseBySession.has(sessionId as string)
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Child metadata is absent; refusing slash relaunch',
+        { sessionId },
+      );
       throw new SdkError('Cannot relaunch a child without phase metadata');
     }
-    if ((config.knownSessionChild || slashMetadata?.isChildSession === true) &&
-        slashPhaseState === undefined &&
-        !this.phaseBySession.has(sessionId as string)) {
-      this.logger.warn('[SdkAgentAdapter] Legacy child phase cannot be proven; refusing slash relaunch', { sessionId });
-      throw new SdkError('Cannot relaunch a legacy child without phase evidence');
+    if (
+      (config.knownSessionChild || slashMetadata?.isChildSession === true) &&
+      slashPhaseState === undefined &&
+      !this.phaseBySession.has(sessionId as string)
+    ) {
+      this.logger.warn(
+        '[SdkAgentAdapter] Legacy child phase cannot be proven; refusing slash relaunch',
+        { sessionId },
+      );
+      throw new SdkError(
+        'Cannot relaunch a legacy child without phase evidence',
+      );
     }
     const {
       sdkQuery,
@@ -2144,7 +2252,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       command,
       {
-        phase: slashPhase?.success ? slashPhase.data : this.phaseBySession.get(sessionId as string),
+        phase: slashPhase?.success
+          ? slashPhase.data
+          : this.phaseBySession.get(sessionId as string),
         sessionConfig,
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,
@@ -2220,15 +2330,23 @@ export class SdkAgentAdapter implements IAgentAdapter {
       onCompactBoundary: this.recordBudgetCompaction,
       tabId: config.tabId,
       activityWatchdog,
-      ...this.rememberStreamTap(sdkQuery, sessionId, {
-        onMessage,
-        onStreamEnd,
-        beforeLiveStatsDispose,
-      }, capacityRoute?.kind === 'native'),
+      ...this.rememberStreamTap(
+        sdkQuery,
+        sessionId,
+        {
+          onMessage,
+          onStreamEnd,
+          beforeLiveStatsDispose,
+        },
+        capacityRoute?.kind === 'native',
+      ),
     });
   }
 
-  async interruptCurrentTurn(sessionId: SessionId, cause?: TurnStopCause): Promise<boolean> {
+  async interruptCurrentTurn(
+    sessionId: SessionId,
+    cause?: TurnStopCause,
+  ): Promise<boolean> {
     this.logger.info(
       `[SdkAgentAdapter] Interrupting current turn: ${sessionId}`,
     );
@@ -2518,7 +2636,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
   private readonly recordBudgetCompaction = (sessionId: SessionId): void => {
     try {
       const keys = this.sessionKeys(sessionId);
-      const sample = keys.map((key) => this.pendingBudgetCompactions.get(key))
+      const sample = keys
+        .map((key) => this.pendingBudgetCompactions.get(key))
         .find((entry) => entry !== undefined) ?? {
         postCompactionContextTokens: null,
         effectiveAutoCompactWindowTokens: null,

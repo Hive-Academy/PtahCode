@@ -251,11 +251,16 @@ export {
   McpIntentStore,
   MCP_INTENT_VERSION,
   defaultMcpIntentPath,
+  isMcpIntentServable,
   type HarnessMcpIntent,
+  type McpIntentApprovalInput,
+  type McpIntentRecordInput,
 } from './lib/sources/mcp-intent-store';
 export {
   McpIntentPersistError,
+  McpIntentScopeError,
   type McpIntentPersistErrorCode,
+  type McpIntentScopeErrorCode,
 } from './lib/sources/mcp-intent-store';
 export {
   PluginConfigSourceResolver,

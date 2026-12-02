@@ -38,7 +38,12 @@ const outcomeSchema = z.discriminatedUnion('verdict', [
     proposal: z.object({
       name: proposalName.refine((name) => skillDocumentSlug(name) !== ''),
       description: z.string().trim().min(1).max(280),
-      proposalRef: proposalName.optional(),
+      // A model may send "" instead of omitting the field; treat it the
+      // same as omitted rather than failing the whole item on it.
+      proposalRef: z.preprocess(
+        (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+        proposalName.optional(),
+      ),
     }),
   }),
   z.object({ verdict: z.literal('no-skill'), reason }),

@@ -10,7 +10,7 @@ export interface CodexHomeAuthEvent {
 export interface CodexHomeAuthReader {
   isAuthenticated(home: string): Promise<boolean>;
   getUsageEligibility(home: string): Promise<CodexUsageEligibility>;
-  /** Final unsubscription releases the underlying home watcher. */
+  /** Subscribes to App Server account invalidations for this home. */
   watch(
     home: string,
     listener: (event: CodexHomeAuthEvent) => void,

@@ -10,7 +10,6 @@ describe('isSdkAuthSecretKey', () => {
   it.each([
     'ptah.auth.anthropicApiKey',
     'ptah.auth.provider.openrouter',
-    'ptah.auth.provider.kimi-code',
     'ptah.auth.provider.z-ai',
     'ptah.auth.provider.ollama-cloud',
     'ptah.auth.provider.sakana',

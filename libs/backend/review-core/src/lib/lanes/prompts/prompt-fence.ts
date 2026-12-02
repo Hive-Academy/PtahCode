@@ -32,7 +32,7 @@ export function fenceReviewInput(input: ReviewPromptInput): { text: string; head
 }
 
 export const OUTPUT_RULES = `Work in the attempt root. src/ is read-only. Write files only under out/; do not modify src/ or meta/.
-Output out/lane-output.json as UTF-8 without a BOM, containing JSON only, with exactly these top-level keys: schemaVersion: 1, headSha (40 lowercase hex), findings (array, at most 100), coverage (array of strings, at most 100).
+Output out/lane-output.json as UTF-8 without a BOM, containing JSON only, with exactly these top-level keys: schemaVersion: 1, headSha (40 lowercase hex), findings (array, at most 100), coverage (array of strings, at most 100, each entry at most 256 characters, non-empty).
 Each finding has exactly: schemaVersion: 1; lens (the named lens); title; failureMode; affectedBehavior; scenario; path (repository-relative); line (positive integer or null); evidence (1-20 entries, each {path, line, excerpt}); affectedCaller (string or null); severity (Critical, Major, Minor, or Nitpick); category (functional, stability, security, data-integrity, maintainability, or performance); confidence (0..1); suggestedDiff (string or null); fixPrompt. No extra keys. Use null for uncertain line or diff. Evidence may cite unchanged callers and paths outside the diff. Only assert demonstrated failures. A suggested diff must be safe for the current head. Maximum JSON size is 1 MB.`;
 
 export function renderBudgetedPrompt(input: ReviewPromptInput, render: (text: string, headSha: string) => string):

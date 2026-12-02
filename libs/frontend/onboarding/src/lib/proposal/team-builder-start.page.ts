@@ -90,6 +90,12 @@ export class TeamBuilderStartPage {
   private readonly destroyRef = inject(DestroyRef);
   public readonly state = inject(StackSkillStore);
   private readonly injector = inject(Injector);
+  // Optional: the page is also constructed outside a component view (specs).
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef, {
+    optional: true,
+  });
+  /** The review load in flight, so a launch can wait for it instead of dropping the click. */
+  private reviewLoadInFlight: Promise<boolean> | null = null;
   private readonly tabManager = inject(TabManagerService, { optional: true });
   private readonly appState = inject(AppStateManager, { optional: true });
   private readonly recoveryContinue =
@@ -423,13 +429,31 @@ export class TeamBuilderStartPage {
     this.launched() ? 'Conversation opened' : 'Launching chat…',
   );
 
-  public async loadReview(
+  public loadReview(
     options: {
       preserveSelection?: boolean;
       preserveError?: boolean;
       recordId?: string;
     } = {},
   ): Promise<boolean> {
+    const load = this.runLoadReview(options);
+    this.reviewLoadInFlight = load;
+    // degradation-audit: reported - the caller observes a rejection through
+    // the returned `load` promise; this orphaned branch only clears
+    // reviewLoadInFlight and must not raise an unhandled rejection of its own.
+    load
+      .finally(() => {
+        if (this.reviewLoadInFlight === load) this.reviewLoadInFlight = null;
+      })
+      .catch(() => undefined);
+    return load;
+  }
+
+  private async runLoadReview(options: {
+    preserveSelection?: boolean;
+    preserveError?: boolean;
+    recordId?: string;
+  }): Promise<boolean> {
     if (!options.preserveSelection) {
       this.skillsInstalledState.set(false);
     }
@@ -586,7 +610,10 @@ export class TeamBuilderStartPage {
       }
       return false;
     } finally {
-      if (!isStale()) this.state.setLoading(false);
+      // Clear the flag whenever no newer request owns it. A load that went stale
+      // because the record, the workspace or the page changed must not leave the
+      // review (and "Continue without skills") disabled forever.
+      if (version === this.requestVersion) this.state.setLoading(false);
     }
   }
 
@@ -708,6 +735,27 @@ export class TeamBuilderStartPage {
   }
 
   public async launchChat(fromInstall = false): Promise<void> {
+    if (this.state.loading() && !fromInstall) {
+      // The review is still loading (project guidance arrives after the
+      // recommendations). Wait for that load instead of dropping the click.
+      const pending = this.reviewLoadInFlight;
+      const clickVersion = this.requestVersion;
+      if (pending) await pending;
+      if (this.destroyRef.destroyed) return;
+      // Back-to-intent during the wait clears loading and leaves "review"
+      // (#1548 follow-up): resume only if the user is still on the same
+      // review, so a stale click cannot launch after they left it, or launch
+      // a newer review they reached through Back and Continue, without a new
+      // Continue.
+      if (this.viewStage() !== 'review') return;
+      if (clickVersion !== this.requestVersion) return;
+      if (this.state.loading()) {
+        this.state.setError(
+          'The skill review is still loading. Try again in a moment.',
+        );
+        return;
+      }
+    }
     if (
       this.state.loading() ||
       this.blockForOwnerDecision() ||
@@ -725,7 +773,11 @@ export class TeamBuilderStartPage {
       return;
     }
     const root = this.launcher.workspaceRoot();
-    if (!root) return;
+    if (!root) {
+      if (fromInstall) this.state.setStage('review');
+      this.state.setError('Open a workspace to start the chat.');
+      return;
+    }
     const currentRecordId = this.activeRecord()?.id ?? null;
     if (
       this.skillsInstalled() &&
@@ -755,7 +807,11 @@ export class TeamBuilderStartPage {
     const record = this.ensureRecord('launching', 'running', {
       allowNewAfterTerminal: !this.skillsInstalled(),
     });
-    if (!record) return;
+    if (!record) {
+      if (fromInstall) this.state.setStage('review');
+      this.state.setError('Could not start the team-builder run. Try again.');
+      return;
+    }
     this.syncAttachedRecord(record.id);
     this.requestVersion++;
     this.searchVersion++;
@@ -931,7 +987,28 @@ export class TeamBuilderStartPage {
   private blockForOwnerDecision(): boolean {
     const missing = this.ownerDecisionRequired() && !this.state.ownerDecision();
     this.ownerDecisionError.set(missing);
+    if (missing) this.revealOwnerDecision();
     return missing;
+  }
+
+  /**
+   * The owner-decision question sits below the recommendation list, often out
+   * of view of the primary button. Bring it into view and focus it, so a
+   * blocked "Continue" never looks like a click that did nothing.
+   */
+  private revealOwnerDecision(): void {
+    afterNextRender(
+      () => {
+        const scope: ParentNode = this.host?.nativeElement ?? document;
+        const choice = scope.querySelector<HTMLInputElement>(
+          'input[name="owner-decision"]',
+        );
+        if (!choice) return;
+        choice.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+        choice.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
   }
 
   private rpcMessage(
@@ -1116,7 +1193,49 @@ export class TeamBuilderStartPage {
     ) {
       return;
     }
-    if (outcome.kind === 'ignored') return;
+    if (outcome.kind === 'ignored') {
+      if (outcome.reason !== 'workspace-busy') {
+        // Without a reason the run went inactive on its own (its record was
+        // finished elsewhere); the view already follows that record in the
+        // common case. But a record stuck on "installing" or "launching"
+        // must not leave the user staring at a spinner with no feedback
+        // (#1548 is a "nothing happens" bug: a silent stuck spinner is as
+        // bad as a silent drop) — move it back to review, the same way the
+        // workspace-busy case below does.
+        const stuck =
+          this.viewStage() === 'launching' ||
+          this.viewStage() === 'installing';
+        if (stuck) {
+          const record = this.setupRuns.get(recordId);
+          if (record?.status === 'running') {
+            this.setupRuns.report(recordId, {
+              status: 'needs-input',
+              step: 'review',
+              error: null,
+            });
+          }
+          this.state.setStage('review');
+          this.state.setError('The run did not continue. Try again.');
+        }
+        return;
+      }
+      // The coordinator refused to start: another team-builder run owns this
+      // workspace. Put this record back at the review (it never ran) and say
+      // why, instead of a silent stop on "Launching chat…".
+      const record = this.setupRuns.get(recordId);
+      if (record?.status === 'running') {
+        this.setupRuns.report(recordId, {
+          status: 'needs-input',
+          step: 'review',
+          error: null,
+        });
+      }
+      this.state.setStage('review');
+      this.state.setError(
+        'Another team-builder run is already active in this workspace. Finish or cancel it, then try again.',
+      );
+      return;
+    }
     if (outcome.kind === 'cancelled') {
       this.state.setStage('intent');
       this.state.setError(null);

@@ -206,6 +206,7 @@ export const MESSAGE_TYPES = {
    * that missed the push adopts live children through `chat:agent-sessions`.
    */
   AGENT_SESSION_OPENED: 'agentSession:opened',
+  AGENT_SESSION_STARTUP_CHANGED: 'agentSession:startupChanged',
   /**
    * Backend → Frontend: a session handed its work off with
    * `ptah_session_handoff` and the new top-level session's tab should open
@@ -365,12 +366,6 @@ export const MESSAGE_TYPES = {
   AUTH_LOGIN_OUTPUT: 'auth:loginOutput',
   /** Backend → Frontend: current in-app Codex sign-in snapshot. */
   AUTH_CODEX_LOGIN_STATUS: 'auth:codexLoginStatus',
-  /**
-   * Backend → Frontend: the in-app Kimi Code sign-in (`kimi login` run by the
-   * host, started with `auth:kimiCodeLogin`) changed phase. Payload is a
-   * `KimiCodeLoginState` snapshot; it never carries CLI output or tokens.
-   */
-  AUTH_KIMI_CODE_LOGIN_STATUS: 'auth:kimiCodeLoginStatus',
   /**
    * Backend → Frontend: git status changed for a workspace root.
    *

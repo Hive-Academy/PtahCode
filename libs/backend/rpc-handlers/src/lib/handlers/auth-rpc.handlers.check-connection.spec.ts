@@ -27,11 +27,9 @@ import {
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
 import type {
-  IPlatformAuthProvider,
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import {
-  createMockAuthProvider,
   createMockPlatformCommands,
 } from '@ptah-extension/platform-core/testing';
 import type {
@@ -39,7 +37,6 @@ import type {
   SdkAgentAdapter,
 } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
   DraftVerificationService,
   ICodexAuthService,
   ProviderModelsService,
@@ -51,12 +48,9 @@ import type {
   AuthGetEffectiveRouteResult,
   AuthVerifyDraftConnectionResult,
   ConnectionCheckRecord,
+  ProviderAmbientClaudeStatus,
 } from '@ptah-extension/shared';
 
-import {
-  createFakeKimiCodeAuth,
-  createFakeKimiCodeLogin,
-} from '../../test-utils/kimi-code-fakes';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import { AuthRpcHandlers } from './auth-rpc.handlers';
 import type { ProviderSessionAuthStatusProbe } from '../chat/provider-session-host/provider-session-auth-status';
@@ -72,6 +66,7 @@ interface Harness {
 function makeHarness(
   verified: Partial<AuthVerifyDraftConnectionResult> = {},
   providerSessionAuth?: ProviderSessionAuthStatusProbe,
+  readClaudeStatus?: (options?: { readonly refresh?: boolean }) => Promise<ProviderAmbientClaudeStatus>,
 ): Harness {
   const rpcHandler = createMockRpcHandler();
   const store = new Map<string, unknown>([['authMethod', 'apiKey']]);
@@ -99,20 +94,12 @@ function makeHarness(
     }),
   );
   const recorder = new ConnectionCheckRecorder();
-  // The stored-key fallback serves Kimi Code here, so its check is the
-  // stored-key probe like any API-key connection.
-  const kimiCodeAuth = createFakeKimiCodeAuth({
-    cliDetected: true,
-    hasApiKey: true,
-    credentialSource: 'api-key',
-  });
-  const kimiCodeLogin = createFakeKimiCodeLogin();
   const handlers = new AuthRpcHandlers(
     createMockLogger() as unknown as Logger,
     rpcHandler as unknown as RpcHandler,
     createMockConfigManager() as unknown as ConfigManager,
     createMockAuthSecretsService({
-      providerKeys: { 'kimi-code': KEY },
+      providerKeys: { 'z-ai': KEY },
     }) as unknown as IAuthSecretsService,
     { getHealth: jest.fn(), reset: jest.fn() } as unknown as SdkAgentAdapter,
     {
@@ -124,19 +111,13 @@ function makeHarness(
       scopeResolver as unknown as WorkspaceScopeResolver,
     ),
     {
-      isAuthenticated: jest.fn(async () => true),
-    } as unknown as CopilotAuthService,
-    {
       getTokenStatus: jest.fn(async () => ({
-        authenticated: false,
+        authenticated: true,
         stale: false,
       })),
       clearCache: jest.fn(),
     } as unknown as ICodexAuthService,
-    kimiCodeAuth,
-    kimiCodeLogin,
     createMockPlatformCommands() as unknown as IPlatformCommands,
-    createMockAuthProvider() as unknown as IPlatformAuthProvider,
     {
       performHealthCheck: jest.fn(async () => ({
         available: true,
@@ -153,27 +134,28 @@ function makeHarness(
     undefined,
     undefined,
     providerSessionAuth,
+    readClaudeStatus ? { read: readClaudeStatus } : undefined,
   );
   handlers.register();
   // The route composes this catalogue read; a real host registers it in LlmRpcHandlers.
   rpcHandler.registerMethod('llm:getProviderStatus', async () => ({
     providers: [
       {
-        name: 'kimi-code',
+        name: 'z-ai',
         authType: 'apiKey',
         hasApiKey: true,
         isLocal: false,
         requiresProxy: false,
       },
       {
-        name: 'z-ai',
+        name: 'openrouter',
         authType: 'apiKey',
         hasApiKey: false,
         isLocal: false,
         requiresProxy: false,
       },
       {
-        name: 'github-copilot',
+        name: 'openai-codex',
         authType: 'oauth',
         hasApiKey: false,
         isLocal: false,
@@ -192,8 +174,8 @@ async function rpc(h: Harness, method: string, params: unknown) {
   });
 }
 
-async function routeProvider(h: Harness, id: string) {
-  const response = await rpc(h, 'auth:getEffectiveRoute', {});
+async function routeProvider(h: Harness, id: string, refresh?: boolean) {
+  const response = await rpc(h, 'auth:getEffectiveRoute', { refresh });
   expect(response.success).toBe(true);
   return (response.data as AuthGetEffectiveRouteResult).providers.find(
     (p) => p.id === id,
@@ -208,7 +190,7 @@ describe('auth:checkConnection — boundary validation', () => {
     ['a non-string id', { providerId: 42 }],
     [
       'an extra field',
-      { providerId: 'kimi-code', baseUrl: 'https://evil.example' },
+      { providerId: 'z-ai', baseUrl: 'https://evil.example' },
     ],
     ['an over-long id', { providerId: 'x'.repeat(129) }],
   ])(
@@ -253,11 +235,39 @@ describe('auth:checkConnection — boundary validation', () => {
 });
 
 describe('auth:checkConnection — record and read back', () => {
+  it('publishes a refreshed Copilot verdict through the auth status cache', async () => {
+    let terminalSignedIn = false;
+    let authenticated = false;
+    const h = makeHarness({}, {
+      async probe(options) {
+        if (options?.refreshProfile === 'copilot') authenticated = terminalSignedIn;
+        return { copilot: { installed: true, authenticated, signInHint: 'Run copilot then /login.' } };
+      },
+    });
+    const provider = { providerId: 'copilot-cli' };
+    const status = () => rpc(h, 'auth:getAuthStatus', provider);
+    const check = () => rpc(h, 'auth:checkConnection', provider);
+
+    expect(await status()).toMatchObject({
+      success: true, data: { providerSessionStatus: { copilot: { authenticated: false } } },
+    });
+    terminalSignedIn = true;
+    expect(await check()).toMatchObject({ success: true, data: { status: 'verified' } });
+    expect(await status()).toMatchObject({
+      success: true, data: { providerSessionStatus: { copilot: { authenticated: true } } },
+    });
+    terminalSignedIn = false;
+    expect(await check()).toMatchObject({ success: true, data: { status: 'failed', reason: 'signed-out' } });
+    expect(await status()).toMatchObject({
+      success: true, data: { providerSessionStatus: { copilot: { authenticated: false } } },
+    });
+  });
+
   it('returns the record, which the route then reports as providers[].lastCheck', async () => {
     const h = makeHarness();
 
     const response = await rpc(h, 'auth:checkConnection', {
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     const record = response.data as ConnectionCheckRecord;
 
@@ -268,14 +278,14 @@ describe('auth:checkConnection — record and read back', () => {
       latencyMs: 92,
       checkedAt: expect.any(String),
     });
-    expect((await routeProvider(h, 'kimi-code'))?.lastCheck).toEqual(record);
-    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
+    expect((await routeProvider(h, 'z-ai'))?.lastCheck).toEqual(record);
+    expect(await routeProvider(h, 'openrouter')).not.toHaveProperty('lastCheck');
   });
 
   it('the serialised result holds no key material and no probe detail', async () => {
     const h = makeHarness();
     const response = await rpc(h, 'auth:checkConnection', {
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     const serialised = JSON.stringify(response);
 
@@ -287,9 +297,9 @@ describe('auth:checkConnection — record and read back', () => {
 
   it('a sign-in connection records status and time with latencyMs: null', async () => {
     const h = makeHarness();
-    await rpc(h, 'auth:checkConnection', { providerId: 'github-copilot' });
+    await rpc(h, 'auth:checkConnection', { providerId: 'openai-codex' });
 
-    expect((await routeProvider(h, 'github-copilot'))?.lastCheck).toMatchObject(
+    expect((await routeProvider(h, 'openai-codex'))?.lastCheck).toMatchObject(
       {
         status: 'verified',
         latencyMs: null,
@@ -301,28 +311,28 @@ describe('auth:checkConnection — record and read back', () => {
   it('reading the route (even with refresh) never records a check', async () => {
     const h = makeHarness();
     await rpc(h, 'auth:getEffectiveRoute', { refresh: true });
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeUndefined();
   });
 
   it('auth:verifyDraftConnection never writes the saved connection record', async () => {
     const h = makeHarness();
     await rpc(h, 'auth:verifyDraftConnection', {
       probeId: 'draft-1',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
       credential: { kind: 'stored' },
     });
 
     expect(h.verify).toHaveBeenCalledTimes(1);
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(h.recorder.get('z-ai')).toBeUndefined();
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 
   it('two concurrent checks of one connection send one provider request', async () => {
     const h = makeHarness();
     const [a, b] = await Promise.all([
-      rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' }),
-      rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' }),
+      rpc(h, 'auth:checkConnection', { providerId: 'z-ai' }),
+      rpc(h, 'auth:checkConnection', { providerId: 'z-ai' }),
     ]);
     expect(h.verify).toHaveBeenCalledTimes(1);
     expect(a.data).toEqual(b.data);
@@ -330,21 +340,21 @@ describe('auth:checkConnection — record and read back', () => {
 });
 
 describe('a key change forgets the last check (revise round 1, S-1)', () => {
-  async function checkedKimiCode(): Promise<Harness> {
+  async function checkedZai(): Promise<Harness> {
     const h = makeHarness();
-    await rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' });
-    expect((await routeProvider(h, 'kimi-code'))?.lastCheck?.status).toBe(
+    await rpc(h, 'auth:checkConnection', { providerId: 'z-ai' });
+    expect((await routeProvider(h, 'z-ai'))?.lastCheck?.status).toBe(
       'verified',
     );
     return h;
   }
 
   it('auth:deleteStoredKey clears the record, so the route no longer reports verified', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
 
-    await rpc(h, 'auth:deleteStoredKey', { providerId: 'kimi-code' });
+    await rpc(h, 'auth:deleteStoredKey', { providerId: 'z-ai' });
 
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 
   it('auth:deleteStoredKey for the Claude API key clears the anthropic record', async () => {
@@ -358,36 +368,36 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
   });
 
   it('auth:setApiKey with a NEW key clears the record of the old key', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
 
     await rpc(h, 'auth:setApiKey', {
-      provider: 'kimi-code',
+      provider: 'z-ai',
       apiKey: 'FAKE0PROVIDER0KEY0AAA',
     });
 
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
   });
 
   it('auth:setApiKey with an empty key (clear) clears the record', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
 
-    await rpc(h, 'auth:setApiKey', { provider: 'kimi-code', apiKey: '' });
+    await rpc(h, 'auth:setApiKey', { provider: 'z-ai', apiKey: '' });
 
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeUndefined();
   });
 
   it('auth:saveSettings with a provider key or a Claude API key clears that record', async () => {
-    const h = await checkedKimiCode();
+    const h = await checkedZai();
     await rpc(h, 'auth:checkConnection', { providerId: 'anthropic' });
 
     await rpc(h, 'auth:saveSettings', {
       authMethod: 'thirdParty',
-      anthropicProviderId: 'kimi-code',
+      anthropicProviderId: 'z-ai',
       providerApiKey: 'FAKE0PROVIDER0KEY0AAA',
       anthropicApiKey: 'FAKE0ANTHROPIC0KEY0BBB',
     });
 
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeUndefined();
     expect(h.recorder.get('anthropic')).toBeUndefined();
   });
 
@@ -410,17 +420,62 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
         }),
     );
 
-    const check = rpc(h, 'auth:checkConnection', { providerId: 'kimi-code' });
+    const check = rpc(h, 'auth:checkConnection', { providerId: 'z-ai' });
     for (let i = 0; i < 50 && h.verify.mock.calls.length === 0; i++) {
       await Promise.resolve();
     }
     expect(h.verify).toHaveBeenCalledTimes(1);
-    await rpc(h, 'auth:deleteStoredKey', { providerId: 'kimi-code' });
+    await rpc(h, 'auth:deleteStoredKey', { providerId: 'z-ai' });
     release();
     await check;
 
-    expect(h.recorder.get('kimi-code')).toBeUndefined();
-    expect(await routeProvider(h, 'kimi-code')).not.toHaveProperty('lastCheck');
+    expect(h.recorder.get('z-ai')).toBeUndefined();
+    expect(await routeProvider(h, 'z-ai')).not.toHaveProperty('lastCheck');
+  });
+});
+
+describe('Claude CLI credential status', () => {
+  it.each([
+    ['connected', 'connected', 'verified'],
+    ['signed-out', 'unauthenticated', 'failed'],
+    ['unknown', 'unknown', 'failed'],
+  ] as const)('maps %s consistently on the route and explicit check', async (state, route, check) => {
+    // The harness always reports that the binary is installed.
+    const h = makeHarness({}, undefined, async () => ({ state, checkedAt: null }));
+    expect((await routeProvider(h, 'claude-cli'))?.status).toBe(route);
+    const result = await rpc(h, 'auth:checkConnection', { providerId: 'claude-cli' });
+    expect(result.success).toBe(true);
+    expect((await routeProvider(h, 'claude-cli'))?.lastCheck?.status).toBe(check);
+  });
+});
+
+describe('Claude CLI route refresh', () => {
+  it.each([
+    [{ state: 'signed-out', checkedAt: '2026-10-01T12:01:00.000Z' }, 'unauthenticated'],
+    [{ state: 'unknown', reason: 'unreadable', checkedAt: '2026-10-01T12:01:00.000Z' }, 'unknown'],
+  ] as const)('drops cached positive evidence when a refresh returns %j', async (next, routeStatus) => {
+    let source: ProviderAmbientClaudeStatus = { state: 'connected', checkedAt: '2026-10-01T12:00:00.000Z' };
+    let memo = source;
+    const probe = jest.fn(() => source);
+    const read = async (options?: { refresh?: boolean }): Promise<ProviderAmbientClaudeStatus> => {
+      if (options?.refresh) memo = probe();
+      return memo;
+    };
+    const h = makeHarness({}, undefined, read);
+
+    const check = await rpc(h, 'auth:checkConnection', { providerId: 'claude-cli' });
+    expect(check.success).toBe(true);
+    expect(await routeProvider(h, 'claude-cli', false)).toMatchObject({
+      status: 'connected',
+      lastCheck: { status: 'verified' },
+    });
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    source = next;
+    const refreshed = await routeProvider(h, 'claude-cli', true);
+    expect(refreshed?.status).toBe(routeStatus);
+    expect(refreshed).not.toHaveProperty('lastCheck');
+    expect(probe).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -452,11 +507,27 @@ describe('auth:getEffectiveRoute - provider-session entries', () => {
     );
   });
 
-  it('reports a ready CLI with sign-in deferred to ACP as unknown', async () => {
-    const h = makeHarness({}, probe({
-      installed: true, authenticated: false, authenticationCheckedOnOpen: true,
-    }));
-    expect((await routeProvider(h, 'antigravity-cli'))?.status).toBe('unknown');
+  it.each([
+    ['antigravity-cli', 'antigravity'],
+    ['copilot-cli', 'copilot'],
+  ] as const)('keeps %s unverified when ACP sign-in is deferred', async (providerId, profile) => {
+    const h = makeHarness({}, {
+      probe: jest.fn(async () => ({
+        [profile]: {
+          installed: true,
+          authenticated: false,
+          authenticationCheckedOnOpen: true as const,
+          signInHint: 'Complete sign-in in the CLI.',
+        },
+      })),
+    });
+    expect((await routeProvider(h, providerId))?.status).toBe('unknown');
+    const result = await rpc(h, 'auth:checkConnection', { providerId });
+    expect(result.success).toBe(true);
+    expect(await routeProvider(h, providerId)).toMatchObject({
+      status: 'unknown',
+      lastCheck: { status: 'failed', reason: 'authentication-deferred' },
+    });
   });
 
   it('omits the entry when the host admits no provider-session profile', async () => {

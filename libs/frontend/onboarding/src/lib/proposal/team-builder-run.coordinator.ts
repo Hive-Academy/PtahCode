@@ -115,7 +115,15 @@ export type TeamBuilderRunOutcome =
       readonly installed: readonly string[];
     }
   | { readonly kind: 'cancelled' }
-  | { readonly kind: 'ignored' };
+  | {
+      readonly kind: 'ignored';
+      /**
+       * `workspace-busy`: the run never started because another team-builder
+       * run owns this workspace. Absent: this run went inactive (workspace
+       * switch, or its record was finished elsewhere).
+       */
+      readonly reason?: 'workspace-busy';
+    };
 
 interface ActiveExecution {
   readonly workspacePath: string;
@@ -454,8 +462,9 @@ export class TeamBuilderRunCoordinator {
   ): Promise<TeamBuilderRunOutcome> {
     const existing = this.inFlight.get(request.recordId);
     if (existing) return existing;
-    if (!this.canClaimWorkspace(request.recordId, request.workspacePath)) {
-      return Promise.resolve({ kind: 'ignored' });
+    const claim = this.canClaimWorkspace(request.recordId, request.workspacePath);
+    if (claim !== 'ok') {
+      return Promise.resolve(this.claimRefusedOutcome(claim));
     }
     this.saveDraft(request.recordId, {
       workspacePath: request.workspacePath,
@@ -497,8 +506,9 @@ export class TeamBuilderRunCoordinator {
   ): Promise<TeamBuilderRunOutcome> {
     const existing = this.inFlight.get(request.recordId);
     if (existing) return existing;
-    if (!this.canClaimWorkspace(request.recordId, request.workspacePath)) {
-      return Promise.resolve({ kind: 'ignored' });
+    const claim = this.canClaimWorkspace(request.recordId, request.workspacePath);
+    if (claim !== 'ok') {
+      return Promise.resolve(this.claimRefusedOutcome(claim));
     }
     this.saveDraft(request.recordId, {
       workspacePath: request.workspacePath,
@@ -609,13 +619,21 @@ export class TeamBuilderRunCoordinator {
     }
   }
 
-  private canClaimWorkspace(recordId: string, workspacePath: string): boolean {
+  /**
+   * `workspace-mismatch`: the path is empty or not the open workspace, so the
+   * caller must not claim it is busy. `busy`: another team-builder run owns
+   * the workspace.
+   */
+  private canClaimWorkspace(
+    recordId: string,
+    workspacePath: string,
+  ): 'ok' | 'workspace-mismatch' | 'busy' {
     const normalized = normalizeSetupWorkspacePath(workspacePath);
     if (
       !normalized ||
       !sameWorkspacePath(this.launcher.workspaceRoot(), normalized)
     ) {
-      return false;
+      return 'workspace-mismatch';
     }
     for (const [activeId, execution] of this.executions) {
       if (
@@ -624,7 +642,7 @@ export class TeamBuilderRunCoordinator {
         !execution.abortedForWorkspace &&
         !execution.controller.signal.aborted
       ) {
-        return false;
+        return 'busy';
       }
     }
     const otherRunning = this.setupRuns
@@ -635,7 +653,16 @@ export class TeamBuilderRunCoordinator {
           record.id !== recordId &&
           record.status === 'running',
       );
-    return !otherRunning;
+    return otherRunning ? 'busy' : 'ok';
+  }
+
+  /** The `ignored` outcome a caller returns after `canClaimWorkspace` refuses. */
+  private claimRefusedOutcome(
+    claim: 'workspace-mismatch' | 'busy',
+  ): TeamBuilderRunOutcome {
+    return claim === 'busy'
+      ? { kind: 'ignored', reason: 'workspace-busy' }
+      : { kind: 'ignored' };
   }
 
   private beginExecution(

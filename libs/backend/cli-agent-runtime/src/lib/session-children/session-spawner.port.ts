@@ -22,6 +22,7 @@ import type {
   LaneCompletionVerdict,
   PhaseKind,
   SessionChildOutcome,
+  SessionEndCause,
   PhaseDispatchV1,
   PhaseSkillV1,
 } from '@ptah-extension/shared';
@@ -34,6 +35,7 @@ import type {
 export type SessionChildStatus =
   | 'starting'
   | 'queued'
+  | 'reconciliation-required'
   | 'working'
   | 'awaiting-permission'
   | 'waiting'
@@ -66,9 +68,12 @@ export interface SessionChildLastCompletion {
   readonly delivered: boolean;
   /** Why the completion was not delivered. Present only when `delivered` is false. */
   readonly refusal?: string;
+  /** Why the turn ended, when known (e.g. `max-turns`). */
+  readonly cause?: SessionEndCause;
 }
 
 export interface SessionChildSnapshot {
+  readonly startup?: SessionChildStartupState;
   /** Child tab id (UUID v4): the handle every `ptah_session_*` tool takes. */
   readonly childSessionId: string;
   readonly sdkSessionId?: string;
@@ -221,7 +226,61 @@ export interface SessionChildRollbackStep {
   readonly step: SessionChildRollbackStepName;
   readonly ok: boolean;
   readonly detail?: string;
+  readonly phase?: 'unlock' | 'index-lock' | 'unlink' | 'remove' | 'branch';
+  readonly status?: 'done' | 'failed' | 'skipped';
+  readonly resource?: string;
 }
+
+export interface SessionChildReconciliation {
+  readonly branch: string;
+  readonly worktreePath: string;
+  readonly baseSha: string;
+}
+
+export type SessionChildStartupState =
+  | { readonly kind: 'queued'; readonly reason: 'memory' | 'slot'; readonly detail: string }
+  | { readonly kind: 'provisioning'; readonly stage: 'routing' | 'checkout' | 'provider' }
+  | {
+      readonly kind: 'failed';
+      readonly detail: string;
+      readonly refusal: SessionSpawnRefusalCode;
+      readonly rollback?: readonly SessionChildRollbackStep[];
+    }
+  | {
+      readonly kind: 'reconciliation-required';
+      readonly detail: string;
+      readonly worktree?: SessionChildReconciliation;
+      readonly rollback?: readonly SessionChildRollbackStep[];
+    };
+
+export interface SessionChildStartupRow {
+  readonly revision: number;
+  readonly childSessionId: string;
+  readonly workspaceRoot: string;
+  readonly label: string;
+  readonly branch: string;
+  readonly startedAt: string;
+  readonly state: SessionChildStartupState;
+}
+
+export interface SessionChildStartupSnapshot {
+  readonly revision: number;
+  readonly rows: readonly SessionChildStartupRow[];
+}
+
+export type SessionChildStartupUpdate =
+  | { readonly kind: 'changed'; readonly row: SessionChildStartupRow }
+  | {
+      readonly kind: 'removed';
+      readonly revision: number;
+      readonly workspaceRoot: string;
+      readonly childSessionId: string;
+    };
+
+export type SessionChildStartupCancelResult =
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'already-advanced' }
+  | { readonly kind: 'unavailable' };
 
 export type SessionChildStartResult =
   | {
@@ -237,6 +296,8 @@ export type SessionChildStartResult =
       readonly ok: false;
       readonly refusal: SessionSpawnRefusalCode;
       readonly detail: string;
+      readonly childSessionId?: string;
+      readonly reconciliationRequired?: SessionChildReconciliation;
       readonly rollback?: readonly SessionChildRollbackStep[];
       /** Account refusal survives child-start rollback without a fallback route. */
       readonly accountRefusal?: ProviderAccountPortRefusal;
@@ -447,6 +508,21 @@ export interface SessionChildSettle {
   readonly status: 'completed' | 'failed' | 'timeout' | 'handed-off';
   /** ISO timestamp the turn settled at. */
   readonly completedAt: string;
+  /** Why the turn ended, when known (e.g. `max-turns`). */
+  readonly cause?: SessionEndCause;
+  /**
+   * The cause that is authoritative for this turn at the moment of the call,
+   * when it can change while the signal is being built (TASK_2026_2378 D16:
+   * the query's `result` can refine a hook's cause during the notifier's
+   * awaits). The notifier reads it right before it renders and sends.
+   */
+  readonly latestCause?: () => SessionEndCause | undefined;
+  /**
+   * A corrective re-signal of a turn that was already signalled with a
+   * different outcome (TASK_2026_2378 D10). It has its own once-per-turn
+   * dedupe key, so it is not swallowed as `already-signalled`.
+   */
+  readonly correction?: boolean;
 }
 
 /** The rendered completion, delivered now or held for the parent's next call. */
@@ -458,6 +534,8 @@ export interface SessionChildCompletionEnvelope {
   /** Present when this host built the envelope. Older held rows omit it. */
   readonly completion?: ExecutorCompletionResultV1 & { readonly notice?: AgentActionNotice };
   readonly notice?: AgentActionNotice;
+  /** Why the turn ended, when known (e.g. `max-turns`). */
+  readonly cause?: SessionEndCause;
 }
 
 /** Why a child completion was not delivered (the lane refusal reasons, unchanged). */
@@ -483,6 +561,12 @@ export type SessionChildCompletionDelivery =
     };
 
 export interface ISessionSpawner {
+  listStartup?(workspaceRoot: string): SessionChildStartupSnapshot;
+  onStartupChanged?(listener: (update: SessionChildStartupUpdate) => void): () => void;
+  cancelQueuedStart?(
+    workspaceRoot: string,
+    childSessionId: string,
+  ): Promise<SessionChildStartupCancelResult>;
   /** Notify once when a queued admission actually creates a child worktree. */
   onQueuedStart?(
     childSessionId: string,

@@ -109,10 +109,14 @@ export class CommandSceneRenderer {
   public constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly context: CanvasRenderingContext2D,
+    // Wrapped: `this.requestFrame(...)` would call the native function with the
+    // renderer as receiver, which Chromium rejects ("Illegal invocation") now
+    // that zone.js no longer patches these globals.
     private readonly requestFrame: (
       callback: FrameRequestCallback,
-    ) => number = requestAnimationFrame,
-    private readonly cancelFrame: (id: number) => void = cancelAnimationFrame,
+    ) => number = (callback) => requestAnimationFrame(callback),
+    private readonly cancelFrame: (id: number) => void = (id) =>
+      cancelAnimationFrame(id),
     private readonly createCanvas: () => HTMLCanvasElement = () =>
       document.createElement('canvas'),
   ) {}

@@ -11,10 +11,10 @@ import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.comp
 import { connectionInitials } from './provider-connection-card.state';
 
 const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnection => ({
-  id: 'kimi-code', name: 'Kimi Code', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
+  id: 'z-ai', name: 'Z.AI', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
   defaultsResolvable: true, accountLabel: null, tokenStale: false, ...overrides,
 });
-const KIMI_CODE = connection({});
+const Z_AI = connection({});
 const SOVEREIGNEG = connection({ id: 'sovereigneg', name: 'sovereigneg', custom: true });
 const CLAUDE_CLI = connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false });
 
@@ -86,7 +86,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it('projects the header and footer into the drawer slots, outside the scrolling body (NG8011 regression)', () => {
-    render({ connection: KIMI_CODE });
+    render({ connection: Z_AI });
     const body = byTestId('native-drawer-body');
     expect(body?.contains(byTestId('connection-detail-drawer'))).toBe(false);
     expect(body?.contains(byTestId('connection-drawer-close'))).toBe(false);
@@ -94,11 +94,11 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it('is a labelled dialog showing this connection, opened on Overview', () => {
-    render({ connection: KIMI_CODE, canEdit: true });
-    expect(query('[role="dialog"]')?.getAttribute('aria-label')).toBe('Kimi Code connection details');
-    expect(byTestId('connection-drawer-title')?.textContent?.trim()).toBe('Kimi Code');
+    render({ connection: Z_AI, canEdit: true });
+    expect(query('[role="dialog"]')?.getAttribute('aria-label')).toBe('Z.AI connection details');
+    expect(byTestId('connection-drawer-title')?.textContent?.trim()).toBe('Z.AI');
     expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('API key · Stored locally');
-    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe('KC');
+    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe('ZA');
     expect(byTestId('connection-drawer-avatar')?.className).toContain('text-base-content');
     expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Overview & Used By');
     expect(byTestId('connection-overview')).not.toBeNull();
@@ -140,7 +140,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it.each([
-    ['an API-key connection', KIMI_CODE, ['Overview & Used By', 'Credentials', 'Models & Tiers']],
+    ['an API-key connection', Z_AI, ['Overview & Used By', 'Credentials', 'Models & Tiers']],
     ['the Claude CLI subscription', CLAUDE_CLI, ['Overview & Used By', 'Credentials', 'Models & Tiers']],
     ['a custom endpoint', SOVEREIGNEG, ['Overview & Used By', 'Credentials', 'Models & Tiers', 'Advanced']],
   ])('renders only the tabs that apply to %s', (_name, value, labels) => {
@@ -153,6 +153,9 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('CLI subscription');
     expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Claude CLI login session');
     expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Claude CLI login');
+    render({ connection: connection({ id: 'kimi-cli', name: 'Kimi Code', authMode: 'cli', hasKey: false }) });
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Kimi Code CLI login session');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Kimi Code CLI login');
     render({ connection: SOVEREIGNEG });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('API key (custom endpoint)');
     expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Stored on this machine');
@@ -160,37 +163,9 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('Custom endpoint');
   });
 
-  it.each([
-    ['cli-login', 'Kimi Code CLI sign-in'],
-    ['api-key', 'API key (fallback)'],
-    ['none', 'Not signed in'],
-  ] as const)('a sign-in connection with a fallback key names the credential in use (%s)', (source, label) => {
-    render({ connection: connection({ authMode: 'oauth', credentialSource: source }) });
-    expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('Provider sign-in');
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe(label);
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe(`Provider sign-in · ${label}`);
-  });
-
-  it('GV28-1: a sign-in connection shows its stored fallback key as the masked hint on Overview and Credentials', () => {
-    render({ connection: connection({ authMode: 'oauth', credentialSource: 'cli-login', keyHint: '•••• 8f21' }) });
-    expect(byTestId('connection-key-hint')?.textContent?.trim()).toBe('•••• 8f21');
-    expect(byTestId('connection-credential-storage')?.textContent).toContain('(stored on this machine)');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Provider sign-in · Kimi Code CLI sign-in');
-    selectTab('Credentials');
-    expect(byTestId('credentials-key-mask')?.textContent?.trim()).toBe('•••• 8f21');
-  });
-
   it('an OAuth connection without a fallback key (Codex) shows no key hint on Overview', () => {
     render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', keyHint: '•••• 8f21' }) });
     expect(byTestId('connection-key-hint')).toBeNull();
-  });
-
-  it('passes the in-app Kimi Code sign-in to the Credentials tab', () => {
-    render({ connection: connection({ authMode: 'oauth', credentialSource: 'none', hasKey: false }),
-      kimiLogin: { status: 'awaiting-browser', userCode: 'FAKE-1234' } });
-    selectTab('Credentials');
-    expect(byTestId('credentials-kimi')).not.toBeNull();
-    expect(byTestId('kimi-login-code')?.textContent?.trim()).toBe('FAKE-1234');
   });
 
   it('an unreadable stored key (final review M-6) reads as unknown on Overview and Credentials, never "No key stored", and Retry re-reads', () => {
@@ -221,7 +196,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it.each([
-    ['Kimi Code', 'KC'],
+    ['Z.AI', 'ZA'],
     ['sovereigneg', 'SO'],
     ['OpenAI Codex', 'OC'],
     ['', '?'],
@@ -252,7 +227,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it.each([
-    ['an API-key connection', KIMI_CODE],
+    ['an API-key connection', Z_AI],
     ['the Claude CLI subscription', CLAUDE_CLI],
   ])('Credentials of %s holds every credential path: the tab body, no setup fallback', (_name, value) => {
     render({ connection: value, canEdit: true });
@@ -266,7 +241,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   it('relays the Credentials tab requests', () => {
     const deleted = jest.fn();
     fixture.componentInstance.deleteKeyRequested.subscribe(deleted);
-    render({ connection: KIMI_CODE });
+    render({ connection: Z_AI });
     selectTab('Credentials');
     byTestId('credentials-delete')?.click(); fixture.detectChanges();
     byTestId('credentials-delete-confirm-button')?.click();
@@ -274,7 +249,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it.each([
-    ['an API-key connection', KIMI_CODE],
+    ['an API-key connection', Z_AI],
     ['the Claude CLI subscription', CLAUDE_CLI],
   ])('Models & Tiers of %s holds every tier edit: the tab body, no setup fallback', (_name, value) => {
     render({ connection: value, canEdit: true });
@@ -297,7 +272,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it('the Models & Tiers tab shows a busy skeleton until its tiers load', () => {
-    render({ connection: KIMI_CODE });
+    render({ connection: Z_AI });
     selectTab('Models & Tiers');
     expect(byTestId('models-skeleton')?.getAttribute('aria-busy')).toBe('true');
   });
@@ -305,7 +280,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   it('Close, Esc and the header close button all request closure', () => {
     const closed = jest.fn();
     fixture.componentInstance.closed.subscribe(closed);
-    render({ connection: KIMI_CODE });
+    render({ connection: Z_AI });
     byTestId('connection-drawer-close')?.click();
     query('[role="dialog"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     byTestId('native-drawer-close')?.click();
@@ -316,7 +291,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   it('requests closure when the Overview role link opens its deep link', () => {
     const closed = jest.fn();
     fixture.componentInstance.closed.subscribe(closed);
-    render({ connection: KIMI_CODE });
+    render({ connection: Z_AI });
     const overview = fixture.debugElement.query((node) => node.name === 'ptah-connection-overview-tab');
     overview.triggerEventHandler('roleLinkOpened');
     expect(closed).toHaveBeenCalledTimes(1);
@@ -326,11 +301,19 @@ describe('ConnectionDetailDrawerComponent', () => {
     render({ connection: SOVEREIGNEG });
     selectTab('Advanced');
     expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Advanced');
-    render({ connection: KIMI_CODE });
+    render({ connection: Z_AI });
     expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Overview & Used By');
   });
 
   describe('Accounts tab', () => {
+    it('keeps named Claude accounts out of the Copilot drawer on Electron', () => {
+      render({
+        connection: connection({ id: 'copilot-cli', name: 'GitHub Copilot', authMode: 'cli' }),
+        accountsAvailable: true,
+      });
+      expect(tabLabels()).toEqual(['Overview & Used By', 'Credentials', 'Models & Tiers']);
+    });
+
     it('is absent when the host does not serve named accounts', () => {
       render({ connection: CLAUDE_CLI, accountsAvailable: false });
       expect(tabLabels()).not.toContain('Accounts');
@@ -339,7 +322,7 @@ describe('ConnectionDetailDrawerComponent', () => {
     it('is second for the Claude subscription when available, and absent for other kinds', () => {
       render({ connection: CLAUDE_CLI, accountsAvailable: true });
       expect(tabLabels()).toEqual(['Overview & Used By', 'Accounts', 'Credentials', 'Models & Tiers']);
-      render({ connection: KIMI_CODE });
+      render({ connection: Z_AI });
       expect(tabLabels()).not.toContain('Accounts');
     });
 
@@ -349,7 +332,7 @@ describe('ConnectionDetailDrawerComponent', () => {
       expect(query('ptah-accounts-tab')).not.toBeNull();
       expect(byTestId('connection-setup-copy')).toBeNull();
       expect(byTestId('connection-edit-in-setup')).toBeNull();
-      render({ connection: KIMI_CODE });
+      render({ connection: Z_AI });
       render({ connection: CLAUDE_CLI });
       expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Overview & Used By');
       expect(query('ptah-accounts-tab')).toBeNull();
@@ -374,7 +357,7 @@ describe('ConnectionDetailDrawerComponent', () => {
         render({ initialTab: 'accounts', connection: CLAUDE_CLI, accountsAvailable: false });
         expect(selectedTab()).toBe('Overview & Used By');
         expect(query('ptah-accounts-tab')).toBeNull();
-        render({ connection: KIMI_CODE, accountsAvailable: true });
+        render({ connection: Z_AI, accountsAvailable: true });
         expect(selectedTab()).toBe('Overview & Used By');
       });
 
@@ -382,7 +365,7 @@ describe('ConnectionDetailDrawerComponent', () => {
         render({ initialTab: 'accounts', connection: CLAUDE_CLI, accountsAvailable: true });
         selectTab('Credentials');
         expect(selectedTab()).toBe('Credentials');
-        render({ connection: KIMI_CODE });
+        render({ connection: Z_AI });
         expect(selectedTab()).toBe('Overview & Used By');
         render({ connection: CLAUDE_CLI });
         expect(selectedTab()).toBe('Accounts');

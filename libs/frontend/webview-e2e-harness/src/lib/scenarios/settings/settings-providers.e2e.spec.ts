@@ -29,7 +29,6 @@ import {
   openMainAgentPopover,
   providersTab,
   visibleEnabled,
-  withAuthStatus,
 } from './settings-drawer.reach';
 
 test.use({ useAppBuild: true });
@@ -44,8 +43,9 @@ const KINDS: readonly {
   readonly tabs: readonly string[];
 }[] = [
   { kind: 'claude-cli', card: 'Claude (Subscription)', tabs: BASE_TABS },
-  { kind: 'api-key', card: 'Kimi Code', tabs: BASE_TABS },
+  { kind: 'api-key', card: 'Z.AI (GLM)', tabs: BASE_TABS },
   { kind: 'oauth', card: 'OpenAI Codex', tabs: BASE_TABS },
+  { kind: 'provider-session', card: 'GitHub Copilot', tabs: BASE_TABS },
   { kind: 'custom', card: 'sovereigneg', tabs: [...BASE_TABS, 'Advanced'] },
 ];
 
@@ -96,32 +96,22 @@ for (const host of HOSTS) {
     test('drawer Credentials: Delete key sends auth:deleteStoredKey after the inline confirm', async ({
       page,
     }) => {
-      await credentialsOf(page, 'Kimi Code');
+      await credentialsOf(page, 'Z.AI (GLM)');
       await confirmWrite(
         page,
         'credentials-delete',
         'credentials-delete-confirm-button',
         'auth:deleteStoredKey',
-        { providerId: 'kimi-code' },
+        { providerId: 'z-ai' },
         'Stored key deleted.',
       );
       await closeConnectionDrawer(page);
     });
 
-    test('drawer Credentials: GitHub Copilot Sign out sends auth:copilotLogout after the inline confirm', async ({
-      page,
-    }) => {
-      await withAuthStatus(page, { copilotAuthenticated: true }, async () => {
-        await credentialsOf(page, 'GitHub Copilot');
-        await confirmWrite(
-          page,
-          'credentials-sign-out',
-          'credentials-sign-out-confirm-button',
-          'auth:copilotLogout',
-          {},
-          'Signed out.',
-        );
-      });
+    test('Copilot credentials point to CLI sign-in and offer a status check', async ({ page }) => {
+      await credentialsOf(page, 'GitHub Copilot');
+      await expect(page.getByTestId('credentials-provider-session')).toContainText('/login');
+      await expect(page.getByTestId('credentials-provider-session-check')).toBeVisible();
     });
 
     test('Connect provider opens an unselected wizard and selecting a provider creates a draft', async ({
@@ -230,12 +220,12 @@ for (const host of HOSTS) {
       const before = getFixtureState(page).calls.length;
       await choosePtahSelect(
         popover.locator('[data-testid="main-agent-provider"]'),
-        'Kimi Code \u00b7 OAuth',
+        'Z.AI (GLM) \u00b7 API key',
       );
       await expect(
         popover.locator('[data-testid="main-agent-provider-copy"]'),
       ).toHaveText(
-        'New main-agent requests use Kimi Code. Changing the provider ends running chat sessions in this workspace.',
+        'New main-agent requests use Z.AI (GLM). Changing the provider ends running chat sessions in this workspace.',
       );
       await visibleEnabled(
         popover.getByRole('button', {
@@ -386,13 +376,13 @@ for (const host of HOSTS) {
             latencyMs: 92,
             checkedAt: new Date().toISOString(),
           };
-          state.connectionChecks.set('kimi-code', check);
+          state.connectionChecks.set('z-ai', check);
           return check;
         },
       });
       await waitForSettled(page);
       await providersTab(page);
-      await openCardDrawer(page, 'Kimi Code');
+      await openCardDrawer(page, 'Z.AI (GLM)');
       const check = page.locator('[data-testid="connection-check"]');
       await check.focus();
       await page.keyboard.press('Enter');
@@ -415,7 +405,7 @@ for (const host of HOSTS) {
         page.locator('[data-testid="connection-detail-drawer"]'),
       ).toHaveCount(0);
       await expect(
-        card(page, 'Kimi Code').locator(
+        card(page, 'Z.AI (GLM)').locator(
           '[data-testid="provider-card-details-trigger"]',
         ),
       ).toBeFocused();
@@ -427,7 +417,7 @@ for (const host of HOSTS) {
       page,
       fixtureServer,
     }) => {
-      // The host rejects Kimi Code's key on the first check and verifies it on the next one.
+      // The host rejects Z.AI (GLM)'s key on the first check and verifies it on the next one.
       let calls = 0;
       await bootSettings(page, fixtureServer.url, host, 'anubis', {
         'auth:checkConnection': (params: unknown) => {
@@ -448,37 +438,37 @@ for (const host of HOSTS) {
                   latencyMs: 92,
                   checkedAt: new Date().toISOString(),
                 };
-          state.connectionChecks.set('kimi-code', check);
+          state.connectionChecks.set('z-ai', check);
           return check;
         },
       });
       await waitForSettled(page);
       await providersTab(page);
-      const kimiCode = card(page, 'Kimi Code');
-      await expect(kimiCode).toHaveAttribute('data-state', 'connected');
+      const zAi = card(page, 'Z.AI (GLM)');
+      await expect(zAi).toHaveAttribute('data-state', 'connected');
       // B38-1: the drawer's failed check is the card's state too ("Check failed" + Retry, no host text).
-      await openCardDrawer(page, 'Kimi Code');
+      await openCardDrawer(page, 'Z.AI (GLM)');
       let before = getFixtureState(page).calls.length;
       await page.locator('[data-testid="connection-check"]').click();
       await expectCall(page, before, 'auth:checkConnection', {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
       });
       await expect(
         page.locator('[data-testid="connection-status"]'),
       ).toHaveText('Check failed');
       await closeConnectionDrawer(page);
-      await expect(kimiCode).toHaveAttribute('data-state', 'check-failed');
-      await expect(kimiCode.locator('[data-testid="status-copy"]')).toHaveText(
+      await expect(zAi).toHaveAttribute('data-state', 'check-failed');
+      await expect(zAi.locator('[data-testid="status-copy"]')).toHaveText(
         'Check failed',
       );
-      await expect(kimiCode).not.toContainText('rejected');
-      // B38-2: the card's Retry runs auth:checkConnection for Kimi Code alone, not a page refresh.
+      await expect(zAi).not.toContainText('rejected');
+      // B38-2: the card's Retry runs auth:checkConnection for Z.AI (GLM) alone, not a page refresh.
       before = getFixtureState(page).calls.length;
-      await kimiCode.locator('[data-testid="btn-retry"]').click();
+      await zAi.locator('[data-testid="btn-retry"]').click();
       await expectCall(page, before, 'auth:checkConnection', {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
       });
-      await expect(kimiCode).toHaveAttribute('data-state', 'connected');
+      await expect(zAi).toHaveAttribute('data-state', 'connected');
       expect(
         getFixtureState(page)
           .calls.slice(before)
@@ -486,7 +476,7 @@ for (const host of HOSTS) {
       ).toHaveLength(1);
       // Focus stays on the card (its action left the face while it read "Checking…").
       await expect(
-        kimiCode.locator('[data-testid="provider-card-details-trigger"]'),
+        zAi.locator('[data-testid="provider-card-details-trigger"]'),
       ).toBeFocused();
     });
   });

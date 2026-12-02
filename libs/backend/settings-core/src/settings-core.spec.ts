@@ -1080,19 +1080,19 @@ describe('ModelSettings.selectedModel — scope and provider key', () => {
       authMethod: 'thirdParty',
       anthropicProviderId: 'openrouter',
       [MODEL_KEY]: 'or-model',
-      'provider.thirdParty.kimi-code.selectedModel': 'k3',
+      'provider.thirdParty.z-ai.selectedModel': 'glm-5.2',
     });
     const settings = new ModelSettings(store, resolver);
     const seen: string[] = [];
     const sub = settings.selectedModel.watch((value) => seen.push(value));
     expect(seen.at(-1)).toBe('or-model');
 
-    await resolver.write('anthropicProviderId', 'kimi-code', 'workspace', true);
-    expect(seen.at(-1)).toBe('k3');
+    await resolver.write('anthropicProviderId', 'z-ai', 'workspace', true);
+    expect(seen.at(-1)).toBe('glm-5.2');
 
     // A model written at workspace scope for the new provider is seen too.
-    await settings.selectedModel.set('k3.1-pro', 'workspace');
-    expect(seen.at(-1)).toBe('k3.1-pro');
+    await settings.selectedModel.set('glm-5.3', 'workspace');
+    expect(seen.at(-1)).toBe('glm-5.3');
 
     // The previous provider's key is no longer watched.
     const count = seen.length;
@@ -1147,8 +1147,8 @@ describe('ModelSettings.selectedModel — scope and provider key', () => {
     ['openrouter', 'openrouter', MODEL_KEY],
     [
       'oauth',
-      'github-copilot',
-      'provider.thirdParty.github-copilot.selectedModel',
+      'copilot-cli',
+      'provider.thirdParty.copilot-cli.selectedModel',
     ],
     ['claude-cli', undefined, 'provider.claudeCli.selectedModel'],
     ['thirdParty', undefined, MODEL_KEY],

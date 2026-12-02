@@ -17,7 +17,7 @@
  * - Non-proxy providers (direct Anthropic, Ollama / Ollama Cloud, Z.AI, and
  *   other api-key passthroughs) get a fully isolated snapshot — these
  *   work concurrently across workspaces after this change.
- * - Proxy-based providers (Copilot OAuth, OpenRouter/Sakana/LM
+ * - Proxy-based providers (OpenRouter/Sakana/LM
  *   Studio translation proxies) require a running local proxy. Phase 3: this
  *   resolver acquires a pooled proxy from {@link ProviderProxyPool} (one
  *   instance per provider configuration, shared by the workspaces on it,
@@ -83,11 +83,6 @@ import {
 import { API_KEY_RECOVERY_HINT } from './auth-method.utils';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 import { OLLAMA_AUTH_TOKEN_PLACEHOLDER } from '../providers/local';
-import type { ICopilotAuthService } from '../providers/copilot';
-import {
-  KIMI_CODE_PROVIDER_ID,
-  type IKimiCodeAuthService,
-} from '../providers/kimi-code';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
@@ -120,6 +115,36 @@ export function isConcreteModelId(id: string | null | undefined): boolean {
     lower !== 'opus' &&
     lower !== 'sonnet' &&
     lower !== 'haiku'
+  );
+}
+
+/**
+ * True when `id` is a bare SDK tier alias (`default`, `opus`, `sonnet`,
+ * `haiku`), case-insensitively.
+ */
+export function isTierAliasModelId(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  return trimmed.length > 0 && !isConcreteModelId(trimmed);
+}
+
+/**
+ * Setup model admission for one auth method. Every provider accepts a
+ * concrete model id. Direct Anthropic (`claudeCli` / `apiKey`) also accepts a
+ * bare tier alias: it has no registry `defaultTiers` and no live catalogue to
+ * turn the alias into a dated id, and the Claude Agent SDK/CLI resolves the
+ * alias itself, the same way the chat path sends it (`ModelResolver.resolve`
+ * keeps the alias for `isDirectAnthropic`). Third-party providers still need a
+ * concrete id: a bare alias there is sent verbatim and the endpoint rejects it.
+ */
+export function isSetupModelIdForAuth(
+  id: string | null | undefined,
+  authMethod: ActiveAuth['authMethod'],
+): boolean {
+  if (isConcreteModelId(id)) return true;
+  return (
+    (authMethod === 'claudeCli' || authMethod === 'apiKey') &&
+    isTierAliasModelId(id)
   );
 }
 
@@ -224,12 +249,8 @@ export class WorkspaceProviderProfileResolver {
     private readonly codexHome: CodexHomeResolver,
     @inject(ClaudeAmbientLoginStatusReader)
     ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH, { isOptional: true })
-    private readonly copilotAuth?: ICopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
     private readonly openRouterAuth?: IOpenRouterAuthService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    private readonly kimiCodeAuth?: IKimiCodeAuthService,
   ) {
     this.credentialProbe = {
       hasAnthropicApiKey: async () =>
@@ -546,12 +567,40 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
+   * Build the isolated profile for an EXPLICIT third-party provider id,
+   * instead of whichever provider `workspacePath` resolves to. Used by a
+   * caller that pins its own provider rather than following the workspace's
+   * active one (#1531 Phase A: a scheduled job's `providerId`).
+   *
+   * `authMethod: 'thirdParty'` is always correct here: `buildProfile` only
+   * reads `authMethod` to pick the direct-Anthropic branches (`claudeCli` /
+   * `apiKey`), and an explicit provider id is never direct Anthropic — the
+   * caller validates that before this is reached (`#1531`'s
+   * `assertProviderId`). Codex and provider-session ids still reject inside
+   * `buildProfile`, same as `buildProfileForPath`.
+   */
+  async buildProfileForProvider(
+    providerId: string,
+    workspacePath: string,
+    requestedModel: string,
+  ): Promise<ProviderProfile | undefined> {
+    return this.buildProfile(
+      { authMethod: 'thirdParty', providerId },
+      workspacePath,
+      requestedModel,
+    );
+  }
+
+  /**
    * Build an isolated {@link ProviderProfile} for Setup execution with a
    * discriminated error classification (`undefined` never classifies auth).
    *
    * Guarantees:
-   * - `concreteModel` must be a concrete model ID (never `'default'` or a tier
-   *   alias) and is assigned directly without `resolveModel` rewriting.
+   * - `concreteModel` must be a concrete model ID and is assigned directly
+   *   without `resolveModel` rewriting. The one exception is direct Anthropic
+   *   (`claudeCli` / `apiKey`), which also accepts a bare tier alias
+   *   (`default`/`opus`/`sonnet`/`haiku`) that the Claude CLI resolves itself
+   *   ({@link isSetupModelIdForAuth}).
    * - Direct `apiKey` uses {@link resolveDirectApiKey} (stored or env
    *   `ANTHROPIC_API_KEY`).
    * - `claudeCli` requires `credentialProbe.isClaudeCliConnected()`.
@@ -575,10 +624,17 @@ export class WorkspaceProviderProfileResolver {
       return { ok: false, kind: 'invalid', cause: 'provider-unsupported' };
     }
 
-    const model = typeof concreteModel === 'string' ? concreteModel.trim() : '';
-    if (!isConcreteModelId(model)) {
+    const trimmedModel =
+      typeof concreteModel === 'string' ? concreteModel.trim() : '';
+    if (!isSetupModelIdForAuth(trimmedModel, authMethod)) {
       return { ok: false, kind: 'invalid', cause: 'model-stale' };
     }
+    // A direct-Anthropic tier alias is sent lowercase, the form the SDK and
+    // `modelResolver.resolve` use, so the dispatch check below cannot fail on
+    // case alone (`Sonnet` → `sonnet`).
+    const model = isTierAliasModelId(trimmedModel)
+      ? trimmedModel.toLowerCase()
+      : trimmedModel;
 
     let profile: ProviderProfile;
     if (authMethod === 'claudeCli') {
@@ -759,50 +815,6 @@ export class WorkspaceProviderProfileResolver {
   ): Promise<boolean> {
     if (provider.authType === 'none') {
       return true;
-    }
-    if (providerId === 'github-copilot') {
-      if (!this.copilotAuth) return false;
-      try {
-        return (
-          (await this.copilotAuth.isAuthenticated()) ||
-          (await this.copilotAuth.tryRestoreAuth())
-        );
-      } catch (error: unknown) {
-        // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
-        this.logger.warn(
-          '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
-          {
-            providerId: 'github-copilot',
-            error: error instanceof Error ? error.name : 'unknown',
-          },
-        );
-        return false;
-      }
-    }
-    if (providerId === KIMI_CODE_PROVIDER_ID) {
-      if (this.kimiCodeAuth) {
-        try {
-          await this.kimiCodeAuth.ensureFresh();
-        } catch {
-          // A refresh failure is not fatal when a stored API key fallback exists.
-        }
-        try {
-          return await this.kimiCodeAuth.isAuthenticated();
-        } catch (error: unknown) {
-          // degradation-audit: reported - logged here; Setup resolution then reports not signed in.
-          this.logger.warn(
-            '[WorkspaceProviderProfileResolver] Sign-in check failed; Setup treats the provider as not signed in',
-            {
-              providerId: providerId,
-              error: error instanceof Error ? error.name : 'unknown',
-            },
-          );
-          return false;
-        }
-      }
-      return Boolean(
-        (await this.authSecrets.getProviderKey(providerId))?.trim(),
-      );
     }
     if (providerId === 'openrouter') {
       if (this.openRouterAuth) {
@@ -1063,7 +1075,7 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
-   * Proxy-based providers (Copilot/Codex OAuth proxies; OpenRouter/Sakana/LM
+   * Proxy-based providers (OpenRouter/Sakana/LM
    * Studio translation proxies). Phase 3: acquire a pooled proxy from
    * {@link ProviderProxyPool} — one instance per provider configuration on its
    * own ephemeral port, shared by the workspaces on that configuration — so

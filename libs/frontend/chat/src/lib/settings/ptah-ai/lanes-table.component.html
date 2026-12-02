@@ -25,9 +25,9 @@
       <col class="lane-order" />
       <col class="lane-identity" />
       <col class="lane-status" />
+      <col class="lane-model" />
       <col class="lane-permission" />
       <col class="lane-network" />
-      <col class="lane-model" />
       <col class="lane-enabled" />
       <col class="lane-expander" />
     </colgroup>
@@ -37,9 +37,9 @@
       <th scope="col">Order</th>
       <th scope="col">Lane</th>
       <th scope="col">Status</th>
+      <th scope="col" [hidden]="table.collapsed() && !modelColumn()">Model</th>
       <th scope="col" ptahCollapsible>Permission</th>
       <th scope="col" ptahCollapsible>Network</th>
-      <th scope="col" [hidden]="table.collapsed() && !modelColumn()">Model</th>
       <th scope="col">Enabled</th>
       <th scope="col" class="lane-expander">
         <span class="sr-only">Details</span>
@@ -344,6 +344,26 @@
             </ptah-table-row-actions>
           </div>
         </td>
+        <!-- Model sits right after Status (TASK_2026_2371): it is the lane setting users change most. -->
+        <td
+          [hidden]="table.collapsed() && !modelColumn()"
+          [attr.title]="modelOf(row).title"
+          data-testid="cli-matrix-model"
+          class="ptah-table-control-cell"
+        >
+          @if (!table.collapsed() || modelColumn()) {
+            <ptah-lane-model-effort-cell
+              [row]="row"
+              place="cell"
+              [openField]="openFieldOf(row, 'cell')"
+              [interactive]="row.interactive"
+              [canWrite]="canWrite()"
+              [busy]="rowBusy(row)"
+              (toggled)="togglePopover(row, $event, 'cell')"
+              (closed)="closePopover()"
+            />
+          }
+        </td>
         <td ptahCollapsible ptahControlCell class="ptah-table-control-cell">
           @if (row.kind === 'system') {
             <ptah-cli-lane-default-cell
@@ -394,25 +414,6 @@
                 {{ inherited().network }} <span class="lanes-inherited-tag">(default)</span>
               </span>
             </span>
-          }
-        </td>
-        <td
-          [hidden]="table.collapsed() && !modelColumn()"
-          [attr.title]="modelOf(row).title"
-          data-testid="cli-matrix-model"
-          class="ptah-table-control-cell"
-        >
-          @if (!table.collapsed() || modelColumn()) {
-            <ptah-lane-model-effort-cell
-              [row]="row"
-              place="cell"
-              [openField]="openFieldOf(row, 'cell')"
-              [interactive]="row.interactive"
-              [canWrite]="canWrite()"
-              [busy]="rowBusy(row)"
-              (toggled)="togglePopover(row, $event, 'cell')"
-              (closed)="closePopover()"
-            />
           }
         </td>
         <td ptahControlCell>

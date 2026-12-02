@@ -27,7 +27,7 @@ The [built-in MCP server](/mcp-and-skills/built-in-mcp-server/) gives agents a s
 
 ## CLI agents
 
-Tools to start, watch, message, and stop CLI agent lanes: `ptah_agent_list`, `ptah_agent_spawn`, `ptah_agent_status`, `ptah_agent_wait`, `ptah_agent_read`, `ptah_agent_message`, `ptah_agent_message_status`, `ptah_agent_report`, `ptah_agent_stop`. This group also has `ptah_run_check` and the `ptah_session_*` tools.
+Tools to start, watch, message, and stop CLI agent lanes: `ptah_agent_list`, `ptah_agent_spawn`, `ptah_agent_status`, `ptah_agent_read`, `ptah_agent_message`, `ptah_agent_message_status`, `ptah_agent_report`, `ptah_agent_stop`. This group also has `ptah_run_check` and the `ptah_session_*` tools.
 
 The [agent-lanes skill](/mcp-and-skills/skills/#skill-dependencies) defines how the orchestration skills use these tools.
 

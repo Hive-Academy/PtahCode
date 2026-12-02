@@ -11,8 +11,7 @@
  *
  * A copied access token must still be valid for the recording deadline plus
  * ten minutes plus the Codex expiry skew (`CODEX_TOKEN_EXPIRY_SKEW_MS`).
- * The expiry is the JWT `exp` claim on `tokens.access_token`
- * (`codex-provider.types.ts`). Token text is never logged.
+ * The expiry is the JWT `exp` claim on the copied access token.
  */
 
 import { createHash } from 'node:crypto';
@@ -32,7 +31,6 @@ import { isAbsolute, join } from 'node:path';
 import { CODEX_TOKEN_EXPIRY_SKEW_MS } from '@ptah-extension/shared';
 
 import { isPathInside } from '../../bench-data';
-import { OAUTH_TOKEN_ENDPOINT_SETTING } from '../runner/runner-plan';
 
 /** Launch-env key. Not an isolation key, so `launchBenchHost` accepts it. */
 export const CODEX_AUTH_SOURCE_ENV = 'PTAH_BENCH_CODEX_AUTH_SOURCE';
@@ -45,54 +43,18 @@ export const RECORDING_DEADLINE_ENV = 'PTAH_BENCH_RECORDING_DEADLINE_MS';
 /** Extra lifetime required beyond the recording deadline. */
 export const RECORDING_EXPIRY_SLACK_MS = 10 * 60 * 1000;
 
-/**
- * Unreachable loopback URL written to `ptah.provider.openai-codex.oauthTokenEndpoint`
- * in record mode. Port 9 is discarded, so a token refresh fails before it can
- * reach `https://auth.openai.com/oauth/token` (`getOAuthTokenEndpoint`).
- */
-export const UNREACHABLE_OAUTH_TOKEN_ENDPOINT =
-  'http://127.0.0.1:9/oauth/token';
-
 /** Settings which select the copied Codex OAuth login for SDK initialization. */
 export const RECORD_MODE_ACTIVE_AUTH_SETTINGS = {
   authMethod: 'thirdParty',
   anthropicProviderId: 'openai-codex',
 } as const;
 
-/**
- * CLI product config the engine reads at boot (`cli-workspace-provider.ts`
- * `loadConfigSync`: `{userDataPath}/config.json`, section object `ptah`).
- * `oauthTokenEndpoint` is not a file-based settings key, so it is not
- * `settings.json`.
- */
-export const ISOLATED_PRODUCT_CONFIG_FILE = 'config.json';
-
-/**
- * CLI file-routed settings (`authMethod` and `anthropicProviderId`) live here,
- * not in {@link ISOLATED_PRODUCT_CONFIG_FILE}.
- */
+/** CLI file-routed settings for the benchmark's active auth selection. */
 export const ISOLATED_FILE_SETTINGS_FILE = 'settings.json';
 
-/**
- * Seed the Codex active-auth selection and unreachable token URL before
- * `withEngine` starts. The CLI routes the active-auth keys through
- * `PtahFileSettingsManager`, so they must be top-level values in
- * `settings.json`; the non-file-routed OAuth endpoint remains under `ptah` in
- * `config.json`. Both files are merged so unrelated isolated settings survive.
- */
-export function seedRecordModeOAuthEndpoint(userDataPath: string): void {
+/** Seed the active auth selection before the isolated engine starts. */
+export function seedRecordModeAuthSettings(userDataPath: string): void {
   mkdirSync(userDataPath, { recursive: true });
-  const configPath = join(userDataPath, ISOLATED_PRODUCT_CONFIG_FILE);
-  const config = readIsolatedJsonObject(configPath, 'product config.json');
-  const current = config['ptah'];
-  const section: Record<string, unknown> =
-    current !== null && typeof current === 'object' && !Array.isArray(current)
-      ? { ...(current as Record<string, unknown>) }
-      : {};
-  section[OAUTH_TOKEN_ENDPOINT_SETTING] = UNREACHABLE_OAUTH_TOKEN_ENDPOINT;
-  config['ptah'] = section;
-  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-
   const settingsPath = join(userDataPath, ISOLATED_FILE_SETTINGS_FILE);
   const settings = readIsolatedJsonObject(settingsPath, 'file settings.json');
   Object.assign(settings, RECORD_MODE_ACTIVE_AUTH_SETTINGS);

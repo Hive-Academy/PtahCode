@@ -360,27 +360,6 @@ export class McpGateway implements IMcpGateway {
     return statuses;
   }
 
-  async servedFileServerNames(root: string): Promise<string[]> {
-    if (this.disposed) return [];
-    try {
-      const set = await this.deps.sources.list(root);
-      // Never report `ptah`: the CLI must keep Ptah's own server.
-      return set.servedFileServerNames.filter(
-        (name) => name !== PTAH_MCP_SERVER_NAME,
-      );
-    } catch (error: unknown) {
-      // degradation-audit: reported - logged; suppressing nothing leaves the
-      // CLI's own copies running, which duplicates tools but loses none.
-      this.deps.logger?.warn(
-        'MCP gateway could not resolve served file names',
-        {
-          error: errorName(error),
-        },
-      );
-      return [];
-    }
-  }
-
   // ---- change notification ----------------------------------------------------
 
   onToolsChanged(listener: () => void): IDisposable {
@@ -478,11 +457,19 @@ export class McpGateway implements IMcpGateway {
         this.deps.sources.list(root),
         this.deps.capabilities.resolve(root),
       ]);
-      endpoints = set.endpoints.filter(
-        (endpoint) =>
-          endpoint.serverName !== PTAH_MCP_SERVER_NAME &&
-          isMcpServerEnabled(policy, endpoint.serverName),
-      );
+      endpoints = set.endpoints.filter((endpoint) => {
+        if (endpoint.serverName === PTAH_MCP_SERVER_NAME) return false;
+        if (isMcpServerEnabled(policy, endpoint.serverName)) return true;
+        this.deps.logger?.debug(
+          'MCP gateway excluded a connector disabled by workspace capability policy',
+          {
+            workspaceRoot: root,
+            serverName: endpoint.serverName,
+            reason: 'connector-capability-disabled',
+          },
+        );
+        return false;
+      });
     } catch (error: unknown) {
       // degradation-audit: reported - logged; the last known list keeps
       // serving (or none), and the next list or poll tries again.
@@ -902,9 +889,21 @@ export class McpGateway implements IMcpGateway {
    * and start loading the servers that are not serving. Connected lists
    * refresh on the next `tools/list`. A stdio server is loaded only while its
    * root is in use (S2).
+   *
+   * A root with a read STILL IN FLIGHT is re-read as well, even when it has no
+   * view yet. Its first read resolved the sources before this refresh and is
+   * about to write that older set; starting a newer read makes `overtaken`
+   * discard it (S5). Without this, a `refresh()` during a root's first read
+   * would let a decision the user has just made — a denied stdio command
+   * (#1506), or any uninstall — be missed, and the stale set would serve and
+   * spawn until the next read of that root.
    */
   private async rereadKnownRoots(): Promise<void> {
-    for (const root of [...this.roots.keys()]) {
+    const pending = [...this.roots.keys()];
+    for (const root of this.rootReads.keys()) {
+      if (!this.roots.has(root)) pending.push(root);
+    }
+    for (const root of pending) {
       const view = await this.refreshRoot(root);
       if (view === null || this.disposed) continue;
       const rootInUse = this.rootInUse(root);

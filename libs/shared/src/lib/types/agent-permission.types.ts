@@ -7,12 +7,12 @@
  *
  * Permission Flow:
  *   CopilotSdkAdapter (onPreToolUse hook)
- *     -> CopilotPermissionBridge (emits event)
+ *     -> the agent permission handler (emits event)
  *     -> RPC Layer (broadcasts to webview)
  *     -> AgentMonitorStore (renders dialog)
  *     -> User clicks Allow/Deny
  *     -> RPC Layer (routes back to extension)
- *     -> CopilotPermissionBridge (resolves Promise)
+ *     -> the agent permission handler (resolves Promise)
  *     -> SDK hook returns decision
  */
 

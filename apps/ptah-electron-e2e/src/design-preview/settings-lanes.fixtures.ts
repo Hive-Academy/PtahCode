@@ -93,7 +93,6 @@ export const agentConfig: AgentOrchestrationConfig = {
   cursorApiKeyStored: false,
   cursorApiKeyEnvSet: false,
   codexAutoApprove: true,
-  copilotAutoApprove: false,
   mcpPort: 51820,
   mcpExternalCallerAccess: 'read-only',
   disabledClis: ['copilot'],
@@ -169,8 +168,7 @@ export const staticMocks = {
     hasOpenRouterKey: true,
     codexAuthenticated: true,
     codexTokenStale: false,
-    copilotAuthenticated: true,
-    copilotUsername: 'preview-team',
+    providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot and /login.' } },
   },
   'auth:getApiKeyStatus': {
     providers: [
@@ -196,7 +194,7 @@ export const staticMocks = {
       { id: 'claude-cli', type: 'cli', status: 'connected' },
       { id: 'openrouter', type: 'apiKey', status: 'connected' },
       { id: 'openai-codex', type: 'oauth', status: 'connected' },
-      { id: 'github-copilot', type: 'oauth', status: 'connected' },
+      { id: 'copilot-cli', type: 'cli', status: 'connected' },
     ],
     lastSuccessfulProbeAt: '2026-11-17T00:00:00.000Z',
     lastFailedProbeAt: null,

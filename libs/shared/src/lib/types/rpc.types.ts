@@ -285,6 +285,8 @@ import type {
   ChatDismissResumableSubagentsResult,
   ChatAgentSessionsParams,
   ChatAgentSessionsResult,
+  ChatCancelQueuedStartParams,
+  ChatCancelQueuedStartResult,
 } from './rpc/rpc-chat.types';
 // Carry-over (TASK_2026_865)
 import type {
@@ -369,22 +371,12 @@ import type {
   AuthTestConnectionResponse,
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
-  AuthCopilotLoginParams,
-  AuthCopilotLoginResponse,
-  AuthCopilotLogoutParams,
-  AuthCopilotLogoutResponse,
-  AuthCopilotStatusParams,
-  AuthCopilotStatusResponse,
   AuthCodexLoginParams,
   AuthCodexLoginResponse,
   AuthCodexLoginCancelParams,
   AuthCodexLoginCancelResponse,
   AuthGetCodexReadinessParams,
   AuthGetCodexReadinessResponse,
-  AuthKimiCodeLoginParams,
-  AuthKimiCodeLoginResponse,
-  AuthKimiCodeLoginCancelParams,
-  AuthKimiCodeLoginCancelResponse,
   AuthGetEffectiveRouteParams,
   AuthGetEffectiveRouteResult,
   ConfigGetScopesParams,
@@ -562,6 +554,8 @@ import type {
   McpDirectoryUninstallResult,
   McpDirectoryListInstalledParams,
   McpDirectoryListInstalledResult,
+  McpDirectorySetStdioApprovalParams,
+  McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
   McpDirectorySetSmitheryApiKeyParams,
@@ -1323,6 +1317,10 @@ export interface RpcMethodRegistry
     params: ChatAgentSessionsParams;
     result: ChatAgentSessionsResult;
   };
+  'chat:cancel-queued-start': {
+    params: ChatCancelQueuedStartParams;
+    result: ChatCancelQueuedStartResult;
+  };
   'session:list': { params: SessionListParams; result: SessionListResult };
   'session:load': { params: SessionLoadParams; result: SessionLoadResult };
   'session:delete': {
@@ -1525,18 +1523,6 @@ export interface RpcMethodRegistry
     params: AuthGetAuthStatusParams;
     result: AuthGetAuthStatusResponse;
   };
-  'auth:copilotLogin': {
-    params: AuthCopilotLoginParams;
-    result: AuthCopilotLoginResponse;
-  };
-  'auth:copilotLogout': {
-    params: AuthCopilotLogoutParams;
-    result: AuthCopilotLogoutResponse;
-  };
-  'auth:copilotStatus': {
-    params: AuthCopilotStatusParams;
-    result: AuthCopilotStatusResponse;
-  };
   'auth:codexLogin': {
     params: AuthCodexLoginParams;
     result: AuthCodexLoginResponse;
@@ -1548,14 +1534,6 @@ export interface RpcMethodRegistry
   'auth:getCodexReadiness': {
     params: AuthGetCodexReadinessParams;
     result: AuthGetCodexReadinessResponse;
-  };
-  'auth:kimiCodeLogin': {
-    params: AuthKimiCodeLoginParams;
-    result: AuthKimiCodeLoginResponse;
-  };
-  'auth:kimiCodeLoginCancel': {
-    params: AuthKimiCodeLoginCancelParams;
-    result: AuthKimiCodeLoginCancelResponse;
   };
   'auth:getEffectiveRoute': {
     params: AuthGetEffectiveRouteParams;
@@ -2203,6 +2181,10 @@ export interface RpcMethodRegistry
   'mcpDirectory:listInstalled': {
     params: McpDirectoryListInstalledParams;
     result: McpDirectoryListInstalledResult;
+  };
+  'mcpDirectory:setStdioApproval': {
+    params: McpDirectorySetStdioApprovalParams;
+    result: McpDirectorySetStdioApprovalResult;
   };
   'mcpDirectory:getPopular': {
     params: McpDirectoryGetPopularParams;
@@ -3572,7 +3554,13 @@ export interface VoiceTestConnectionParams {
 export type VoiceTestConnectionResult =
   { ok: true } | { ok: false; error: string; category?: string };
 
+/** A verdict marker must equal a whole trimmed line of the terminal result. */
+export type RequiredOutput =
+  | { kind: 'file'; path: string }
+  | { kind: 'verdict'; marker: string };
+
 export interface ScheduledJobDto {
+  requiredOutputs?: RequiredOutput[] | null;
   id: string;
   name: string;
   cronExpr: string;
@@ -3588,6 +3576,13 @@ export interface ScheduledJobDto {
   createdBy: CronJobCreatorDto;
   /** Status of the most recent run, or null when the job never ran. */
   lastRunStatus: JobRunStatusDto | null;
+  /** Turn budget for a prompt run. `null` keeps the runner's own default. */
+  maxTurns: number | null;
+  /** Provider id this job pins, or `null` to follow the workspace's active
+   * provider. */
+  providerId: string | null;
+  /** Model id/tier this job pins, or `null` for the resolved default. */
+  model: string | null;
 }
 
 /** Origin of a scheduled job (issue #1400). */
@@ -3598,6 +3593,11 @@ export type JobRunStatusDto =
   'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
 export interface JobRunDto {
+  terminalSubtype?: string | null;
+  numTurns?: number | null;
+  stopReason?: string | null;
+  cancelSource?: 'caller-signal' | 'runner-abort' | null;
+  missingOutputs?: string[] | null;
   id: string;
   jobId: string;
   scheduledFor: number;
@@ -3633,12 +3633,16 @@ export interface CronGetResult {
 }
 
 export interface CronCreateParams {
+  requiredOutputs?: RequiredOutput[];
   name: string;
   cronExpr: string;
   timezone?: string;
   prompt: string;
   workspaceRoot?: string | null;
   enabled?: boolean;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 export interface CronCreateResult {
   job: ScheduledJobDto;
@@ -3647,12 +3651,16 @@ export interface CronCreateResult {
 export interface CronUpdateParams {
   id: string;
   patch: {
+    requiredOutputs?: RequiredOutput[];
     name?: string;
     cronExpr?: string;
     timezone?: string;
     prompt?: string;
     workspaceRoot?: string | null;
     enabled?: boolean;
+    maxTurns?: number | null;
+    providerId?: string | null;
+    model?: string | null;
   };
 }
 export interface CronUpdateResult {
@@ -3837,6 +3845,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'chat:pending-questions': true,
   'chat:running-agents': true,
   'chat:agent-sessions': true,
+  'chat:cancel-queued-start': true,
   'chat:resume': true,
   'chat:history-page': true,
   'session:list': true,
@@ -3886,14 +3895,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:saveSettings': true,
   'auth:testConnection': true,
   'auth:getAuthStatus': true,
-  'auth:copilotLogin': true,
-  'auth:copilotLogout': true,
-  'auth:copilotStatus': true,
   'auth:codexLogin': true,
   'auth:codexLoginCancel': true,
   'auth:getCodexReadiness': true,
-  'auth:kimiCodeLogin': true,
-  'auth:kimiCodeLoginCancel': true,
   'auth:getEffectiveRoute': true,
   'auth:checkConnection': true,
   'config:getScopes': true,
@@ -4043,6 +4047,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'mcpDirectory:install': true,
   'mcpDirectory:uninstall': true,
   'mcpDirectory:listInstalled': true,
+  'mcpDirectory:setStdioApproval': true,
   'mcpDirectory:makeGlobal': true,
   'mcpDirectory:getPopular': true,
   'mcpDirectory:setSmitheryApiKey': true,
@@ -4346,6 +4351,17 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'machines:session.continue': true,
   'machines:session.stop': true,
   'machines:permission.respond': true,
+  'machines:draft.create': true,
+  'machines:draft.update': true,
+  'machines:draft.cancel': true,
+  'machines:draft.save': true,
+  'machines:hostKey.observe': true,
+  'machines:hostKey.confirm': true,
+  'machines:tunnel.install': true,
+  'machines:tunnel.cleanup': true,
+  'machines:inventory': true,
+  'machines:storage.preflight': true,
+  'machines:profile.apply': true,
 };
 
 /**

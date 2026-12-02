@@ -238,14 +238,14 @@ describe('MultiPhaseAnalysisService', () => {
     );
     broadcastMessage = jest.fn();
     resolveLlm = jest.fn<IWorkspaceLlmResolver['resolveForPath']>(async () => ({
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       model: 'snapshot-model',
       auth: SNAPSHOT_AUTH,
     }));
     resolveSetup = jest.fn<IWorkspaceLlmResolver['resolveSetup']>(async () => ({
       kind: 'set',
       snapshot: {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         model: 'snapshot-model',
         auth: SNAPSHOT_AUTH,
       },
@@ -290,7 +290,7 @@ describe('MultiPhaseAnalysisService', () => {
     expect(manifest.lifecycle).toBe('completed');
     if (manifest.version === 4) {
       expect(manifest.analysisPair).toEqual({
-        provider: 'kimi-code',
+        provider: 'z-ai',
         model: 'snapshot-model',
       });
     }
@@ -305,7 +305,7 @@ describe('MultiPhaseAnalysisService', () => {
           manifest.workspaceFingerprint.digest,
         );
         expect(phase.input?.promptSha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(phase.input?.provider).toBe('kimi-code');
+        expect(phase.input?.provider).toBe('z-ai');
         expect(phase.input?.model).toBe('snapshot-model');
         expect(phase.verification.status).toBe('verified');
         expect(phase.verification.outputSha256).toBe(
@@ -542,7 +542,7 @@ describe('MultiPhaseAnalysisService', () => {
         lifecycle: 'paused',
         // Same provider + model the snapshot resolves — a resumable run.
         model: 'snapshot-model',
-        analysisPair: { provider: 'kimi-code', model: 'snapshot-model' },
+        analysisPair: { provider: 'z-ai', model: 'snapshot-model' },
         totalDurationMs: 5_000,
         workspaceFingerprint: fingerprint,
         phases: {
@@ -558,7 +558,7 @@ describe('MultiPhaseAnalysisService', () => {
                 JSON.stringify([prompts.systemPrompt, prompts.userPrompt]),
               ),
               priorPhaseSha256: null,
-              provider: 'kimi-code',
+              provider: 'z-ai',
               model: 'snapshot-model',
             },
             verification: {
@@ -907,7 +907,7 @@ describe('MultiPhaseAnalysisService', () => {
       await storage.writeManifest(SLUG_DIR, {
         ...paused,
         model: 'old-provider-model',
-        analysisPair: { provider: 'kimi-code', model: 'old-provider-model' },
+        analysisPair: { provider: 'z-ai', model: 'old-provider-model' },
       });
       await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
       scenarios = FILES.map((file) => agentWritesFile(file));
@@ -1014,7 +1014,7 @@ describe('MultiPhaseAnalysisService', () => {
       expect(execute).toHaveBeenCalledTimes(4);
       expect(manifest.phases['project-profile'].attempt).toBe(2);
       expect(manifest.phases['project-profile'].input?.provider).toBe(
-        'kimi-code',
+        'z-ai',
       );
       expect(await fs.readFile(join(SLUG_DIR, FILES[0]))).not.toBe(
         'OLD PROFILE',
@@ -1040,7 +1040,7 @@ describe('MultiPhaseAnalysisService', () => {
       const manifest = result.value as MultiPhaseManifestV4;
       expect(execute).toHaveBeenCalledTimes(4);
       expect(manifest.phases['project-profile'].input?.provider).toBe(
-        'kimi-code',
+        'z-ai',
       );
     });
 
@@ -1064,12 +1064,12 @@ describe('MultiPhaseAnalysisService', () => {
       expect(manifest.version).toBe(4);
       expect(manifest.runId).not.toBe('RUN-KEEP');
       expect(manifest.analysisPair).toEqual({
-        provider: 'kimi-code',
+        provider: 'z-ai',
         model: 'snapshot-model',
       });
       expect(execute).toHaveBeenCalledTimes(4);
       for (const config of PHASE_CONFIGS) {
-        expect(manifest.phases[config.id].input?.provider).toBe('kimi-code');
+        expect(manifest.phases[config.id].input?.provider).toBe('z-ai');
       }
       expect(await fs.readFile(join(SLUG_DIR, FILES[0]))).not.toBe(
         'OLD PROFILE',
@@ -1463,11 +1463,11 @@ describe('MultiPhaseAnalysisService', () => {
           resolution: {
             kind: 'invalid' as const,
             source: 'setup' as const,
-            provider: 'kimi-code',
+            provider: 'z-ai',
             model: 'kimi-k2',
             cause: 'not-signed-in' as const,
           },
-          expectedSubstrings: ['Setup model', 'kimi-code', 'not-signed-in'],
+          expectedSubstrings: ['Setup model', 'z-ai', 'not-signed-in'],
           forbiddenSubstrings: ['Workspace model'],
         },
         {
@@ -1882,7 +1882,7 @@ describe('MultiPhaseAnalysisService', () => {
         return {
           kind: 'set',
           snapshot: {
-            providerId: 'kimi-code',
+            providerId: 'z-ai',
             model: 'snapshot-model',
             auth: SNAPSHOT_AUTH,
           },

@@ -13,7 +13,7 @@ export const SETTINGS_EXPORT_VERSION = 1 as const;
  * Provider IDs that store per-provider API keys under
  * `ptah.auth.provider.{id}` in SecretStorage.
  */
-export const KNOWN_PROVIDER_IDS = ['openrouter', 'kimi-code', 'z-ai'] as const;
+export const KNOWN_PROVIDER_IDS = ['openrouter', 'z-ai'] as const;
 
 export type KnownProviderId = (typeof KNOWN_PROVIDER_IDS)[number];
 
@@ -82,7 +82,6 @@ export const KNOWN_CONFIG_KEYS = [
   'agentOrchestration.opencodeModel',
   'agentOrchestration.piModel',
   'agentOrchestration.codexAutoApprove',
-  'agentOrchestration.copilotAutoApprove',
   'agentOrchestration.codexWebSearch',
   'agentOrchestration.codexSandboxMode',
   'agentOrchestration.laneRepeatCallStopAt',
@@ -93,12 +92,6 @@ export const KNOWN_CONFIG_KEYS = [
   'agentOrchestration.performanceRouting',
   'agentOrchestration.routingRules',
   'agentOrchestration.disabledClis',
-  'provider.github-copilot.tokenExchangeUrl',
-  'provider.github-copilot.apiEndpoint',
-  'provider.github-copilot.clientId',
-  'provider.github-copilot.modelTier.opus',
-  'provider.github-copilot.modelTier.sonnet',
-  'provider.github-copilot.modelTier.haiku',
   'provider.openai-codex.oauthApiEndpoint',
   'provider.openai-codex.modelTier.opus',
   'provider.openai-codex.modelTier.sonnet',
@@ -106,9 +99,6 @@ export const KNOWN_CONFIG_KEYS = [
   'provider.openrouter.modelTier.opus',
   'provider.openrouter.modelTier.sonnet',
   'provider.openrouter.modelTier.haiku',
-  'provider.kimi-code.modelTier.opus',
-  'provider.kimi-code.modelTier.sonnet',
-  'provider.kimi-code.modelTier.haiku',
   'provider.z-ai.modelTier.opus',
   'provider.z-ai.modelTier.sonnet',
   'provider.z-ai.modelTier.haiku',

@@ -58,6 +58,7 @@ import {
   formatProviderDisplayName,
   inheritedConsumerProvider,
   providerReadiness,
+  setupInheritedProvider,
   setupModelIssue,
   type ProviderConsumerId,
   type BackgroundConsumerRow,
@@ -269,7 +270,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
                         [label]="row.name"
                         [provider]="currentDraft().provider"
                         [model]="currentDraft().model"
-                        [inheritedProvider]="row.id === 'setup' ? null : inheritedProvider()"
+                        [inheritedProvider]="row.id === 'setup' ? setupInheritedProvider() : inheritedProvider()"
                         [savedProviderFallback]="fallback?.id ?? ''"
                         [defaultTier]="row.defaultTier"
                         [richSelect]="true"
@@ -869,6 +870,20 @@ export class ProviderConsumerAssignmentsComponent {
   protected readonly setupIssue = computed(() =>
     setupModelIssue(this.setupState()),
   );
+  /** The provider Setup's "Active provider (default)" option loads models for (#1546). */
+  protected readonly setupInheritedProvider = computed(() =>
+    setupInheritedProvider(this.setupState(), this.effectiveRoute()),
+  );
+  /**
+   * The pair Save commits. A blank provider is sent as-is: it means "follow
+   * the active provider" with the chosen model, not a pin of whichever
+   * provider is active right now (#1559). Only an explicit provider choice
+   * pins a concrete provider.
+   */
+  private readonly setupDraftPair = computed<ModelPair>(() => ({
+    provider: this.currentDraft().provider,
+    model: this.currentDraft().model,
+  }));
   protected readonly setupDisplayProvider = computed(() => {
     const state = this.setupState();
     if (state?.kind === 'unset') return state.effective.provider;
@@ -881,8 +896,9 @@ export class ProviderConsumerAssignmentsComponent {
       this.busy() ||
       this.state.setupCommit().status === 'saving',
   );
+  /** A blank provider only needs a model: it follows the active provider instead of pinning one (#1559). */
   protected readonly setupDraftComplete = computed(
-    () => !!this.currentDraft().provider && !!this.currentDraft().model,
+    () => !!this.setupDraftPair().model,
   );
   private readinessFor(row: BackgroundConsumerRow) {
     const route = this.state.route().data;
@@ -893,6 +909,7 @@ export class ProviderConsumerAssignmentsComponent {
       route?.providers ?? [],
       !!inheritedId,
       row.unsupportedProviders,
+      row.name,
     );
   }
   protected toggleEdit(id: ProviderConsumerId): void {
@@ -980,7 +997,7 @@ export class ProviderConsumerAssignmentsComponent {
     if (document.activeElement === control) this.setupFocusTarget.set(null);
   }
   protected saveSetupDraft(): void {
-    if (this.setupDraftComplete()) void this.commitSetup(this.currentDraft());
+    if (this.setupDraftComplete()) void this.commitSetup(this.setupDraftPair());
   }
   protected async commitSetup(pair: ModelPair | null | 'undo'): Promise<void> {
     if (this.setupActionsDisabled()) return;

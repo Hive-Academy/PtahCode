@@ -18,6 +18,7 @@ import {
 import { MESSAGE_TYPES, type PermissionLevel } from '@ptah-extension/shared';
 
 import { SdkPermissionHandler } from './sdk-permission-handler';
+import { ASK_USER_QUESTION_IDLE_TIMEOUT_MS } from './permission/ask-user-question.service';
 import {
   UnattendedSessionPolicyRegistry,
   type UnattendedSessionPolicy,
@@ -49,6 +50,7 @@ function makePolicy(
     writableRoot: WRITABLE_ROOT,
     denyWindowMs: 30_000,
     ownerLabel: 'the parent tab',
+    childLabel: 'child (branch)',
     ...overrides,
   };
 }
@@ -57,6 +59,7 @@ function makeHarness(
   options: {
     delivered?: boolean;
     isGatewayTool?: (toolName: string) => boolean;
+    liveSessions?: ReadonlySet<string>;
   } = {},
 ) {
   const logger: MockLogger = createMockLogger();
@@ -93,6 +96,9 @@ function makeHarness(
     undefined,
     options.isGatewayTool
       ? { isGatewayTool: options.isGatewayTool }
+      : undefined,
+    options.liveSessions
+      ? { isSessionLive: (id: string) => options.liveSessions!.has(id) }
       : undefined,
   );
 
@@ -301,25 +307,80 @@ describe('SdkPermissionHandler — unattended session policy', () => {
       expect(h.permissionRequests()).toHaveLength(0);
     });
 
-    it.each(['AskUserQuestion', 'EnterPlanMode'])(
-      '%s still goes through the policy',
-      async (toolName) => {
-        const h = makeHarness();
-        h.registry.register(CHILD_TAB, makePolicy());
+    it('AskUserQuestion still goes through the policy (no live parent)', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy());
 
-        const result = await invoke(
-          h.callbackFor(CHILD_TAB, 'yolo'),
-          toolName,
-          { questions: [] },
-        );
+      const result = await invoke(
+        h.callbackFor(CHILD_TAB, 'yolo'),
+        'AskUserQuestion',
+        { questions: [] },
+      );
 
-        expect(result.behavior).toBe('deny');
-      },
-    );
+      expect(result.behavior).toBe('deny');
+    });
+
+    it('EnterPlanMode is allowed even in YOLO (it is always allowed for a child)', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy());
+
+      const result = await invoke(
+        h.callbackFor(CHILD_TAB, 'yolo'),
+        'EnterPlanMode',
+        {},
+      );
+
+      expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
+    });
+
+    it('ExitPlanMode still routes to the live parent, instead of auto-approving', async () => {
+      const h = makeHarness({ liveSessions: new Set([OTHER_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: OTHER_TAB, childLabel: 'fix (branch)' }),
+      );
+
+      const pending = invoke(
+        h.callbackFor(CHILD_TAB, 'yolo'),
+        'ExitPlanMode',
+        { plan: 'do the thing' },
+      );
+      await flushMicrotasks();
+
+      const requests = h.permissionRequests();
+      expect(requests).toHaveLength(1);
+      expect(requests[0].payload).toMatchObject({
+        toolName: 'ExitPlanMode',
+        tabId: OTHER_TAB,
+        childLabel: 'fix (branch)',
+      });
+
+      const id = requests[0].payload['id'] as string;
+      h.handler.handleResponse(id, { id, decision: 'allow' });
+
+      await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+    });
+
+    it('ExitPlanMode with no live parent falls back to allow, not a silent YOLO auto-approve', async () => {
+      const h = makeHarness();
+      h.registry.register(CHILD_TAB, makePolicy());
+
+      const result = await invoke(
+        h.callbackFor(CHILD_TAB, 'yolo'),
+        'ExitPlanMode',
+        { plan: 'do the thing' },
+      );
+
+      expect(result).toEqual({
+        behavior: 'allow',
+        updatedInput: { plan: 'do the thing' },
+      });
+      expect(h.permissionRequests()).toHaveLength(0);
+    });
   });
 
   describe('denied at once', () => {
-    it('EnterPlanMode: plan mode unavailable, no plan-mode event sent', async () => {
+    it('EnterPlanMode is always allowed, with no plan-mode broadcast', async () => {
       const h = makeHarness();
       h.registry.register(CHILD_TAB, makePolicy());
 
@@ -329,9 +390,9 @@ describe('SdkPermissionHandler — unattended session policy', () => {
         {},
       );
 
-      expect(denyMessage(result)).toContain('Ptah host denied EnterPlanMode because plan mode is unavailable');
-      expect(denyMessage(result)).toContain(WRITABLE_ROOT);
-      expect(result).toMatchObject({ interrupt: false });
+      expect(result).toEqual({ behavior: 'allow', updatedInput: {} });
+      // The single-session PLAN_MODE_CHANGED broadcast would mislabel
+      // whatever tab the user has open; a child's entry stays silent.
       expect(h.sent).toHaveLength(0);
     });
 
@@ -496,6 +557,180 @@ describe('SdkPermissionHandler — unattended session policy', () => {
     });
   });
 
+  describe('routed to a live parent tab', () => {
+    const PARENT_TAB = OTHER_TAB;
+
+    it('AskUserQuestion: routed to the live parent, named with childLabel', async () => {
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB, childLabel: 'fix (branch)' }),
+      );
+
+      const pending = invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+        questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }],
+      });
+      await flushMicrotasks();
+
+      const broadcast = h.sent.find(
+        (m) => m.type === MESSAGE_TYPES.ASK_USER_QUESTION_REQUEST,
+      );
+      expect(broadcast).toBeDefined();
+      expect(broadcast!.payload).toMatchObject({
+        tabId: PARENT_TAB,
+        childLabel: 'fix (branch)',
+      });
+
+      const id = broadcast!.payload['id'] as string;
+      h.handler.handleQuestionResponse({ id, answers: { 'Continue?': 'Yes' } });
+
+      await expect(pending).resolves.toMatchObject({
+        behavior: 'allow',
+        updatedInput: { answers: { 'Continue?': 'Yes' } },
+      });
+    });
+
+    it('ExitPlanMode: routed to the live parent, named with childLabel and bounded by the question idle timeout', async () => {
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB, childLabel: 'fix (branch)' }),
+      );
+
+      const before = Date.now();
+      const pending = invoke(h.callbackFor(CHILD_TAB), 'ExitPlanMode', {
+        plan: 'do the thing',
+      });
+      await flushMicrotasks();
+
+      const requests = h.permissionRequests();
+      expect(requests).toHaveLength(1);
+      expect(requests[0].payload).toMatchObject({
+        toolName: 'ExitPlanMode',
+        tabId: PARENT_TAB,
+        childLabel: 'fix (branch)',
+      });
+      const timeoutAt = requests[0].payload['timeoutAt'] as number;
+      expect(timeoutAt).toBeGreaterThanOrEqual(
+        before + ASK_USER_QUESTION_IDLE_TIMEOUT_MS,
+      );
+
+      const id = requests[0].payload['id'] as string;
+      h.handler.handleResponse(id, { id, decision: 'allow' });
+
+      await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+      expect(
+        h.sent.some((m) => m.type === MESSAGE_TYPES.PLAN_MODE_CHANGED),
+      ).toBe(false);
+    });
+
+    it('ExitPlanMode routed to the parent denies on timeout instead of waiting forever', async () => {
+      jest.useFakeTimers();
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+
+      const pending = invoke(h.callbackFor(CHILD_TAB), 'ExitPlanMode', {
+        plan: 'do the thing',
+      });
+      await flushMicrotasks();
+      jest.advanceTimersByTime(ASK_USER_QUESTION_IDLE_TIMEOUT_MS + 1);
+
+      await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    });
+
+    it('ExitPlanMode routed to the parent aborts cleanly on child stop', async () => {
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+      const ac = new AbortController();
+
+      const pending = invoke(
+        h.callbackFor(CHILD_TAB),
+        'ExitPlanMode',
+        { plan: 'do the thing' },
+        ac.signal,
+      );
+      await flushMicrotasks();
+      ac.abort();
+
+      await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    });
+
+    it('AskUserQuestion: parentRoutingId set but not live falls back to the original deny', async () => {
+      const h = makeHarness({ liveSessions: new Set() });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+
+      const result = await invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+        questions: [],
+      });
+
+      expect(denyMessage(result)).toContain('nobody is watching');
+      expect(h.sent).toHaveLength(0);
+    });
+
+    it('ExitPlanMode: parentRoutingId set but not live falls back to allow', async () => {
+      const h = makeHarness({ liveSessions: new Set() });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+
+      const result = await invoke(h.callbackFor(CHILD_TAB), 'ExitPlanMode', {
+        plan: 'p',
+      });
+
+      expect(result).toEqual({ behavior: 'allow', updatedInput: { plan: 'p' } });
+      expect(h.permissionRequests()).toHaveLength(0);
+    });
+
+    it('a liveness check that throws is treated as not live (fail closed)', async () => {
+      const h = makeHarness();
+      Reflect.set(h.handler, 'sessionLiveness', {
+        isSessionLive: () => {
+          throw new Error('boom');
+        },
+      });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+
+      const result = await invoke(h.callbackFor(CHILD_TAB), 'AskUserQuestion', {
+        questions: [],
+      });
+
+      expect(denyMessage(result)).toContain('nobody is watching');
+    });
+
+    it('AskUserQuestion routed to the parent still aborts cleanly on child stop', async () => {
+      const h = makeHarness({ liveSessions: new Set([PARENT_TAB]) });
+      h.registry.register(
+        CHILD_TAB,
+        makePolicy({ parentRoutingId: PARENT_TAB }),
+      );
+      const ac = new AbortController();
+
+      const pending = invoke(
+        h.callbackFor(CHILD_TAB),
+        'AskUserQuestion',
+        { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] },
+        ac.signal,
+      );
+      await flushMicrotasks();
+      ac.abort();
+
+      await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    });
+  });
+
   describe('"Always Allow" rules', () => {
     it('are not consulted for a policy session', async () => {
       const h = makeHarness();
@@ -649,8 +884,8 @@ describe('SdkPermissionHandler — unattended session policy', () => {
           () => 'ask',
           CHILD_TAB,
         ),
-        'EnterPlanMode',
-        {},
+        'AskUserQuestion',
+        { questions: [] },
       );
       expect(result.behavior).toBe('deny');
     });

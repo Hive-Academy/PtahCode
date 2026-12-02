@@ -7,7 +7,7 @@
  *      Also stops the OpenRouter proxy if it was left running.
  *   2. OpenRouter / Sakana: start the DI-singleton translation proxy, point
  *      the SDK at its URL, and leave ANTHROPIC_API_KEY unset.
- *   3. Other Anthropic-compatible providers (Kimi Code, Z.AI): read the
+ *   3. Other Anthropic-compatible providers (Z.AI, Requesty): read the
  *      per-provider key, set base URL + provider-specific auth env var.
  *   4. User-defined entries, OpenAI lane (requiresProxy: true): build a
  *      CustomOpenAiTranslationProxy for that id at runtime, cache it, and
@@ -303,8 +303,6 @@ describe('ApiKeyStrategy', () => {
       },
     );
 
-    // Kimi Code left this strategy: it routes through OAuthProxyStrategy
-    // (CLI sign-in with a stored-key fallback) since TASK_KIMI_OAUTH.
     it.each(['z-ai', 'requesty'] as const)(
       '%s retains native passthrough and starts no proxy',
       async (providerId) => {
@@ -690,40 +688,40 @@ describe('ApiKeyStrategy', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Other Anthropic-compatible provider flow (Kimi Code, x-api-key)
+  // Other Anthropic-compatible provider flow (Z.AI, bearer token)
   // -------------------------------------------------------------------------
 
-  describe('third-party Anthropic-compatible flow (providerId = "kimi-code")', () => {
-    it('happy path: sets the Kimi Code base URL + ANTHROPIC_API_KEY only', async () => {
+  describe('third-party Anthropic-compatible flow (providerId = "z-ai")', () => {
+    it('happy path: sets the Z.AI base URL + ANTHROPIC_AUTH_TOKEN only', async () => {
       const harness = makeStrategy({
-        providerKeys: { 'kimi-code': 'kimi-key-xyz' },
+        providerKeys: { 'z-ai': 'zai-key-xyz' },
       });
-      const ctx = makeContext('kimi-code');
+      const ctx = makeContext('z-ai');
 
       const result = await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
-        'https://api.kimi.ai/coding/',
+        'https://api.z.ai/api/anthropic',
       );
-      // Kimi Code's authEnvVar is ANTHROPIC_API_KEY (x-api-key) per registry.
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('kimi-key-xyz');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      // Z.AI's authEnvVar is ANTHROPIC_AUTH_TOKEN (bearer) per registry.
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('zai-key-xyz');
+      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
       expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        'https://api.kimi.ai/coding/',
+        'https://api.z.ai/api/anthropic',
       );
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
-        'kimi-code',
-        { apiKey: 'kimi-key-xyz' },
+        'z-ai',
+        { apiKey: 'zai-key-xyz' },
       );
       expect(result.configured).toBe(true);
-      expect(result.details[0]).toContain('Kimi Code');
+      expect(result.details[0]).toContain('Z.AI');
     });
 
     it('auth-required: no provider key in SecretStorage → configured=false', async () => {
       const harness = makeStrategy({ providerKeys: {} });
 
-      const result = await harness.strategy.configure(makeContext('kimi-code'));
+      const result = await harness.strategy.configure(makeContext('z-ai'));
 
       expect(result.configured).toBe(false);
       expect(result.details).toEqual([]);
@@ -734,11 +732,11 @@ describe('ApiKeyStrategy', () => {
 
     it('stops the OpenRouter proxy when switching to a third-party provider', async () => {
       const harness = makeStrategy({
-        providerKeys: { 'kimi-code': 'kimi-key' },
+        providerKeys: { 'z-ai': 'zai-key' },
       });
       harness.openRouterProxy.isRunning.mockReturnValue(true);
 
-      await harness.strategy.configure(makeContext('kimi-code'));
+      await harness.strategy.configure(makeContext('z-ai'));
 
       expect(harness.openRouterProxy.stop).toHaveBeenCalledTimes(1);
     });
@@ -859,28 +857,35 @@ describe('ApiKeyStrategy', () => {
       expect(result.details[0]).not.toContain('from environment');
     });
 
-    // Kimi Code's key lives in ANTHROPIC_API_KEY, the variable a developer
-    // shell already holds for direct Anthropic. Taking it from the snapshot
-    // would send the user's Anthropic key to api.kimi.ai.
+    // A provider whose key lives in ANTHROPIC_API_KEY, the variable a
+    // developer shell already holds for direct Anthropic. Taking it from the
+    // snapshot would send the user's Anthropic key to the provider's host.
     it.each([
       ['ANTHROPIC_API_KEY', { ANTHROPIC_API_KEY: 'fake-shell-anthropic-key' }],
       ['ANTHROPIC_AUTH_TOKEN', { ANTHROPIC_AUTH_TOKEN: 'sk-or-other-vendor' }],
     ] as const)(
-      'does not configure kimi-code from envSnapshot.%s when no key is stored',
+      'does not configure an x-api-key provider from envSnapshot.%s when no key is stored',
       async (_name, envSnapshot) => {
+        defineCustomProvider({
+          id: 'x-api-key-gateway',
+          name: 'Header Gateway',
+          baseUrl: 'https://gw.example.com',
+          lane: 'anthropic',
+          authEnvVar: 'ANTHROPIC_API_KEY',
+        });
         const harness = makeStrategy({ providerKeys: {} });
-        const ctx = makeContext('kimi-code', {}, { ...envSnapshot });
+        const ctx = makeContext('x-api-key-gateway', {}, { ...envSnapshot });
 
         const result = await harness.strategy.configure(ctx);
 
         expect(result.configured).toBe(false);
         expect(result.details).toEqual([]);
-        expect(result.errorMessage).toContain('Kimi Code');
+        expect(result.errorMessage).toContain('Header Gateway');
         expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
         expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
         expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
         expect(process.env['ANTHROPIC_BASE_URL']).not.toBe(
-          'https://api.kimi.ai/coding/',
+          'https://gw.example.com',
         );
         expect(
           harness.providerModels.switchActiveProvider,
@@ -1028,14 +1033,14 @@ describe('ApiKeyStrategy', () => {
     it('tears the custom proxy down when switching to another provider', async () => {
       defineVllm();
       const harness = makeStrategy({
-        providerKeys: { [VLLM_ID]: 'vllm-key', 'kimi-code': 'kimi-key' },
+        providerKeys: { [VLLM_ID]: 'vllm-key', 'z-ai': 'zai-key' },
       });
 
       await harness.strategy.configure(makeContext(VLLM_ID));
       const customProxy = customProxyFor(VLLM_ID);
       customProxy.isRunning.mockReturnValue(true);
 
-      await harness.strategy.configure(makeContext('kimi-code'));
+      await harness.strategy.configure(makeContext('z-ai'));
 
       expect(customProxy.stop).toHaveBeenCalledTimes(1);
     });
@@ -1133,11 +1138,10 @@ describe('ApiKeyStrategy', () => {
     });
 
     it('does not hijack a built-in proxy provider owned by another strategy', async () => {
-      // github-copilot is requiresProxy: true but is configured by
-      // OAuthProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
+      // LM Studio is configured by LocalProxyStrategy. ApiKeyStrategy must not build a custom proxy for it.
       const harness = makeStrategy({ providerKeys: {} });
 
-      await harness.strategy.configure(makeContext('github-copilot'));
+      await harness.strategy.configure(makeContext('lm-studio'));
 
       expect(mockCustomProxyFactory).not.toHaveBeenCalled();
     });
@@ -1147,7 +1151,7 @@ describe('ApiKeyStrategy', () => {
   // User-defined entries, Anthropic lane (requiresProxy: false)
   //
   // These need no proxy at all — they ride the same direct-passthrough path as
-  // Kimi Code/Z.AI, with no code specific to custom entries involved.
+  // Z.AI/Requesty, with no code specific to custom entries involved.
   // -------------------------------------------------------------------------
 
   describe('custom provider, Anthropic lane (requiresProxy: false)', () => {

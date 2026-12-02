@@ -32,6 +32,7 @@ import {
   SessionStatsReaderService,
   SdkPermissionHandler,
   type SdkCliAgentOwnerLookup,
+  type SdkSessionLivenessLookup,
 } from '@ptah-extension/agent-sdk';
 import {
   registerUsageAnalytics,
@@ -81,7 +82,10 @@ import {
   AgentProcessManager,
   registerCliAgentRuntimeServices,
 } from '@ptah-extension/cli-agent-runtime';
-import { registerElectronSdkLaneOwnerLookup } from './phase-2-libraries';
+import {
+  registerElectronSdkLaneOwnerLookup,
+  registerElectronSdkSessionLivenessLookup,
+} from './phase-2-libraries';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
 import {
   SESSION_ORGANIZATION_TOKENS,
@@ -601,10 +605,8 @@ describe('Electron DI — named Claude account persistence (TASK_2026_719 B17)',
     return c;
   }
 
-  it('resolves plan usage with the registered Kimi auth singleton', () => {
+  it('resolves plan usage from the registered auth-provider bindings', () => {
     const c = buildAccountsContainer(false);
-    const auth = c.resolve(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH);
-    expect(auth).toBeDefined();
     c.register(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, { useValue: {} });
     c.register(AUTH_PROVIDERS_TOKENS.PLAN_CREDENTIAL_SOURCE, { useValue: {} });
     c.register(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE, { useValue: {} });
@@ -691,9 +693,6 @@ function registerLaneModelListingFixtures(c: DependencyContainer): void {
   }
   if (!c.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)) {
     c.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, { useValue: {} });
-  }
-  if (!c.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)) {
-    c.register(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH, { useValue: {} });
   }
   if (!c.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)) {
     c.register(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS, { useValue: {} });
@@ -983,6 +982,9 @@ describe('Electron DI — trusted host kind', () => {
       path.join(os.tmpdir(), 'ptah-host-kind-'),
     );
 
+    // Phase 1 schedules SQLite usage finalization. This registration-only
+    // test keeps the timer from opening the store during Jest teardown.
+    jest.useFakeTimers();
     try {
       registerPhase1Infra(
         c,
@@ -1003,6 +1005,8 @@ describe('Electron DI — trusted host kind', () => {
 
       expect(c.resolve(PLATFORM_TOKENS.HOST_KIND)).toBe('electron');
     } finally {
+      jest.clearAllTimers();
+      jest.useRealTimers();
       fs.rmSync(userDataPath, { recursive: true, force: true });
     }
   });
@@ -1174,6 +1178,17 @@ describe('Electron DI — chat follow-up queue (TASK_2026_884)', () => {
     const first = c.resolve(token);
     expect(c.resolve(token)).toBe(first);
     expect(onQueuedFollowUpState).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Electron DI — offline parent delivery activation', () => {
+  it('registers the activation host in phase 4', () => {
+    const { c, logger } = buildPhase4Container();
+    c.register(TOKENS.LOGGER, { useValue: logger });
+    registerPhase4Handlers(c, logger);
+    const entry = EXPECTED_RESOLVABLE_TOKENS.find(([name]) => name === 'PARENT_ACTIVATION_HOST');
+    expect(entry?.[1]).toBe(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST);
+    expect(c.isRegistered(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST)).toBe(true);
   });
 });
 
@@ -1433,6 +1448,7 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       });
       registerCliAgentRuntimeServices(c, logger);
       if (realPermissionOwner) registerElectronSdkLaneOwnerLookup(c);
+    if (realPermissionOwner) registerElectronSdkSessionLivenessLookup(c);
       if (realPermissionOwner) {
         c.register(TOKENS.SUBAGENT_REGISTRY_SERVICE, { useValue: {} });
         c.register(TOKENS.WEBVIEW_MANAGER, { useValue: {} });
@@ -1619,6 +1635,12 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       status: 'stopped',
     }], '/workspace/root', parentSessionId);
     expect(owner.findAgentInfo('lane-1')).toMatchObject({ parentSessionId, status: 'stopped' });
+  });
+
+  it('binds the production SDK session-liveness port, fail-closed for an unknown session', () => {
+    const { c } = composePhase2(true, false, false, { platform: 'linux', arch: 'x64' }, true);
+    const liveness = c.resolve<SdkSessionLivenessLookup>(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP);
+    expect(liveness.isSessionLive('11111111-2222-4333-8444-555555555555')).toBe(false);
   });
 
   it('registers the lane message services once in phase 2', () => {

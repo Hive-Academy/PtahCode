@@ -18,14 +18,52 @@ import type {
   MachinesStatePayload,
   MachineVersions,
 } from '@ptah-extension/shared';
+import { SshHostTrustError, type PinnedSshInvocation } from './ssh-host-trust';
 import { createSshStdioTransport } from './ssh-stdio-transport';
 
 const BACKOFF = [1000, 2000, 5000, 10000, 30000] as const;
 type SessionCursor = { epoch?: string; seq: number };
-type AttachCall = (
-  params: WorkerMethodParams<'session.attach'>,
-) => Promise<WorkerMethodResult<'session.attach'>>;
 type Timer = ReturnType<typeof setTimeout>;
+type ExchangeResult = WorkerMethodResult<'pair.exchange'> & {
+  workerMachineId: string;
+};
+
+export interface VerifiedMachineTransport {
+  readonly invocation: PinnedSshInvocation;
+  readonly identityFile: string;
+}
+
+/** Replace this snapshot whenever effective connection requirements change. */
+export interface MachineConnectionRequirements {
+  prepareTransport(signal: AbortSignal): Promise<VerifiedMachineTransport>;
+  persistWorkerIdentity?(id: string, signal: AbortSignal): Promise<void>;
+}
+
+/** Identity of an attempt is its generation. Its resources never move to another attempt. */
+interface ConnectionAttempt {
+  readonly requirements?: MachineConnectionRequirements;
+  readonly controller: AbortController;
+  readonly exchange: boolean;
+  client?: WorkerClient;
+  transport?: Duplex;
+  authStarted?: boolean;
+  finalizing?: boolean;
+  peerClosed?: boolean;
+}
+
+function connectionError(
+  error: unknown,
+): WorkerClientError | SshHostTrustError {
+  if (error instanceof SshHostTrustError)
+    return new SshHostTrustError(error.reason);
+  return error instanceof WorkerClientError
+    ? new WorkerClientError(error.code, {
+        ref: error.ref,
+        detail: error.detail,
+      })
+    : new WorkerClientError('CONNECTION_CLOSED');
+}
+
 export interface MachineConnectionOptions {
   machineId: string;
   alias: string;
@@ -34,7 +72,11 @@ export interface MachineConnectionOptions {
   onTokenRejected?: () => Promise<void>;
   ptahVersion: string;
   port?: number;
-  createTransport?: (alias: string) => Duplex;
+  requirements?: MachineConnectionRequirements;
+  createTransport?: (
+    alias: string,
+    verified?: VerifiedMachineTransport,
+  ) => Duplex;
   createWebSocket?: (
     url: string,
     options: WebSocket.ClientOptions,
@@ -55,25 +97,21 @@ export class MachineConnection {
   readonly machineId: string;
   readonly alias: string;
   private token?: string;
-  private client?: WorkerClient;
-  private generation = 0;
-  private closing = false;
+  private requirements?: MachineConnectionRequirements;
+  private active?: ConnectionAttempt;
   private workerMachineId?: string;
   /** Closed-set cause of the current state, pushed with `machines:state`. */
   reason?: MachineStateReason;
-  private transport?: Duplex;
   private timer?: Timer;
   private attempts = 0;
   private disposed = false;
   private connecting?: Promise<void>;
-  private exchanging?: Promise<{
-    token: string;
-    grant: WorkerMethodResult<'pair.exchange'>['grant'];
-    workerMachineId: string;
-  }>;
+  private exchanging?: Promise<ExchangeResult>;
   private readonly sessions = new Map<string, SessionCursor>();
-  /** Cursors written by delivered events, as opposed to by an attach. */
-  private readonly observed = new WeakSet<SessionCursor>();
+  private readonly pendingCursors = new WeakMap<
+    SessionCursor,
+    SessionCursor | undefined
+  >();
   state: MachineConnectionState;
   nextRetryAt?: number;
   lastSeenAt?: number;
@@ -83,19 +121,82 @@ export class MachineConnection {
     this.machineId = options.machineId;
     this.alias = options.alias;
     this.token = options.token;
-    this.state =
-      options.token && options.workerMachineId ? 'offline' : 'unpaired';
-    if (options.token && !options.workerMachineId)
-      this.reason = 're-pair-required';
     this.workerMachineId = options.workerMachineId;
+    this.requirements = options.requirements;
+    this.state =
+      this.token &&
+      (this.workerMachineId || this.requirements?.persistWorkerIdentity)
+        ? 'offline'
+        : 'unpaired';
+    if (this.token && this.state === 'unpaired')
+      this.reason = 're-pair-required';
   }
 
-  private socket(generation: number): WebSocketLike {
+  private beginAttempt(exchange: boolean): ConnectionAttempt {
+    const attempt = {
+      requirements: this.requirements,
+      controller: new AbortController(),
+      exchange,
+    };
+    this.active = attempt;
+    return attempt;
+  }
+
+  private requireCurrent(attempt: ConnectionAttempt): void {
+    if (this.active !== attempt) throw new WorkerClientError('NOT_CONNECTED');
+  }
+
+  private closeAttempt(attempt: ConnectionAttempt): void {
+    if (this.active === attempt) this.active = undefined;
+    attempt.controller.abort();
+    const { client, transport } = attempt;
+    attempt.client = undefined;
+    attempt.transport = undefined;
+    try {
+      client?.close();
+    } finally {
+      transport?.destroy();
+    }
+  }
+
+  private invalidate(preserveFinalization = false): void {
+    this.cancelTimer();
+    this.connecting = undefined;
+    for (const [id, cursor] of this.sessions) {
+      let saved: SessionCursor | undefined = cursor;
+      while (saved && this.pendingCursors.has(saved))
+        saved = this.pendingCursors.get(saved);
+      if (saved === cursor) continue;
+      if (saved) this.sessions.set(id, saved);
+      else this.sessions.delete(id);
+    }
+    const attempt = this.active;
+    this.active = undefined;
+    if (attempt?.finalizing && preserveFinalization) {
+      // Keep only the exchange client's compensation path alive until finally.
+      attempt.controller.abort();
+    } else if (attempt) {
+      this.closeAttempt(attempt);
+    }
+  }
+
+  private socket(
+    attempt: ConnectionAttempt,
+    verified: VerifiedMachineTransport | undefined,
+  ): WebSocketLike {
+    this.requireCurrent(attempt);
+    const port = this.options.port ?? 41873;
     const transport = this.options.createTransport
-      ? this.options.createTransport(this.alias)
-      : createSshStdioTransport(this.alias, this.options.port ?? 41873);
-    this.transport = transport;
-    const url = `ws://127.0.0.1:${this.options.port ?? 41873}/rpc`;
+      ? this.options.createTransport(this.alias, verified)
+      : verified
+        ? createSshStdioTransport(
+            verified.invocation,
+            verified.identityFile,
+            port,
+          )
+        : createSshStdioTransport(this.alias, port);
+    attempt.transport = transport;
+    const url = `ws://127.0.0.1:${port}/rpc`;
     // ws accepts the SSH Duplex at runtime; its declaration restricts this hook to net.Socket.
     const socketOptions = {
       createConnection: () => transport,
@@ -116,17 +217,12 @@ export class MachineConnection {
     };
     ws.on('open', () => socket.onopen?.());
     ws.on('message', (data) => socket.onmessage?.({ data: data.toString() }));
-    ws.on('close', (code, reason) => {
+    ws.on('close', (code) => {
       transport.destroy();
-      if (generation === this.generation)
-        socket.onclose?.({ code, reason: reason.toString() });
+      socket.onclose?.({ code, reason: '' });
     });
-    ws.on('error', (error) => {
-      if (generation === this.generation) socket.onerror?.(error);
-    });
-    ws.on('pong', () => {
-      if (generation === this.generation) socket.onpong?.();
-    });
+    ws.on('error', (error) => socket.onerror?.(error));
+    ws.on('pong', () => socket.onpong?.());
     return socket;
   }
 
@@ -146,43 +242,63 @@ export class MachineConnection {
     this.timer = undefined;
     this.nextRetryAt = undefined;
   }
-  private makeClient(generation: number): WorkerClient {
+  private makeClient(
+    attempt: ConnectionAttempt,
+    verified: VerifiedMachineTransport | undefined,
+  ): WorkerClient {
+    this.requireCurrent(attempt);
+    if (attempt.requirements && verified?.invocation.route.alias !== this.alias)
+      throw new WorkerClientError('NOT_CONNECTED');
     const callbacks = {
       onEvent: (frame: EventFrame) => {
-        if (generation === this.generation && !this.disposed) this.event(frame);
+        if (this.active === attempt && !attempt.exchange) this.event(frame);
       },
       onClose: (code: number) => {
-        if (generation === this.generation) this.closed(code);
+        if (this.active === attempt && !attempt.exchange)
+          this.closed(attempt, code);
       },
     };
-    return (
+    const client =
       this.options.createClient?.(callbacks) ??
       new WorkerClient({
-        createSocket: () => this.socket(generation),
+        createSocket: () => this.socket(attempt, verified),
         callbacks: {
           onEvent: callbacks.onEvent,
           onClose: (close) => callbacks.onClose(close.code),
         },
-      })
-    );
+      });
+    attempt.client = client;
+    return client;
   }
-  private closed(code: number): void {
-    if (this.closing || this.disposed) return;
-    this.transport?.destroy();
-    this.transport = undefined;
+
+  private async hello(client: WorkerClient, attempt: ConnectionAttempt) {
+    await client.connect();
+    this.requireCurrent(attempt);
+    const hello = await client.call('hello', {
+      protocol: SUPPORTED_PROTOCOL_RANGE,
+      client: { name: 'Ptah Electron', version: this.options.ptahVersion },
+    });
+    this.requireCurrent(attempt);
+    return hello;
+  }
+
+  private closed(attempt: ConnectionAttempt, code: number): void {
+    attempt.peerClosed = true;
+    this.invalidate();
     if (code === 4409) {
-      this.cancelTimer();
       this.reason = undefined;
       this.state = 'version-mismatch';
       this.emit();
       return;
     }
     if (code === 4401 || code === 4410) {
-      this.rejectToken();
+      if (attempt.authStarted && this.workerMachineId) this.rejectToken();
+      else this.schedule();
       return;
     }
-    if (!this.connecting) this.schedule();
+    this.schedule();
   }
+
   private rejectToken(): void {
     this.token = undefined;
     this.cancelTimer();
@@ -208,12 +324,14 @@ export class MachineConnection {
       base * (0.8 + 0.4 * (this.options.random ?? Math.random)()),
     );
     this.nextRetryAt = (this.options.now ?? Date.now)() + delay;
-    this.timer = (this.options.setTimer ?? setTimeout)(() => {
+    const timer = (this.options.setTimer ?? setTimeout)(() => {
+      if (this.timer !== timer) return;
       this.timer = undefined;
       // degradation-audit: reported - connect() moves the state to offline and schedules
       // the next retry itself; the machines:state push reports the failure.
       void this.connect().catch(() => undefined);
     }, delay);
+    this.timer = timer;
     this.emit();
   }
   private event(frame: EventFrame): void {
@@ -224,7 +342,6 @@ export class MachineConnection {
       return;
     if (previous) {
       const cursor = { epoch: frame.epoch, seq: frame.seq };
-      this.observed.add(cursor);
       this.sessions.set(frame.sessionId, cursor);
     }
     this.options.onEvent?.({
@@ -236,11 +353,37 @@ export class MachineConnection {
       payload: frame.payload,
     });
   }
+  /**
+   * Invalidate before revalidating, including when a changed policy blocks the
+   * connection. A replacement snapshot always opens a fresh transport.
+   */
+  async setRequirements(
+    requirements: MachineConnectionRequirements,
+  ): Promise<void> {
+    if (this.disposed || this.requirements === requirements) return;
+    this.requirements = requirements;
+    this.state = this.token ? 'offline' : 'unpaired';
+    this.reason = undefined;
+    this.versions = undefined;
+    this.attempts = 0;
+    this.invalidate(true);
+    if (this.exchanging) {
+      this.emit();
+      // degradation-audit: reported - The exchange caller receives the rejection. This wait only drains the invalidated attempt.
+      await this.exchanging.catch(() => undefined);
+      if (this.disposed || this.requirements !== requirements) return;
+    }
+    if (this.token) await this.connect();
+    else this.emit();
+  }
+
   connect(): Promise<void> {
     if (this.connecting) return this.connecting;
-    if (this.exchanging || this.state === 'connected') return Promise.resolve();
-    if (this.disposed || !this.token) return Promise.resolve();
-    if (!this.workerMachineId) {
+    if (this.disposed || this.exchanging || this.state === 'connected')
+      return Promise.resolve();
+    const token = this.token;
+    if (!token) return Promise.resolve();
+    if (!this.workerMachineId && !this.requirements?.persistWorkerIdentity) {
       this.cancelTimer();
       this.reason = 're-pair-required';
       this.state = 'unpaired';
@@ -250,69 +393,64 @@ export class MachineConnection {
     this.cancelTimer();
     this.reason = undefined;
     this.state = 'reconnecting';
-    this.emit();
-    const attempt = this.open();
-    const tracked = attempt.finally(() => {
-      if (this.connecting === tracked) this.connecting = undefined;
-    });
+    const attempt = this.beginAttempt(false);
+    const tracked = Promise.resolve()
+      .then(() => this.open(attempt, token))
+      .finally(() => {
+        if (this.connecting === tracked) this.connecting = undefined;
+      });
     this.connecting = tracked;
+    this.emit();
     return tracked;
   }
-  private async open(): Promise<void> {
-    const generation = ++this.generation;
-    const client = this.makeClient(generation);
-    this.client = client;
-    this.versions = {
-      local: {
-        ptahVersion: this.options.ptahVersion,
-        protocol: SUPPORTED_PROTOCOL_RANGE,
-      },
+
+  private async open(attempt: ConnectionAttempt, token: string): Promise<void> {
+    if (this.active !== attempt) return;
+    const local = {
+      ptahVersion: this.options.ptahVersion,
+      protocol: SUPPORTED_PROTOCOL_RANGE,
     };
+    this.versions = { local };
     try {
-      await client.connect();
-      if (this.disposed) return;
-      const hello = await client.call('hello', {
-        protocol: SUPPORTED_PROTOCOL_RANGE,
-        client: { name: 'Ptah Electron', version: this.options.ptahVersion },
-      });
-      if (this.disposed) return;
+      const signal = attempt.controller.signal;
+      const verified = attempt.requirements
+        ? await attempt.requirements.prepareTransport(signal)
+        : undefined;
+      const client = this.makeClient(attempt, verified);
+      const hello = await this.hello(client, attempt);
+      this.requireCurrent(attempt);
       this.versions = {
-        local: {
-          ptahVersion: this.options.ptahVersion,
-          protocol: SUPPORTED_PROTOCOL_RANGE,
-        },
+        local,
         remote: {
           ptahVersion: hello.worker.ptahVersion,
           protocol: { min: hello.protocol, max: hello.protocol },
         },
       };
-      if (
-        this.workerMachineId &&
-        hello.worker.machineId !== this.workerMachineId
-      ) {
-        this.reason = 'worker-identity-changed';
-        this.state = 'unpaired';
-        throw new WorkerClientError('PAIRING_REJECTED');
+      const workerId = hello.worker.machineId;
+      if (this.workerMachineId && workerId !== this.workerMachineId)
+        this.failWorkerIdentity();
+      attempt.authStarted = true;
+      const auth = await client.call('auth', { token });
+      this.requireCurrent(attempt);
+      if (auth.role !== 'client' || auth.grant.machineId !== workerId)
+        this.failWorkerIdentity();
+      if (!this.workerMachineId) {
+        await attempt.requirements?.persistWorkerIdentity?.(workerId, signal);
+        this.requireCurrent(attempt);
+        this.workerMachineId = workerId;
       }
-      const token = this.token;
-      if (!token) throw new WorkerClientError('NOT_CONNECTED');
-      await client.call('auth', { token });
-      if (this.disposed) return;
+
       let reattachFailed = false;
       for (const [sessionId, cursor] of this.sessions) {
         try {
-          await this.attachLog(
-            (params) => client.call('session.attach', params),
-            sessionId,
-            cursor,
-          );
+          await this.attachLog(attempt, sessionId, cursor);
         } catch {
-          // degradation-audit: reported - the worker refused this session (ended or no
-          // longer granted); the connected push carries 'session-reattach-failed'.
+          // degradation-audit: reported - The active attempt emits session-reattach-failed so the renderer can retry log attachment.
+          if (this.active !== attempt) return;
           this.sessions.delete(sessionId);
           reattachFailed = true;
         }
-        if (this.disposed) return;
+        if (this.active !== attempt) return;
       }
       this.reason = reattachFailed ? 'session-reattach-failed' : undefined;
       this.state = 'connected';
@@ -320,121 +458,133 @@ export class MachineConnection {
       this.lastSeenAt = (this.options.now ?? Date.now)();
       this.emit();
     } catch (error) {
-      if (!this.disposed) {
-        if (
-          error instanceof WorkerClientError &&
-          error.code === 'VERSION_MISMATCH'
-        ) {
-          this.reason = undefined;
-          this.state = 'version-mismatch';
-          this.cancelTimer();
-          this.emit();
-        } else if (
-          error instanceof WorkerClientError &&
-          error.code === 'PAIRING_REJECTED'
-        ) {
-          // Keeps 'worker-identity-changed' when the hello check raised it.
-          this.reason ??= 're-pair-required';
-          this.state = 'unpaired';
-          this.cancelTimer();
-          this.emit();
-        } else if (
-          this.state !== 'version-mismatch' &&
-          this.state !== 'unpaired'
-        )
-          this.schedule();
+      if (this.active !== attempt) {
+        if (attempt.peerClosed) throw connectionError(error);
+        return;
       }
-      this.closing = true;
-      client.close();
-      this.transport?.destroy();
-      this.closing = false;
-      throw error;
+      this.closeAttempt(attempt);
+      const failure = connectionError(error);
+      if (
+        failure instanceof WorkerClientError &&
+        failure.code === 'VERSION_MISMATCH'
+      ) {
+        this.state = 'version-mismatch';
+        this.emit();
+      } else if (
+        failure instanceof WorkerClientError &&
+        failure.code === 'PAIRING_REJECTED'
+      ) {
+        this.reason ??= 're-pair-required';
+        this.state = 'unpaired';
+        this.emit();
+      } else if (
+        failure instanceof SshHostTrustError &&
+        (failure.reason === 'confirmation-required' ||
+          failure.reason === 'host-key-changed')
+      ) {
+        this.state = 'offline';
+        this.emit();
+      } else {
+        this.schedule();
+      }
+      throw failure;
     }
   }
+
+  private failWorkerIdentity(): never {
+    this.reason = 'worker-identity-changed';
+    throw new WorkerClientError('PAIRING_REJECTED');
+  }
+
   async exchange(
     code: string,
     validate?: (
-      result: WorkerMethodResult<'pair.exchange'> & { workerMachineId: string },
+      result: ExchangeResult,
       revoke: () => Promise<void>,
     ) => Promise<void>,
-  ): Promise<
-    WorkerMethodResult<'pair.exchange'> & { workerMachineId: string }
-  > {
+  ): Promise<ExchangeResult> {
     if (
+      this.disposed ||
       this.exchanging ||
       this.connecting ||
       this.state === 'reconnecting' ||
       this.state === 'connected'
     )
       throw new Error(
-        'Pairing cannot start while a connection is in progress.',
+        'Pairing cannot start while a connection is in progress or disposed.',
       );
-    const generation = ++this.generation;
-    const client = this.makeClient(generation);
-    this.client = client;
+
     this.cancelTimer();
-    const operation = (async () => {
-      try {
-        await client.connect();
-        const hello = await client.call('hello', {
-          protocol: SUPPORTED_PROTOCOL_RANGE,
-          client: { name: 'Ptah Electron', version: this.options.ptahVersion },
-        });
-        const result = await client.call('pair.exchange', {
-          code,
-          clientName: 'Ptah Electron',
-        });
-        const paired = { ...result, workerMachineId: hello.worker.machineId };
-        await validate?.(paired, async () => {
-          await client.call('auth', { token: result.token });
-          await client.call('token.revokeSelf', {});
-        });
-        return paired;
-      } catch (error) {
-        if (
-          !this.disposed &&
-          this.token &&
-          this.workerMachineId &&
-          this.state !== 'version-mismatch' &&
-          this.state !== 'unpaired'
-        )
-          this.schedule();
-        throw error;
-      } finally {
-        this.closing = true;
-        client.close();
-        if (this.client === client) {
-          this.transport?.destroy();
-          this.transport = undefined;
-          this.client = undefined;
+    const attempt = this.beginAttempt(true);
+    const operation = Promise.resolve()
+      .then(async () => {
+        try {
+          const verified = attempt.requirements
+            ? await attempt.requirements.prepareTransport(
+                attempt.controller.signal,
+              )
+            : undefined;
+          const client = this.makeClient(attempt, verified);
+          const hello = await this.hello(client, attempt);
+          this.requireCurrent(attempt);
+          const result = await client.call('pair.exchange', {
+            code,
+            clientName: 'Ptah Electron',
+          });
+          this.requireCurrent(attempt);
+          const paired = { ...result, workerMachineId: hello.worker.machineId };
+          if (validate) {
+            attempt.finalizing = true;
+            try {
+              await validate(paired, async () => {
+                try {
+                  await client.call('auth', { token: result.token });
+                  await client.call('token.revokeSelf', {});
+                } catch (error) {
+                  throw connectionError(error);
+                }
+              });
+            } catch {
+              throw new WorkerClientError('PAIRING_REJECTED');
+            }
+          }
+          this.requireCurrent(attempt);
+          return paired;
+        } catch (error) {
+          if (this.active === attempt && this.token) this.schedule();
+          throw connectionError(error);
+        } finally {
+          this.closeAttempt(attempt);
         }
-        this.closing = false;
-      }
-    })();
-    this.exchanging = operation;
-    // degradation-audit: reported - the caller receives the original rejection.
-    void operation
+      })
       .finally(() => {
         if (this.exchanging === operation) this.exchanging = undefined;
-      })
-      .catch(() => undefined);
+      });
+    this.exchanging = operation;
     return operation;
   }
   setWorkerMachineId(id: string): void {
+    if (this.disposed || this.workerMachineId === id) return;
     this.workerMachineId = id;
+    if (this.active) {
+      this.invalidate(true);
+      this.state = this.token ? 'offline' : 'unpaired';
+      this.reason = undefined;
+      this.emit();
+    }
   }
   clearToken(): void {
+    if (this.disposed) return;
     this.token = undefined;
-    this.cancelTimer();
+    this.invalidate();
     this.reason = undefined;
     this.state = 'unpaired';
-    this.closing = true;
-    this.client?.close();
-    this.closing = false;
-    this.transport?.destroy();
     this.emit();
   }
   setToken(token: string): void {
+    if (this.disposed || (this.token === token && this.state === 'connected'))
+      return;
+    this.invalidate();
     this.token = token;
     this.reason = undefined;
     this.state = 'offline';
@@ -446,7 +596,8 @@ export class MachineConnection {
   }
   retry(): Promise<void> {
     if (this.connecting) return this.connecting;
-    if (this.exchanging || this.state === 'connected') return Promise.resolve();
+    if (this.disposed || this.exchanging || this.state === 'connected')
+      return Promise.resolve();
     this.state = this.token ? 'offline' : 'unpaired';
     this.attempts = 0;
     return this.connect();
@@ -455,21 +606,38 @@ export class MachineConnection {
     method: M,
     params: WorkerMethodParams<M>,
   ): Promise<WorkerMethodResult<M>> {
-    if (this.state !== 'connected')
+    const attempt = this.active;
+    if (this.state !== 'connected' || !attempt)
       throw new WorkerClientError('NOT_CONNECTED');
-    if (!this.client) throw new WorkerClientError('NOT_CONNECTED');
-    return this.client.call(method, params);
+    return this.callCurrent(attempt, method, params);
+  }
+  private async callCurrent<M extends WorkerMethod>(
+    attempt: ConnectionAttempt,
+    method: M,
+    params: WorkerMethodParams<M>,
+  ): Promise<WorkerMethodResult<M>> {
+    const client = attempt.client;
+    if (this.active !== attempt || !client)
+      throw new WorkerClientError('NOT_CONNECTED');
+    try {
+      const result = await client.call(method, params);
+      this.requireCurrent(attempt);
+      return result;
+    } catch (error) {
+      this.requireCurrent(attempt);
+      throw connectionError(error);
+    }
   }
   async attach(sessionId: string, afterSeq = 0) {
+    const connection = this.active;
+    if (this.state !== 'connected' || !connection)
+      throw new WorkerClientError('NOT_CONNECTED');
     const previous = this.sessions.get(sessionId);
     const attempt = { epoch: previous?.epoch, seq: afterSeq };
     this.sessions.set(sessionId, attempt);
+    this.pendingCursors.set(attempt, previous);
     try {
-      return await this.attachLog(
-        (params) => this.call('session.attach', params),
-        sessionId,
-        attempt,
-      );
+      return await this.attachLog(connection, sessionId, attempt);
     } catch (error) {
       // A failed re-attach keeps the cursor the app already tracked, so the
       // next reconnect re-attaches from it, unless events delivered while the
@@ -480,13 +648,13 @@ export class MachineConnection {
       // 'session-reattach-failed' push by replaying every log view of the
       // machine, so a replay failure that pushed it would replay again on
       // each refusal. Only a reconnect's re-attach pass reports that reason.
-      const current = this.sessions.get(sessionId);
-      const advanced = current !== undefined && this.observed.has(current);
-      if (!advanced) {
+      if (this.sessions.get(sessionId) === attempt) {
         if (previous) this.sessions.set(sessionId, previous);
         else this.sessions.delete(sessionId);
       }
       throw error;
+    } finally {
+      this.pendingCursors.delete(attempt);
     }
   }
   /**
@@ -497,22 +665,24 @@ export class MachineConnection {
    * start of the current epoch.
    */
   private async attachLog(
-    call: AttachCall,
+    attempt: ConnectionAttempt,
     sessionId: string,
     cursor: SessionCursor,
   ): Promise<WorkerMethodResult<'session.attach'>> {
-    const result = await call({
+    const result = await this.callCurrent(attempt, 'session.attach', {
       sessionId,
       afterSeq: cursor.seq,
       ...(cursor.epoch ? { epoch: cursor.epoch } : {}),
     });
+    this.requireCurrent(attempt);
     if (result.mode !== 'log') return result;
     if (result.fromSeq > result.headSeq) {
-      const restart = await call({
+      const restart = await this.callCurrent(attempt, 'session.attach', {
         sessionId,
         afterSeq: 0,
         epoch: result.epoch,
       });
+      this.requireCurrent(attempt);
       // The replay follows the result, so the cursor starts at its origin
       // even if frames of the first attach arrived meanwhile.
       if (restart.mode === 'log')
@@ -541,10 +711,6 @@ export class MachineConnection {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.cancelTimer();
-    this.closing = true;
-    this.client?.close();
-    this.closing = false;
-    this.transport?.destroy();
+    this.invalidate();
   }
 }

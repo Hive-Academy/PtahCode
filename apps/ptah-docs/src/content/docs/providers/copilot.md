@@ -1,47 +1,27 @@
 ---
 title: GitHub Copilot
-description: Use your GitHub Copilot plan through Ptah.
+description: Use the official GitHub Copilot CLI for chat and agent lanes in Ptah.
 sidebar:
   order: 3
 ---
 
-# GitHub Copilot
+Ptah starts `copilot --acp` for main chat and for the Copilot system lane. Both use the sign-in managed by the Copilot CLI. See [GitHub’s ACP server reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server).
 
-If you already pay for GitHub Copilot, you can use its models in Ptah at no added API cost.
+## Set up Copilot
 
-## What you need
+1. Install or update the CLI and confirm that `copilot` is on your PATH. See [GitHub’s installation instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli).
+2. Launch `copilot` in a terminal, run `/login`, and follow the prompts.
+3. In Ptah, open **Settings → Providers**, choose **Connect provider**, and select **GitHub Copilot**. Choose **Check again** to refresh its status.
+4. Select GitHub Copilot for the main agent, then start a chat and choose a model from the CLI’s catalog. To delegate work, choose the **Copilot** system lane.
 
-- A GitHub account with an active Copilot plan.
+## Upgrade from the retired Copilot provider
 
-## Connect
+If you used the previous GitHub Copilot integration, select GitHub Copilot again after signing in through the CLI. Start a new chat to use the native session. Previous chats remain in your history.
 
-1. Open **Settings → Providers**.
-2. Click **Connect provider**, then **Connect** next to **GitHub Copilot**.
-3. Sign in with GitHub. Your browser opens the GitHub consent page.
-4. Approve the sign-in.
+The Copilot-only auto-approve toggle has been removed. Copilot lane tool approvals follow the lane permission policy.
 
-Ptah stores the token in encrypted storage.
+## Usage
 
-## Settings
+Ptah reports the usage the CLI sends during a live ACP session. It has no pre-session Copilot quota check.
 
-Non-secret Copilot settings are in `~/.ptah/settings.json`. An empty string or `null` uses the default of Ptah.
-
-| Key                                                  | Use                                                                 |
-| ---------------------------------------------------- | ------------------------------------------------------------------- |
-| `provider.github-copilot.modelTier.opus` / `.sonnet` / `.haiku` | The Copilot model for each tier. You can also set these in **Models & Tiers**. |
-| `provider.github-copilot.tokenExchangeUrl`, `.apiEndpoint`, `.clientId` | Custom endpoints. Change them only if your Copilot admin gives you values. |
-| `agentOrchestration.copilotAutoApprove`              | Default `true`. In Settings, this is **Auto-approve Copilot tool calls**. |
-
-## Verify that it works
-
-1. Open a chat.
-2. Select a Copilot model.
-3. Send a prompt.
-
-Ptah shows a cost of $0 for Copilot, because Copilot bills you separately. Ptah still counts the tokens.
-
-## Troubleshooting
-
-- **The browser sign-in does not return to Ptah** — make sure that your browser does not block the `http://localhost` callback. Try a different browser.
-- **`403 Forbidden`** — your Copilot plan does not include the model. Select a different model.
-- **`401 Unauthorized` after some time** — the token expired. Sign out, then sign in again.
+If Ptah cannot find the CLI after installation, restart Ptah so it picks up changes to PATH. If a chat reports an authentication error, run `/login` in the CLI and check the connection again in Ptah.

@@ -30,9 +30,11 @@ import {
 } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import type {
+  AgentSessionStartupRow,
   ChatSessionSummary,
   SessionOrganizationSummary,
 } from '@ptah-extension/shared';
+import { AgentSessionAdoptionService } from '../../../services/agent-session-adoption.service';
 import { ChatStore } from '../../../services/chat.store';
 import type { SessionListQuery } from '../../../services/chat-store/session-loader.service';
 import { SessionDisplayUtils } from '../../../services/session-display-utils.service';
@@ -182,6 +184,9 @@ describe('PreviousSessionsModalComponent', () => {
   let fixture: ComponentFixture<ModalTestHostComponent>;
   let page: HTMLElement;
   const isBooting = signal(false);
+  const startupRows = signal<readonly AgentSessionStartupRow[]>([]);
+  const startupCancellations = signal<ReadonlySet<string>>(new Set());
+  const cancelQueuedStart = jest.fn();
   const requestCanvasSession = jest.fn();
   const workflowForSession = jest.fn();
   const forgetWorkflowSession = jest.fn();
@@ -193,6 +198,9 @@ describe('PreviousSessionsModalComponent', () => {
 
   beforeEach(() => {
     store = createStore();
+    startupRows.set([]);
+    startupCancellations.set(new Set());
+    cancelQueuedStart.mockReset();
     isBooting.set(false);
     requestCanvasSession.mockReset().mockResolvedValue(true);
     workflowForSession.mockReset().mockReturnValue(null);
@@ -206,6 +214,10 @@ describe('PreviousSessionsModalComponent', () => {
     TestBed.configureTestingModule({
       providers: [
         { provide: ChatStore, useValue: store },
+        {
+          provide: AgentSessionAdoptionService,
+          useValue: { startupRows, startupCancellations, startupCancelNotice: signal(''), cancelQueuedStart },
+        },
         { provide: ClaudeRpcService, useValue: rpc },
         {
           provide: LoggingService,
@@ -314,6 +326,49 @@ describe('PreviousSessionsModalComponent', () => {
     render();
     await reopen();
   }
+
+  it('shows startup states and offers Cancel only while the child is queued', async () => {
+    const queued: AgentSessionStartupRow = {
+      childSessionId: '11111111-2222-4333-8444-555555555555',
+      revision: 1,
+      workspaceRoot: '/work',
+      label: 'Fix parser',
+      branch: 'ptah/fix-parser',
+      startedAt: '2026-11-29T00:00:00Z',
+      state: { kind: 'queued', reason: 'slot', detail: 'Waiting for the repository checkout lease.' },
+    };
+    startupRows.set([queued]);
+    await open();
+    const startup = () => el('[data-testid="session-startup-row"]');
+    expect(startup().textContent).toContain('Waiting for the repository checkout lease.');
+    el<HTMLButtonElement>('[data-testid="cancel-session-start"]').click();
+    expect(cancelQueuedStart).toHaveBeenCalledWith(queued);
+
+    startupCancellations.set(new Set([queued.childSessionId]));
+    render();
+    expect(el<HTMLButtonElement>('[data-testid="cancel-session-start"]').disabled).toBe(true);
+
+    startupRows.set([{ ...queued, state: { kind: 'provisioning', stage: 'checkout' } }]);
+    render();
+    expect(startup().textContent).toContain('Preparing the worktree');
+    expect(maybe('[data-testid="cancel-session-start"]')).toBeNull();
+
+    startupRows.set([{ ...queued, state: {
+      kind: 'failed', refusal: 'WORKTREE_FAILED', detail: 'Checkout failed.',
+      rollback: [{ step: 'remove-worktree', ok: false, detail: 'Git lock is still present.' }],
+    } }]);
+    render();
+    expect(startup().textContent).toContain('Checkout failed.');
+    expect(startup().textContent).toContain('Git lock is still present.');
+
+    startupRows.set([{ ...queued, state: {
+      kind: 'reconciliation-required', detail: 'Checkout status is unknown.',
+      worktree: { branch: queued.branch, worktreePath: '/work/child', baseSha: 'abc' },
+    } }]);
+    render();
+    expect(startup().textContent).toContain('Verify that Git has finished');
+    expect(startup().textContent).toContain('/work/child');
+  });
 
   async function reopen(): Promise<void> {
     opener().focus();

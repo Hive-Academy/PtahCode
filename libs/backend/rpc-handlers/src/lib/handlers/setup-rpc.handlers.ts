@@ -228,7 +228,13 @@ function requireSetup(resolution: SetupResolution) {
 
 function setupPairState(resolution: SetupResolution): SetupPairState {
   if (resolution.kind === 'invalid' || resolution.kind === 'unavailable') {
-    return resolution;
+    // Drop `storedPair` (#1559) rather than returning `resolution` as-is: it
+    // belongs in the RPC result's top-level `committed`, not duplicated
+    // inside `state`. A rest-spread (not manual field-by-field destructuring)
+    // keeps the 'invalid' / 'unavailable' members correlated with their own
+    // `cause` union, instead of widening into an invalid `SetupPairState`.
+    const { storedPair, ...rest } = resolution;
+    return rest;
   }
   const pair = {
     provider: resolution.snapshot.providerId,
@@ -440,7 +446,11 @@ export class SetupRpcHandlers {
         this.workspaceProvider.getWorkspaceRoot(),
       );
       const state = setupPairState(resolution);
-      return resolution.kind === 'set'
+      // `storedPair` is optional on every `SetupResolution` member (#1559),
+      // including a failure whose own `provider`/`model` describe the active
+      // provider the attempt ran against, not the stored pair — so this is
+      // not gated on `resolution.kind`.
+      return resolution.storedPair
         ? { state, committed: resolution.storedPair }
         : { state };
     });
@@ -1115,6 +1125,16 @@ export class SetupRpcHandlers {
           'SKILLS_RECOMMEND_FAILED',
         );
       }
+      // A review whose judge only failed is retried on the next read, so
+      // persist it anyway: get-skill-review's own judgeOnlyFailed check
+      // (below) then treats it as a cache miss. Skipping the write here
+      // would leave an earlier successful review from a prior run of the
+      // same analysis in place, served as current and never retried.
+      if (judgeOnlyFailed(review.judge)) {
+        this.logger.warn('Skill review not cached: every judge stage failed.', {
+          runId,
+        });
+      }
       await this.persistSkillReview(workspaceRoot, runId, review);
       return review;
     });
@@ -1176,9 +1196,20 @@ export class SetupRpcHandlers {
         'AnalysisStorageService',
       );
       const stored = await storage.readSkillReview(workspaceRoot, runId);
-      return stored
-        ? { review: stored.review, reviewedAt: stored.reviewedAt }
-        : none;
+      // A review saved before the judge retry fix, or one that never got a
+      // working judge, must be judged again rather than replayed forever.
+      // The record is read back loosely typed, so a malformed one without a
+      // review or judge is a cache miss too, not a throw.
+      const storedJudge: unknown = stored?.review?.judge;
+      if (
+        !stored ||
+        !storedJudge ||
+        typeof storedJudge !== 'object' ||
+        judgeOnlyFailed(stored.review.judge)
+      ) {
+        return none;
+      }
+      return { review: stored.review, reviewedAt: stored.reviewedAt };
     });
   }
 
@@ -2047,6 +2078,27 @@ export class SetupRpcHandlers {
       `\nSource: .ptah/analysis/${manifest.slug}/`;
     return capUtf8(out, 2048);
   }
+}
+
+/**
+ * True when the judge judged nothing because a stage failed (not merely
+ * skipped). Such a review is retryable, so it is not cached.
+ */
+function judgeOnlyFailed(
+  judge: WizardRecommendAnalysisSkillsResult['judge'],
+): boolean {
+  // `stages` comes back loosely typed from disk (version 1 schema), so a
+  // malformed persisted entry can be null; treat that as not-failed rather
+  // than throw.
+  return (
+    judge.method === 'none' &&
+    (judge.stages ?? []).some(
+      (stage: unknown) =>
+        !!stage &&
+        typeof stage === 'object' &&
+        (stage as { status?: unknown }).status === 'failed',
+    )
+  );
 }
 
 /**

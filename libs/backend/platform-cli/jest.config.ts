@@ -12,6 +12,9 @@ export default {
     ],
   },
   moduleFileExtensions: ['ts', 'js', 'html'],
+  moduleNameMapper: {
+    '^vscode$': '<rootDir>/../../../__mocks__/vscode.ts',
+  },
   coverageDirectory: '../../../coverage/libs/backend/platform-cli',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   coverageThreshold: {

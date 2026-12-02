@@ -101,13 +101,66 @@ describe('SessionSpawnerService memory admission', () => {
     h.spawner.onQueuedStart(start.child.childSessionId, created);
     expect(h.provisioner.create).not.toHaveBeenCalled();
     expect(listed(h)[0].status).toBe('queued');
-    expect(await h.spawner.start(h.request({ branch: 'feat/other' }))).toMatchObject({ ok: false, refusal: 'cap-reached' });
+    expect(await h.spawner.start(h.request({ branch: 'feat/other' }))).toMatchObject({ ok: true, child: { status: 'queued', startup: { reason: 'slot' } } });
     memory.setBytes(2 * 1024 ** 3);
     jest.advanceTimersByTime(1000);
     await flush();
     expect(h.provisioner.create).toHaveBeenCalledTimes(1);
     expect(created).toHaveBeenCalledTimes(1);
     expect(listed(h)[0].status).not.toBe('queued');
+    h.spawner.dispose();
+  });
+
+  it('only rechecks sustained free memory on the one-second poll', async () => {
+    const h = queuedHarness();
+    await h.spawner.start(h.request());
+    memory.setBytes(2 * 1024 ** 3);
+    jest.advanceTimersByTime(500);
+    memory.setBytes(0);
+    jest.advanceTimersByTime(500);
+    await flush();
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    memory.setBytes(2 * 1024 ** 3);
+    jest.advanceTimersByTime(999);
+    await flush();
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await flush();
+    expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+    h.spawner.dispose();
+  });
+
+  it('admits a zero memory threshold without probing OS memory', async () => {
+    const probe = jest.fn(() => 0);
+    const h = makeHarness({ memoryProbe: probe, config: { 'agentOrchestration.minFreeMemoryGb': 0 } });
+    const child = await h.startChild();
+    expect(child.status).not.toBe('queued');
+    expect(probe).not.toHaveBeenCalled();
+    h.spawner.dispose();
+  });
+
+  it('cancels a repository lease wait through the create abort signal', async () => {
+    const h = queuedHarness();
+    let checkoutSignal: AbortSignal | undefined;
+    h.provisioner.create.mockImplementationOnce((_root, _branch, _base, signal) => {
+      checkoutSignal = signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('checkout lease cancelled')), { once: true });
+      });
+    });
+    const start = await h.spawner.start(h.request());
+    if (!start.ok) throw new Error('expected a queued start');
+    const { childSessionId, workspaceRoot } = start.child;
+    memory.setBytes(2 * 1024 ** 3);
+    jest.advanceTimersByTime(1000);
+    await flush();
+    expect(listed(h)[0]).toMatchObject({ status: 'queued', startup: { reason: 'slot' } });
+    expect(await h.spawner.cancelQueuedStart(workspaceRoot, childSessionId)).toEqual({ kind: 'cancelled' });
+    expect(checkoutSignal?.aborted).toBe(true);
+    expect(await h.spawner.cancelQueuedStart(workspaceRoot, childSessionId)).toEqual({ kind: 'already-advanced' });
+    await flush();
+    expect(listed(h)[0]).toMatchObject({ status: 'stopped' });
+    expect(h.host.startChildSession).not.toHaveBeenCalled();
     h.spawner.dispose();
   });
 
@@ -383,10 +436,11 @@ function holdProvisioner(h: Harness): () => void {
     release = resolve;
   });
   const real = h.provisioner.create.getMockImplementation();
-  h.provisioner.create.mockImplementationOnce(async (root: string, branch: string) => {
+  h.provisioner.create.mockImplementationOnce(async (root, branch, base, signal, onLeaseAcquired) => {
+    onLeaseAcquired?.();
     await gate;
     if (!real) throw new Error('provisioner mock has no implementation');
-    return real(root, branch);
+    return real(root, branch, base, signal);
   });
   return release;
 }
@@ -751,7 +805,7 @@ describe('SessionSpawnerService — early starting record', () => {
     expect(h.registry.pendingOf([PARENT])).toHaveLength(0);
   });
 
-  it('removes the starting record when the worktree is refused', async () => {
+  it('keeps the failed start record when the worktree is refused', async () => {
     const h = makeHarness();
     h.provisioner.create.mockResolvedValueOnce({
       ok: false,
@@ -760,15 +814,15 @@ describe('SessionSpawnerService — early starting record', () => {
     } as never);
     const result = await h.spawner.start(h.request());
     expect(result.ok).toBe(false);
-    expect(listed(h)).toHaveLength(0);
+    expect(listed(h)).toMatchObject([{ status: 'failed', startup: { kind: 'failed' } }]);
   });
 
-  it('removes the starting record when the host start fails', async () => {
+  it('keeps the failed start record when the host start fails', async () => {
     const h = makeHarness();
     h.host.startChildSession.mockResolvedValueOnce({ started: false, error: 'boom' } as never);
     const result = await h.spawner.start(h.request());
     expect(result.ok).toBe(false);
-    expect(listed(h)).toHaveLength(0);
+    expect(listed(h)).toMatchObject([{ status: 'failed', startup: { kind: 'failed' } }]);
   });
 
   it('refuses a stop on a starting id with reason starting (review m5)', async () => {
@@ -833,7 +887,8 @@ describe('SessionSpawnerService — implicit start idempotency', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    h.provisioner.create.mockImplementationOnce(async () => {
+    h.provisioner.create.mockImplementationOnce(async (_root, _branch, _base, _signal, onLeaseAcquired) => {
+      onLeaseAcquired?.();
       await gate;
       return { ok: false, refusal: 'worktree-failed', detail: 'fatal: disk full' } as never;
     });
@@ -846,7 +901,7 @@ describe('SessionSpawnerService — implicit start idempotency', () => {
     const [firstResult, retryResult] = await Promise.all([first, retry]);
     expect(firstResult.ok).toBe(false);
     expect(retryResult).toEqual(firstResult);
-    expect(listed(h)).toHaveLength(0);
+    expect(listed(h)).toMatchObject([{ status: 'failed' }]);
     expect(h.provisioner.create).toHaveBeenCalledTimes(1);
   });
 

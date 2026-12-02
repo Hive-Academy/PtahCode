@@ -371,8 +371,16 @@ describe('MessageDispatchService', () => {
         tabs = [makeTab({ claudeSessionId: 'sess-2' })];
         refuse({ success: false, turnInFlight: true });
 
-        await expect(first).resolves.toEqual({ success: false, cancelled: true });
-        await expect(second).resolves.toEqual({ success: false, cancelled: true });
+        await expect(first).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
+        await expect(second).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
         // Neither is sent into the new conversation; both go back, in order.
         expect(enqueueMock).not.toHaveBeenCalled();
         expect(restore.pendingFor('tab-1')).toBeNull();
@@ -422,7 +430,11 @@ describe('MessageDispatchService', () => {
         finish({ success: true });
         await first;
 
-        await expect(second).resolves.toEqual({ success: false, cancelled: true });
+        await expect(second).resolves.toEqual({
+          success: false,
+          cancelled: true,
+          draftAlreadyRestored: true,
+        });
         expect(enqueueMock).not.toHaveBeenCalled();
         jest.runOnlyPendingTimers();
         expect(restore.pendingFor('tab-1')).toBe('second');

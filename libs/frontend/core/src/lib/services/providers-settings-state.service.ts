@@ -76,7 +76,6 @@ import type {
   SaveOperation,
 } from './providers-settings.types';
 import { PROVIDERS_ENHANCEMENT_KEYS } from './providers-settings.types';
-import { KIMI_CODE_ID, kimiCredentialSource } from './kimi-code-login';
 import { WorkspaceScopeService } from './workspace-scope.service';
 
 export type {
@@ -130,6 +129,16 @@ function setupModelData(
   if (state.kind === 'set') {
     committed = state.pair;
     fallbackBaseline = state.pair;
+  } else if (storedPair) {
+    // #1559: "Active provider (default)" plus a stored model preference —
+    // the provider stays blank (follow the active provider), only the
+    // model is a user choice to redisplay when reopening the editor. Also
+    // reached on a failed resolution (`invalid`/`unavailable`): its own
+    // `provider`/`model` describe the active provider the attempt ran
+    // against, not the stored blank provider, so `storedPair` (when
+    // present) always wins over reconstructing from those fields below.
+    committed = storedPair;
+    fallbackBaseline = storedPair;
   } else if (
     (state.kind === 'invalid' || state.kind === 'unavailable') &&
     state.source === 'setup'
@@ -235,8 +244,6 @@ export class ProvidersSettingsStateService {
     this.sourcesRevision,
   );
   readonly externalAuth = this.setup.externalAuth;
-  /** The in-app Kimi Code sign-in (`auth:kimiCodeLogin`); null before one ran in this webview. */
-  readonly kimiCodeLogin = this.setup.kimiCodeLogin;
   readonly commit = this.commits.commit;
   /**
    * A scalar identity makes two active badges impossible. Derived from the effective route
@@ -274,8 +281,6 @@ export class ProvidersSettingsStateService {
 
   async open(): Promise<void> {
     this.opened.set(true);
-    // A Kimi Code sign-in that ends while the page is loaded re-reads it, also after a reload.
-    this.setup.registerKimiLoginOwner(this.setupHooks);
     await this.refresh();
   }
   async checkConnection(): Promise<void> {
@@ -354,11 +359,9 @@ export class ProvidersSettingsStateService {
     };
   }
 
-  async refreshRoute(): Promise<void> {
+  async refreshRoute(refresh = true): Promise<void> {
     await this.read(this.routeStore, async () => {
-      const result = await this.require('auth:getEffectiveRoute', {
-        refresh: true,
-      });
+      const result = await this.require('auth:getEffectiveRoute', { refresh });
       return {
         route: result.route,
         ready: result.ready,
@@ -589,18 +592,13 @@ export class ProvidersSettingsStateService {
               (provider) => provider.provider === entry.id,
             );
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
-            // Kimi Code counts as signed in only through its CLI login; its stored key is `hasKey`.
             const authenticated = sessionRow
               ? sessionRow.installed && sessionRow.authenticated
-              : entry.id === 'github-copilot'
-                ? auth.copilotAuthenticated === true
-                : entry.id === 'openai-codex'
-                  ? auth.codexAuthenticated === true && !auth.codexTokenStale
-                  : entry.id === KIMI_CODE_ID
-                    ? auth.kimiCodeCredentialSource === 'cli-login'
-                    : entry.nativeAuth
-                      ? auth.claudeCliInstalled === true
-                      : false;
+              : entry.id === 'openai-codex'
+                ? auth.codexAuthenticated === true && !auth.codexTokenStale
+                  : entry.nativeAuth
+                    ? auth.claudeCliInstalled === true
+                    : false;
             return {
               id: entry.id,
               name: entry.name,
@@ -627,22 +625,9 @@ export class ProvidersSettingsStateService {
                         ? 'local-proxy'
                         : 'local-native'
                       : 'apiKey',
-              accountLabel:
-                entry.id === 'github-copilot' &&
-                auth.copilotAuthenticated === true
-                  ? (auth.copilotUsername ?? null)
-                  : null,
+              accountLabel: null,
               tokenStale:
-                (entry.id === 'openai-codex' &&
-                  auth.codexTokenStale === true) ||
-                (entry.id === KIMI_CODE_ID && auth.kimiCodeTokenStale === true),
-              ...(entry.apiKeyFallback
-                ? {
-                    credentialSource: kimiCredentialSource(
-                      auth.kimiCodeCredentialSource,
-                    ),
-                  }
-                : {}),
+                entry.id === 'openai-codex' && auth.codexTokenStale === true,
             };
           },
         );
@@ -722,9 +707,6 @@ export class ProvidersSettingsStateService {
     context: ProvidersEditContext,
   ): Promise<boolean> {
     return this.setup.deleteStoredKey(providerId, context, this.setupHooks);
-  }
-  disconnectCopilot(context: ProvidersEditContext): Promise<boolean> {
-    return this.setup.disconnectCopilot(context, this.setupHooks);
   }
   /** Blocked with "Switch the main agent first." while the connection drives the main agent. */
   removeCustomEntry(
@@ -1167,7 +1149,7 @@ export class ProvidersSettingsStateService {
     writeScopes: (key) => this.writeScopes(key),
     commit: this.commitHooks,
     refreshConnections: () => this.refreshConnections(),
-    refreshRoute: () => this.refreshRoute(),
+    refreshRoute: (refresh) => this.refreshRoute(refresh),
     route: () => this.route(),
     refreshAuthStatus: () => this.authState.refreshAuthStatus(),
   };

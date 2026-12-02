@@ -19,7 +19,6 @@ import {
 } from '@ptah-extension/core';
 import {
   NativeModalComponent,
-  PtahBadgeDirective,
   PtahButtonDirective,
   PtahFieldComponent,
   PtahInputDirective,
@@ -52,7 +51,6 @@ const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
   'openai-codex',
   ...PROVIDER_SESSION_PROVIDER_IDS,
 ]);
-const COPILOT = 'github-copilot';
 const MODALITY: Readonly<Record<string, string>> = {
   apiKey: 'API key',
   cli: 'CLI login',
@@ -75,18 +73,16 @@ const KEY_SAVED_NAME_UNKNOWN = `${KEY_NOT_VERIFIED} Could not confirm whether th
 const DUPLICATE_NAME = 'Another Ptah CLI instance already uses this name.';
 
 /** How a provider takes credentials in this form (#48). */
-type KeyMode = 'required' | 'optional' | 'none' | 'sign-in';
+type KeyMode = 'required' | 'optional' | 'none';
 
 /**
  * Add / Edit Ptah CLI instance (plan :750-758, prototype `#modalAddPtahCli`, interactions/orchestration-1), on the
  * shared `NativeModalComponent` (centered `<dialog>`, design-spec §6 decision).
  * - **Create:** name (unique, case-insensitive), provider connection (every connection except Claude API and OpenAI
  *   Codex), and the key the provider needs, masked with show/hide (#49). Switching provider drops the typed key, and a
- *   hidden key field is never sent (S2). GitHub Copilot re-reads its sign-in when chosen and signs in inline (#47, M6);
- *   Create stays disabled until this open's check or login reports `signed-in`. A created instance is reported through
- *   `created` so the matrix runs its Test (M4).
+ *   hidden key field is never sent (S2). A created instance is reported through `created` so the matrix runs its Test (M4).
  * - **Edit (#50):** name and a replacement key, as two `ptahCli:update` writes so a partial result names what saved
- *   (M7). The provider is shown, not editable. A Copilot instance shows its sign-in only while Copilot is signed out.
+ *   (M7). The provider is shown, not editable.
  * Saves go through `SettingsSaveFeedbackService` and close on that save's own result (M2); a second
  * `<ptah-settings-toast>` in the footer is the one assistive tech hears while `showModal()` makes the page inert
  * (plan :542-544). Closing mid-save is allowed: the write continues and the page toast reports it. The typed key lives
@@ -99,7 +95,6 @@ type KeyMode = 'required' | 'optional' | 'none' | 'sign-in';
     LucideAngularModule,
     NativeModalComponent,
     PtahButtonDirective,
-    PtahBadgeDirective,
     PtahIconButtonDirective,
     ProviderMarkComponent,
     PtahFieldComponent,
@@ -181,7 +176,6 @@ export class AddCliInstanceModalComponent {
       this.claudeSource() === 'shared-connection'
     )
       return 'none';
-    if (provider.id === COPILOT) return 'sign-in';
     if (provider.authMode === 'cli') return 'none';
     if (
       provider.authMode === 'local-native' ||
@@ -191,7 +185,7 @@ export class AddCliInstanceModalComponent {
         ? 'optional'
         : 'none';
     }
-    // An OAuth provider whose key is only a fallback (`apiKeyFallback`, Kimi Code) runs on the host's sign-in when empty.
+    // An OAuth provider whose key is only a fallback (`apiKeyFallback`) runs on the host's sign-in when empty.
     const entry = getAnthropicProvider(provider.id);
     return entry?.supportsOptionalApiKey || entry?.apiKeyFallback
       ? 'optional'
@@ -255,52 +249,6 @@ export class AddCliInstanceModalComponent {
     );
   });
 
-  /**
-   * M6: only this open's own sign-in check or login counts: an earlier sign-in in the shared store (Providers tab, an
-   * earlier open, then a sign-out) never reads as signed in.
-   */
-  private readonly signInAction = signal<'check' | 'login' | null>(null);
-  protected readonly signInSection = computed(() => {
-    const section = this.state.externalAuth();
-    const ours =
-      this.signInAction() !== null &&
-      (section.data?.providerId === COPILOT ||
-        section.status === 'loading' ||
-        section.status === 'error');
-    return ours ? section : null;
-  });
-  protected readonly signingIn = computed(
-    () => this.signInSection()?.status === 'loading',
-  );
-  protected readonly signedIn = computed(
-    () => this.signInSection()?.data?.signInState === 'signed-in',
-  );
-  protected readonly signInFailed = computed(
-    () => this.signInSection()?.status === 'error',
-  );
-  protected readonly signInBusyLabel = computed(() =>
-    this.signInAction() === 'check' ? 'Checking sign-in…' : 'Signing in…',
-  );
-  protected readonly signInLabel = computed(() =>
-    this.signedIn()
-      ? 'Signed in'
-      : this.signingIn()
-        ? this.signInBusyLabel()
-        : 'Awaiting sign-in',
-  );
-  protected readonly signInMessage = computed(() =>
-    this.signInFailed()
-      ? this.signInAction() === 'check'
-        ? 'Could not check the GitHub sign-in. Retry login with GitHub.'
-        : 'Sign-in did not complete. Complete the GitHub login, then retry.'
-      : (this.signInSection()?.data?.message ?? null),
-  );
-  /** Edit shows the sign-in only while Copilot reads as signed out (the connection row, M6); create always does. */
-  protected readonly showSignIn = computed(() => {
-    if (this.keyMode() !== 'sign-in') return false;
-    return !this.editing() || this.provider()?.configured === false;
-  });
-
   protected readonly canSubmit = computed(() => {
     if (
       this.busy() ||
@@ -320,7 +268,6 @@ export class AddCliInstanceModalComponent {
       this.claudeSource() === 'shared-connection'
     )
       return provider.hasKey;
-    if (this.keyMode() === 'sign-in') return this.signedIn();
     return this.keyMode() !== 'required' || !!this.key().trim();
   });
 
@@ -335,7 +282,6 @@ export class AddCliInstanceModalComponent {
         this.name.set(target?.name ?? '');
         this.providerId.set('');
         this.claudeSource.set('shared-connection');
-        this.signInAction.set(null);
         this.clearKey();
       });
     });
@@ -345,7 +291,7 @@ export class AddCliInstanceModalComponent {
     return (event.target as HTMLInputElement | HTMLSelectElement).value;
   }
 
-  /** S2: a provider change drops the typed key (it was for the other vendor); Copilot re-reads its sign-in (M6). */
+  /** S2: a provider change drops the typed key (it was for the other vendor). */
   protected selectClaudeSource(source: 'shared-connection' | 'instance'): void {
     this.clearKey();
     this.claudeSource.set(source);
@@ -355,11 +301,6 @@ export class AddCliInstanceModalComponent {
     this.providerId.set(id);
     this.claudeSource.set('shared-connection');
     this.clearKey();
-    this.signInAction.set(null);
-    if (id === COPILOT) {
-      this.signInAction.set('check');
-      void this.state.performExternalAuth(COPILOT, 'cli-check');
-    }
   }
 
   protected connectProvider(): void {
@@ -367,10 +308,6 @@ export class AddCliInstanceModalComponent {
     this.appState.requestSettingsTab({ tab: 'providers', section: 'more-providers' });
   }
 
-  protected signIn(): Promise<void> {
-    this.signInAction.set('login');
-    return this.state.performExternalAuth(COPILOT, 'sign-in');
-  }
 
   /** Esc, the backdrop, Cancel and ✕: closes even mid-save (the write continues and the page toast reports it). */
   protected requestClose(): void {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ClaudeAmbientLoginStatusReader } from '@ptah-extension/auth-providers';
 import {
   getProviderSessionProfile,
   PROVIDER_SESSION_PROVIDER_IDS,
@@ -19,11 +20,7 @@ import type {
 } from '@ptah-extension/shared';
 import type { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import { resolveScopeFromKey } from '../setting-scope';
-import {
-  CODEX_PROVIDER_ID,
-  COPILOT_PROVIDER_ID,
-  KIMI_CODE_PROVIDER_ID,
-} from './auth-provider-ids';
+import { CODEX_PROVIDER_ID } from './auth-provider-ids';
 import type { AuthStatusCache } from './auth-status-cache';
 
 export interface EffectiveRouteMethodDeps {
@@ -33,6 +30,7 @@ export interface EffectiveRouteMethodDeps {
   readonly scopeResolver: WorkspaceScopeResolver;
   readonly connectionChecks: ConnectionCheckRecorder;
   readonly statusCache: AuthStatusCache;
+  readonly ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>;
   readonly invalidateAuthStatusCache: () => void;
   readonly modelResolver?: ModelResolver;
 }
@@ -53,16 +51,8 @@ export class EffectiveRouteMethod {
     } = this.deps;
     const paramsSchema = z.object({ refresh: z.boolean().optional() }).strict();
     const statusSchema = z.object({
-      copilotAuthenticated: z.boolean().optional(),
       codexAuthenticated: z.boolean().optional(),
       codexTokenStale: z.boolean().optional(),
-      claudeCliInstalled: z.boolean().optional(),
-      kimiCodeCliDetected: z.boolean().optional(),
-      kimiCodeAuthenticated: z.boolean().optional(),
-      kimiCodeTokenStale: z.boolean().optional(),
-      kimiCodeCredentialSource: z
-        .enum(['cli-login', 'api-key', 'none'])
-        .optional(),
       providerSessionStatus: z
         .record(
           z.string(),
@@ -112,7 +102,7 @@ export class EffectiveRouteMethod {
           const fromCache =
             statusCache.getFresh(statusCache.cacheKey({})) !== undefined;
           // Reuse the registered status paths, including their coalescing and probe ceilings.
-          const [authResponse, providerResponse] = await Promise.all([
+          const [authResponse, providerResponse, claudeLogin] = await Promise.all([
             rpcHandler.handleMessage({
               method: 'auth:getAuthStatus',
               params: {},
@@ -123,6 +113,7 @@ export class EffectiveRouteMethod {
               params: {},
               correlationId: 'effective-route-providers',
             }),
+            this.deps.ambientLogin?.read({ refresh: params.data.refresh }),
           ]);
           const auth = statusSchema.safeParse(authResponse.data);
           const catalogue = providersSchema.safeParse(providerResponse.data);
@@ -146,6 +137,14 @@ export class EffectiveRouteMethod {
               'AUTH_REQUIRED',
             );
           }
+          const claudeStatus: EffectiveRouteProvider['status'] =
+            claudeLogin?.state === 'connected'
+              ? 'connected'
+              : claudeLogin?.state === 'signed-out'
+                ? 'unauthenticated'
+                : claudeLogin?.reason === 'cli-missing'
+                  ? 'not-installed'
+                  : 'unknown';
           const providers: EffectiveRouteProvider[] =
             catalogue.data.providers.map((provider) => {
               if (
@@ -155,7 +154,7 @@ export class EffectiveRouteMethod {
                 return {
                   id: provider.name,
                   type: 'cli',
-                  status: statusCache.claudeCliHealth
+                  status: provider.name === 'claude-cli' ? claudeStatus : statusCache.claudeCliHealth
                     ? statusCache.claudeCliHealth.available
                       ? 'connected'
                       : 'missing'
@@ -171,16 +170,10 @@ export class EffectiveRouteMethod {
               }
               if (provider.authType === 'oauth') {
                 const authenticated =
-                  provider.name === COPILOT_PROVIDER_ID
-                    ? auth.data.copilotAuthenticated
-                    : provider.name === CODEX_PROVIDER_ID
+                  provider.name === CODEX_PROVIDER_ID
                       ? auth.data.codexAuthenticated &&
                         !auth.data.codexTokenStale
-                      : provider.name === KIMI_CODE_PROVIDER_ID
-                        ? // CLI sign-in, or the stored API key fallback.
-                          auth.data.kimiCodeCredentialSource === 'cli-login' ||
-                          auth.data.kimiCodeCredentialSource === 'api-key'
-                        : undefined;
+                      : undefined;
                 return {
                   id: provider.name,
                   type: 'oauth',
@@ -221,20 +214,16 @@ export class EffectiveRouteMethod {
               type: 'cli',
               status: !row.installed
                 ? 'not-installed'
-                : row.authenticated
-                  ? 'connected'
-                  : row.authenticationCheckedOnOpen ? 'unknown' : 'unauthenticated',
+                : row.authenticationCheckedOnOpen
+                  ? 'unknown'
+                  : row.authenticated ? 'connected' : 'unauthenticated',
             });
           }
           if (!providers.some((provider) => provider.id === 'claude-cli')) {
             providers.push({
               id: 'claude-cli',
               type: 'cli',
-              status: statusCache.claudeCliHealth
-                ? statusCache.claudeCliHealth.available
-                  ? 'connected'
-                  : 'missing'
-                : 'unknown',
+              status: claudeStatus,
             });
           }
           const effective = resolveEffectiveAuthRoute(
@@ -245,9 +234,14 @@ export class EffectiveRouteMethod {
             },
             providers,
           );
-          // Read-only: the route never records a check (it probes nothing).
+          // Reading the route never records an explicit connection check.
           const providersWithChecks = providers.map((provider) => {
             const lastCheck = connectionChecks.get(provider.id);
+            const requiresConfirmedSignIn =
+              provider.id === 'claude-cli' || getProviderSessionProfile(provider.id) !== undefined;
+            if (requiresConfirmedSignIn && lastCheck?.status === 'verified' && provider.status !== 'connected') {
+              return provider;
+            }
             return lastCheck ? { ...provider, lastCheck } : provider;
           });
           const authKey = resolveAuthProviderKey(

@@ -1,4 +1,4 @@
-import { AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService } from '@ptah-extension/cli-agent-runtime';
+import { AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, checkLaneDeliverable } from '@ptah-extension/cli-agent-runtime';
 import { AgentId, type AgentProcessInfo, type AgentStatus } from '@ptah-extension/shared';
 import { ReviewLaneSpawnError, findRepositoryWorkspaceFolder } from '@ptah-extension/review-core';
 import { ReviewLaneGateway } from './review-lane-gateway';
@@ -13,6 +13,7 @@ import { REVIEW_LANE_CATALOG_MAX } from '@ptah-extension/review-contracts';
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   ...jest.requireActual<typeof import('@ptah-extension/cli-agent-runtime')>('@ptah-extension/cli-agent-runtime'),
   findBlockedLaneModel: (model: string | undefined) => (model === 'blocked-model' ? model : undefined),
+  checkLaneDeliverable: jest.fn(async () => ({ path: 'out/lane-output.json', exists: true, bytes: 2, writtenAfterSpawn: true })),
 }));
 
 const reviewRepo = { owner: 'Hive-Academy', name: 'PtahCode' };
@@ -141,6 +142,10 @@ describe('ReviewLaneGateway', () => {
     await expect(gateway.spawn({ laneId: 'codex', cwd: '/attempt', prompt: 'Review', signal: new AbortController().signal, repo: reviewRepo }))
       .resolves.toEqual({ usage: expect.objectContaining({ partial: false }) });
     expect(manager.spawn).toHaveBeenCalledWith(expect.objectContaining({ attachMcp: false, deliverables: ['out/lane-output.json'] }));
+    expect(checkLaneDeliverable).toHaveBeenLastCalledWith(
+      expect.anything(), { id: agentId, deliverables: ['out/lane-output.json'], workingDirectory: '/attempt', taskFolder: undefined },
+      'out/lane-output.json', Date.parse(completed.startedAt), expect.any(Function),
+    );
     expect(stop).toHaveBeenCalledWith(agentId);
     expect(waitForAgents).not.toHaveBeenCalled();
   });
@@ -185,7 +190,7 @@ describe('ReviewLaneGateway', () => {
     const waitForAgents = jest.spyOn(manager, 'waitForAgents');
     const gateway = new ReviewLaneGateway(manager, detection, limits, environment);
     await expect(gateway.spawn({ laneId: 'codex', cwd: '/attempt/src', prompt: 'Review', signal: new AbortController().signal, repo: reviewRepo }))
-      .rejects.toThrow('status-failed: quota');
+      .rejects.toThrow('status-failed: usage-limit');
     expect(waitForAgents).not.toHaveBeenCalled();
   });
 
@@ -246,6 +251,23 @@ describe('ReviewLaneGateway models', () => {
       listing ? () => listing : undefined);
   }
   const reported = (id: string): LaneModelEntry => ({ id, provenance: 'reported' });
+
+  it('switches an exhausted antigravity Claude pool to an available Gemini model', async () => {
+    const detection = Object.create(CliDetectionService.prototype) as CliDetectionService;
+    jest.spyOn(detection, 'getInstalledClis').mockResolvedValue([{ cli: 'antigravity', installed: true, messagingMode: 'none' }]);
+    const limits = Object.create(LaneLimitLookupService.prototype) as LaneLimitLookupService;
+    jest.spyOn(limits, 'lookup').mockImplementation(async (rows) => rows.map((row) => ({ row, lookup: 'ok' as const,
+      state: { state: row.modelScope === 'claude-gpt' ? 'at-limit' as const : 'confirmed-room' as const, reasons: [], windows: [] } })));
+    const environment = Object.create(AgentSpawnEnvironment.prototype) as AgentSpawnEnvironment;
+    jest.spyOn(environment, 'resolveModel').mockReturnValue({ model: 'claude-opus', source: 'cli-default' });
+    const listing: LaneModelListing = { list: async () => [reported('gemini-pro')] };
+    const gateway = new ReviewLaneGateway(Object.create(AgentProcessManager.prototype), detection, limits, environment,
+      undefined, undefined, undefined, () => listing);
+    expect(await gateway.resolveAvailableModel('antigravity', 'claude-opus')).toBe('gemini-pro');
+    expect(await gateway.resolveAvailableModel('antigravity', 'gemini-pro')).toBe('gemini-pro');
+    const noModels = new ReviewLaneGateway(Object.create(AgentProcessManager.prototype), detection, limits, environment);
+    expect(await noModels.resolveAvailableModel('antigravity', 'claude-opus')).toBeUndefined();
+  });
 
   it('forwards a model as a typed spawn field, omits it without one, and rejects an over-long model', async () => {
     const manager = Object.create(AgentProcessManager.prototype) as AgentProcessManager;
@@ -373,8 +395,55 @@ describe('ReviewLaneGateway lane usage', () => {
   });
 
   it.each([
-    ['failed', { exitCode: 7, failureKind: 'quota' as const }, 'status-failed: quota'],
+    [{ stopReason: 'usage-limit' }, 'status-failed: usage-limit'],
+    [{ stopReason: 'usage-limit', stopResetAt: Date.parse('2026-11-30T12:00:00Z') }, 'status-failed: usage-limit (resets at 2026-11-30T12:00:00.000Z)'],
+    [{ stopReason: 'auth' }, 'status-failed: auth'],
+    [{ failureKind: 'quota' }, 'status-failed: usage-limit'],
+  ] as const)('reports a provider failure on a completed lane (%j)', async (failed, message) => {
+    const h = setup({ failed });
+    await expect(h.run()).rejects.toMatchObject({ message, spawned: true });
+    expect(h.stop).toHaveBeenCalledWith(h.agentId);
+  });
+
+  it('accepts a deliverable that appears on the single re-check', async () => {
+    const checkDeliverable = jest.mocked(checkLaneDeliverable);
+    checkDeliverable.mockClear();
+    checkDeliverable.mockResolvedValueOnce({ path: 'out/lane-output.json', exists: false });
+    const h = setup();
+    await expect(h.run()).resolves.toEqual({ usage: { ...unread, partial: false } });
+    expect(checkDeliverable).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { exists: false },
+    { exists: true, bytes: 0 },
+    { exists: true, bytes: 2, writtenAfterSpawn: false },
+  ])('rejects a completed lane with a no-deliverable check (%j)', async (check) => {
+    const checkDeliverable = jest.mocked(checkLaneDeliverable);
+    checkDeliverable.mockClear();
+    const result = { path: 'out/lane-output.json', ...check };
+    checkDeliverable.mockResolvedValueOnce(result).mockResolvedValueOnce(result);
+    const h = setup();
+    await expect(h.run()).rejects.toMatchObject({ message: 'status-failed: no-deliverable', spawned: true });
+    expect(checkDeliverable).toHaveBeenCalledTimes(2);
+    expect(h.stop).toHaveBeenCalledWith(h.agentId);
+  });
+
+  it('passes the runner deadline cause to the manager when a live lane is aborted', async () => {
+    const h = setup({ statuses: ['running'] });
+    jest.mocked(h.manager.findAgentInfo).mockImplementation(() => {
+      h.controller.abort('deadline');
+      return info(h.agentId, 'running');
+    });
+    await expect(h.run()).rejects.toMatchObject({ message: 'cancelled', spawned: true });
+    expect(h.stop).toHaveBeenCalledWith(h.agentId, 'deadline');
+  });
+
+  it.each([
+    ['failed', { exitCode: 7, failureKind: 'quota' as const }, 'status-failed: usage-limit'],
+    ['stopped', { failureKind: 'quota' as const, stopResetAt: Date.parse('2026-12-04T13:00:00Z') }, 'status-failed: usage-limit (resets at 2026-12-04T13:00:00.000Z)'],
     ['stopped', {}, 'status-failed: stopped'],
+    ['timeout', { failureKind: 'quota' as const }, 'status-failed: usage-limit'],
     ['timeout', {}, 'timeout'],
   ] as const)('rejects a %s lane as started and partial, with its original message', async (status, failed, message) => {
     const h = setup({ statuses: [status], failed, usage: () => ({ inputTokens: 4 }) });
@@ -389,6 +458,7 @@ describe('ReviewLaneGateway lane usage', () => {
       const h = setup({ statuses: ['running'] });
       const error = await rejection(h.run());
       expect(error).toMatchObject({ message: 'timeout', spawned: true, usage: { ...unread, partial: true } });
+      expect(h.stop).toHaveBeenCalledWith(h.agentId, 'deadline');
     } finally {
       clock.mockRestore();
     }

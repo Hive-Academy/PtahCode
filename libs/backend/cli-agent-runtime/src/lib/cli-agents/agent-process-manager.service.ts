@@ -8,6 +8,7 @@
  * - Graceful shutdown on extension deactivation
  * - Cross-platform process termination (SIGTERM/taskkill)
  */
+import { antigravityGroupPool, antigravityModelPool } from './limits/antigravity-pool';
 import { randomUUID } from 'node:crypto';
 import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
@@ -42,6 +43,7 @@ import {
   formatAgentActionNotice,
   formatLaneToolGateUnavailable,
   isLiveAgentStatus,
+  laneDeliverablesPlanRefusal,
   type AgentActionNotice,
 } from '@ptah-extension/shared';
 import type {
@@ -84,6 +86,8 @@ import {
   AUTH_PROVIDERS_TOKENS,
   type PlanLimitBilling,
   type PlanLimitLedgerService,
+  quotaOwnerRefFromKey,
+  unknownOwnerKey,
 } from '@ptah-extension/auth-providers';
 import { CliDetectionService } from './cli-detection.service';
 import {
@@ -167,6 +171,7 @@ import {
   previousResumeRecord,
 } from './lane-restore';
 import { findBlockedLaneModel } from './lane-spawn-policy';
+import { copilotPromptLimit, type CopilotPromptLimit } from '@ptah-extension/acp-runtime';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import { MCP_ATTACHMENT_TIMEOUT_MS } from './mcp-attachment-probe.port';
 import {
@@ -187,6 +192,7 @@ import {
 } from './lane-model-log';
 import {
   classifyLaneLimit,
+  classifyAntigravityQuotaNotice,
   laneLimitEvidence,
   laneLimitWording,
   type LaneLimitClassification,
@@ -198,7 +204,23 @@ import {
 import { matchesAuthFailure } from './limits/lane-auth-classifier';
 import { matchesApiRateLimit } from './limits/lane-rate-limit-classifier';
 import { laneRouteFingerprint } from './limits/lane-limit-lookup.service';
+import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
 const DEFAULT_AGENT_READ_TAIL_LINES = 200;
+/** How deep {@link isPreTurnRefusal} follows an error's `cause` chain. */
+const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
+/**
+ * True when a spawn failed on a refusal raised before the lane ran any turn,
+ * itself or through its `cause` chain.
+ */
+function isPreTurnRefusal(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < PRE_TURN_REFUSAL_CAUSE_DEPTH; depth++) {
+    if (current instanceof CodexLaneResumeIdentityError) return true;
+    if (!(current instanceof Error)) return false;
+    current = current.cause;
+  }
+  return false;
+}
 /** How much of a failed lane's output tail the limit classifier reads. */
 const LIMIT_CLASSIFIER_TAIL_CHARS = 16 * 1024;
 /** Error segments the classifier reads, newest first, and each one's cap. */
@@ -218,12 +240,13 @@ const STRUCTURED_EXIT_ZERO_AUTH_ERROR =
 const LANE_SUCCESS_BILLING: Partial<Record<CliType, PlanLimitBilling>> = {
   antigravity: 'plan',
   codex: 'unknown',
+  copilot: 'unknown',
   opencode: 'unknown',
 };
 /** The ledger writes a lane makes. */
 type LanePlanLimitLedger = Pick<
   PlanLimitLedgerService,
-  'recordWindowEvidence' | 'recordOwnerEvidence' | 'recordSuccess'
+  'recordWindowEvidence' | 'recordOwnerEvidence' | 'recordCooldown' | 'recordSuccess'
 > &
   Partial<Pick<PlanLimitLedgerService, 'snapshotFor'>>;
 
@@ -855,6 +878,16 @@ export class AgentProcessManager {
     tracked.info = { ...tracked.info, status: 'failed', completedAt, lastActivityAt: completedAt };
     tracked.stderrBuffer = error instanceof Error ? error.message : String(error);
     tracked.hasExited = true;
+    // The spawn already replied with an acknowledgement (the caller's
+    // ptah_agent_spawn result carries no error), so a push-only parent has
+    // no other way to learn this lane never ran a turn. Signal the failed
+    // terminal completion through the normal path.
+    if (isPreTurnRefusal(error)) {
+      this.logger.warn(
+        '[AgentProcessManager] Spawn refused before its first turn; signaling a failed completion',
+        { agentId: ticket.agentId, error: tracked.stderrBuffer },
+      );
+    }
     this.signalLaneCompletion(tracked);
     this.events.emit('agent:exited', tracked.info);
     this.scheduleCleanup(ticket.agentId);
@@ -924,6 +957,20 @@ export class AgentProcessManager {
       adapter,
       request,
     );
+    // The resolved EFFECTIVE permission, not just the raw request: a parent
+    // ceiling, a saved lane default, or the legacy Codex sandbox setting can
+    // resolve to 'plan' even when the request itself never said so. The MCP
+    // schema and execute_code boundaries already refuse an explicit
+    // `permission: 'plan'` request with deliverables; this is the
+    // authoritative check that also catches a plan resolved indirectly,
+    // before any adapter process or SDK handle starts.
+    const effectiveDeliverablesRefusal = laneDeliverablesPlanRefusal({
+      permission: effectivePolicy.requested?.permission,
+      deliverables: request.deliverables,
+    });
+    if (effectiveDeliverablesRefusal !== undefined) {
+      throw new Error(effectiveDeliverablesRefusal);
+    }
 
     this.logger.info('[AgentProcessManager] Adapter resolved', {
       cli,
@@ -1613,7 +1660,6 @@ export class AgentProcessManager {
         reasoningEffort: laneEffort.effort,
         reasoningEffortResolved: true,
         phaseKind,
-        autoApprove: this.spawnEnvironment.resolveAutoApprove(cli),
         permission: request.permission,
         network: request.network,
         permissionSource: options.effectivePolicy?.requested?.permissionSource,
@@ -2187,6 +2233,10 @@ export class AgentProcessManager {
       };
       void sdkHandle.done.then(onMcpLaneExit, onMcpLaneExit);
     }
+    sdkHandle.onSessionUsage?.(({ sessionId, processGeneration, usage }) => {
+      if (this.agents.get(agentId) !== tracked) return;
+      tracked.info.sessionUsageEvidence = { sessionId, processGeneration, usage };
+    });
     if (sdkHandle.onSegment) {
       // Only a handle that streams segments can show its tool calls, so only
       // such a lane gets a guard.
@@ -3449,9 +3499,10 @@ export class AgentProcessManager {
           `resume_session_id: ${tracked.info.cliSessionId ?? '<unknown>'}.`,
       );
     }
-    // `stop()` stamps `stopped` before it awaits the kill and sets
-    // `subprocessReleased` only after it: the handle is going away.
-    if (tracked.info.status === 'stopped')
+    // `stop()` stamps `stopped` (or `timeout` for a deadline stop) before it
+    // awaits the kill and sets `subprocessReleased` only after it: the handle
+    // is going away, so a turn must not set the record back to `running`.
+    if (tracked.info.status === 'stopped' || tracked.stopInProgress)
       throw new AgentContinueError('released', `Agent ${agentId} was stopped.`);
 
     const currentPause = currentLaneNotice(tracked);
@@ -3694,7 +3745,7 @@ export class AgentProcessManager {
    * `stopped` would relabel a successful task as a cancelled one. Only the
    * process goes (TASK_2026_323 B11).
    */
-  async stop(agentId: string): Promise<AgentProcessInfo> {
+  async stop(agentId: string, reason?: 'deadline'): Promise<AgentProcessInfo> {
     const tracked = this.agents.get(agentId);
     if (!tracked) {
       throw new Error(`Agent not found: ${agentId}`);
@@ -3710,12 +3761,13 @@ export class AgentProcessManager {
       );
     }
 
+    const status = reason === 'deadline' ? 'timeout' : 'stopped';
     if (tracked.info.status === 'starting') {
       clearTimeout(tracked.admissionTimer);
       this.mcpCredentials?.revokeSubject(agentId);
       this.outputBuffer.discard(agentId);
       const completedAt = new Date().toISOString();
-      tracked.info = { ...tracked.info, status: 'stopped', completedAt, lastActivityAt: completedAt };
+      tracked.info = { ...tracked.info, status, completedAt, lastActivityAt: completedAt };
       this.memoryGate.wake();
       tracked.hasExited = true;
       if (tracked.spawnReplied) {
@@ -3745,10 +3797,12 @@ export class AgentProcessManager {
     const stoppedAt = new Date().toISOString();
     tracked.info = {
       ...tracked.info,
-      status: 'stopped',
+      status,
       completedAt: stoppedAt,
       lastActivityAt: stoppedAt,
     };
+    // Refuse continuations until the kill releases the subprocess.
+    tracked.stopInProgress = true;
     this.clearInactivityTimers(tracked);
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
     this.messageRouter.discardPending(agentId, tracked);
@@ -4278,28 +4332,35 @@ export class AgentProcessManager {
       this.releaseLaneGuard(agentId);
     }
     if (tracked.info.status === 'running') {
-      const status: AgentStatus = code === 0 ? 'completed' : 'failed';
+      let status: AgentStatus = code === 0 ? 'completed' : 'failed';
       const observedAt = Date.now();
+      const isCopilot = tracked.info.cli === 'copilot';
+      const copilotLimit = isCopilot
+        ? copilotPromptLimit(tracked.sdkHandle?.getPromptError?.(), observedAt)
+        : undefined;
       // Classified here, BEFORE `outputBuffer.discard` below, while the output
       // is still held. A timeout or a stop never reaches this branch: its
       // status is no longer `running`, so it is never read as a quota failure.
       const failureTexts = code === 0 ? [] : this.laneFailureTexts(tracked);
-      const structuredLimitTexts =
-        code === 0
+      const structuredLimitTexts = isCopilot
+        ? []
+        : code === 0
           ? this.turnErrorTexts(tracked).filter((text) =>
               STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
             )
           : failureTexts;
-      const limit = this.classifyLaneFailure(
-        tracked,
-        observedAt,
-        structuredLimitTexts,
+      const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
+        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
+            .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
+            .map((segment) => segment.content).join(''), observedAt)
+        : null;
+      const limit = agyNotice ?? this.classifyLaneFailure(
+        tracked, observedAt, structuredLimitTexts,
       );
+      if (limit) status = 'failed';
       const rateLimited =
-        code === 0
-          ? structuredLimitTexts.length > 0 &&
-            this.matchLaneRateLimit(tracked, code)
-          : this.matchLaneRateLimit(tracked, code);
+        (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
+        this.matchLaneRateLimit(tracked, code, copilotLimit);
       const usageMatched = structuredLimitTexts.some((text) =>
         STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
       );
@@ -4316,7 +4377,7 @@ export class AgentProcessManager {
         );
       const stopReason = sessionMismatch
         ? 'session-mismatch'
-        : limit || rateLimited || usageMatched
+        : limit || copilotLimit || rateLimited || usageMatched
           ? 'usage-limit'
           : authMatched
             ? 'auth'
@@ -4326,11 +4387,12 @@ export class AgentProcessManager {
         stopReason === 'usage-limit' && owner
           ? this.planLimits.snapshotFor?.(owner.key)
           : undefined;
+      const resetPool = tracked.info.cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
       const registeredResets = [
         snapshot?.cooldown?.until,
-        ...(snapshot?.ownerEvidence.map((entry) => entry.resetsAt) ?? []),
+        ...(snapshot?.ownerEvidence.filter((entry) => tracked.info.cli !== 'antigravity' || !entry.modelScope || entry.modelScope === resetPool).map((entry) => entry.resetsAt) ?? []),
         ...(snapshot?.windows
-          .filter((window) => window.exhaustion)
+          .filter((window) => window.exhaustion && (tracked.info.cli !== 'antigravity' || !(window.modelScope ?? antigravityGroupPool(window.group)) || (window.modelScope ?? antigravityGroupPool(window.group)) === resetPool))
           .map((window) => window.exhaustion?.resetsAt ?? window.resetsAt) ??
           []),
       ].filter(
@@ -4342,10 +4404,10 @@ export class AgentProcessManager {
         exitCode: code ?? undefined,
         completedAt: new Date(observedAt).toISOString(),
         lastActivityAt: new Date(observedAt).toISOString(),
-        failureKind: limit ? limit.failureKind : undefined,
+        failureKind: copilotLimit?.kind === 'quota' ? 'quota' : limit?.failureKind,
         stopReason,
         stopResetAt:
-          limit?.resetsAt ??
+          copilotLimit?.resetsAt ?? limit?.resetsAt ??
           (registeredResets.length > 0
             ? Math.min(...registeredResets)
             : undefined),
@@ -4367,13 +4429,14 @@ export class AgentProcessManager {
       } else {
         tracked.authMatched = false;
       }
-      // Also before the discard below. A rate limit is not quota: it never
-      // sets `failureKind` and never reaches `recordLaneLimits`.
+      // A transient 429 is reported separately from quota exhaustion. A
+      // structured Copilot 429 can additionally supply a ledger cooldown.
       tracked.rateLimitMatched = rateLimited;
       this.recordLaneLimits(
         tracked,
-        code === 0 && !structuredLimitTexts.length ? null : limit,
+        code === 0 && !structuredLimitTexts.length && !agyNotice ? null : limit,
         observedAt,
+        copilotLimit,
       );
       this.captureReportedSession(tracked);
     } else {
@@ -4530,7 +4593,9 @@ export class AgentProcessManager {
   private matchLaneRateLimit(
     tracked: TrackedAgent,
     code: number | null,
+    copilotLimit?: CopilotPromptLimit,
   ): boolean {
+    if (tracked.info.cli === 'copilot') return copilotLimit?.kind === 'rate-limit';
     const errors = this.turnErrorTexts(tracked);
     const texts =
       code === 0
@@ -4584,6 +4649,7 @@ export class AgentProcessManager {
     tracked: TrackedAgent,
     limit: LaneLimitClassification | null,
     observedAt: number,
+    copilotLimit?: CopilotPromptLimit,
   ): void {
     const current = tracked.info.quotaOwner;
     // A cli-store owner is re-resolved too: the account it serves may have
@@ -4612,6 +4678,22 @@ export class AgentProcessManager {
     } = tracked.info;
     if (!runOwner) return;
     try {
+      if (copilotLimit) {
+        const owner = runOwner.identityKind === 'unknown'
+          ? quotaOwnerRefFromKey(unknownOwnerKey('copilot-cli', `lane:${agentId}:${tracked.info.turnSeq ?? 0}`))
+          : runOwner;
+        const { kind, resetsAt } = copilotLimit;
+        if (kind === 'quota' || (owner.identityKind === 'unknown' && resetsAt === undefined)) {
+          this.planLimits.recordOwnerEvidence(owner, {
+            observedAt,
+            source: 'error-derived',
+            ...(resetsAt !== undefined && { resetsAt, resetSource: 'error-derived' }),
+          });
+        } else if (resetsAt !== undefined && resetsAt > observedAt) {
+          this.planLimits.recordCooldown(owner, { observedAt, until: resetsAt });
+        }
+        return;
+      }
       if (limit) {
         // "Free usage exceeded" is the Zen free tier, not the Go subscription;
         // filed under Go it would never clear, as OpenCode successes prove
@@ -4622,12 +4704,25 @@ export class AgentProcessManager {
             ? (this.laneOwners.ownerForLane('opencode', 'opencode/') ??
               runOwner)
             : runOwner;
-        const evidence = laneLimitEvidence(limit, observedAt);
+        const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+        // Without a known pool, do not apply an Antigravity hit to every model.
+        if (cli === 'antigravity' && !pool) return;
+        const evidence = laneLimitEvidence(pool ? { ...limit, modelScope: pool } : limit, observedAt);
         if (evidence.kind === 'window') {
           this.planLimits.recordWindowEvidence(owner, evidence.window);
         } else {
           this.planLimits.recordOwnerEvidence(owner, evidence.evidence);
         }
+        return;
+      }
+      const reset = tracked.info.stopResetAt;
+      const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+      if (tracked.info.stopReason === 'usage-limit' && reset !== undefined &&
+          reset > observedAt && (cli !== 'antigravity' || pool !== undefined)) {
+        this.planLimits.recordOwnerEvidence(runOwner, {
+          observedAt, source: 'error-derived', resetsAt: reset, resetSource: 'error-derived',
+          ...(pool && { modelScope: pool }),
+        });
         return;
       }
       const billing = LANE_SUCCESS_BILLING[cli];
@@ -4640,9 +4735,15 @@ export class AgentProcessManager {
       ) {
         return;
       }
+      // Antigravity quota evidence is filed per pool (`claude-gpt`, `gemini`),
+      // so a success also clears its pool, besides its own model scope.
+      const successScopes = [modelScope, pool].filter(
+        (scope, index, all): scope is string =>
+          scope !== undefined && all.indexOf(scope) === index,
+      );
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
-        modelScopes: modelScope ? [modelScope] : [],
+        modelScopes: successScopes,
         billing,
         observedAt,
       });

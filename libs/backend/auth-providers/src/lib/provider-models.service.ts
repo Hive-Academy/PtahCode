@@ -176,7 +176,6 @@ function isModelCapability(value: unknown): value is ModelCapability {
  */
 const FILTERED_TIER_CATALOG_PROVIDERS = new Set([
   'openai-codex',
-  'github-copilot',
 ]);
 
 function errorMessage(error: unknown): string {
@@ -313,8 +312,8 @@ export class ProviderModelsService {
    * Get the per-provider, per-scope config key for a tier.
    *
    * Key shape: `provider.<providerId>.<scope>.modelTier.<tier>`
-   * e.g.  `provider.kimi-code.mainAgent.modelTier.haiku`
-   *       `provider.kimi-code.cliAgent.modelTier.haiku`
+   * e.g.  `provider.z-ai.mainAgent.modelTier.haiku`
+   *       `provider.z-ai.cliAgent.modelTier.haiku`
    *
    * The legacy (pre-scope) key `provider.<providerId>.modelTier.<tier>` is
    * still honoured on read for the `mainAgent` scope via
@@ -727,8 +726,8 @@ export class ProviderModelsService {
   }
 
   /**
-   * Attach the capabilities a provider declares for every live model (Kimi's
-   * SDK allowlist) to rows that report none.
+   * Attach the capabilities a provider declares for every live model
+   * (`liveModelCapabilities`) to rows that report none.
    */
   private withLiveCapabilities(
     providerId: string,
@@ -1337,7 +1336,7 @@ export class ProviderModelsService {
    * last known model list, so it is only available for models we've actually
    * listed — a tier pointing at a hand-typed custom id keeps the bare id.
    * Capabilities alone also fall back to the capabilities the provider
-   * declares for every live model (`liveModelCapabilities`, Kimi Code), so
+   * declares for every live model (`liveModelCapabilities`), so
    * effort reaches the runtime even while the catalogue is cold. That lookup
    * reads the same cache-then-persisted catalogue the tier
    * derivation does: a live-derived tier is by construction an id from that
@@ -1425,7 +1424,7 @@ export class ProviderModelsService {
    *
    * Mapping:
    *  - apiKey / claudeCli     → ANTHROPIC_DIRECT_PROVIDER_ID (Anthropic native)
-   *  - thirdParty             → saved anthropicProviderId (OpenRouter, Kimi Code, etc.)
+   *  - thirdParty             → saved anthropicProviderId (OpenRouter, Z.AI, etc.)
    */
   resolveActiveProviderId(): string {
     return this.activeProviderResolver.resolveActiveAuth().providerId;

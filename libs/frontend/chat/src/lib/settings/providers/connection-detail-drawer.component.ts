@@ -1,10 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal, untracked } from '@angular/core';
 import type { ProvidersConnection, ProvidersConnectionDraft } from '@ptah-extension/core';
-import type { ConnectionCheckRecord, KimiCodeLoginState } from '@ptah-extension/shared';
+import { isProviderSessionProviderId, type ConnectionCheckRecord } from '@ptah-extension/shared';
 import { NativeDrawerComponent, NativeTabGroupComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import type { UsedBy } from './connection-usage';
 import {
-  connectionDrawerTabs, connectionKind, type ConnectionDrawerTabId, type ConnectionKind,
+  cliLoginName, connectionDrawerTabs, connectionKind, type ConnectionDrawerTabId, type ConnectionKind,
 } from './connection-drawer/connection-kind';
 import { OverviewTabComponent, type OverviewConnectionStatus } from './connection-drawer/overview-tab.component';
 import {
@@ -102,9 +102,9 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
                 <div class="ptah-motion-panel px-2 pt-4" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave">
                 <ptah-connection-credentials-tab [connection]="current" [kind]="kind()" [isActiveDriver]="isDriver()"
                   [saving]="saving()" [setup]="credentialsSetup()" [setupError]="credentialsSetupError()" [commit]="credentialsCommit()"
-                  [externalAuth]="externalAuth()" [kimiLogin]="kimiLogin()" [verifyDraftConnection]="verifyDraftConnection()"
+                  [externalAuth]="externalAuth()" [verifyDraftConnection]="verifyDraftConnection()"
                   [cancelDraftVerification]="cancelDraftVerification()" (replaceKeyRequested)="emitReplace(current, $event)"
-                  (deleteKeyRequested)="deleteKeyRequested.emit()" (signOutRequested)="signOutRequested.emit()"
+                  (deleteKeyRequested)="deleteKeyRequested.emit()"
                   (externalActionRequested)="externalActionRequested.emit($event)" (keyRetryRequested)="keyRetryRequested.emit()" />
                 @if (setupFallback()) {
                   <p class="mt-4 text-xs text-base-content-muted" data-testid="connection-setup-copy">{{ setupCopy() }}</p>
@@ -170,7 +170,7 @@ export class ConnectionDetailDrawerComponent {
   readonly usageError = input(false);
   /** Wire protocol of a custom entry; `null` for a catalog connection or while it is unknown. */
   readonly customProtocol = input<CustomProtocol | null>(null);
-  /** The host serves named Claude accounts (account state not inert); otherwise the Accounts tab is absent. */
+  /** Whether the host supports named Claude accounts. */
   readonly accountsAvailable = input(false);
   /**
    * The tab the drawer opens on each time the connection changes (e.g. the main agent's "Sign in" opens
@@ -182,15 +182,12 @@ export class ConnectionDetailDrawerComponent {
   readonly credentialsSetupError = input(false);
   readonly credentialsCommit = input<CredentialsCommit | null>(null);
   readonly externalAuth = input<CredentialsExternalAuth>({ status: 'idle', message: null });
-  /** The in-app Kimi Code sign-in, for the Kimi Code Credentials view. */
-  readonly kimiLogin = input<KimiCodeLoginState | null>(null);
   readonly verifyDraftConnection = input.required<VerifyDraftFn>();
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
   readonly closed = output<void>();
   /** A verified Replace, as the `connectProvider` draft (`replaceKeyDraft`: credential only, connect-only). */
   readonly replaceKeyRequested = output<ProvidersConnectionDraft>();
   readonly deleteKeyRequested = output<void>();
-  readonly signOutRequested = output<void>();
   readonly externalActionRequested = output<CredentialsExternalAction>();
   readonly checkConnectionRequested = output<void>();
   readonly retryUsageRequested = output<void>();
@@ -204,10 +201,13 @@ export class ConnectionDetailDrawerComponent {
     const current = this.connection();
     return current ? connectionKind(current) : 'api-key';
   });
-  /** Accounts only where the host serves named accounts (the parent gates on a non-inert account state). */
+  /** Provider sessions share CLI auth with Claude but have their own credentials. */
   protected readonly tabs = computed(() => {
     const tabs = connectionDrawerTabs(this.kind());
-    return this.accountsAvailable() ? tabs : tabs.filter((tab) => tab.id !== 'accounts');
+    const connection = this.connection();
+    return this.accountsAvailable() && connection && !isProviderSessionProviderId(connection.id)
+      ? tabs
+      : tabs.filter((tab) => tab.id !== 'accounts');
   });
   /** The bound id when it is one of this connection's tabs, otherwise Overview. */
   protected readonly activeTabId = computed<ConnectionDrawerTabId>(() =>
@@ -234,36 +234,19 @@ export class ConnectionDetailDrawerComponent {
       }
       case 'api-key': return current?.hasKey ? 'API key · Stored locally'
         : current?.keyUnreadable ? 'API key · Stored key unreadable' : 'API key · No key stored';
-      case 'oauth': {
-        const source = this.fallbackSourceLabel();
-        if (source) return `Provider sign-in · ${source}`;
+      case 'oauth':
         return current?.accountLabel ? `Provider sign-in · ${current.accountLabel}` : 'Provider sign-in';
-      }
       case 'local': return current?.hasKey ? 'Local server · Key stored locally'
         : current?.keyUnreadable ? 'Local server · Stored key unreadable' : 'Local server';
-      default: return 'CLI subscription · Claude CLI login';
-    }
-  });
-  /**
-   * A sign-in connection that also takes a stored key (Kimi Code) names the credential serving it now
-   * (`credentialSource`), not a generic sign-in. Null for every other connection.
-   */
-  private readonly fallbackSourceLabel = computed(() => {
-    const current = this.connection();
-    switch (current?.credentialSource) {
-      case 'cli-login': return `${current.name} CLI sign-in`;
-      case 'api-key': return 'API key (fallback)';
-      case 'none': return 'Not signed in';
-      default: return null;
+      default: return `CLI subscription · ${current ? cliLoginName(current) : 'Claude CLI'} login`;
     }
   });
   protected readonly credentialLabel = computed(() => {
     const current = this.connection();
     switch (this.kind()) {
-      case 'claude-cli': return 'Claude CLI login session';
+      case 'claude-cli': return `${current ? cliLoginName(current) : 'Claude CLI'} login session`;
       case 'oauth':
-        return this.fallbackSourceLabel()
-          ?? (current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'Provider sign-in session');
+        return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'Provider sign-in session';
       case 'local': return current?.hasKey ? 'Optional key stored on this machine'
         : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key needed';
       default: return current?.hasKey ? 'Stored on this machine' : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key stored';
@@ -272,8 +255,7 @@ export class ConnectionDetailDrawerComponent {
   /** Overview "Credential storage" shows a stored key's masked hint (prototype "•••• 8f21 (stored on this machine)"). */
   protected readonly overviewKeyHint = computed(() => {
     const current = this.connection();
-    // `credentialSource` is set only for a sign-in connection that also takes a stored key (`apiKeyFallback`, Kimi Code).
-    return current?.hasKey && (current.credentialSource || this.kind() === 'api-key' || this.kind() === 'custom')
+    return current?.hasKey && (this.kind() === 'api-key' || this.kind() === 'custom')
       ? current.keyHint ?? null : null;
   });
   /** "Edit in setup" (D14) stays on a tab whose body does not yet hold every edit it replaces. */

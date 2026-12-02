@@ -482,6 +482,7 @@ export class CliModelEffortPopoverComponent implements OnInit {
     row: SystemCliMatrixRow,
     model: string,
   ): Promise<void> {
+    if (!row.model.key) return Promise.resolve();
     return this.saveSetting(
       row,
       row.model.key,

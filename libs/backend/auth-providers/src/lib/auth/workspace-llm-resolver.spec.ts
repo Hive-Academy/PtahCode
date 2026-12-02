@@ -30,10 +30,9 @@ import { ModelResolver } from './model-resolver';
 import type { AuthManager } from './auth-manager';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
-import type { ICopilotAuthService } from '../providers/copilot';
-import type { IKimiCodeAuthService } from '../providers/kimi-code';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { ProviderQuotaStore } from './provider-quota.store';
+import { ProviderAuthError } from './provider-auth.error';
 
 const WS_A = path.join(os.tmpdir(), 'ptah-llm-ws-a');
 const WS_B = path.join(os.tmpdir(), 'ptah-llm-ws-b');
@@ -70,6 +69,11 @@ async function harness(options: {
   catalogs?: Record<string, string[]>;
   cooldowns?: Record<string, number>;
   profile?: (path: string, model: string) => ProviderProfile | undefined;
+  profileForProvider?: (
+    providerId: string,
+    path: string,
+    model: string,
+  ) => ProviderProfile | undefined;
 }) {
   const store = makeStore({ ...options.global });
   const scope = new WorkspaceScopeResolver(store, {
@@ -86,6 +90,14 @@ async function harness(options: {
     ).resolveActiveAuthForPath(p);
     return profileFor(providerId, model);
   });
+  const buildProfileForProvider = jest.fn(
+    async (providerId: string, p: string, model: string) => {
+      if (options.profileForProvider) {
+        return options.profileForProvider(providerId, p, model);
+      }
+      return profileFor(providerId, model);
+    },
+  );
   const logger = {
     info: jest.fn(),
     warn: jest.fn(),
@@ -96,7 +108,10 @@ async function harness(options: {
     logger,
     scope,
     new ActiveProviderResolver(scope),
-    { buildProfileForPath } as unknown as WorkspaceProviderProfileResolver,
+    {
+      buildProfileForPath,
+      buildProfileForProvider,
+    } as unknown as WorkspaceProviderProfileResolver,
     {
       getCachedModelIds: (id: string) => options.catalogs?.[id] ?? null,
     } as unknown as ProviderModelsService,
@@ -104,7 +119,7 @@ async function harness(options: {
       retryAfterMs: (id: string) => options.cooldowns?.[id] ?? 0,
     } as unknown as ProviderQuotaStore,
   );
-  return { resolver, buildProfileForPath, logger };
+  return { resolver, buildProfileForPath, buildProfileForProvider, logger };
 }
 
 const GLOBAL = {
@@ -293,6 +308,75 @@ describe('WorkspaceLlmResolver', () => {
     expect(snapshot.providerId).toBe('openrouter');
     expect(snapshot.auth).toBeUndefined();
   });
+
+  describe('resolveForProvider (a job-pinned provider, #1531 Phase A)', () => {
+    it('fails explicitly instead of riding the process-wide auth when the pinned provider is stale/unknown', async () => {
+      const { resolver } = await harness({
+        global: GLOBAL,
+        profileForProvider: () => undefined,
+      });
+
+      await expect(
+        resolver.resolveForProvider('renamed-or-removed-provider', WS_B),
+      ).rejects.toThrow(ProviderAuthError);
+    });
+
+    it('fails explicitly when building the pinned provider snapshot throws', async () => {
+      const { resolver } = await harness({
+        global: GLOBAL,
+        profileForProvider: () => {
+          throw new Error('snapshot failed');
+        },
+      });
+
+      await expect(
+        resolver.resolveForProvider('z-ai', WS_B),
+      ).rejects.toThrow(ProviderAuthError);
+    });
+
+    it('resolves the pinned provider with its own isolated credentials, not the active workspace provider', async () => {
+      const { resolver, buildProfileForProvider } = await harness({
+        global: GLOBAL,
+      });
+
+      const snapshot = await resolver.resolveForProvider('z-ai', WS_B);
+
+      expect(buildProfileForProvider).toHaveBeenCalledWith(
+        'z-ai',
+        WS_B,
+        'global-glm',
+      );
+      expect(snapshot.providerId).toBe('z-ai');
+      expect(snapshot.auth).toBeDefined();
+    });
+
+    it('accepts a tier-alias model pin for a third-party provider even when its catalogue holds only concrete ids', async () => {
+      const { resolver, buildProfileForProvider } = await harness({
+        global: GLOBAL,
+        catalogs: { 'z-ai': ['glm-5-concrete'] },
+      });
+
+      await resolver.resolveForProvider('z-ai', WS_B, 'haiku');
+
+      expect(buildProfileForProvider).toHaveBeenCalledWith(
+        'z-ai',
+        WS_B,
+        'haiku',
+      );
+    });
+
+    it('fails explicitly instead of silently riding the saved model when a pinned explicit model is not in the catalogue', async () => {
+      const { resolver, buildProfileForProvider } = await harness({
+        global: GLOBAL,
+        catalogs: { 'z-ai': ['glm-5-concrete'] },
+      });
+
+      await expect(
+        resolver.resolveForProvider('z-ai', WS_B, 'glm-stale-id'),
+      ).rejects.toThrow(ProviderAuthError);
+      expect(buildProfileForProvider).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('WorkspaceLlmResolver.resolveSetup', () => {
@@ -348,9 +432,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     apiKey?: string;
     ambientState?: ProviderAmbientClaudeStatus['state'];
     acquireImpl?: jest.Mock;
-    copilotAuth?: Partial<ICopilotAuthService>;
     openRouterAuth?: Partial<IOpenRouterAuthService>;
-    kimiCodeAuth?: Partial<IKimiCodeAuthService>;
     cooldowns?: Record<string, number>;
   }) {
     const store = makeBatchStore({ ...(opts.global ?? {}) });
@@ -411,9 +493,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       { acquire } as unknown as ProviderProxyPool,
       new CodexHomeResolver('synthetic-codex-home'),
       { read: ambientRead },
-      opts.copilotAuth as ICopilotAuthService | undefined,
       opts.openRouterAuth as IOpenRouterAuthService | undefined,
-      opts.kimiCodeAuth as IKimiCodeAuthService | undefined,
     );
     const resolver = new WorkspaceLlmResolver(
       logger,
@@ -686,6 +766,58 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
+    // #1546: direct Anthropic has no registry tiers and no live catalogue, so
+    // the unset workspace model resolves to the tier alias the Claude CLI
+    // itself resolves, as chat does, instead of `model-missing`.
+    it('resolves unset Setup on a fresh Claude Code profile with no saved model to the sonnet tier', async () => {
+      const h = await setupHarness({ ambientState: 'connected' });
+      const res = await h.resolver.resolveSetup(WS_A);
+      expect(res).toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+      });
+      if (res.kind === 'unset') {
+        expect(res.snapshot.auth.env.ANTHROPIC_API_KEY).toBe('');
+        expect(res.snapshot.auth.env.ANTHROPIC_BASE_URL).toBe('');
+      }
+    });
+
+    it.each([
+      ['claudeCli', 'sonnet', 'sonnet'],
+      ['claudeCli', 'Opus', 'opus'],
+      ['claudeCli', 'haiku', 'haiku'],
+      ['claudeCli', 'default', 'default'],
+      ['apiKey', 'sonnet', 'sonnet'],
+    ])(
+      'resolves unset direct-Anthropic (%s) saved alias %j to %j',
+      async (authMethod, alias, model) => {
+        const h = await setupHarness({
+          global: {
+            authMethod,
+            [`provider.${authMethod}.selectedModel`]: alias,
+          },
+          apiKey: authMethod === 'apiKey' ? 'sk-ant-stored' : undefined,
+          ambientState: authMethod === 'claudeCli' ? 'connected' : 'signed-out',
+        });
+        await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+          kind: 'unset',
+          snapshot: { providerId: 'anthropic', model },
+        });
+      },
+    );
+
+    it('still reports not-signed-in, not a resolved alias, when Claude Code is signed out', async () => {
+      const h = await setupHarness({
+        global: { authMethod: 'claudeCli' },
+        ambientState: 'signed-out',
+      });
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'invalid',
+        source: 'workspace',
+        cause: 'not-signed-in',
+      });
+    });
+
     it('returns invalid/provider-unsupported with source="workspace" for Codex and provider sessions', async () => {
       for (const unsupported of ['openai-codex', 'antigravity-cli']) {
         const h = await setupHarness({
@@ -729,6 +861,217 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     });
   });
 
+  describe('Follow the active provider with a stored model preference (#1559)', () => {
+    it('resolves a stored model preference against the active provider, with no provider pinned', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'sonnet' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'z-ai',
+        },
+        providerKeys: { 'z-ai': 'zai-key' },
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
+      });
+    });
+
+    it('follows the workspace to a new provider after Active provider + a model was saved, instead of staying pinned', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'sonnet' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'z-ai',
+        },
+        providerKeys: { 'z-ai': 'zai-key', sakana: 'sakana-key' },
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
+      });
+
+      // The workspace's main connection changes: Setup follows it, resolving
+      // the same stored "sonnet" preference against the new provider's tiers.
+      await h.scope.writeForPath('anthropicProviderId', WS_A, 'sakana');
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'sakana', model: 'fugu' },
+      });
+    });
+
+    // #1559: a concrete model saved while one provider was active can go
+    // stale once the active provider changes — that is the point of
+    // following instead of pinning. Documented decision: fall back to the
+    // new provider's own tier mapping instead of failing model-stale.
+    it("falls back to the new provider's tier mapping when a concrete stored model goes stale after a provider change", async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'glm-5.2' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'z-ai',
+        },
+        configValues: {
+          'provider.sakana.modelCatalog': catalog(['fugu', 'fugu-ultra']),
+        },
+        providerKeys: { 'z-ai': 'zai-key', sakana: 'sakana-key' },
+      });
+
+      // No cached catalog for z-ai: the stored concrete id carries over as-is.
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
+      });
+
+      await h.scope.writeForPath('anthropicProviderId', WS_A, 'sakana');
+
+      // 'glm-5.2' is not a Sakana model: falls back to Sakana's own tier
+      // mapping (opus -> 'fugu-ultra') instead of failing model-stale.
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'sakana', model: 'fugu-ultra' },
+      });
+    });
+
+    it('keeps a genuine claude- id as-is under direct Anthropic, which has no cached catalog to check it against', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'claude-opus-4-1' },
+        workspaceA: { authMethod: 'apiKey' },
+        apiKey: 'sk-ant-stored',
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'anthropic', model: 'claude-opus-4-1' },
+      });
+    });
+
+    it('falls back to sonnet when a model stored under a different provider reaches direct Anthropic, which has no catalog to verify it against', async () => {
+      // 'glm-5.2' was a valid id while a third party (e.g. z-ai) was active.
+      // Anthropic's catalog is always null, so unlike a third party it can
+      // never confirm the id is stale: an unverifiable, non-`claude-` id
+      // must not pass through unchecked (#1559 follow-up).
+      const h = await setupHarness({
+        global: { 'setup.model': 'glm-5.2' },
+        workspaceA: { authMethod: 'apiKey' },
+        apiKey: 'sk-ant-stored',
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+      });
+    });
+
+    it('skips a stale persisted tier override and tries the next tier instead of failing model-stale', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'opus' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'sakana',
+        },
+        configValues: {
+          'provider.sakana.modelCatalog': catalog(['fugu', 'fugu-ultra']),
+          // Persisted directly, not via sakana's own (catalog-backed) opus
+          // default: a user tier override is used as-is with no catalog
+          // check of its own (`resolveEffectiveTiers`), so it can go stale.
+          'provider.sakana.mainAgent.modelTier.opus': 'stale-override-model',
+        },
+        providerKeys: { sakana: 'sakana-key' },
+      });
+
+      // 'stale-override-model' is not in sakana's catalog: the first
+      // candidate must be skipped in favor of the next tier (sonnet's
+      // default, 'fugu') instead of letting the whole resolution fail once
+      // the final catalog check rejects that first, unverified candidate.
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'sakana', model: 'fugu' },
+      });
+    });
+
+    it('keeps the stored follow-with-model pair available for Undo even when the active provider resolution fails', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'claude-opus-4-1' },
+        workspaceA: { authMethod: 'apiKey' },
+        // No apiKey stored and no ambient Claude CLI connection: buildSetupProfile fails not-signed-in.
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'invalid',
+        source: 'setup',
+        cause: 'not-signed-in',
+        storedPair: { provider: '', model: 'claude-opus-4-1' },
+      });
+    });
+
+    it('refuses to inherit or pin an unsupported active provider even with a stored model preference', async () => {
+      const h = await setupHarness({
+        global: { 'setup.model': 'sonnet' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'openai-codex',
+        },
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toEqual({
+        kind: 'invalid',
+        source: 'workspace',
+        provider: 'openai-codex',
+        model: 'sonnet',
+        cause: 'provider-unsupported',
+        storedPair: { provider: '', model: 'sonnet' },
+      });
+    });
+
+    it('keeps pinning an explicit concrete provider even after the active provider changes', async () => {
+      const h = await setupHarness({
+        global: { 'setup.provider': 'z-ai', 'setup.model': 'glm-5.2' },
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'z-ai',
+        },
+        providerKeys: { 'z-ai': 'zai-key', sakana: 'sakana-key' },
+      });
+
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'set',
+        storedPair: { provider: 'z-ai', model: 'glm-5.2' },
+        snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
+      });
+
+      await h.scope.writeForPath('anthropicProviderId', WS_A, 'sakana');
+
+      // An explicit provider pin never follows a later active-provider change.
+      await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
+        kind: 'set',
+        storedPair: { provider: 'z-ai', model: 'glm-5.2' },
+        snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
+      });
+    });
+
+    it('validateSetupPair resolves Active provider + a model as follow, not a pin, without mutating stored settings', async () => {
+      const h = await setupHarness({
+        workspaceA: {
+          authMethod: 'thirdParty',
+          anthropicProviderId: 'z-ai',
+        },
+        providerKeys: { 'z-ai': 'zai-key' },
+      });
+
+      await expect(
+        h.resolver.validateSetupPair?.(WS_A, { provider: '', model: 'sonnet' }),
+      ).resolves.toMatchObject({
+        kind: 'unset',
+        snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
+      });
+      expect(h.scope.readSetupPair()).toEqual({ provider: null, model: null });
+    });
+  });
+
   describe('Set (source: "setup") R13 cases and strict isolation', () => {
     it('uses Setup pair when it differs from workspace and ignores workspace/app-scoped setup keys', async () => {
       const h = await setupHarness({
@@ -757,24 +1100,26 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       }
     });
 
-    it('never falls back to workspace on partial pairs (provider-missing and model-missing)', async () => {
-      const missingProvider = await setupHarness({
+    it('an empty provider with a model follows the active provider (#1559), never falls back on a provider without a model', async () => {
+      // An empty stored provider with a model is the deliberate "Active
+      // provider (default)" + model state (#1559), not a degenerate partial
+      // pair: it follows the workspace's own active provider ('z-ai' here),
+      // ignoring the workspace's own per-provider selectedModel ('glm-5.2'
+      // for a different reason below) in favor of the Setup-stored model.
+      const emptyProvider = await setupHarness({
         global: {
           'setup.provider': '',
           'setup.model': 'glm-5.2',
           authMethod: 'thirdParty',
           anthropicProviderId: 'z-ai',
-          'provider.thirdParty.z-ai.selectedModel': 'glm-5.2',
+          'provider.thirdParty.z-ai.selectedModel': 'glm-5.3',
         },
         providerKeys: { 'z-ai': 'zai-key' },
       });
-      await expect(missingProvider.resolver.resolveSetup(WS_A)).resolves.toEqual(
+      await expect(emptyProvider.resolver.resolveSetup(WS_A)).resolves.toMatchObject(
         {
-          kind: 'invalid',
-          source: 'setup',
-          provider: null,
-          model: 'glm-5.2',
-          cause: 'provider-missing',
+          kind: 'unset',
+          snapshot: { providerId: 'z-ai', model: 'glm-5.2' },
         },
       );
 
@@ -848,6 +1193,66 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         });
       },
     );
+
+    it.each([
+      ['claudeCli', 'sonnet', 'sonnet'],
+      ['claudeCli', 'opus', 'opus'],
+      ['claudeCli', 'haiku', 'haiku'],
+      ['claudeCli', 'default', 'default'],
+      ['claudeCli', 'SONNET', 'sonnet'],
+      ['apiKey', 'sonnet', 'sonnet'],
+      ['anthropic', 'opus', 'opus'],
+      ['claude-cli', 'opus', 'opus'],
+    ])(
+      'accepts Set direct-Anthropic (%s) alias %s, sent to the CLI as %s (#1546)',
+      async (provider, alias, model) => {
+        const h = await setupHarness({
+          global: { 'setup.provider': provider, 'setup.model': alias },
+          apiKey: provider === 'apiKey' ? 'sk-ant-stored' : undefined,
+          ambientState: provider === 'apiKey' ? 'signed-out' : 'connected',
+        });
+        const res = await h.resolver.resolveSetup(WS_A);
+        expect(res).toMatchObject({
+          kind: 'set',
+          storedPair: { provider, model: alias },
+          snapshot: { providerId: 'anthropic', model },
+        });
+      },
+    );
+
+    it("accepts Set direct-Anthropic ('claude-cli') with a concrete model validated against its own catalogue (#1546)", async () => {
+      const h = await setupHarness({
+        global: {
+          'setup.provider': 'claude-cli',
+          'setup.model': 'claude-sonnet-4-5-20250929',
+        },
+        ambientState: 'connected',
+        configValues: {
+          'provider.claude-cli.modelCatalog': catalog([
+            'claude-sonnet-4-5-20250929',
+          ]),
+        },
+      });
+      const res = await h.resolver.resolveSetup(WS_A);
+      expect(res).toMatchObject({
+        kind: 'set',
+        storedPair: { provider: 'claude-cli', model: 'claude-sonnet-4-5-20250929' },
+        snapshot: { providerId: 'anthropic', model: 'claude-sonnet-4-5-20250929' },
+      });
+    });
+
+    it('validateSetupPair accepts an explicit claudeCli sonnet pair (#1546)', async () => {
+      const h = await setupHarness({ ambientState: 'connected' });
+      await expect(
+        h.resolver.validateSetupPair(WS_A, {
+          provider: 'claudeCli',
+          model: 'sonnet',
+        }),
+      ).resolves.toMatchObject({
+        kind: 'set',
+        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+      });
+    });
 
     it('rejects Set model missing from non-null cached catalog and accepts concrete model with null catalog', async () => {
       const stale = await setupHarness({

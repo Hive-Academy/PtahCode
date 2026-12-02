@@ -57,24 +57,37 @@ export async function walkIgnored(
 
   const stack: string[] = [];
   try {
+    const root = await fs.realpath(worktreeRoot);
     for (const item of ignored) {
       if (isAllowListed(item.relPath)) continue;
-      if (item.isDirectory) {
+      const entry = path.join(root, item.relPath);
+      const parent = path.dirname(entry);
+      if (await fs.realpath(parent) !== parent) return { kind: 'error' };
+      const info = await fs.lstat(entry);
+      if (item.isDirectory && info.isDirectory() && !info.isSymbolicLink()) {
         stack.push(item.relPath);
-        continue;
+      } else if (count(item.relPath, info.size)) {
+        return { kind: 'truncated' };
       }
-      const info = await fs.lstat(path.join(worktreeRoot, item.relPath));
-      if (count(item.relPath, info.size)) return { kind: 'truncated' };
     }
     while (stack.length > 0) {
-      const relDir = stack.pop() as string;
+      const relDir = stack.pop();
+      if (relDir === undefined) break;
+      const directory = path.join(root, relDir);
+      const info = await fs.lstat(directory);
+      if (info.isSymbolicLink()) {
+        if (count(relDir, info.size)) return { kind: 'truncated' };
+        continue;
+      }
+      if (!info.isDirectory() || await fs.realpath(directory) !== directory)
+        return { kind: 'error' };
       directories += 1;
       if (directories > fileCap) return { kind: 'error' };
-      const names = await fs.readdir(path.join(worktreeRoot, relDir));
+      const names = await fs.readdir(directory);
       for (const name of names.sort()) {
         const relPath = `${relDir}/${name}`;
-        const info = await fs.lstat(path.join(worktreeRoot, relPath));
-        if (info.isDirectory()) {
+        const info = await fs.lstat(path.join(root, relPath));
+        if (info.isDirectory() && !info.isSymbolicLink()) {
           stack.push(relPath);
         } else if (count(relPath, info.size)) {
           return { kind: 'truncated' };

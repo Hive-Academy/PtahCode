@@ -90,6 +90,10 @@ export const CLI_INSTALL_GUIDES: Readonly<
     command: null,
     note: 'Put the Grok CLI on your PATH as grok, sign in with grok login, then Re-detect.',
   },
+  kimi: {
+    command: null,
+    note: 'Put the Kimi Code CLI on your PATH as kimi, sign in with kimi login, then Re-detect.',
+  },
   // NEW copy (TASK_2026_712 Batch 26d): `ClaudeCliAdapter.detect()` installs nothing of its own; it reports the
   // lane once the Claude Agent SDK that Ptah chat uses can be loaded, so there is no install command.
   claude: {
@@ -115,8 +119,7 @@ const SAVE_SCOPE = 'global';
  *   tier models and their last Test: latency, or a fixed failure sentence (#43, #44, #54, #52, RUX-11; S1, M1).
  * - Permissions & Safety: badge + ℹ popover (#70). A disabled or not-installed row renders its cells as plain text.
  * - Instance actions (V36-7): Tiers and Test inline, Edit and Delete in a "More actions" popover.
- * Since Batch 31: Cursor's Credentials popover (#64, 551) on both its rows, and Copilot's auto-approve toggle inside its
- * permission popover. Since Batch 32: "Add Ptah CLI Instance" (instances sub-section, or its empty state) and each instance's
+ * Cursor's Credentials popover (#64, 551) appears on both its rows. "Add Ptah CLI Instance" (instances sub-section, or its empty state) and each instance's
  * Tiers and Edit open their centered modals; a create runs the new instance's Test (M4).
  */
 @Component({

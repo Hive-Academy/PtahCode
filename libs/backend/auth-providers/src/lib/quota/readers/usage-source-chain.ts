@@ -13,7 +13,7 @@ const FAILURE_RANK: Record<UsageFailureReason, number> = {
   'account-unverified': 0,
   'cli-not-signed-in': 1, 'cli-timeout': 1, 'cli-backoff': 1,
   'cli-not-found': 1, 'cli-exit-error': 1, 'cli-parse-failed': 1,
-  'cli-unavailable': 1, 'no-local-server': 2, 'no-oauth': 3,
+  'cli-unavailable': 1,
   'usage-auth-rejected': 3, 'balance-auth-rejected': 3,
   'balance-unavailable': 3, 'prepaid-balance-unavailable': 3, 'usage-budget-exhausted': 3,
   'api-key-no-subscription-quota': 3, 'no-usage-windows': 3, 'source-not-applicable': 99,

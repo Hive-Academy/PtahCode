@@ -507,6 +507,18 @@ describe('native Codex lane activation at the manager boundary', () => {
   ] as const)('attributes a native report and checks a %s deliverable after exit',
     async (_state, size, verdict) => {
       const h = activationHarness();
+      // The fixture's default manifest supports only 'plan', which refuses
+      // writes; a declared deliverable can never be produced under it. Add
+      // a writable mode so the built-in default resolves away from 'plan'.
+      Object.assign(h.adapter, {
+        capabilities: () => manifestFixture({
+          roleChannel: 'developer-instructions',
+          permissionModes: {
+            plan: { state: 'supported', nativeMode: 'plan', networkModes: ['allow'] },
+            'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow'] },
+          },
+        }),
+      });
       const reportPath = resolve(ROOT, 'report.md');
       if (size !== undefined) h.disk.set(reportPath, { size, mtime: Date.now() });
       const spawned = await h.manager.spawn({

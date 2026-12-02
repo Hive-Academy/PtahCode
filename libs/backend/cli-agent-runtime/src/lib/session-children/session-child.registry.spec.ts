@@ -135,6 +135,8 @@ describe('SessionChildRegistry', () => {
       const registry = new SessionChildRegistry();
       addChild(registry, 'a');
       registry.succeed('a', record('b', { sdkSessionId: 'sdk-b' }), 'x');
+      const reserveWaiter = jest.fn(() => registry.reserveSlot(1));
+      registry.onSlotReleased(reserveWaiter);
       expect(registry.revertSuccession('a', 'wrong')).toBeUndefined();
       expect(registry.revertSuccession('a', 'b')).toMatchObject({ childSessionId: 'a' });
       expect(registry.get('a')?.terminalStatus).toBeUndefined();
@@ -143,6 +145,11 @@ describe('SessionChildRegistry', () => {
       expect(registry.get('sdk-b')).toBeUndefined();
       expect(registry.liveCount()).toBe(1);
       expect(registry.resolveLatest('a')?.childSessionId).toBe('a');
+      expect(reserveWaiter).not.toHaveBeenCalled();
+      expect(registry.reserveSlot(1)).toBeNull();
+      registry.remove('a');
+      expect(reserveWaiter).toHaveBeenCalledTimes(1);
+      expect(reserveWaiter.mock.results[0]?.value).toMatchObject({ id: expect.any(Number) });
     });
 
     it('resolves a three-child chain from tab and SDK ids', () => {
@@ -580,6 +587,27 @@ describe('SessionChildRegistry', () => {
       addChild(registry, 'p1');
       expect(registry.pendingOf([PARENT])).toEqual([]);
       expect(registry.get('p1')).toBeDefined();
+    });
+
+    it('retains a failed registered startup while releasing its live slot and allowing history clear', () => {
+      const registry = new SessionChildRegistry();
+      const released = jest.fn();
+      const removed = jest.fn();
+      registry.onSlotReleased(released);
+      registry.onRemoved(removed);
+      const child = addChild(registry, 'p1');
+      const rollback = [{ step: 'delete-branch', ok: false }] as const;
+      registry.finishPending('p1', 'failed', 'disk full', {
+        ...child,
+        startup: { kind: 'failed', detail: 'disk full', refusal: 'worktree-failed', rollback },
+      }, rollback);
+      expect(registry.childrenOf([PARENT])).toMatchObject([
+        { childSessionId: 'p1', terminalStatus: 'failed', rollback },
+      ]);
+      expect(registry.liveCount()).toBe(0);
+      expect(released).toHaveBeenCalledTimes(1);
+      expect(registry.removeEnded('p1')).toBe(true);
+      expect(removed).toHaveBeenCalledWith('p1');
     });
 
     it('removes a pending start and refuses a duplicate id', () => {

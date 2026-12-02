@@ -375,9 +375,8 @@ export type OpenRouterClearModelTierResult = ProviderClearModelTierResult;
 export type LlmProviderName =
   | 'anthropic'
   | 'openrouter'
-  | 'kimi-code'
   | 'z-ai'
-  | 'github-copilot'
+  | 'copilot-cli'
   | 'openai-codex'
   | string; // Allow future providers without type updates
 

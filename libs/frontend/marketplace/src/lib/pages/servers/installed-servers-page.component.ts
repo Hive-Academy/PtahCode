@@ -47,6 +47,7 @@ import {
   CapabilityToggleComponent,
   notEnforcedProviders,
 } from '../../ui/capability-toggle.component';
+import { McpStdioApprovalComponent } from './mcp-stdio-approval.component';
 import { ProviderListViewComponent } from './provider-list-view.component';
 
 /**
@@ -281,6 +282,14 @@ interface ConversionError {
  * The origin chips in the filter bar are filters, not navigation. Rows group
  * by origin at the wide tier.
  *
+ * ## Stdio approval (#1506)
+ *
+ * Above the list, {@link McpStdioApprovalComponent} asks "Allow this command
+ * to run?" for every agent-recorded stdio command that waits for a decision,
+ * and shows the blocked ones. It derives its rows from the same installed
+ * slice, so the grouping below is untouched; it renders nothing while no
+ * command waits.
+ *
  * ## Install scope (TASK_2026_853 F-D1)
  *
  * Above the session panel, one line per installed group that carries a scope
@@ -315,6 +324,7 @@ interface ConversionError {
     LucideAngularModule,
     ProviderListViewComponent,
     CapabilityToggleComponent,
+    McpStdioApprovalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -357,6 +367,8 @@ interface ConversionError {
           Add connection
         </a>
       </header>
+
+      <ptah-mcp-stdio-approval />
 
       <ptah-provider-list-view
         heading="Installed MCP servers"

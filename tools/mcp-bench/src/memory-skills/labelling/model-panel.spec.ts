@@ -189,13 +189,15 @@ describe('panel eligibility', () => {
     }
   });
 
-  it('resolves a tier alias before comparing the declared family', () => {
+  it('requires a concrete Copilot model and resolves supported aliases before comparing families', () => {
     const copilot = evaluatePanelEligibility({
       raters: [lane('Google', 'r-tier', 'github-copilot', 'sonnet'), GOOGLE],
       adjudicator: GLM,
     });
     expect(copilot.ok).toBe(false);
-    if (!copilot.ok) expect(copilot.reason).toMatch(/OpenAI-family/);
+    if (!copilot.ok) {
+      expect(copilot.reason).toMatch(/github-copilot\/sonnet does not resolve to a known family/);
+    }
     const zen = evaluatePanelEligibility({
       raters: [XAI, lane('xAI', 'r-zen', 'opencode-zen', 'sonnet')],
       adjudicator: GLM,

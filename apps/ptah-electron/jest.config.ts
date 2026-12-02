@@ -5,7 +5,12 @@ export default {
   transform: {
     '^.+\\.[tj]s$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.spec.json' }],
   },
-  moduleFileExtensions: ['ts', 'js', 'html'],
+  moduleFileExtensions: ['ts', 'js', 'html', 'cjs'],
+  // The ACP SDK ships ESM only. Transpile it for the CommonJS Jest runtime.
+  transformIgnorePatterns: [
+    'node_modules/(?!@agentclientprotocol/)',
+    '/worker-host/tunnel-key-core\\.cjs$',
+  ],
   coverageDirectory: '../../coverage/apps/ptah-electron',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   moduleNameMapper: {

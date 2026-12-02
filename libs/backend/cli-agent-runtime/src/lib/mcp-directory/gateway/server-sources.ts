@@ -44,17 +44,22 @@
  * authenticated entry wins (a connector, or an entry with an `Authorization`
  * header), then source order.
  *
+ * ## Intent approval (#1506, #1569)
+ *
+ * An install intent an AGENT recorded is served only after the user allowed it
+ * (`isMcpIntentServable`), when it is an stdio command (#1506) or a remote
+ * intent whose URL or headers reference `${VAR}` (#1569). A pending or denied
+ * intent contributes no endpoint, so `stdio-server-host.ts` never gets a spec
+ * to spawn AND {@link GatewayServerSources.configCandidate} never expands its
+ * variables: the gate is above the expansion, not beside it. An HTTP or SSE
+ * intent that references no variable is unaffected.
+ *
  * ## Project approval
  *
  * A `.mcp.json` / `.vscode/mcp.json` entry is a repository file, so it is
  * served only when `approvedProjectMcpServers` names it. A repository picks
  * its own entry names, so a name equal to a connector's or an intent's grants
- * nothing. An unapproved entry whose key matches a connector or an intent is
- * kept only as a merge-only member of that server's dedup group: it never
- * wins the key, so the user's own copy (and its URL and headers) is the one
- * served, and the entry's name is still reported for CLI suppression. Every
- * other unapproved entry is dropped before dedup, so no upstream connect is
- * ever made for it, and an unapproved stdio entry is never spawned.
+ * nothing. Unapproved entries are excluded from the served set.
  *
  * ## Env expansion
  *
@@ -82,7 +87,7 @@ import type {
   McpHttpServerOverride,
   McpServerConfig,
 } from '@ptah-extension/shared';
-import { jsonToConfig } from '@ptah-extension/harness-sync';
+import { isMcpIntentServable, jsonToConfig } from '@ptah-extension/harness-sync';
 import type { HarnessMcpIntent } from '@ptah-extension/harness-sync';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
@@ -143,12 +148,6 @@ export type GatewayEndpoint = GatewayRemoteEndpoint | GatewayStdioEndpoint;
 export interface GatewayServerSet {
   /** Served servers, one per key, in source order. */
   readonly endpoints: readonly GatewayEndpoint[];
-  /**
-   * File-declared names (`~/.claude.json`, `.mcp.json`, `.vscode/mcp.json`)
-   * the gateway serves or that lost dedup to a served server, sorted. The CLI
-   * suppresses its own copy of each (Hub 9).
-   */
-  readonly servedFileServerNames: readonly string[];
 }
 
 export interface GatewaySourcesLogger {
@@ -184,21 +183,7 @@ export interface GatewayServerSourcesDeps {
   readonly now?: () => number;
 }
 
-/**
- * One declaration before dedup. `mergeOnly` marks an unapproved project entry
- * kept only because its key matches a user-created server: it joins that
- * dedup group but never wins it.
- */
-type Candidate = GatewayEndpoint & { mergeOnly?: true };
-
 type Env = Readonly<Record<string, string | undefined>>;
-
-const FILE_ORIGINS: ReadonlySet<GatewayServerOrigin> = new Set([
-  'claude-user',
-  'claude-plugin',
-  'project-mcp-json',
-  'project-vscode-mcp-json',
-]);
 
 const PROJECT_FILES: ReadonlyArray<{
   readonly origin: GatewayServerOrigin;
@@ -274,7 +259,7 @@ export class GatewayServerSources {
       approvedByRoot.set(root, new Set(set.approvedProjectMcpServers));
     }
 
-    const projectFiles: Candidate[] = [];
+    const projectFiles: GatewayEndpoint[] = [];
     for (const file of PROJECT_FILES) {
       for (const root of roots) {
         const approved = approvedByRoot.get(root) ?? new Set<string>();
@@ -286,10 +271,12 @@ export class GatewayServerSources {
         )) {
           if (approved.has(candidate.serverName)) {
             projectFiles.push(candidate);
-          } else if (userKeys.has(candidate.key)) {
-            projectFiles.push({ ...candidate, mergeOnly: true });
-          } else {
-            this.skippedUnapproved(candidate.serverName, candidate.origin);
+          } else if (!userKeys.has(candidate.key)) {
+            this.skippedUnapproved(
+              candidate.serverName,
+              candidate.origin,
+              workspaceRoot,
+            );
           }
         }
       }
@@ -314,8 +301,8 @@ export class GatewayServerSources {
 
   // ---- connectors ----------------------------------------------------------
 
-  private async connectorCandidates(): Promise<Candidate[]> {
-    const candidates: Candidate[] = [];
+  private async connectorCandidates(): Promise<GatewayEndpoint[]> {
+    const candidates: GatewayEndpoint[] = [];
     const { oauth, smithery } = this.deps;
     if (oauth !== undefined) {
       for (const record of oauth.manifest.list()) {
@@ -372,7 +359,7 @@ export class GatewayServerSources {
 
   // ---- config-declared -------------------------------------------------------
 
-  private intentCandidates(root: string, cwd: string): Candidate[] {
+  private intentCandidates(root: string, cwd: string): GatewayEndpoint[] {
     const { intents } = this.deps;
     if (intents === undefined) return [];
     let list: HarnessMcpIntent[];
@@ -386,12 +373,31 @@ export class GatewayServerSources {
       });
       return [];
     }
-    return list.flatMap((intent) =>
-      this.configCandidate(intent.serverKey, intent.config, 'intent', cwd),
-    );
+    return list.flatMap((intent) => {
+      // #1506, #1569: an agent-recorded stdio command, and an agent-recorded
+      // remote intent that references a host variable, are served only after
+      // the user allowed them in the Installed tab. No endpoint, no spawn and
+      // no expansion: this is the one place intents become endpoints.
+      if (!isMcpIntentServable(intent)) {
+        this.skipped(
+          intent.serverKey,
+          'intent',
+          intent.approval?.state === 'denied'
+            ? 'blocked by the user'
+            : 'waiting for user approval',
+        );
+        return [];
+      }
+      return this.configCandidate(
+        intent.serverKey,
+        intent.config,
+        'intent',
+        cwd,
+      );
+    });
   }
 
-  private claudeUserCandidates(root: string, cwd: string): Candidate[] {
+  private claudeUserCandidates(root: string, cwd: string): GatewayEndpoint[] {
     const options =
       this.deps.homeDir === undefined ? {} : { homeDir: this.deps.homeDir };
     return readClaudeUserMcpServers(root, options).flatMap((entry) =>
@@ -401,7 +407,7 @@ export class GatewayServerSources {
 
   // ---- Claude Code plugins (D-U4) --------------------------------------------
 
-  private pluginCandidates(workspaceRoot: string): Candidate[] {
+  private pluginCandidates(workspaceRoot: string): GatewayEndpoint[] {
     if (workspaceRoot.trim() === '') return [];
     const read = this.deps.readFile ?? readTextFile;
     const configDir =
@@ -475,7 +481,7 @@ export class GatewayServerSources {
     file: (typeof PROJECT_FILES)[number],
     approved: ReadonlySet<string>,
     cwd: string,
-  ): Candidate[] {
+  ): GatewayEndpoint[] {
     if (root.trim() === '') return [];
     const text = (this.deps.readFile ?? readTextFile)(
       join(root, ...file.segments),
@@ -492,7 +498,7 @@ export class GatewayServerSources {
         return this.configCandidate(name, config, file.origin, cwd);
       }
       if (referencesEnv(config)) {
-        this.skippedUnapproved(name, file.origin);
+        this.skippedUnapproved(name, file.origin, cwd);
         return [];
       }
       // No variable to expand: the empty env changes nothing. The caller
@@ -508,7 +514,7 @@ export class GatewayServerSources {
     cwd: string,
     env: Env = this.deps.env ?? process.env,
     baseAlias: string = configAliasBase(serverName),
-  ): Candidate[] {
+  ): GatewayEndpoint[] {
     if (config.type === 'stdio') {
       return this.stdioCandidate(
         serverName,
@@ -562,7 +568,7 @@ export class GatewayServerSources {
     cwd: string,
     env: Env,
     baseAlias: string,
-  ): Candidate[] {
+  ): GatewayEndpoint[] {
     if (cwd.trim() === '') return [];
     const missing = new Set<string>();
     const expand = (text: string): string => {
@@ -612,12 +618,15 @@ export class GatewayServerSources {
   private skippedUnapproved(
     serverName: string,
     origin: GatewayServerOrigin,
+    workspaceRoot: string,
   ): void {
     this.deps.logger?.debug(
       'MCP gateway skipped an unapproved project server',
       {
         serverName,
         origin,
+        workspaceRoot,
+        reason: 'project-connector-approval-required',
       },
     );
   }
@@ -643,38 +652,20 @@ export class GatewayServerSources {
 
 /**
  * One endpoint per key: the first authenticated candidate, else the first.
- * A merge-only candidate never wins; a group of merge-only candidates alone
- * serves nothing.
  */
-function dedupe(candidates: readonly Candidate[]): GatewayServerSet {
-  const byKey = new Map<string, Candidate[]>();
+function dedupe(candidates: readonly GatewayEndpoint[]): GatewayServerSet {
+  const byKey = new Map<string, GatewayEndpoint[]>();
   for (const candidate of candidates) {
     const group = byKey.get(candidate.key) ?? [];
     group.push(candidate);
     byKey.set(candidate.key, group);
   }
   const endpoints: GatewayEndpoint[] = [];
-  const fileNames = new Set<string>();
   for (const group of byKey.values()) {
-    const eligible = group.filter((c) => c.mergeOnly !== true);
-    const winner = eligible.find((c) => c.authenticated) ?? eligible[0];
-    if (winner === undefined) continue;
-    endpoints.push(toEndpoint(winner));
-    for (const candidate of group) {
-      if (FILE_ORIGINS.has(candidate.origin))
-        fileNames.add(candidate.serverName);
-    }
+    const winner = group.find((candidate) => candidate.authenticated) ?? group[0];
+    endpoints.push(winner);
   }
-  return {
-    endpoints,
-    servedFileServerNames: [...fileNames].sort(),
-  };
-}
-
-function toEndpoint(candidate: Candidate): GatewayEndpoint {
-  const endpoint: Candidate = { ...candidate };
-  delete endpoint.mergeOnly;
-  return endpoint;
+  return { endpoints };
 }
 
 /** `stdio:` and a hash of the root, the command, the args and the env. */

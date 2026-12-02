@@ -1,3 +1,4 @@
+import { formatNumber } from '@angular/common';
 import { USAGE_SOURCE_LABELS } from './plan-owner.model';
 import { formatLocalWithRelative } from '@ptah-extension/shared';
 import { PlanLimitOwnerSnapshot } from '@ptah-extension/shared';
@@ -85,7 +86,11 @@ export function accountingViews(
         valueText:
           `${bucket.individual.used} of ${bucket.individual.limit}` +
           (Number.isFinite(bucket.individual.remainingPercent)
-            ? ` · ${100 - bucket.individual.remainingPercent}% of allowance used`
+            ? ` · ${formatNumber(
+                100 - Math.min(100, Math.max(0, bucket.individual.remainingPercent)),
+                'en-US',
+                '1.0-2',
+              )}% of allowance used`
             : ''),
         provenance: [
           ...provenance,

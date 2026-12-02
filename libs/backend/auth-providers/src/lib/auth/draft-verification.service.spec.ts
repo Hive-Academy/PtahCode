@@ -39,10 +39,7 @@ import type { AuthVerifyDraftConnectionParams } from '@ptah-extension/shared';
 import { getProviderBaseUrl } from '@ptah-extension/shared';
 import type { CuratorProxyManager } from './curator-proxy-manager';
 import { ProviderModelsService } from '../provider-models.service';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
-import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../providers/copilot';
 import { ProviderAuthResolver } from './provider-auth-resolver';
 import { ProviderQuotaStore } from './provider-quota.store';
 import {
@@ -50,29 +47,6 @@ import {
   classifyDraftProbeFailure,
   type DraftProbeFailureInput,
 } from './draft-verification.service';
-
-/** Signed-in Kimi Code fake; this spec never routes a Kimi draft. */
-function fakeKimiCodeAuth(): IKimiCodeAuthService {
-  return {
-    getStatus: jest.fn(async () => ({
-      cliDetected: true,
-      loggedIn: true,
-      stale: false,
-      hasApiKey: false,
-      credentialSource: 'cli-login' as const,
-    })),
-    resolveRequestCredential: jest.fn(async () => ({
-      kind: 'oauth' as const,
-      accessToken: 'fake-access-token-1',
-    })),
-    ensureFresh: jest.fn(async () => true),
-    forceRefresh: jest.fn(async () => false),
-    isAuthenticated: jest.fn(async () => true),
-    clearCache: jest.fn(),
-    startWatching: jest.fn(),
-    stopWatching: jest.fn(),
-  };
-}
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
@@ -152,7 +126,7 @@ describe('classifyDraftProbeFailure — the ten-rule table', () => {
       input({
         thrown: Object.assign(new Error('other provider'), {
           name: 'AuthRequiredError',
-          providerId: 'github-copilot',
+          providerId: 'openrouter',
         }),
       }),
     );
@@ -483,14 +457,10 @@ function createServiceHarness(
   const proxyManager = {
     ensureProxy: jest.fn(async () => ({
       url: 'http://127.0.0.1:51234',
-      token: COPILOT_PROXY_TOKEN_PLACEHOLDER,
+      token: 'test-proxy-token',
     })),
     isProxyProvider: jest.fn(() => true),
   } as unknown as CuratorProxyManager;
-  const copilotAuth = {
-    isAuthenticated: jest.fn(async () => true),
-    tryRestoreAuth: jest.fn(async () => false),
-  } as unknown as ICopilotAuthService;
   const openRouterAuth = {
     isAuthenticated: jest.fn(async () => true),
   } as unknown as IOpenRouterAuthService;
@@ -501,10 +471,8 @@ function createServiceHarness(
     authSecrets as unknown as IAuthSecretsService,
     providerModels,
     proxyManager,
-    copilotAuth,
     openRouterAuth,
     new ProviderQuotaStore(),
-    fakeKimiCodeAuth(),
   );
 
   // The probe only ever calls `execute` on the query service; the class
@@ -578,7 +546,7 @@ describe('DraftVerificationService.verify — a failed probe writes nothing (pin
 
     const params: AuthVerifyDraftConnectionParams = {
       probeId: 'probe-reject',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
       // No credential: the draft cannot produce one, the resolver refuses.
     };
@@ -689,7 +657,7 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
 
   it('probes a third-party provider with its stored key and writes nothing anywhere', async () => {
     const harness = createServiceHarness({
-      providerKeys: { 'kimi-code': 'sk-stored-kimi' },
+      providerKeys: { 'z-ai': 'sk-stored-zai' },
     });
     const envBefore = { ...process.env };
     const configBefore = harness.config.__snapshot();
@@ -697,16 +665,16 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
 
     const { result, probeAuth } = await startAndCancel(harness, {
       probeId: 'probe-stored',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
       credential: { kind: 'stored' },
     });
 
     // The stored key reached ONLY the per-call override handed to the runner.
     expect(harness.execute).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(probeAuth)).toContain('sk-stored-kimi');
+    expect(JSON.stringify(probeAuth)).toContain('sk-stored-zai');
     // It never comes back over the wire.
-    expect(JSON.stringify(result)).not.toContain('sk-stored-kimi');
+    expect(JSON.stringify(result)).not.toContain('sk-stored-zai');
     // Isolation: env, settings and secrets identical before/after.
     expect(process.env).toEqual(envBefore);
     expect(harness.config.__snapshot()).toEqual(configBefore);
@@ -735,7 +703,7 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
     const harness = createServiceHarness();
     const result = await harness.service.verify({
       probeId: 'probe-none',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
       credential: { kind: 'stored' },
     });
@@ -757,7 +725,7 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
     [
       'a foreign base URL on a registry provider',
       {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         authMode: 'apiKey',
         baseUrl: 'https://provider-b.invalid',
       },
@@ -765,7 +733,7 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
     [
       'custom mode on a registry provider',
       {
-        providerId: 'kimi-code',
+        providerId: 'z-ai',
         authMode: 'custom',
         baseUrl: 'https://provider-b.invalid',
       },
@@ -790,7 +758,7 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
     'refuses %s before the stored key is read',
     async (_label, target) => {
       const harness = createServiceHarness({
-        providerKeys: { 'kimi-code': 'sk-stored-kimi' },
+        providerKeys: { 'z-ai': 'sk-stored-zai' },
         credentials: { apiKey: 'sk-ant-stored' },
       });
       const result = await harness.service.verify({
@@ -812,18 +780,18 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
 
   it('accepts the saved endpoint (trailing slash ignored) and probes only that endpoint', async () => {
     const harness = createServiceHarness({
-      providerKeys: { 'kimi-code': 'sk-stored-kimi' },
+      providerKeys: { 'z-ai': 'sk-stored-zai' },
     });
     const { probeAuth } = await startAndCancel(harness, {
       probeId: 'probe-saved-url',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       authMode: 'apiKey',
-      baseUrl: 'https://api.kimi.ai/coding',
+      baseUrl: 'https://api.z.ai/api/anthropic/',
       credential: { kind: 'stored' },
     });
     const serialized = JSON.stringify(probeAuth);
-    expect(serialized).toContain('sk-stored-kimi');
-    expect(serialized).toContain('https://api.kimi.ai/coding/');
+    expect(serialized).toContain('sk-stored-zai');
+    expect(serialized).toContain('https://api.z.ai/api/anthropic');
     expect(serialized).not.toContain('provider-b.invalid');
   });
 
@@ -851,12 +819,12 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
 
   it('rejects a stored credential for modes that carry no key', async () => {
     const harness = createServiceHarness({
-      providerKeys: { 'github-copilot': 'x' },
+      providerKeys: { 'openai-codex': 'x' },
     });
     await expect(
       harness.service.verify({
         probeId: 'probe-oauth',
-        providerId: 'github-copilot',
+        providerId: 'openai-codex',
         authMode: 'oauth',
         credential: { kind: 'stored' },
       }),

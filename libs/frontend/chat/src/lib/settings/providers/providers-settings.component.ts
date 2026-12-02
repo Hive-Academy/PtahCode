@@ -71,7 +71,6 @@ import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directi
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { commitToast } from '../feedback/settings-commit-toast';
 // Rendered only inside `@defer`, so it stays out of the eager settings bundle.
-import { KimiCodeLoginProgressComponent } from './connection-drawer/kimi-code-login-progress.component';
 import {
   NativePopoverComponent,
   PtahBadgeDirective,
@@ -120,7 +119,6 @@ const CONTROL =
     ConnectionDetailDrawerComponent,
     MainAgentSectionComponent,
     MainAgentReassignPopoverComponent,
-    KimiCodeLoginProgressComponent,
     PtahButtonDirective,
     PtahFieldComponent,
     PtahInputDirective,
@@ -359,6 +357,11 @@ const CONTROL =
                 </button>
               </div>
             </div>
+            @if (state.route().data?.driverProviderId === 'github-copilot') {
+              <ptah-alert tone="warning" [compact]="true" data-testid="copilot-migration-notice">
+                <p>GitHub Copilot now uses the official Copilot CLI. Install or update it, launch <code>copilot</code> in a terminal, and run <code>/login</code>. Select GitHub Copilot again and start a new chat.</p>
+              </ptah-alert>
+            }
             @if (
               requestedDrawer()?.tab === 'credentials' &&
               state.connections().status === 'ready' &&
@@ -495,23 +498,6 @@ const CONTROL =
         @if (state.externalAuth().data?.message; as message) {
           <p role="status" class="break-words text-sm">{{ message }}</p>
         }
-        @if (pageKimiLogin(); as login) {
-          <div class="space-y-2" data-testid="providers-kimi-login">
-            @defer (on immediate) {
-              <ptah-kimi-code-login-progress [state]="login" />
-            }
-            @if (login.status !== 'failed') {
-              <button
-                type="button"
-                ptahButton
-                (click)="externalAction(kimiCodeId, 'sign-in-cancel')"
-                data-testid="providers-kimi-login-cancel"
-              >
-                Cancel Kimi Code sign-in
-              </button>
-            }
-          </div>
-        }
         @if (state.externalAuth().status === 'loading') {
           <p role="status" class="text-sm">Waiting for external sign-in…</p>
         }
@@ -554,7 +540,6 @@ const CONTROL =
             [credentialsSetupError]="state.connectionSetup().status === 'error'"
             [credentialsCommit]="drawerCommit()"
             [externalAuth]="drawerExternalAuth()"
-            [kimiLogin]="state.kimiCodeLogin()"
             [verifyDraftConnection]="verifyDraftConnection"
             [cancelDraftVerification]="cancelDraftVerification"
             [accountsAvailable]="accountsAvailable"
@@ -567,7 +552,6 @@ const CONTROL =
             (setupRequested)="setupFromDrawer($event)"
             (replaceKeyRequested)="replaceKey($event)"
             (deleteKeyRequested)="deleteKey(connection.id)"
-            (signOutRequested)="signOutCopilot()"
             (externalActionRequested)="
               drawerExternalAction(connection.id, $event)
             "
@@ -600,7 +584,6 @@ const CONTROL =
             (signInShortcut)="wizardSignInShortcut($event)"
             [externalAuth]="wizardExternalAuth()"
             [externalMessage]="state.externalAuth().data?.message ?? null"
-            [signInProgress]="wizardSignInProgress()"
             [initialSetup]="
               state.connectionSetup().status === 'ready'
                 ? state.connectionSetup().data
@@ -820,29 +803,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
             : auth.data.signInState,
     };
   });
-  /** `KIMI_CODE_PROVIDER_ENTRY.id`; a literal keeps `@ptah-extension/shared` a type-only import here. */
-  protected readonly kimiCodeId = 'kimi-code';
-  /** The in-app sign-in progress belongs to Kimi Code only; any other provider shows none. */
-  protected readonly wizardSignInProgress = computed(() =>
-    this.selectedWizardProvider() === this.kimiCodeId
-      ? this.state.kimiCodeLogin()
-      : null,
-  );
-  /**
-   * A Kimi Code sign-in started from a card still runs or failed: the page shows its link and code
-   * or its error, unless the Kimi Code drawer or the wizard already shows them.
-   */
-  protected readonly pageKimiLogin = computed(() => {
-    const login = this.state.kimiCodeLogin();
-    // `starting`, `awaiting-browser` or `failed`, written as the two other statuses for a smaller main bundle.
-    return login &&
-      login.status !== 'succeeded' &&
-      login.status !== 'cancelled' &&
-      this.drawerId() !== this.kimiCodeId &&
-      !this.wizardOpen()
-      ? login
-      : null;
-  });
   protected readonly wizardContextChanged = computed(() => {
     const before = this.wizardContext(),
       now = this.state.reviewContext();
@@ -913,6 +873,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       this.state.connections().data ?? [],
       (entry) =>
         entry.id === selected ||
+        entry.id === 'copilot-cli' ||
         (this.accountsAvailable && this.isClaudeCli(entry)),
     )
       .sort(
@@ -1285,7 +1246,10 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   ): ProviderConnectionCardStatus {
     // Batch 53.2: this connection's own check is running (from its card or its drawer).
     if (this.drawerCheckRunning(entry.id)) return 'checking';
-    if (this.activeId() === entry.id) return 'active';
+    if (
+      this.activeId() === entry.id &&
+      (entry.authMode !== 'cli' || this.hasProbeEvidence(entry.id) === true)
+    ) return 'active';
     if (this.state.route().status !== 'ready')
       return this.state.route().status === 'loading'
         ? 'checking'
@@ -1354,7 +1318,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     const status = route.data?.providers.find(
       (provider) => provider.id === id,
     )?.status;
-    return status === 'connected' || status === 'reachable';
+    return status === 'connected' || status === 'reachable' || status === 'authentication-deferred';
   }
   protected isUncheckable(id: string): boolean {
     const status = this.state
@@ -1426,9 +1390,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     return this.drawerWrite((context) =>
       this.state.deleteStoredKey(providerId, context),
     );
-  }
-  protected signOutCopilot(): Promise<void> {
-    return this.drawerWrite((context) => this.state.disconnectCopilot(context));
   }
   /** The drawer builds the verified Replace draft (`replaceKeyDraft`); this only runs the write. */
   protected replaceKey(draft: ProvidersConnectionDraft): Promise<void> {

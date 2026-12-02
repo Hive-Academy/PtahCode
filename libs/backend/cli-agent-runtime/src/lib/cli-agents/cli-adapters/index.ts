@@ -19,15 +19,10 @@ export {
 } from './cli-adapter.utils';
 export { fixPath, fixPathReady } from './fix-path';
 export { ptahMcpServerUrl } from './ptah-mcp-url';
-export { CopilotSdkAdapter } from './copilot-sdk.adapter';
-export {
-  CopilotPermissionBridge,
-  COPILOT_EDIT_REFUSED,
-  toBridgeDecision,
-  type CopilotLaneResponseResult,
-} from './copilot-permission-bridge';
+export { CopilotCliAdapter } from './copilot-cli.adapter';
 export { CursorCliAdapter } from './cursor-cli.adapter';
 export { AntigravityCliAdapter } from './antigravity-cli.adapter';
 export { OpencodeCliAdapter } from './opencode-cli.adapter';
 export { PiCliAdapter } from './pi-cli.adapter';
 export { GrokCliAdapter } from './grok-cli.adapter';
+export { KimiCliAdapter } from './kimi-cli.adapter';

@@ -30,6 +30,9 @@ jest.mock('cross-spawn', () => jest.fn());
 jest.mock('@ptah-extension/vscode-core', () => {
   const crossSpawn = require('cross-spawn');
   return {
+    addManagedWorktree: jest.fn(),
+    removeManagedWorktree: jest.fn(),
+    assertSafeRef: jest.fn(),
     WORKTREE_GIT_TIMEOUT_MS: 300_000,
     DEFAULT_GIT_TIMEOUT_MS: 10_000,
     resolveWorktreePath: (
@@ -98,6 +101,10 @@ jest.mock('@ptah-extension/vscode-core', () => {
 const crossSpawnMock = require('cross-spawn') as jest.Mock;
 
 import {
+  addManagedWorktree,
+  removeManagedWorktree,
+} from '@ptah-extension/vscode-core';
+import {
   buildGitNamespace,
   type GitNamespaceDependencies,
   type WorktreeChangeCallback,
@@ -152,6 +159,20 @@ function makeDeps(
 
 beforeEach(() => {
   crossSpawnMock.mockReset();
+  jest
+    .mocked(addManagedWorktree)
+    .mockReset()
+    .mockImplementation(async (_root, worktreePath) => ({
+      status: 'source-absent',
+      linkPath: path.join(worktreePath, 'node_modules'),
+    }));
+  jest
+    .mocked(removeManagedWorktree)
+    .mockReset()
+    .mockImplementation(async (_root, worktreePath) => ({
+      status: 'absent',
+      linkPath: path.join(worktreePath, 'node_modules'),
+    }));
 });
 
 // ---------------------------------------------------------------------------
@@ -226,7 +247,6 @@ describe('buildGitNamespace — worktreeList', () => {
 
 describe('buildGitNamespace — worktreeAdd', () => {
   it('defaults to a bounded hashed path nested under the workspace', async () => {
-    queueFakeChild({ exitCode: 0 });
     const root = path.resolve('/repo');
     const branch = 'feature/deep-change';
     const out = await buildGitNamespace(
@@ -242,14 +262,21 @@ describe('buildGitNamespace — worktreeAdd', () => {
       '.claude-worktrees',
       `feature-deep-change-${hash}`,
     );
-    expect(out).toEqual({ success: true, worktreePath: expected });
-    const [, args] = crossSpawnMock.mock.calls[0];
-    expect(args).toEqual(['worktree', 'add', expected, branch]);
+    expect(out).toMatchObject({
+      success: true,
+      dependencyLink: 'source-absent',
+      worktreePath: expected,
+    });
+    expect(addManagedWorktree).toHaveBeenCalledWith(
+      root,
+      expected,
+      branch,
+      false,
+      expect.any(Function),
+    );
   });
 
   it('keeps formerly-colliding branch refs on distinct default paths', async () => {
-    queueFakeChild({ exitCode: 0 });
-    queueFakeChild({ exitCode: 0 });
     const root = path.resolve('/repo');
     const namespace = buildGitNamespace(
       makeDeps({ getWorkspaceRoot: () => root }),
@@ -269,7 +296,6 @@ describe('buildGitNamespace — worktreeAdd', () => {
   ])(
     'supports a legitimate %s branch with a bounded default path',
     async (_name, branch) => {
-      queueFakeChild({ exitCode: 0 });
       const root = path.resolve('/repo');
       const out = await buildGitNamespace(
         makeDeps({ getWorkspaceRoot: () => root }),
@@ -279,13 +305,17 @@ describe('buildGitNamespace — worktreeAdd', () => {
       expect(path.basename(out.worktreePath ?? '').length).toBeLessThanOrEqual(
         64,
       );
-      const [, args] = crossSpawnMock.mock.calls[0];
-      expect(args.at(-1)).toBe(branch);
+      expect(addManagedWorktree).toHaveBeenCalledWith(
+        root,
+        out.worktreePath,
+        branch,
+        false,
+        expect.any(Function),
+      );
     },
   );
 
   it('turns traversal-looking refs into one safe hashed directory segment', async () => {
-    queueFakeChild({ exitCode: 0 });
     const root = path.resolve('/repo');
     const out = await buildGitNamespace(
       makeDeps({ getWorkspaceRoot: () => root }),
@@ -308,19 +338,26 @@ describe('buildGitNamespace — worktreeAdd', () => {
   });
 
   it('retains an explicit absolute path outside the workspace', async () => {
-    queueFakeChild({ exitCode: 0 });
     const root = path.resolve('/repo');
     const explicit = path.resolve('/worktrees/feature-x');
     const out = await buildGitNamespace(
       makeDeps({ getWorkspaceRoot: () => root }),
     ).worktreeAdd({ branch: 'feature/x', path: explicit });
 
-    expect(out).toEqual({ success: true, worktreePath: explicit });
-    const [, args] = crossSpawnMock.mock.calls[0];
-    expect(args).toEqual(['worktree', 'add', explicit, 'feature/x']);
+    expect(out).toMatchObject({
+      success: true,
+      dependencyLink: 'source-absent',
+      worktreePath: explicit,
+    });
+    expect(addManagedWorktree).toHaveBeenCalledWith(
+      root,
+      explicit,
+      'feature/x',
+      false,
+      expect.any(Function),
+    );
   });
   it('invokes `git worktree add <path> <branch>` by default', async () => {
-    queueFakeChild({ exitCode: 0 });
     const out = await buildGitNamespace(makeDeps()).worktreeAdd({
       branch: 'feature/x',
       path: 'D:/ws-feature-x',
@@ -328,24 +365,31 @@ describe('buildGitNamespace — worktreeAdd', () => {
     expect(out.success).toBe(true);
     expect(out.worktreePath).toBe('D:/ws-feature-x');
 
-    const [cmd, args] = crossSpawnMock.mock.calls[0];
-    expect(cmd).toBe('git');
-    expect(args).toEqual(['worktree', 'add', 'D:/ws-feature-x', 'feature/x']);
+    expect(addManagedWorktree).toHaveBeenCalledWith(
+      'D:/ws',
+      'D:/ws-feature-x',
+      'feature/x',
+      false,
+      expect.any(Function),
+    );
   });
 
   it('uses `-b <branch>` when createBranch is true', async () => {
-    queueFakeChild({ exitCode: 0 });
     await buildGitNamespace(makeDeps()).worktreeAdd({
       branch: 'feat-new',
       path: 'D:/ws-new',
       createBranch: true,
     });
-    const [, args] = crossSpawnMock.mock.calls[0];
-    expect(args).toEqual(['worktree', 'add', '-b', 'feat-new', 'D:/ws-new']);
+    expect(addManagedWorktree).toHaveBeenCalledWith(
+      'D:/ws',
+      'D:/ws-new',
+      'feat-new',
+      true,
+      expect.any(Function),
+    );
   });
 
   it('fires the onWorktreeChanged callback with action=created on success', async () => {
-    queueFakeChild({ exitCode: 0 });
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     await buildGitNamespace(makeDeps({ onWorktreeChanged: cb })).worktreeAdd({
       branch: 'b',
@@ -357,7 +401,6 @@ describe('buildGitNamespace — worktreeAdd', () => {
   });
 
   it('still reports success when the notification callback throws', async () => {
-    queueFakeChild({ exitCode: 0 });
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest
       .fn()
       .mockImplementation(() => {
@@ -372,13 +415,19 @@ describe('buildGitNamespace — worktreeAdd', () => {
       }),
     ).worktreeAdd({ branch: 'b', path: 'D:/ws-b' });
 
-    expect(out).toEqual({ success: true, worktreePath: 'D:/ws-b' });
+    expect(out).toMatchObject({
+      success: true,
+      dependencyLink: 'source-absent',
+      worktreePath: 'D:/ws-b',
+    });
     expect(cb).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledTimes(1);
   });
 
   it('returns error envelope on non-zero exit and does NOT notify', async () => {
-    queueFakeChild({ stderr: 'already exists', exitCode: 1 });
+    jest
+      .mocked(addManagedWorktree)
+      .mockRejectedValueOnce(new Error('already exists'));
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     const out = await buildGitNamespace(
       makeDeps({ onWorktreeChanged: cb }),
@@ -398,7 +447,6 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
   const SDK_ID = 'sdk-session-uuid';
 
   it('records the worktree on the resolved SDK session and carries sessionId in the event', async () => {
-    queueFakeChild({ exitCode: 0 });
     const record = jest.fn();
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     const out = await buildGitNamespace(
@@ -409,7 +457,11 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
       }),
     ).worktreeAdd({ branch: 'feat/a', path: 'D:/ws-a' });
 
-    expect(out).toEqual({ success: true, worktreePath: 'D:/ws-a' });
+    expect(out).toMatchObject({
+      success: true,
+      dependencyLink: 'source-absent',
+      worktreePath: 'D:/ws-a',
+    });
     expect(record).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledWith({
       sessionId: SDK_ID,
@@ -425,7 +477,9 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
   });
 
   it('does not record when git fails', async () => {
-    queueFakeChild({ stderr: 'already exists', exitCode: 1 });
+    jest
+      .mocked(addManagedWorktree)
+      .mockRejectedValueOnce(new Error('already exists'));
     const resolve = jest.fn(() => SDK_ID);
     const record = jest.fn();
     const out = await buildGitNamespace(
@@ -460,7 +514,6 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
   ])(
     'does not record and omits sessionId when the caller resolves to %s',
     async (_label, resolved) => {
-      queueFakeChild({ exitCode: 0 });
       const record = jest.fn();
       const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
       const out = await buildGitNamespace(
@@ -478,7 +531,6 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
   );
 
   it('still reports success and notifies when the recorder throws', async () => {
-    queueFakeChild({ exitCode: 0 });
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     const out = await buildGitNamespace(
       makeDeps({
@@ -490,14 +542,17 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
       }),
     ).worktreeAdd({ branch: 'feat/a', path: 'D:/ws-a' });
 
-    expect(out).toEqual({ success: true, worktreePath: 'D:/ws-a' });
+    expect(out).toMatchObject({
+      success: true,
+      dependencyLink: 'source-absent',
+      worktreePath: 'D:/ws-a',
+    });
     expect(cb).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'created', sessionId: SDK_ID }),
     );
   });
 
   it('still reports success and notifies without sessionId when the resolver throws', async () => {
-    queueFakeChild({ exitCode: 0 });
     const record = jest.fn();
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     const out = await buildGitNamespace(
@@ -510,13 +565,16 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
       }),
     ).worktreeAdd({ branch: 'feat/a', path: 'D:/ws-a' });
 
-    expect(out).toEqual({ success: true, worktreePath: 'D:/ws-a' });
+    expect(out).toMatchObject({
+      success: true,
+      dependencyLink: 'source-absent',
+      worktreePath: 'D:/ws-a',
+    });
     expect(record).not.toHaveBeenCalled();
     expect(cb.mock.calls[0][0]).not.toHaveProperty('sessionId');
   });
 
   it('carries sessionId in the event even with no recorder supplied', async () => {
-    queueFakeChild({ exitCode: 0 });
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     await buildGitNamespace(
       makeDeps({ onWorktreeChanged: cb, resolveCallerSessionId: () => SDK_ID }),
@@ -528,7 +586,6 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
   });
 
   it('never records on worktreeRemove', async () => {
-    queueFakeChild({ exitCode: 0 });
     const resolve = jest.fn(() => SDK_ID);
     const record = jest.fn();
     await buildGitNamespace(
@@ -549,17 +606,19 @@ describe('buildGitNamespace — worktreeAdd caller capture', () => {
 
 describe('buildGitNamespace — worktreeRemove', () => {
   it('passes --force when requested', async () => {
-    queueFakeChild({ exitCode: 0 });
     await buildGitNamespace(makeDeps()).worktreeRemove({
       path: 'D:/ws-b',
       force: true,
     });
-    const [, args] = crossSpawnMock.mock.calls[0];
-    expect(args).toEqual(['worktree', 'remove', '--force', 'D:/ws-b']);
+    expect(removeManagedWorktree).toHaveBeenCalledWith(
+      'D:/ws',
+      'D:/ws-b',
+      true,
+      expect.any(Function),
+    );
   });
 
   it('fires onWorktreeChanged with action=removed on success', async () => {
-    queueFakeChild({ exitCode: 0 });
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest.fn();
     const out = await buildGitNamespace(
       makeDeps({ onWorktreeChanged: cb }),
@@ -572,7 +631,6 @@ describe('buildGitNamespace — worktreeRemove', () => {
   });
 
   it('tolerates notification callback throwing', async () => {
-    queueFakeChild({ exitCode: 0 });
     const cb: jest.MockedFunction<WorktreeChangeCallback> = jest
       .fn()
       .mockImplementation(() => {

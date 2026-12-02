@@ -14,12 +14,11 @@ import {
 import type {
   AuthVerifyDraftConnectionParams,
   AuthVerifyDraftConnectionResult,
+  ProviderAmbientClaudeStatus,
 } from '@ptah-extension/shared';
 import { DraftVerificationService } from '@ptah-extension/auth-providers';
-import type { KimiCodeAuthStatus } from '@ptah-extension/auth-providers';
 import type { InternalQueryService } from '@ptah-extension/agent-sdk';
 
-import { createFakeKimiCodeAuth } from '../../test-utils/kimi-code-fakes';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import {
   probeCustomProvider,
@@ -70,40 +69,30 @@ function draftResult(
 function makeChecker(
   overrides: {
     verify?: jest.Mock;
-    copilot?: boolean;
-    codex?: { authenticated: boolean; stale: boolean };
-    cli?: boolean;
-    kimi?: Partial<KimiCodeAuthStatus>;
+    codex?: { authenticated: boolean; stale: boolean; unavailable?: true };
+    claudeStatus?: ProviderAmbientClaudeStatus;
     providerSessionAuth?: { probe: jest.Mock };
   } = {},
 ) {
   const recorder = new ConnectionCheckRecorder();
   const logger = createMockLogger();
   const verify = overrides.verify ?? jest.fn(async () => draftResult({}));
-  const copilotAuth = {
-    isAuthenticated: jest.fn(async () => overrides.copilot ?? true),
-  };
   const codexAuth = {
     getTokenStatus: jest.fn(
       async () => overrides.codex ?? { authenticated: true, stale: false },
     ),
     clearCache: jest.fn(),
   };
-  const cliDetector = {
-    performHealthCheck: jest.fn(async () => ({
-      available: overrides.cli ?? true,
-      lastCheck: 0,
-    })),
+  const ambientLogin = {
+    read: jest.fn(async (): Promise<ProviderAmbientClaudeStatus> =>
+      overrides.claudeStatus ?? { state: 'connected', checkedAt: null }),
   };
   const readProviderKey = jest.fn(async () => KEY);
-  const kimiCodeAuth = createFakeKimiCodeAuth(overrides.kimi);
   const checker = new ConnectionChecker({
     recorder,
     draftVerification: { verify } as never,
-    copilotAuth: copilotAuth as never,
     codexAuth: codexAuth as never,
-    cliDetector: cliDetector as never,
-    kimiCodeAuth,
+    ambientLogin,
     readProviderKey,
     ...(overrides.providerSessionAuth
       ? { providerSessionAuth: overrides.providerSessionAuth }
@@ -116,10 +105,8 @@ function makeChecker(
     readProviderKey,
     logger,
     verify,
-    copilotAuth,
     codexAuth,
-    cliDetector,
-    kimiCodeAuth,
+    ambientLogin,
   };
 }
 
@@ -128,10 +115,8 @@ afterEach(() => clearCustomProviderEntries());
 describe('connectionCheckKind', () => {
   it.each([
     ['anthropic', 'apiKey'],
-    ['kimi-code', 'kimi-code'],
     ['z-ai', 'apiKey'],
     ['openrouter', 'apiKey'],
-    ['github-copilot', 'copilot'],
     ['openai-codex', 'codex'],
     ['claude-cli', 'claude-cli'],
     ['antigravity-cli', 'provider-session'],
@@ -164,12 +149,12 @@ describe('ConnectionChecker — key-carrying connections', () => {
   it('runs the stored-key probe against the saved endpoint and records status, latency and time', async () => {
     const { checker, recorder, verify } = makeChecker();
 
-    const result = await checker.check('kimi-code', 'apiKey');
+    const result = await checker.check('requesty', 'apiKey');
 
     const params = verify.mock.calls[0][0] as AuthVerifyDraftConnectionParams;
     expect(params).toEqual({
-      probeId: expect.stringMatching(/^connection-check:kimi-code:\d+$/),
-      providerId: 'kimi-code',
+      probeId: expect.stringMatching(/^connection-check:requesty:\d+$/),
+      providerId: 'requesty',
       authMode: 'apiKey',
       credential: { kind: 'stored' },
     });
@@ -182,7 +167,7 @@ describe('ConnectionChecker — key-carrying connections', () => {
       latencyMs: 92,
       checkedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     });
-    expect(recorder.get('kimi-code')).toBe(result);
+    expect(recorder.get('requesty')).toBe(result);
   });
 
   it('custom entries run the same probe as provider:testCustomEntry, never the draft probe (M-1)', async () => {
@@ -254,7 +239,7 @@ describe('ConnectionChecker — key-carrying connections', () => {
     );
     const { checker } = makeChecker({ verify });
 
-    const result = await checker.check('kimi-code', 'apiKey');
+    const result = await checker.check('requesty', 'apiKey');
 
     expect(result).toEqual({
       status: 'failed',
@@ -274,7 +259,7 @@ describe('ConnectionChecker — key-carrying connections', () => {
         draftResult({ outcome: 'failed', reason: 'timeout', latencyMs: 15000 }),
       ),
     });
-    expect(await timeout.checker.check('kimi-code', 'apiKey')).toMatchObject({
+    expect(await timeout.checker.check('requesty', 'apiKey')).toMatchObject({
       status: 'failed',
       reason: 'timeout',
       latencyMs: null,
@@ -288,7 +273,7 @@ describe('ConnectionChecker — key-carrying connections', () => {
         }),
       ),
     });
-    expect(await cancelled.checker.check('kimi-code', 'apiKey')).toMatchObject({
+    expect(await cancelled.checker.check('requesty', 'apiKey')).toMatchObject({
       status: 'failed',
       reason: 'cancelled',
       latencyMs: null,
@@ -301,13 +286,13 @@ describe('ConnectionChecker — key-carrying connections', () => {
     });
     const { checker, recorder, logger } = makeChecker({ verify });
 
-    await expect(checker.check('kimi-code', 'apiKey')).resolves.toEqual({
+    await expect(checker.check('requesty', 'apiKey')).resolves.toEqual({
       status: 'failed',
       reason: 'unclassified',
       latencyMs: null,
       checkedAt: expect.any(String),
     });
-    expect(recorder.get('kimi-code')?.reason).toBe('unclassified');
+    expect(recorder.get('requesty')?.reason).toBe('unclassified');
     const logs = JSON.stringify([
       logger.warn.mock.calls,
       logger.info.mock.calls,
@@ -327,8 +312,8 @@ describe('ConnectionChecker — key-carrying connections', () => {
     );
     const { checker } = makeChecker({ verify });
 
-    const first = checker.check('kimi-code', 'apiKey');
-    const second = checker.check('kimi-code', 'apiKey');
+    const first = checker.check('requesty', 'apiKey');
+    const second = checker.check('requesty', 'apiKey');
     release();
     const [a, b] = await Promise.all([first, second]);
 
@@ -336,7 +321,7 @@ describe('ConnectionChecker — key-carrying connections', () => {
     expect(a).toBe(b);
 
     // Once settled, the next check is a new request.
-    const third = checker.check('kimi-code', 'apiKey');
+    const third = checker.check('requesty', 'apiKey');
     release();
     await third;
     expect(verify).toHaveBeenCalledTimes(2);
@@ -353,9 +338,9 @@ describe('ConnectionChecker — key-carrying connections', () => {
     );
     const { checker, recorder } = makeChecker({ verify });
 
-    const oldKeyCheck = checker.check('kimi-code', 'apiKey');
-    recorder.clear('kimi-code'); // the key was replaced while the check ran
-    const newKeyCheck = checker.check('kimi-code', 'apiKey');
+    const oldKeyCheck = checker.check('requesty', 'apiKey');
+    recorder.clear('requesty'); // the key was replaced while the check ran
+    const newKeyCheck = checker.check('requesty', 'apiKey');
 
     expect(verify).toHaveBeenCalledTimes(2);
     expect(newKeyCheck).not.toBe(oldKeyCheck);
@@ -367,11 +352,11 @@ describe('ConnectionChecker — key-carrying connections', () => {
 
     expect(fresh.latencyMs).toBe(101);
     // The old-key result finished last but is not recorded.
-    expect(recorder.get('kimi-code')).toBe(fresh);
+    expect(recorder.get('requesty')).toBe(fresh);
 
     // A caller that arrives while the new check runs still joins it.
-    const joined = [checker.check('kimi-code', 'apiKey')];
-    joined.push(checker.check('kimi-code', 'apiKey'));
+    const joined = [checker.check('requesty', 'apiKey')];
+    joined.push(checker.check('requesty', 'apiKey'));
     expect(joined[0]).toBe(joined[1]);
     releases[2]();
     await Promise.all(joined);
@@ -397,9 +382,9 @@ describe('ConnectionChecker — key-carrying connections', () => {
       );
     const { checker, recorder } = makeChecker({ verify });
 
-    const before = checker.check('kimi-code', 'apiKey');
-    recorder.clear('kimi-code');
-    const after = await checker.check('kimi-code', 'apiKey');
+    const before = checker.check('requesty', 'apiKey');
+    recorder.clear('requesty');
+    const after = await checker.check('requesty', 'apiKey');
     releaseOld();
     await before;
 
@@ -407,13 +392,13 @@ describe('ConnectionChecker — key-carrying connections', () => {
       status: 'failed',
       reason: 'no-stored-credential',
     });
-    expect(recorder.get('kimi-code')).toBe(after);
+    expect(recorder.get('requesty')).toBe(after);
   });
 
   it('different connections are checked independently', async () => {
     const { checker, verify } = makeChecker();
     await Promise.all([
-      checker.check('kimi-code', 'apiKey'),
+      checker.check('requesty', 'apiKey'),
       checker.check('z-ai', 'apiKey'),
     ]);
     expect(verify).toHaveBeenCalledTimes(2);
@@ -428,7 +413,7 @@ describe('ConnectionChecker — no stored key (real DraftVerificationService)', 
       createMockLogger() as unknown as Logger,
       { getLiveDerivedTiers: jest.fn(() => ({})) } as never,
       {
-        getSavedBaseUrl: jest.fn(() => 'https://api.kimi.ai/coding/'),
+        getSavedBaseUrl: jest.fn(() => 'https://router.requesty.ai'),
         buildDraftOverride,
       } as never,
       { execute } as unknown as InternalQueryService,
@@ -438,15 +423,12 @@ describe('ConnectionChecker — no stored key (real DraftVerificationService)', 
     const checker = new ConnectionChecker({
       recorder,
       draftVerification,
-      copilotAuth: { isAuthenticated: jest.fn() } as never,
       codexAuth: { getTokenStatus: jest.fn(), clearCache: jest.fn() } as never,
-      cliDetector: { performHealthCheck: jest.fn() } as never,
-      kimiCodeAuth: createFakeKimiCodeAuth(),
       readProviderKey: jest.fn(),
       logger: createMockLogger() as unknown as Logger,
     });
 
-    const result = await checker.check('kimi-code', 'apiKey');
+    const result = await checker.check('requesty', 'apiKey');
 
     expect(result).toMatchObject({
       status: 'failed',
@@ -459,30 +441,35 @@ describe('ConnectionChecker — no stored key (real DraftVerificationService)', 
 });
 
 describe('ConnectionChecker — sign-in and CLI connections (no request, latencyMs: null)', () => {
-  it('Copilot: signed in → verified; signed out → signed-out', async () => {
-    expect(
-      await makeChecker({ copilot: true }).checker.check(
-        'github-copilot',
-        'copilot',
-      ),
-    ).toMatchObject({
-      status: 'verified',
-      reason: null,
+  it.each([true, false])('reports Copilot authentication deferred = %s', async (deferred) => {
+    const probe = jest.fn(async () => ({
+      copilot: {
+        installed: true,
+        authenticated: false,
+        ...(deferred && { authenticationCheckedOnOpen: true }),
+      },
+    }));
+    const { checker, verify } = makeChecker({ providerSessionAuth: { probe } });
+    expect(await checker.check('copilot-cli', 'provider-session')).toMatchObject({
+      status: 'failed',
+      reason: deferred ? 'authentication-deferred' : 'signed-out',
       latencyMs: null,
     });
-    expect(
-      await makeChecker({ copilot: false }).checker.check(
-        'github-copilot',
-        'copilot',
-      ),
-    ).toMatchObject({
+    expect(probe).toHaveBeenCalledWith({ refreshProfile: 'copilot' });
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it('Codex: reports App Server failure as unclassified', async () => {
+    const { checker } = makeChecker({
+      codex: { authenticated: false, stale: false, unavailable: true },
+    });
+    await expect(checker.check('openai-codex', 'codex')).resolves.toMatchObject({
       status: 'failed',
-      reason: 'signed-out',
-      latencyMs: null,
+      reason: 'unclassified',
     });
   });
 
-  it('Codex: re-reads the token file; a stale token is signed-out', async () => {
+  it('Codex: refreshes the account snapshot for an explicit check', async () => {
     const ok = makeChecker();
     expect(await ok.checker.check('openai-codex', 'codex')).toMatchObject({
       status: 'verified',
@@ -500,146 +487,29 @@ describe('ConnectionChecker — sign-in and CLI connections (no request, latency
     });
   });
 
-  it('Claude CLI: detected → verified; missing → not-installed', async () => {
-    expect(
-      await makeChecker({ cli: true }).checker.check(
-        'claude-cli',
-        'claude-cli',
-      ),
-    ).toMatchObject({
-      status: 'verified',
+  it.each([
+    [{ state: 'connected' }, 'verified', null],
+    [{ state: 'signed-out' }, 'failed', 'signed-out'],
+    [{ state: 'unknown', reason: 'cli-missing' }, 'failed', 'not-installed'],
+    [{ state: 'unknown', reason: 'unreadable' }, 'failed', 'unclassified'],
+    [{ state: 'unknown', reason: 'timeout' }, 'failed', 'timeout'],
+  ] as const)('Claude CLI status %j records %s (%s)', async (status, verdict, reason) => {
+    const { checker, ambientLogin } = makeChecker({
+      claudeStatus: { ...status, checkedAt: null },
+    });
+    expect(await checker.check('claude-cli', 'claude-cli')).toMatchObject({
+      status: verdict,
+      reason,
       latencyMs: null,
     });
-    expect(
-      await makeChecker({ cli: false }).checker.check(
-        'claude-cli',
-        'claude-cli',
-      ),
-    ).toMatchObject({
-      status: 'failed',
-      reason: 'not-installed',
-      latencyMs: null,
-    });
+    expect(ambientLogin.read).toHaveBeenCalledWith({ refresh: true });
   });
 
   it('never calls the provider probe for these connections', async () => {
     const { checker, verify } = makeChecker();
-    await checker.check('github-copilot', 'copilot');
     await checker.check('openai-codex', 'codex');
     await checker.check('claude-cli', 'claude-cli');
     expect(verify).not.toHaveBeenCalled();
-  });
-});
-
-describe('ConnectionChecker — Kimi Code (CLI sign-in, stored key fallback)', () => {
-  it('a CLI sign-in is verified by its refresh, with no request', async () => {
-    const { checker, verify, kimiCodeAuth } = makeChecker({
-      kimi: { cliDetected: true, loggedIn: true, credentialSource: 'cli-login' },
-    });
-
-    const result = await checker.check('kimi-code', 'kimi-code');
-
-    expect(kimiCodeAuth.clearCache).toHaveBeenCalled();
-    expect(kimiCodeAuth.ensureFresh).toHaveBeenCalledTimes(1);
-    expect(verify).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ status: 'verified', latencyMs: null });
-  });
-
-  it('the stored-key fallback gets the stored-key probe', async () => {
-    const { checker, verify } = makeChecker({
-      kimi: { hasApiKey: true, credentialSource: 'api-key' },
-    });
-
-    const result = await checker.check('kimi-code', 'kimi-code');
-
-    expect(verify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerId: 'kimi-code',
-        authMode: 'apiKey',
-        credential: { kind: 'stored' },
-      }),
-    );
-    expect(result).toMatchObject({ status: 'verified', latencyMs: 92 });
-  });
-
-  it('a sign-in that cannot refresh falls back to the key when one is stored', async () => {
-    const { checker, verify, kimiCodeAuth } = makeChecker({
-      kimi: { loggedIn: true, credentialSource: 'cli-login' },
-    });
-    kimiCodeAuth.ensureFresh.mockResolvedValue(false);
-    kimiCodeAuth.getStatus
-      .mockResolvedValueOnce({
-        cliDetected: true,
-        loggedIn: true,
-        stale: false,
-        hasApiKey: true,
-        credentialSource: 'cli-login',
-      })
-      .mockResolvedValueOnce({
-        cliDetected: true,
-        loggedIn: false,
-        stale: true,
-        hasApiKey: true,
-        credentialSource: 'api-key',
-      });
-
-    const result = await checker.check('kimi-code', 'kimi-code');
-
-    expect(verify).toHaveBeenCalledTimes(1);
-    expect(result.status).toBe('verified');
-  });
-
-  it('an expired sign-in with a transient refresh failure verifies a valid stored key', async () => {
-    // A transient failure does not make the login stale, so the status still
-    // reports `cli-login` after the refresh; the stored key decides.
-    const cliStatus: KimiCodeAuthStatus = {
-      cliDetected: true,
-      loggedIn: true,
-      stale: false,
-      hasApiKey: true,
-      credentialSource: 'cli-login',
-    };
-    const { checker, verify, kimiCodeAuth } = makeChecker({ kimi: cliStatus });
-    kimiCodeAuth.ensureFresh.mockResolvedValue(false);
-    kimiCodeAuth.getStatus.mockResolvedValue(cliStatus);
-
-    const result = await checker.check('kimi-code', 'kimi-code');
-
-    expect(verify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        providerId: 'kimi-code',
-        authMode: 'apiKey',
-        credential: { kind: 'stored' },
-      }),
-    );
-    expect(result).toMatchObject({ status: 'verified', latencyMs: 92 });
-  });
-
-  it('a sign-in that cannot refresh without a stored key records signed-out without a request', async () => {
-    const cliStatus: KimiCodeAuthStatus = {
-      cliDetected: true,
-      loggedIn: true,
-      stale: false,
-      hasApiKey: false,
-      credentialSource: 'cli-login',
-    };
-    const { checker, verify, kimiCodeAuth } = makeChecker({ kimi: cliStatus });
-    kimiCodeAuth.ensureFresh.mockResolvedValue(false);
-    kimiCodeAuth.getStatus.mockResolvedValue(cliStatus);
-
-    const result = await checker.check('kimi-code', 'kimi-code');
-
-    expect(verify).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ status: 'failed', reason: 'signed-out' });
-  });
-
-  it('neither a sign-in nor a key records signed-out without a request', async () => {
-    const { checker, verify } = makeChecker();
-
-    const result = await checker.check('kimi-code', 'kimi-code');
-
-    expect(verify).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ status: 'failed', reason: 'signed-out' });
   });
 });
 

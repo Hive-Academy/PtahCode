@@ -110,6 +110,7 @@ const KEYLESS_READ_PROVIDERS: ReadonlySet<string> = new Set([
   'opencode-go',
   'opencode-zen',
   'grok',
+  'kimi',
 ]);
 
 /**
@@ -125,7 +126,7 @@ const KEYLESS_READ_PROVIDERS: ReadonlySet<string> = new Set([
  *   ollama.com sign-in); the main route reads the provider key. A missing key
  *   becomes `unsupported-config` inside `PlanUsageService`, before any network
  *   call.
- * - Codex, Antigravity and OpenCode read without a Ptah secret.
+ * - Codex, Antigravity, OpenCode and Kimi read without a Ptah secret.
  */
 export function planOwnerRead(
   owner: QuotaOwnerRef,
@@ -174,17 +175,6 @@ export function planOwnerRead(
           credentialRef: context.ptahCliId
             ? { kind: 'ollama-cloud-agent-key', ptahCliId: context.ptahCliId }
             : { kind: 'provider-key', providerId: 'ollama-cloud' },
-        },
-      };
-    case 'kimi-code':
-      return {
-        kind: 'read',
-        target: {
-          providerId: 'kimi-code',
-          ownerRef: owner,
-          ...(context.ptahCliId && {
-            credentialRef: { kind: 'ptah-cli-key' as const, ptahCliId: context.ptahCliId },
-          }),
         },
       };
     case 'grok':

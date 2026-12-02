@@ -1,6 +1,6 @@
 import { MIGRATIONS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { ReviewFindingSchema, rightAnchorKey, type IdentityVerdict } from '@ptah-extension/review-contracts';
-import type { IGitHubReviewPublicationPort } from '@ptah-extension/review-github';
+import { ReviewPublicationStaleHeadError, type IGitHubReviewPublicationPort } from '@ptah-extension/review-github';
 import { ReviewPolicyService } from '../review-policy.service';
 import type { ReviewQueueClaim } from '../review-queue.service';
 import type { VerificationResult } from '../stages/verification-stage.runner';
@@ -58,6 +58,19 @@ describe('ReviewPublicationService regression', () => {
   it('keeps an attempt queued in dry-run after the repository switches to live', async () => {
     const dryRunClaim = { ...claim, dryRun: true };
     await service().publish(dryRunClaim, 'Walkthrough', diff, [verdict('candidate', 'accepted')], settings, null, []);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('fences stale generation before persisting identities or invoking the outbox', async () => {
+    for (const version of [67, 68, 69, 74, 83]) {
+      const sql = MIGRATIONS.find(entry => entry.version === version)?.sql;
+      if (!sql) throw new Error(`Review migration ${version} missing`);
+      db.exec(sql);
+    }
+    await expect(service().publish({ ...claim, generation: 0 }, 'Walkthrough', diff,
+      [verdict('candidate', 'accepted')], settings, null, [])).rejects.toBeInstanceOf(ReviewPublicationStaleHeadError);
+    expect(PublicationOutboxRepository.prototype.identity).not.toHaveBeenCalled();
+    expect(PublicationOutboxRepository.prototype.suppress).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
   });
 

@@ -504,7 +504,7 @@ export interface AgentNamespace {
    * Block until the given lanes end (`all`) or the first one does (`any`),
    * or until `timeoutMs` (clamped to 0..900000) passes. A timeout is a
    * partial result (`timedOut: true`), never an error; unknown ids and ids
-   * from another workspace are reported per id. Backs `ptah_agent_wait`.
+   * from another workspace are reported per id. Backs the execute_code `ptah.agent.waitForAgents` method.
    * An aborted `signal` ends the wait early with `cancelled: true`; the
    * lanes themselves keep running.
    */

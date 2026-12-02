@@ -23,7 +23,7 @@ function isLocalProxyUrl(url: string): boolean {
 
 /**
  * Disable experimental CLI betas only for remote third-party endpoints (they
- * may reject the beta headers). Anthropic-direct and the local Codex/Copilot
+ * may reject the beta headers). Anthropic-direct and local
  * translation proxies keep them on so subagent telemetry still streams.
  * Force on for any provider with `PTAH_ENABLE_EXPERIMENTAL_BETAS=1`.
  */

@@ -21,9 +21,10 @@
  * unchanged because they are the most actionable surface the user sees.
  */
 import { inject, injectable } from 'tsyringe';
-import { TOKENS } from '@ptah-extension/vscode-core';
+import { RpcUserError, TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
+  parseRequiredOutputs,
   CRON_TOKENS,
   CronJobValidationError,
   type CronJobService,
@@ -59,6 +60,8 @@ import type {
 function toRpcError(error: unknown): unknown {
   if (!(error instanceof CronJobValidationError)) return error;
   switch (error.field) {
+    case 'requiredOutputs':
+      return new RpcUserError(error.message, 'INVALID_PARAMS');
     case 'prompt':
       return new Error(
         `cron RPC: ${error.message} and cannot be created via RPC`,
@@ -132,7 +135,11 @@ export class CronRpcHandlers {
               timezone: params.timezone,
               prompt: params.prompt,
               workspaceRoot: params.workspaceRoot,
+              requiredOutputs: parseRequiredOutputs(params.requiredOutputs),
               enabled: params.enabled,
+              maxTurns: params.maxTurns,
+              providerId: params.providerId,
+              model: params.model,
             },
             { kind: 'user' },
           ),
@@ -147,7 +154,12 @@ export class CronRpcHandlers {
           throw new Error('cron:update requires id');
         }
         return withRpcErrors(() => ({
-          job: this.jobs.update(params.id, params.patch ?? {}),
+          job: this.jobs.update(params.id, {
+            ...params.patch,
+            requiredOutputs: parseRequiredOutputs(
+              params.patch?.requiredOutputs,
+            ),
+          }),
         }));
       },
     );

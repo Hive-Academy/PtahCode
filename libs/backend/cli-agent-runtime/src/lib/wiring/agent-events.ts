@@ -1,5 +1,5 @@
 /**
- * Agent monitor + Copilot permission wiring.
+ * Agent monitor wiring.
  *
  * Shared across VS Code, Electron, TUI. Lazily resolves DI services so the
  * helper can run before some app-side services are registered; when a required
@@ -7,8 +7,6 @@
  * with the previous per-app try/catch shape.
  *
  * Options let the caller opt out of platform-specific broadcasts:
- *   - `copilotPermission` (VS Code + Electron): forward Copilot SDK permission
- *     requests to the webview. TUI has no Copilot UI.
  *   - `persistCliSession` (VS Code + Electron): persist CLI session references
  *     on spawn, throttled activity checkpoints, and exit. TUI does not persist.
  */
@@ -19,13 +17,11 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
-  attentionRequestKey,
   retryWithBackoff,
   type AgentActionNotice,
   type AgentMonitorActionNoticePayload,
   type AgentProcessInfo,
   type AgentOutputDelta,
-  type AgentPermissionRequest,
   type CliOutputSegment,
   type CliSessionReference,
   type CliType,
@@ -46,7 +42,6 @@ export { registerAgentDeliveryPushSinks };
 import type { AgentProcessManager } from '../cli-agents/agent-process-manager.service';
 import type { RecoveredOutputTracker } from '../cli-agents/lane-restore';
 import { laneAccountFields, snapshotLaneAccountReference } from '../cli-agents/lane-resume-gate';
-import type { CopilotPermissionBridge } from '../cli-agents/cli-adapters/copilot-permission-bridge';
 import { ParentEnvelopeStoreService } from '../cli-agents/parent-delivery/parent-envelope-store.service';
 import type { ParentCompletionOutboxEntry } from '../cli-agents/parent-delivery/parent-envelope.schema';
 import type { LaneTerminalCheckpoint } from '../cli-agents/lane-terminal-checkpoint.port';
@@ -129,23 +124,9 @@ interface SdkSessionMetadataStoreLike {
   ): Promise<void>;
 }
 
-/** Minimal shape of the CLI detection service (for Copilot permission bridge). */
-interface CliDetectionServiceLike {
-  getAdapter(cli: string):
-    | {
-        permissionBridge?: CopilotPermissionBridge;
-      }
-    | undefined;
-}
-
 export type AgentEventPlatform = 'vscode' | 'electron' | 'cli';
 
 export interface WireAgentEventListenersOptions {
-  /**
-   * Forward Copilot SDK permission-request events to the webview.
-   * VS Code + Electron only.
-   */
-  readonly copilotPermission?: boolean;
   /**
    * Persist CLI session references to the parent session's metadata on
    * spawn/exit. VS Code + Electron only. TUI skips persistence.
@@ -258,10 +239,6 @@ export function wireAgentEventListeners(
       options.persistCliSession === true,
       options.getSdkSessionId,
     );
-
-    if (options.copilotPermission === true) {
-      wireCopilotPermissionForwarding(container, agentProcessManager, webviewManager, logger, tag);
-    }
 
     logger.info(`${tag} Agent event listeners wired`);
   } catch (error) {
@@ -578,101 +555,6 @@ function resolveOutputJournal(
       error instanceof Error ? error : new Error(String(error)),
     );
     return undefined;
-  }
-}
-
-function wireCopilotPermissionForwarding(
-  container: DependencyContainer,
-  agentProcessManager: AgentProcessManager,
-  webviewManager: WebviewManagerLike,
-  logger: Logger,
-  tag: string,
-): void {
-  try {
-    if (!container.isRegistered(TOKENS.CLI_DETECTION_SERVICE)) {
-      logger.info(
-        `${tag} CliDetectionService not registered — Copilot permission forwarding skipped`,
-      );
-      return;
-    }
-    const cliDetection = container.resolve<CliDetectionServiceLike>(
-      TOKENS.CLI_DETECTION_SERVICE,
-    );
-    const copilotAdapter = cliDetection.getAdapter('copilot');
-    if (copilotAdapter && copilotAdapter.permissionBridge) {
-      const bridge = copilotAdapter.permissionBridge;
-      const hostAttention = container.isRegistered(SDK_TOKENS.HOST_ATTENTION_COORDINATOR)
-        ? container.resolve<{ resolve(key: string, generation: number): void }>(SDK_TOKENS.HOST_ATTENTION_COORDINATOR)
-        : undefined;
-      const generations = new Map<string, number>();
-      const resolveAttention = (requestId: string) => {
-        const generation = generations.get(requestId);
-        if (generation === undefined) return;
-        generations.delete(requestId);
-        hostAttention?.resolve(attentionRequestKey('lane-permission', requestId), generation);
-      };
-      const originalResolve = bridge.resolvePermission.bind(bridge);
-      bridge.resolvePermission = (requestId, decision) => {
-        resolveAttention(requestId);
-        originalResolve(requestId, decision);
-      };
-      const originalCleanup = bridge.cleanup.bind(bridge);
-      bridge.cleanup = () => {
-        for (const requestId of generations.keys()) resolveAttention(requestId);
-        originalCleanup();
-      };
-      bridge.events.on(
-        'permission-request',
-        (request: AgentPermissionRequest) => {
-          generations.set(request.requestId, request.timestamp);
-          const owner = agentProcessManager.findAgentInfo(request.agentId);
-          if (!owner?.parentSessionId || !owner.startedAt || owner.status !== 'running') {
-            bridge.resolvePermission(request.requestId, {
-              requestId: request.requestId,
-              decision: 'deny',
-              reason: 'Permission lane owner unavailable',
-            });
-            return;
-          }
-          const routed = bridge.setRequestRoute(request.requestId, owner.parentSessionId, owner.startedAt);
-          if (!routed) return;
-          webviewManager
-            .sendMessage(
-              'ptah.main',
-              MESSAGE_TYPES.AGENT_MONITOR_PERMISSION_REQUEST,
-              routed,
-            )
-            .then((delivered) => {
-              if (delivered) {
-                bridge.markDelivered(request.requestId);
-                return;
-              }
-              bridge.resolvePermission(request.requestId, {
-                requestId: request.requestId,
-                decision: 'deny',
-                reason: 'Permission renderer unavailable',
-              });
-            })
-            .catch((error) => {
-              logger.error(
-                `${tag} Failed to send agent permission request to webview`,
-                error instanceof Error ? error : new Error(String(error)),
-              );
-              bridge.resolvePermission(request.requestId, {
-                requestId: request.requestId,
-                decision: 'deny',
-                reason: 'Permission renderer unavailable',
-              });
-            });
-        },
-      );
-      logger.info(`${tag} Copilot SDK permission forwarding registered`);
-    }
-  } catch (error) {
-    logger.info(
-      `${tag} Copilot SDK permission forwarding not available (non-fatal)`,
-      { error: error instanceof Error ? error.message : String(error) },
-    );
   }
 }
 

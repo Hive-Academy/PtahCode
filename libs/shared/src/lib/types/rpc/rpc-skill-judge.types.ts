@@ -53,6 +53,8 @@ export interface SkillJudgeStageRecord {
   pairUsed?: ModelPair;
   itemsJudged: number;
   invalidItemIds: string[];
+  /** Why a failed stage failed, e.g. the parser's first rejection of `invalid-output`. */
+  detail?: string;
 }
 
 export type SkillJudgeOutcome =

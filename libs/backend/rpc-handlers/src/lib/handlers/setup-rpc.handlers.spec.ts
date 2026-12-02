@@ -1405,6 +1405,88 @@ describe('SetupRpcHandlers', () => {
       },
     );
 
+    it('returns the stored model preference alongside the effective pair when Setup follows the active provider (#1559)', async () => {
+      const h = makeHarness();
+      const committed = { provider: '', model: 'glm-5.2' };
+      h.resolveSetup.mockResolvedValue({
+        kind: 'unset',
+        snapshot: SNAPSHOT,
+        storedPair: committed,
+      } satisfies SetupResolution);
+      h.handlers.register();
+
+      expect(await call(h, 'wizard:get-setup-model')).toEqual({
+        state: {
+          kind: 'unset',
+          effective: { provider: SNAPSHOT.providerId, model: SNAPSHOT.model },
+        },
+        committed,
+      });
+    });
+
+    it('a save with Active provider + a model round-trips through a later get as committed, not as unset with no committed pair (#1559)', async () => {
+      const h = makeHarness();
+      const storedPair = { provider: '', model: 'glm-5.2' };
+      const resolution: SetupResolution = {
+        kind: 'unset',
+        snapshot: SNAPSHOT,
+        storedPair,
+      };
+      const validateSetupPair = jest.fn().mockResolvedValue(resolution);
+      h.resolveSetup.mockResolvedValue(resolution);
+      h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+        resolveSetup: h.resolveSetup,
+        validateSetupPair,
+      });
+      const commitSetupPair = jest.fn().mockResolvedValue(storedPair);
+      h.container.__register(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+        commitSetupPair,
+      });
+      h.handlers.register();
+
+      const setResult = await call<WizardSetSetupModelResult>(
+        h,
+        'wizard:set-setup-model',
+        storedPair,
+      );
+      expect(setResult.committed).toEqual(storedPair);
+      expect(commitSetupPair).toHaveBeenCalledWith(storedPair);
+
+      const getResult = await call<WizardGetSetupModelResult>(
+        h,
+        'wizard:get-setup-model',
+      );
+      expect(getResult.committed).toEqual(storedPair);
+    });
+
+    it('still returns the stored follow-with-model pair as committed when the active provider resolution fails', async () => {
+      const h = makeHarness();
+      const committed = { provider: '', model: 'glm-5.2' };
+      h.resolveSetup.mockResolvedValue({
+        kind: 'unavailable',
+        source: 'setup',
+        provider: 'anthropic',
+        model: 'sonnet',
+        cause: 'provider-unavailable',
+        storedPair: committed,
+      } satisfies SetupResolution);
+      h.handlers.register();
+
+      const result = await call<WizardGetSetupModelResult>(
+        h,
+        'wizard:get-setup-model',
+      );
+      expect(result.committed).toEqual(committed);
+      // `state` must not leak the internal `storedPair` field alongside it.
+      expect(result.state).toEqual({
+        kind: 'unavailable',
+        source: 'setup',
+        provider: 'anthropic',
+        model: 'sonnet',
+        cause: 'provider-unavailable',
+      });
+    });
+
     it('rejects a Setup write when the resolver cannot validate the candidate', async () => {
       const h = makeHarness();
       h.container.__register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
@@ -1883,6 +1965,127 @@ describe('SetupRpcHandlers', () => {
       );
     });
 
+    it.each([
+      [
+        'stores a review whose judge stages all failed, so a stale earlier success cannot linger (#1549)',
+        [
+          { stage: 'decision', status: 'skipped', category: 'not-configured' },
+          { stage: 'normal', status: 'failed', category: 'invalid-output' },
+        ],
+        true,
+      ],
+      [
+        'stores a review whose judge stages were only skipped',
+        [
+          { stage: 'decision', status: 'skipped', category: 'not-configured' },
+          { stage: 'normal', status: 'skipped', category: 'unavailable' },
+        ],
+        false,
+      ],
+    ])('%s', async (_name, stages, judgeFailed) => {
+      const h = makeHarness();
+      const review = {
+        analysisPair: null,
+        judge: {
+          method: 'none',
+          counts: { decision: 0, normal: 0, notJudged: 1 },
+          items: [],
+          candidates: [],
+          proposals: [],
+          stages: stages.map((stage) => ({
+            ...stage,
+            itemsJudged: 0,
+            invalidItemIds: [],
+          })),
+        },
+        skills: [],
+        detectedItems: [],
+        unmatchedItems: [],
+        searchFailures: [],
+        summarySource: 'structured',
+      };
+      const writeSkillReview = jest.fn().mockResolvedValue('/stored');
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        loadByRunId: jest.fn().mockResolvedValue({
+          stackSummary: { source: 'structured', items: [{ name: 'Angular' }] },
+        }),
+        writeSkillReview,
+      });
+      h.container.__register(SKILL_RECOMMENDATION_SERVICE, {
+        recommendAnalysis: jest.fn().mockResolvedValue(review),
+      });
+      h.handlers.register();
+      const result = await call<WizardRecommendAnalysisSkillsResult>(
+        h,
+        'wizard:recommend-analysis-skills',
+        { runId: 'run-1' },
+      );
+      expect(result).toEqual(review);
+      expect(writeSkillReview).toHaveBeenCalledTimes(1);
+      if (judgeFailed) {
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          'Skill review not cached: every judge stage failed.',
+          { runId: 'run-1' },
+        );
+      } else {
+        expect(h.logger.warn).not.toHaveBeenCalledWith(
+          'Skill review not cached: every judge stage failed.',
+          expect.anything(),
+        );
+      }
+    });
+
+    it('overwrites an earlier stored success when a forced rerun fully fails, so a reopen retries instead of replaying it (#1549)', async () => {
+      const h = makeHarness();
+      const failedReview = {
+        analysisPair: null,
+        judge: {
+          method: 'none',
+          counts: { decision: 0, normal: 0, notJudged: 1 },
+          items: [],
+          candidates: [],
+          proposals: [],
+          stages: [
+            {
+              stage: 'normal',
+              status: 'failed',
+              category: 'invalid-output',
+              itemsJudged: 0,
+              invalidItemIds: [],
+            },
+          ],
+        },
+        skills: [],
+        detectedItems: [],
+        unmatchedItems: [],
+        searchFailures: [],
+        summarySource: 'structured',
+      };
+      const writeSkillReview = jest.fn().mockResolvedValue('/stored');
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        loadByRunId: jest.fn().mockResolvedValue({
+          stackSummary: { source: 'structured', items: [{ name: 'Angular' }] },
+        }),
+        writeSkillReview,
+      });
+      h.container.__register(SKILL_RECOMMENDATION_SERVICE, {
+        recommendAnalysis: jest.fn().mockResolvedValue(failedReview),
+      });
+      h.handlers.register();
+      await call<WizardRecommendAnalysisSkillsResult>(
+        h,
+        'wizard:recommend-analysis-skills',
+        { runId: 'run-1' },
+      );
+      // The forced rerun's failure is written to the same run, replacing
+      // whatever success an earlier attempt had stored for it.
+      expect(writeSkillReview).toHaveBeenCalledWith(
+        WORKSPACE,
+        'run-1',
+        failedReview,
+      );
+    });
+
     it('returns a typed failure when the run is missing in the pinned workspace', async () => {
       const h = makeHarness();
       const writeSkillReview = jest.fn();
@@ -2164,6 +2367,77 @@ describe('SetupRpcHandlers', () => {
         }),
       ).toEqual({ review: null, reviewedAt: null });
     });
+
+    it('returns null fields for a stored review whose judge fully failed, instead of replaying it (#1549)', async () => {
+      const h = makeHarness();
+      const failedReview = {
+        skills: [],
+        judge: {
+          method: 'none',
+          stages: [{ stage: 'normal', status: 'failed' }],
+        },
+      };
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        readSkillReview: jest.fn().mockResolvedValue({
+          review: failedReview,
+          reviewedAt: '2026-11-27T10:00:00.000Z',
+        }),
+      });
+      h.handlers.register();
+      expect(
+        await call<WizardGetSkillReviewResult>(h, 'wizard:get-skill-review', {
+          runId: 'run-1',
+        }),
+      ).toEqual({ review: null, reviewedAt: null });
+    });
+
+    it('does not throw on a malformed null judge stage read back from disk', async () => {
+      const h = makeHarness();
+      const review = {
+        skills: [{ skill: { skillName: 'x' } }],
+        judge: { method: 'none', stages: [null] },
+      };
+      h.container.__register(AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE, {
+        readSkillReview: jest.fn().mockResolvedValue({
+          review,
+          reviewedAt: '2026-11-27T10:00:00.000Z',
+        }),
+      });
+      h.handlers.register();
+      expect(
+        await call<WizardGetSkillReviewResult>(h, 'wizard:get-skill-review', {
+          runId: 'run-1',
+        }),
+      ).toEqual({ review, reviewedAt: '2026-11-27T10:00:00.000Z' });
+    });
+
+    it.each([
+      { label: 'a null judge', review: { skills: [], judge: null } },
+      { label: 'no judge', review: { skills: [] } },
+      { label: 'a null review', review: null },
+    ])(
+      'treats a disk record with $label as a cache miss instead of throwing',
+      async ({ review }) => {
+        const h = makeHarness();
+        h.container.__register(
+          AGENT_GENERATION_TOKENS.ANALYSIS_STORAGE_SERVICE,
+          {
+            readSkillReview: jest.fn().mockResolvedValue({
+              review,
+              reviewedAt: '2026-11-27T10:00:00.000Z',
+            }),
+          },
+        );
+        h.handlers.register();
+        expect(
+          await call<WizardGetSkillReviewResult>(
+            h,
+            'wizard:get-skill-review',
+            { runId: 'run-1' },
+          ),
+        ).toEqual({ review: null, reviewedAt: null });
+      },
+    );
 
     it('fails without reading when no workspace is open', async () => {
       const h = makeHarness({ workspaceFolders: [] });

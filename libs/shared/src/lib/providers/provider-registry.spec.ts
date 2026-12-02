@@ -387,7 +387,8 @@ describe('custom provider entries', () => {
 describe('subscription-billed providers', () => {
   it('flags the two flat-fee providers and nothing else', () => {
     expect(isSubscriptionCoveredProvider('openai-codex')).toBe(true);
-    expect(isSubscriptionCoveredProvider('github-copilot')).toBe(true);
+    expect(isSubscriptionCoveredProvider('copilot-cli')).toBe(true);
+    expect(isSubscriptionCoveredProvider('github-copilot')).toBe(false);
     expect(isSubscriptionCoveredProvider('openrouter')).toBe(false);
     expect(isSubscriptionCoveredProvider(null)).toBe(false);
     expect(isSubscriptionCoveredProvider('unknown')).toBe(false);

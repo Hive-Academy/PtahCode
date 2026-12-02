@@ -16,6 +16,7 @@
         "format": ["cjs"],
         "external": [
           "tsyringe",
+          "vscode",
           "reflect-metadata",
           "electron",
           "chokidar",

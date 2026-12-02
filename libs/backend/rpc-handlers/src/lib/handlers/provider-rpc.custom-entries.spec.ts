@@ -121,8 +121,6 @@ function buildSuite(activeProviderId = 'anthropic'): Suite {
     noop,
     noop,
     noop,
-    noop,
-    noop,
     {
       getAccountUsage: jest.fn(),
       clearCache: jest.fn(),
@@ -328,7 +326,7 @@ describe('provider:addCustomEntry', () => {
   it('passes a store error through with its actionable message', async () => {
     const { rpc, store } = buildSuite();
     const storeError = new Error(
-      "Provider id 'kimi-code' is reserved by a built-in provider.",
+      "Provider id 'z-ai' is reserved by a built-in provider.",
     );
     storeError.name = 'CustomProviderStoreError';
     store.add.mockRejectedValueOnce(storeError);

@@ -28,6 +28,7 @@ jest.mock('./helpers/sdk-module-loader', () => ({
 }));
 
 import { existsSync } from 'fs';
+import { join } from 'node:path';
 import type {
   Logger,
   ConfigManager,
@@ -66,7 +67,7 @@ import {
   type SessionIdResolvedPayload,
 } from './helpers/session-id-resolved-callback-registry';
 import { AgentNoticeCallbackRegistry } from './helpers/agent-notice-callback-registry';
-import { SdkError } from './errors';
+import { CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, SdkError } from './errors';
 import type { SessionMetadataStore } from './session-metadata-store';
 import type { SessionHistoryReaderService } from './session-history-reader.service';
 import {
@@ -468,7 +469,13 @@ function makeAdapter(
     statsOwner,
     historyReader as unknown as SessionHistoryReaderService,
     sessionBudget,
-    { getConfig: () => ({ enabled: true, contextTokenThreshold: options.budgetWindow ?? null, envWindow: options.budgetEnvWindow ?? null }) },
+    {
+      getConfig: () => ({
+        enabled: true,
+        contextTokenThreshold: options.budgetWindow ?? null,
+        envWindow: options.budgetEnvWindow ?? null,
+      }),
+    },
     agentNoticeRegistry,
   );
 
@@ -628,6 +635,59 @@ describe('SdkAgentAdapter', () => {
       expect(health.status).toBe('error');
       expect(health.errorMessage).toBe('missing api key');
     });
+
+    it.each(['configured', 'bundled'] as const)(
+      'resolves the %s CLI when main-chat Codex auth fails and no global CLI is installed',
+      async (source) => {
+        const extensionPath = '/fake/ext';
+        const configuredPath = '/custom/claude/cli.js';
+        const h = makeAdapter({
+          platformInfo: { extensionPath },
+          config:
+            source === 'configured' ? { claudeCliPath: configuredPath } : {},
+        });
+        h.authManager.configureAuthentication.mockResolvedValueOnce({
+          configured: false,
+          details: [],
+          errorMessage: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+        });
+        const listener = jest.fn();
+        h.events.onInitialized(listener);
+
+        const bundledCliPath = join(extensionPath, 'cli.js');
+        mockedExistsSync.mockImplementation((file) => file === bundledCliPath);
+        h.cliDetector.findExecutable.mockImplementation(async () => {
+          if (h.cliDetector.configure.mock.calls.length === 0) {
+            return null;
+          }
+          return {
+            path: configuredPath,
+            cliJsPath: configuredPath,
+            source: 'config',
+            useDirectExecution: false,
+          };
+        });
+
+        await expect(h.adapter.initialize()).resolves.toBe(false);
+        expect(h.adapter.getHealth()).toMatchObject({
+          status: 'error',
+          errorMessage: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
+        });
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener).toHaveBeenCalledWith(
+          expect.objectContaining({ success: false }),
+        );
+        expect(h.modelService.getDefaultModel).not.toHaveBeenCalled();
+        expect(h.adapter.getCliJsPath()).toBe(
+          source === 'configured' ? configuredPath : bundledCliPath,
+        );
+        if (source === 'configured') {
+          expect(h.cliDetector.configure).toHaveBeenCalledWith({
+            configuredPath,
+          });
+        }
+      },
+    );
 
     it('falls back to bundled cli.js when detector returns null', async () => {
       const h = makeAdapter({
@@ -1271,7 +1331,9 @@ describe('SdkAgentAdapter', () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledTimes(1);
-      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledWith('config-reinit');
+      expect(h.sessionLifecycle.disposeAllSessions).toHaveBeenCalledWith(
+        'config-reinit',
+      );
     });
   });
 
@@ -1293,7 +1355,7 @@ describe('SdkAgentAdapter', () => {
 
       // e.g. a save in another VS Code window, or another provider's tile.
       h.events.emitConfigChanged({
-        key: 'ptah.auth.provider.kimi-code',
+        key: 'ptah.auth.provider.z-ai',
         timestamp: Date.now(),
       });
       await flush();
@@ -1343,12 +1405,12 @@ describe('SdkAgentAdapter', () => {
       h.authManager.resolveActiveAuthForPath.mockImplementation(
         (root: string) =>
           root === '/ws/b'
-            ? { authMethod: 'thirdParty', providerId: 'kimi-code' }
+            ? { authMethod: 'thirdParty', providerId: 'z-ai' }
             : { authMethod: 'apiKey', providerId: 'anthropic' },
       );
 
       h.events.emitConfigChanged({
-        key: 'ptah.auth.provider.kimi-code',
+        key: 'ptah.auth.provider.z-ai',
         timestamp: Date.now(),
       });
       await flush();
@@ -1815,8 +1877,14 @@ describe('SdkAgentAdapter', () => {
         initialModel: 'claude-sonnet-4-20250514',
         abortController: new AbortController(),
       } as ExecuteQueryResult;
-      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(queryResult).mockResolvedValueOnce(queryResult).mockResolvedValueOnce(queryResult);
-      const toolProfile = { disallowedTools: ['Bash'], permission: 'allow' as const };
+      h.sessionLifecycle.executeQuery
+        .mockResolvedValueOnce(queryResult)
+        .mockResolvedValueOnce(queryResult)
+        .mockResolvedValueOnce(queryResult);
+      const toolProfile = {
+        disallowedTools: ['Bash'],
+        permission: 'allow' as const,
+      };
       const phase: PhaseDispatchV1 = {
         version: 1,
         kind: 'implement',
@@ -1824,21 +1892,40 @@ describe('SdkAgentAdapter', () => {
         definition: {
           version: 1,
           kind: 'implement',
-          input: ['plan'], deliverable: ['change'], verdict: ['done'], acceptanceStep: ['check'], requiredCapabilities: ['reasoning'], machineCapabilities: [],
+          input: ['plan'],
+          deliverable: ['change'],
+          verdict: ['done'],
+          acceptanceStep: ['check'],
+          requiredCapabilities: ['reasoning'],
+          machineCapabilities: [],
           toolProfile,
           discipline: {
-            method: 'Do.', outputContract: 'Write.', returnValue: 'Return.', refusals: 'Refuse.', escalationProtocol: 'Ask.',
+            method: 'Do.',
+            outputContract: 'Write.',
+            returnValue: 'Return.',
+            refusals: 'Refuse.',
+            escalationProtocol: 'Ask.',
           },
         },
         toolProfile,
       };
       const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
       await h.adapter.startChatSession({ ...makeSessionConfig(), phase });
-      expect(h.sessionLifecycle.executeQuery.mock.calls[0][0].phase).toBe(phase);
-      expect(beginRun.mock.calls[0][4]).toEqual({ phaseKind: 'implement', executorType: 'session' });
+      expect(h.sessionLifecycle.executeQuery.mock.calls[0][0].phase).toBe(
+        phase,
+      );
+      expect(beginRun.mock.calls[0][4]).toEqual({
+        phaseKind: 'implement',
+        executorType: 'session',
+      });
       await h.adapter.resumeSession('tab_1' as SessionId, makeSessionConfig());
-      expect(h.sessionLifecycle.executeQuery.mock.calls[1][0].phase).toBe(phase);
-      expect(beginRun.mock.calls[1][4]).toEqual({ phaseKind: 'implement', executorType: 'session' });
+      expect(h.sessionLifecycle.executeQuery.mock.calls[1][0].phase).toBe(
+        phase,
+      );
+      expect(beginRun.mock.calls[1][4]).toEqual({
+        phaseKind: 'implement',
+        executorType: 'session',
+      });
       const startEvent = h.streamTransformer.transform.mock.calls[0][0];
       await startEvent.onSessionIdResolved?.('tab_1', 'sess-phase');
       expect(h.metadataStore.create.mock.calls[0][7]).toEqual(phase);
@@ -1846,24 +1933,35 @@ describe('SdkAgentAdapter', () => {
       const resumed = makeAdapter();
       await resumed.adapter.initialize();
       resumed.metadataStore.get.mockResolvedValue({
-        sessionId: 'sess-phase', name: 'Phase', workspaceId: '/tmp',
-        phaseState: 'present', phase,
+        sessionId: 'sess-phase',
+        name: 'Phase',
+        workspaceId: '/tmp',
+        phaseState: 'present',
+        phase,
       } as never);
       resumed.sessionLifecycle.executeQuery.mockResolvedValueOnce(queryResult);
-      await resumed.adapter.resumeSession('sess-phase' as SessionId, makeSessionConfig());
-      expect(resumed.sessionLifecycle.executeQuery.mock.calls[0][0].phase).toEqual(phase);
+      await resumed.adapter.resumeSession(
+        'sess-phase' as SessionId,
+        makeSessionConfig(),
+      );
+      expect(
+        resumed.sessionLifecycle.executeQuery.mock.calls[0][0].phase,
+      ).toEqual(phase);
     });
 
     it('refuses a child resume when its required phase cannot be restored', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.metadataStore.get.mockResolvedValue({
-        sessionId: 'missing-phase', name: 'Child', workspaceId: '/workspace',
-        workingDirectory: '/workspace/child', phaseState: 'present',
+        sessionId: 'missing-phase',
+        name: 'Child',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/child',
+        phaseState: 'present',
       } as never);
-      await expect(h.adapter.resumeSession('missing-phase' as SessionId)).rejects.toThrow(
-        'missing phase metadata',
-      );
+      await expect(
+        h.adapter.resumeSession('missing-phase' as SessionId),
+      ).rejects.toThrow('missing phase metadata');
       expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
     });
 
@@ -1871,27 +1969,35 @@ describe('SdkAgentAdapter', () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.metadataStore.get.mockResolvedValue({
-        sessionId: 'legacy-handoff', name: 'Handoff', workspaceId: '/workspace',
+        sessionId: 'legacy-handoff',
+        name: 'Handoff',
+        workspaceId: '/workspace',
         workingDirectory: '/workspace/handoff',
       } as never);
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
-        sdkQuery: createFakeQuery(), initialModel: 'claude',
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
         abortController: new AbortController(),
       } as ExecuteQueryResult);
       await h.adapter.resumeSession('legacy-handoff' as SessionId);
-      expect(h.sessionLifecycle.executeQuery.mock.calls[0][0].phase).toBeUndefined();
+      expect(
+        h.sessionLifecycle.executeQuery.mock.calls[0][0].phase,
+      ).toBeUndefined();
     });
 
     it('refuses a legacy child with no phase evidence', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.metadataStore.get.mockResolvedValue({
-        sessionId: 'legacy-child', name: 'Child', workspaceId: '/workspace',
-        workingDirectory: '/workspace/child', isChildSession: true,
+        sessionId: 'legacy-child',
+        name: 'Child',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/child',
+        isChildSession: true,
       } as never);
-      await expect(h.adapter.resumeSession('legacy-child' as SessionId)).rejects.toThrow(
-        'legacy child without phase evidence',
-      );
+      await expect(
+        h.adapter.resumeSession('legacy-child' as SessionId),
+      ).rejects.toThrow('legacy child without phase evidence');
       expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
     });
 
@@ -1899,9 +2005,11 @@ describe('SdkAgentAdapter', () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.metadataStore.get.mockResolvedValue(null);
-      await expect(h.adapter.resumeSession('missing-child' as SessionId, {
-        knownSessionChild: true,
-      })).rejects.toThrow('child without phase metadata');
+      await expect(
+        h.adapter.resumeSession('missing-child' as SessionId, {
+          knownSessionChild: true,
+        }),
+      ).rejects.toThrow('child without phase metadata');
       expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
     });
 
@@ -1909,12 +2017,15 @@ describe('SdkAgentAdapter', () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.metadataStore.get.mockResolvedValue({
-        sessionId: 'invalid-state', name: 'Child', workspaceId: '/workspace',
-        workingDirectory: '/workspace/child', phaseState: 'unknown',
+        sessionId: 'invalid-state',
+        name: 'Child',
+        workspaceId: '/workspace',
+        workingDirectory: '/workspace/child',
+        phaseState: 'unknown',
       } as never);
-      await expect(h.adapter.resumeSession('invalid-state' as SessionId)).rejects.toThrow(
-        'malformed phase state',
-      );
+      await expect(
+        h.adapter.resumeSession('invalid-state' as SessionId),
+      ).rejects.toThrow('malformed phase state');
       expect(h.sessionLifecycle.executeQuery).not.toHaveBeenCalled();
     });
 
@@ -1928,7 +2039,10 @@ describe('SdkAgentAdapter', () => {
       } as ExecuteQueryResult);
       const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
       await h.adapter.startChatSession(makeSessionConfig());
-      expect(beginRun.mock.calls[0][4]).toEqual({ phaseKind: undefined, executorType: 'session' });
+      expect(beginRun.mock.calls[0][4]).toEqual({
+        phaseKind: undefined,
+        executorType: 'session',
+      });
     });
 
     it('forwards mcpServersOverride to sessionLifecycle.executeQuery', async () => {
@@ -2758,38 +2872,71 @@ describe('SdkAgentAdapter', () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       const phase = {
-        version: 1, kind: 'implement',
+        version: 1,
+        kind: 'implement',
         text: '## Method\nDo.\n\n## Output contract\nWrite.\n\n## Return value\nReturn.\n\n## Refusals\nRefuse.\n\n## Escalation protocol\nAsk.',
-        definition: { version: 1, kind: 'implement', input: ['plan'],
-          deliverable: ['change'], verdict: ['done'], acceptanceStep: ['check'],
-          requiredCapabilities: ['reasoning'], machineCapabilities: [],
+        definition: {
+          version: 1,
+          kind: 'implement',
+          input: ['plan'],
+          deliverable: ['change'],
+          verdict: ['done'],
+          acceptanceStep: ['check'],
+          requiredCapabilities: ['reasoning'],
+          machineCapabilities: [],
           toolProfile: { disallowedTools: ['Bash'], permission: 'allow' },
-          discipline: { method: 'Do.', outputContract: 'Write.', returnValue: 'Return.',
-            refusals: 'Refuse.', escalationProtocol: 'Ask.' } },
+          discipline: {
+            method: 'Do.',
+            outputContract: 'Write.',
+            returnValue: 'Return.',
+            refusals: 'Refuse.',
+            escalationProtocol: 'Ask.',
+          },
+        },
         toolProfile: { disallowedTools: ['Bash'], permission: 'allow' },
       } as PhaseDispatchV1;
       h.metadataStore.get.mockResolvedValue({
-        sessionId: 'phase-slash', name: 'Child', workspaceId: '/workspace',
-        isChildSession: true, phaseState: 'present', phase,
+        sessionId: 'phase-slash',
+        name: 'Child',
+        workspaceId: '/workspace',
+        isChildSession: true,
+        phaseState: 'present',
+        phase,
       } as never);
       h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
-        sdkQuery: createFakeQuery(), initialModel: 'claude',
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
         abortController: new AbortController(),
       } as ExecuteQueryResult);
-      await h.adapter.executeSlashCommand('phase-slash' as SessionId, '/compact', {});
-      expect(h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].phase).toEqual(phase);
+      await h.adapter.executeSlashCommand(
+        'phase-slash' as SessionId,
+        '/compact',
+        {},
+      );
+      expect(
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].phase,
+      ).toEqual(phase);
     });
 
     it('refuses a legacy child slash relaunch without phase evidence', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
       h.metadataStore.get.mockResolvedValue({
-        sessionId: 'legacy-child', name: 'Child', workspaceId: '/workspace',
+        sessionId: 'legacy-child',
+        name: 'Child',
+        workspaceId: '/workspace',
         isChildSession: true,
       } as never);
-      await expect(h.adapter.executeSlashCommand('legacy-child' as SessionId, '/compact', {}))
-        .rejects.toThrow('legacy child without phase evidence');
-      expect(h.sessionLifecycle.executeSlashCommandQuery).not.toHaveBeenCalled();
+      await expect(
+        h.adapter.executeSlashCommand(
+          'legacy-child' as SessionId,
+          '/compact',
+          {},
+        ),
+      ).rejects.toThrow('legacy child without phase evidence');
+      expect(
+        h.sessionLifecycle.executeSlashCommandQuery,
+      ).not.toHaveBeenCalled();
     });
 
     it('throws SdkError before initialize()', async () => {
@@ -2882,14 +3029,14 @@ describe('SdkAgentAdapter', () => {
         abortController: new AbortController(),
       } as ExecuteQueryResult);
       const authEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
-        ANTHROPIC_API_KEY: 'kimi-key',
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_API_KEY: 'z-ai-key',
       };
 
       await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
         sessionConfig: { model: 'default', projectPath: '/ws/b' },
         providerProfile: {
-          providerId: 'kimi-code',
+          providerId: 'z-ai',
           authEnv,
           model: 'kimi-k2.5',
           cliJsPath: '/profile/cli.js',
@@ -2897,7 +3044,7 @@ describe('SdkAgentAdapter', () => {
       });
       expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(
         'sess-1',
-        'kimi-code',
+        'z-ai',
       );
 
       const [, , slashConfig] =
@@ -3235,7 +3382,11 @@ describe('SdkAgentAdapter', () => {
       };
     }
 
-    async function startNewSession(h: AdapterHarness, onStats?: jest.Mock, nativeAnthropic = false) {
+    async function startNewSession(
+      h: AdapterHarness,
+      onStats?: jest.Mock,
+      nativeAnthropic = false,
+    ) {
       await h.adapter.initialize();
       if (onStats) h.adapter.setResultStatsCallback(onStats);
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
@@ -3368,13 +3519,21 @@ describe('SdkAgentAdapter', () => {
     it('passes this boundary post count and configured window exactly once', async () => {
       const h = makeAdapter({ budgetWindow: 120_000 });
       h.sessionLifecycle.getLastContextUsage.mockReturnValue({
-        totalTokens: 150_000, maxTokens: 1_000_000,
-        autoCompactThreshold: 300_000, source: 'sdk-getContextUsage',
+        totalTokens: 150_000,
+        maxTokens: 1_000_000,
+        autoCompactThreshold: 300_000,
+        source: 'sdk-getContextUsage',
       });
       const arg = await startNewSession(h);
       await arg.onMessage?.({
-        type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-        compact_metadata: { trigger: 'auto', pre_tokens: 168_173, post_tokens: 33_450 },
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 168_173,
+          post_tokens: 33_450,
+        },
       } as SDKMessage);
       arg.onCompactBoundary?.(REAL_ID as SessionId);
       expect(h.sessionBudget.recordCompaction).toHaveBeenCalledTimes(1);
@@ -3388,148 +3547,266 @@ describe('SdkAgentAdapter', () => {
       const h = makeAdapter({ budgetWindow: 120_000 });
       const arg = await startNewSession(h);
       await arg.onMessage?.({
-        type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-        compact_metadata: { trigger: 'auto', pre_tokens: 160_000, post_tokens: 31_000 },
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 160_000,
+          post_tokens: 31_000,
+        },
       } as SDKMessage);
       arg.onCompactBoundary?.('tab_1' as SessionId);
-      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith('tab_1', {
-        postCompactionContextTokens: 31_000,
-        effectiveAutoCompactWindowTokens: 120_000,
-      });
+      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+        'tab_1',
+        {
+          postCompactionContextTokens: 31_000,
+          effectiveAutoCompactWindowTokens: 120_000,
+        },
+      );
       h.adapter.endSession('tab_1' as SessionId);
       arg.onCompactBoundary?.(REAL_ID as SessionId);
-      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(REAL_ID, {
-        postCompactionContextTokens: null,
-        effectiveAutoCompactWindowTokens: null,
-      });
+      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+        REAL_ID,
+        {
+          postCompactionContextTokens: null,
+          effectiveAutoCompactWindowTokens: null,
+        },
+      );
     });
 
     it('passes null for a missing post count with a known window', async () => {
       const h = makeAdapter({ budgetWindow: 120_000 });
       const arg = await startNewSession(h);
       await arg.onMessage?.({
-        type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
         compact_metadata: { trigger: 'auto', pre_tokens: 168_173 },
       } as SDKMessage);
       arg.onCompactBoundary?.(REAL_ID as SessionId);
       expect(h.sessionBudget.recordCompaction).toHaveBeenCalledTimes(1);
       expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
-        postCompactionContextTokens: null, effectiveAutoCompactWindowTokens: 120_000,
+        postCompactionContextTokens: null,
+        effectiveAutoCompactWindowTokens: 120_000,
       });
     });
 
     it.each([
       { envWindow: 140_000, override: undefined, expected: 140_000 },
       { envWindow: 140_000, override: 100_000, expected: 100_000 },
-    ])('prioritizes environment and session windows over runtime readings: %j', async ({ envWindow, override, expected }) => {
-      const h = makeAdapter({ budgetEnvWindow: envWindow });
-      const arg = await startNewSession(h, undefined, true);
-      h.sessionLifecycle.find.mockReturnValue({
-        tabId: 'tab_1', realSessionId: REAL_ID, autoCompactOverride: override,
-      } as ReturnType<SessionLifecycleManager['find']>);
-      h.sessionLifecycle.getLastContextUsage.mockReturnValue({
-        totalTokens: 150_000, maxTokens: 1_000_000,
-        autoCompactThreshold: 300_000, source: 'sdk-getContextUsage',
-      });
-      await arg.onMessage?.({
-        type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-        compact_metadata: { trigger: 'auto', pre_tokens: 290_000, post_tokens: 150_000 },
-      } as SDKMessage);
-      arg.onCompactBoundary?.(REAL_ID as SessionId);
-      expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
-        postCompactionContextTokens: 150_000, effectiveAutoCompactWindowTokens: expected,
-      });
-    });
-
-    it.each([false, true])('uses fresh runtime thresholds for handoff after a model change: %s', async (changeModel) => {
-      const h = makeAdapter();
-      const arg = await startNewSession(h, undefined, true);
-      const port = new ContextUsagePort(asLogger(h.logger), new SessionEndCallbackRegistry(asLogger(h.logger)));
-      const record = { tabId: 'tab_1', realSessionId: REAL_ID, currentModel: 'model-a' };
-      const lifecycle = Object.assign(Object.create(SessionLifecycleManager.prototype), {
-        _registry: { find: () => record },
-        _control: { setSessionModel: async (_id: SessionId, model: string) => { record.currentModel = model; } },
-        contextUsagePort: port,
-      }) as SessionLifecycleManager;
-      h.sessionLifecycle.getLastContextUsage.mockImplementation((id) => lifecycle.getLastContextUsage(id));
-      const read = async (threshold: number) => {
-        for (const id of ['tab_1', REAL_ID]) {
-          await port.readAtTurnEnd(id, 'turn-1', {
-            getContextUsage: async () => ({ totalTokens: 180_000, maxTokens: 1_000_000, autoCompactThreshold: threshold, isAutoCompactEnabled: true }),
-          });
-        }
-      };
-      await read(changeModel ? 200_000 : 300_000);
-      const service = new SessionBudgetService(
-        asLogger(h.logger),
-        { getConfig: () => ({ ...SESSION_BUDGET_DEFAULT_CONFIG, tokenMeasure: 'raw' }) },
-        { leaseOf: () => null },
-        { applySessionAutoCompactWindow: jest.fn() },
-        { evaluate: jest.fn(), current: jest.fn(), release: jest.fn() },
-      );
-      const snapshot: SessionStatsEntry = {
-        sessionId: REAL_ID, revision: 1, model: 'claude-test', totalCost: null,
-        tokenCount: 1_000, messageCount: 1, status: 'ok',
-        tokens: { input: 1_000, output: 0, cacheRead: 0, cacheCreation: 0 },
-      };
-      expect(service.observe(snapshot)?.stage).toBe('normal');
-      h.sessionBudget.recordCompaction.mockImplementation((id, sample) =>
-        service.recordCompaction(id, sample),
-      );
-      if (changeModel) {
-        await lifecycle.setSessionModel(REAL_ID as SessionId, 'model-b');
-        for (let count = 0; count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions; count++) {
-          await arg.onMessage?.({
-            type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-            compact_metadata: { trigger: 'auto', pre_tokens: 290_000, post_tokens: 150_000 },
-          } as SDKMessage);
-          arg.onCompactBoundary?.(REAL_ID as SessionId);
-          expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(REAL_ID, {
-            postCompactionContextTokens: 150_000, effectiveAutoCompactWindowTokens: null,
-          });
-          expect(service.observe({ ...snapshot, revision: count + 2 })?.stage).toBe('normal');
-        }
-        await read(300_000);
-      }
-      for (let count = 0; count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions; count++) {
+    ])(
+      'prioritizes environment and session windows over runtime readings: %j',
+      async ({ envWindow, override, expected }) => {
+        const h = makeAdapter({ budgetEnvWindow: envWindow });
+        const arg = await startNewSession(h, undefined, true);
+        h.sessionLifecycle.find.mockReturnValue({
+          tabId: 'tab_1',
+          realSessionId: REAL_ID,
+          autoCompactOverride: override,
+        } as ReturnType<SessionLifecycleManager['find']>);
+        h.sessionLifecycle.getLastContextUsage.mockReturnValue({
+          totalTokens: 150_000,
+          maxTokens: 1_000_000,
+          autoCompactThreshold: 300_000,
+          source: 'sdk-getContextUsage',
+        });
         await arg.onMessage?.({
-          type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-          compact_metadata: { trigger: 'auto', pre_tokens: 290_000, post_tokens: 150_000 },
+          type: 'system',
+          subtype: 'compact_boundary',
+          session_id: REAL_ID,
+          compact_metadata: {
+            trigger: 'auto',
+            pre_tokens: 290_000,
+            post_tokens: 150_000,
+          },
         } as SDKMessage);
         arg.onCompactBoundary?.(REAL_ID as SessionId);
-        if (!changeModel && count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions - 1) {
-          expect(service.observe({ ...snapshot, revision: count + 2 })?.stage).toBe('normal');
+        expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
+          postCompactionContextTokens: 150_000,
+          effectiveAutoCompactWindowTokens: expected,
+        });
+      },
+    );
+
+    it.each([false, true])(
+      'uses fresh runtime thresholds for handoff after a model change: %s',
+      async (changeModel) => {
+        const h = makeAdapter();
+        const arg = await startNewSession(h, undefined, true);
+        const port = new ContextUsagePort(
+          asLogger(h.logger),
+          new SessionEndCallbackRegistry(asLogger(h.logger)),
+        );
+        const record = {
+          tabId: 'tab_1',
+          realSessionId: REAL_ID,
+          currentModel: 'model-a',
+        };
+        const lifecycle = Object.assign(
+          Object.create(SessionLifecycleManager.prototype),
+          {
+            _registry: { find: () => record },
+            _control: {
+              setSessionModel: async (_id: SessionId, model: string) => {
+                record.currentModel = model;
+              },
+            },
+            contextUsagePort: port,
+          },
+        ) as SessionLifecycleManager;
+        h.sessionLifecycle.getLastContextUsage.mockImplementation((id) =>
+          lifecycle.getLastContextUsage(id),
+        );
+        const read = async (threshold: number) => {
+          for (const id of ['tab_1', REAL_ID]) {
+            await port.readAtTurnEnd(id, 'turn-1', {
+              getContextUsage: async () => ({
+                totalTokens: 180_000,
+                maxTokens: 1_000_000,
+                autoCompactThreshold: threshold,
+                isAutoCompactEnabled: true,
+              }),
+            });
+          }
+        };
+        await read(changeModel ? 200_000 : 300_000);
+        const service = new SessionBudgetService(
+          asLogger(h.logger),
+          {
+            getConfig: () => ({
+              ...SESSION_BUDGET_DEFAULT_CONFIG,
+              tokenMeasure: 'raw',
+            }),
+          },
+          { leaseOf: () => null },
+          { applySessionAutoCompactWindow: jest.fn() },
+          { evaluate: jest.fn(), current: jest.fn(), release: jest.fn() },
+        );
+        const snapshot: SessionStatsEntry = {
+          sessionId: REAL_ID,
+          revision: 1,
+          model: 'claude-test',
+          totalCost: null,
+          tokenCount: 1_000,
+          messageCount: 1,
+          status: 'ok',
+          tokens: { input: 1_000, output: 0, cacheRead: 0, cacheCreation: 0 },
+        };
+        expect(service.observe(snapshot)?.stage).toBe('normal');
+        h.sessionBudget.recordCompaction.mockImplementation((id, sample) =>
+          service.recordCompaction(id, sample),
+        );
+        if (changeModel) {
+          await lifecycle.setSessionModel(REAL_ID as SessionId, 'model-b');
+          for (
+            let count = 0;
+            count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions;
+            count++
+          ) {
+            await arg.onMessage?.({
+              type: 'system',
+              subtype: 'compact_boundary',
+              session_id: REAL_ID,
+              compact_metadata: {
+                trigger: 'auto',
+                pre_tokens: 290_000,
+                post_tokens: 150_000,
+              },
+            } as SDKMessage);
+            arg.onCompactBoundary?.(REAL_ID as SessionId);
+            expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+              REAL_ID,
+              {
+                postCompactionContextTokens: 150_000,
+                effectiveAutoCompactWindowTokens: null,
+              },
+            );
+            expect(
+              service.observe({ ...snapshot, revision: count + 2 })?.stage,
+            ).toBe('normal');
+          }
+          await read(300_000);
         }
-      }
-      expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(REAL_ID, {
-        postCompactionContextTokens: 150_000, effectiveAutoCompactWindowTokens: 300_000,
-      });
-      expect(service.observe({ ...snapshot, revision: 10 })).toMatchObject({
-        stage: 'handoff', compactions: SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions * (changeModel ? 2 : 1),
-      });
-    });
+        for (
+          let count = 0;
+          count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions;
+          count++
+        ) {
+          await arg.onMessage?.({
+            type: 'system',
+            subtype: 'compact_boundary',
+            session_id: REAL_ID,
+            compact_metadata: {
+              trigger: 'auto',
+              pre_tokens: 290_000,
+              post_tokens: 150_000,
+            },
+          } as SDKMessage);
+          arg.onCompactBoundary?.(REAL_ID as SessionId);
+          if (
+            !changeModel &&
+            count < SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions - 1
+          ) {
+            expect(
+              service.observe({ ...snapshot, revision: count + 2 })?.stage,
+            ).toBe('normal');
+          }
+        }
+        expect(h.sessionBudget.recordCompaction).toHaveBeenLastCalledWith(
+          REAL_ID,
+          {
+            postCompactionContextTokens: 150_000,
+            effectiveAutoCompactWindowTokens: 300_000,
+          },
+        );
+        expect(service.observe({ ...snapshot, revision: 10 })).toMatchObject({
+          stage: 'handoff',
+          compactions:
+            SESSION_BUDGET_DEFAULT_CONFIG.handoffAfterCompactions *
+            (changeModel ? 2 : 1),
+        });
+      },
+    );
 
     it('leaves native and proxy budget windows unknown without a runtime reading', async () => {
       const native = makeAdapter();
       const nativeArg = await startNewSession(native, undefined, true);
       await nativeArg.onMessage?.({
-        type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-        compact_metadata: { trigger: 'auto', pre_tokens: 168_173, post_tokens: 33_450 },
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 168_173,
+          post_tokens: 33_450,
+        },
       } as SDKMessage);
       nativeArg.onCompactBoundary?.(REAL_ID as SessionId);
-      expect(native.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
-        postCompactionContextTokens: 33_450, effectiveAutoCompactWindowTokens: null,
-      });
+      expect(native.sessionBudget.recordCompaction).toHaveBeenCalledWith(
+        REAL_ID,
+        {
+          postCompactionContextTokens: 33_450,
+          effectiveAutoCompactWindowTokens: null,
+        },
+      );
 
       const h = makeAdapter();
       const arg = await startNewSession(h);
       await arg.onMessage?.({
-        type: 'system', subtype: 'compact_boundary', session_id: REAL_ID,
-        compact_metadata: { trigger: 'auto', pre_tokens: 168_173, post_tokens: 33_450 },
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: REAL_ID,
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 168_173,
+          post_tokens: 33_450,
+        },
       } as SDKMessage);
       arg.onCompactBoundary?.(REAL_ID as SessionId);
       expect(h.sessionBudget.recordCompaction).toHaveBeenCalledWith(REAL_ID, {
-        postCompactionContextTokens: 33_450, effectiveAutoCompactWindowTokens: null,
+        postCompactionContextTokens: 33_450,
+        effectiveAutoCompactWindowTokens: null,
       });
     });
 
@@ -3643,13 +3920,18 @@ describe('SdkAgentAdapter', () => {
       const h = makeAdapter();
       let finish!: () => void;
       h.sessionLifecycle.getLiveSessionIds.mockReturnValue([LIVE_ID]);
-      h.sessionLifecycle.disposeAllSessions.mockImplementation(() =>
-        new Promise<void>((resolve) => { finish = resolve; }),
+      h.sessionLifecycle.disposeAllSessions.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
       );
       const finalize = jest.spyOn(h.statsOwner, 'requestFinalization');
       let settled = false;
 
-      const disposal = h.adapter.dispose().then(() => { settled = true; });
+      const disposal = h.adapter.dispose().then(() => {
+        settled = true;
+      });
       // Requests are queued before the slow interrupt so quit cannot lose them.
       expect(finalize).toHaveBeenCalledWith(LIVE_ID);
       await Promise.resolve();

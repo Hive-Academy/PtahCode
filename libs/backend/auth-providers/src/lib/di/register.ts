@@ -50,8 +50,6 @@ import {
 } from '../auth/strategies';
 import { registerProviders } from '../providers/register-providers';
 import { OpenRouterPricingService } from '../providers/openrouter';
-import { CopilotTranslationProxy } from '../providers/copilot';
-import { KimiCodeTranslationProxy } from '../providers/kimi-code';
 import { OpenRouterTranslationProxy } from '../providers/openrouter';
 import { LmStudioTranslationProxy } from '../providers/local';
 import { CuratorProxyManager } from '../auth/curator-proxy-manager';
@@ -334,16 +332,6 @@ export function registerCuratorAuthServices(
   logger.info('[auth-providers] Registering curator auth services...');
 
   container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_COPILOT_PROXY,
-    { useClass: CopilotTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
-    AUTH_PROVIDERS_TOKENS.SDK_CURATOR_KIMI_CODE_PROXY,
-    { useClass: KimiCodeTranslationProxy },
-    { lifecycle: Lifecycle.Singleton },
-  );
-  container.register(
     AUTH_PROVIDERS_TOKENS.SDK_CURATOR_OPENROUTER_PROXY,
     { useClass: OpenRouterTranslationProxy },
     { lifecycle: Lifecycle.Singleton },
@@ -362,10 +350,8 @@ export function registerCuratorAuthServices(
       (c) =>
         new CuratorProxyManager(
           c.resolve(TOKENS.LOGGER),
-          c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_COPILOT_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_OPENROUTER_PROXY),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_LM_STUDIO_PROXY),
-          c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CURATOR_KIMI_CODE_PROXY),
         ),
     ),
   });
@@ -420,7 +406,6 @@ function registerPlanLimitServices(container: DependencyContainer): void {
           c.resolve(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE),
           c.resolve(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE),
           Date.now,
-          c.resolve(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH),
           createClaudeCliPlanUsageReader(
             c.resolve(TOKENS.LOGGER),
             () => c.resolve<ClaudeIdleUsageProbe>(SDK_TOKENS.SDK_CLAUDE_IDLE_USAGE_PROBE),

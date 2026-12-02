@@ -422,6 +422,44 @@ describe('queued child replies', () => {
     expect(sessionStopReply({ ...result, alreadyEnded: false }).text).toContain('No worktree or tab was created');
     expect(sessionStopReply({ ...result, alreadyEnded: true }).text).toContain('already cancelled');
   });
+  it('reports slot and provisioning detail with the relevant next action', () => {
+    const slot: SessionChildSnapshot = {
+      ...queued,
+      startup: { kind: 'queued', reason: 'slot', detail: 'Waiting for the repository checkout lease.' },
+    };
+    expect(sessionStartReply({ ok: true, child: slot }).text).toContain('queued for slot');
+    const slotStatus = sessionStatusReply({ ok: true, children: [slot] }).text;
+    expect(slotStatus).toContain('checkout lease');
+    expect(slotStatus).toContain('ptah_session_stop');
+    const provisioning: SessionChildSnapshot = {
+      ...CHILD, status: 'starting', startup: { kind: 'provisioning', stage: 'provider' },
+    };
+    const provisionStatus = sessionStatusReply({ ok: true, children: [provisioning] }).text;
+    expect(provisionStatus).toContain('provisioning (provider)');
+    expect(provisionStatus).toContain('ptah_session_status');
+  });
+  it('shows retained failure and reconciliation details in targeted status', () => {
+    const rollback = [{
+      step: 'remove-worktree', ok: false, phase: 'index-lock', status: 'failed', resource: '/repo/index.lock',
+    }] as const;
+    const failed: SessionChildSnapshot = {
+      ...CHILD, status: 'failed', endedAt: CHILD.startedAt,
+      startup: { kind: 'failed', detail: 'Disk full', refusal: 'worktree-failed', rollback },
+    };
+    const fault = sessionStatusReply({ ok: true, children: [failed] }, { sessionId: CHILD.childSessionId }).text;
+    expect(fault).toContain('Disk full');
+    expect(fault).toContain('| index-lock | FAILED | /repo/index.lock |');
+    const unresolved: SessionChildSnapshot = {
+      ...CHILD, status: 'reconciliation-required',
+      startup: {
+        kind: 'reconciliation-required', detail: 'Checkout timed out',
+        worktree: { branch: CHILD.branch, worktreePath: CHILD.worktreePath, baseSha: CHILD.baseRef },
+      },
+    };
+    const reconciliation = sessionStatusReply({ ok: true, children: [unresolved] }).text;
+    expect(reconciliation).toContain('Checkout timed out');
+    expect(reconciliation).toContain('Verify the worktree and branch before retrying');
+  });
 });
 const HELD: SessionChildCompletionEnvelope = {
   childSessionId: 'c-1',

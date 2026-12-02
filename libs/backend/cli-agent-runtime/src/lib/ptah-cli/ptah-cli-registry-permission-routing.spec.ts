@@ -80,6 +80,7 @@ function buildHarness(): {
   createCallback: jest.Mock;
   queryFn: jest.Mock;
   logger: ReturnType<typeof createMockLogger>;
+  getProviderKey: jest.Mock;
 } {
   const logger = createMockLogger();
   const createCallback = jest.fn().mockReturnValue(jest.fn());
@@ -90,10 +91,11 @@ function buildHarness(): {
     getCliJsPath: jest.fn().mockResolvedValue(undefined),
   } as unknown as SdkModuleLoader;
 
+  const getProviderKey = jest.fn().mockResolvedValue('sk-test-key');
   const registry = new PtahCliRegistry(
     logger as unknown as Logger,
     {
-      getProviderKey: jest.fn().mockResolvedValue('sk-test-key'),
+      getProviderKey,
     } as unknown as IAuthSecretsService,
     moduleLoader,
     {
@@ -135,7 +137,7 @@ function buildHarness(): {
     createFakeSdkProcessSpawner(), // processSpawner
   );
 
-  return { registry, createCallback, queryFn, logger };
+  return { registry, createCallback, queryFn, logger, getProviderKey };
 }
 
 /**
@@ -299,6 +301,119 @@ describe('PtahCliRegistry.spawnAgent — permission routing identity', () => {
     });
 
     expect(createCallback.mock.calls[0][0]).toBe(resumed);
+  });
+});
+
+/**
+ * PtahCliRegistry.spawnAgent — plan+deliverables refusal (TASK_2026 follow-up
+ * to PR #1591, issue #1605).
+ *
+ * PR #1591 added `laneDeliverablesPlanRefusal` to `AgentProcessManager
+ * .doSpawn` for the system-CLI pipeline, but never wired it into
+ * `PtahCliRegistry.spawnAgent`. A `ptahCliId` lane whose EFFECTIVE permission
+ * resolves to `plan` — through the raw request, a `parentLevel` ceiling, or a
+ * saved `cliLaneDefaults['ptah-cli'].permission` — could start with declared
+ * deliverables it can never write, ending `BLOCKED`/`MISSING` instead of
+ * refusing up front. These specs refuse before the SDK query starts: `queryFn`
+ * must never be called.
+ */
+describe('PtahCliRegistry.spawnAgent — plan+deliverables refusal', () => {
+  it('refuses when a parentLevel ceiling resolves the lane to plan', async () => {
+    const { registry, queryFn, getProviderKey } = buildHarness();
+
+    await expect(
+      registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+        permission: 'yolo',
+        parentLevel: 'plan',
+        deliverables: ['report.md'],
+      }),
+    ).rejects.toThrow(
+      'permission "plan" refuses writes, so declared deliverables can never be produced.',
+    );
+    expect(queryFn).not.toHaveBeenCalled();
+    // The refusal runs before credential resolution, not just before the SDK
+    // query: a later guard position could still leave this spec green.
+    expect(getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses when a saved cliLaneDefaults entry resolves the lane to plan', async () => {
+    const { registry, queryFn, getProviderKey } = buildHarness();
+    Reflect.set(registry, 'laneWorkspace', {
+      getConfiguration: jest.fn(() => ({ 'ptah-cli': { permission: 'plan' } })),
+    });
+
+    await expect(
+      registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+        deliverables: ['report.md'],
+      }),
+    ).rejects.toThrow(
+      'permission "plan" refuses writes, so declared deliverables can never be produced.',
+    );
+    expect(queryFn).not.toHaveBeenCalled();
+    expect(getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses a direct plan request with deliverables', async () => {
+    const { registry, queryFn, getProviderKey } = buildHarness();
+
+    await expect(
+      registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+        permission: 'plan',
+        deliverables: ['report.md'],
+      }),
+    ).rejects.toThrow(
+      'permission "plan" refuses writes, so declared deliverables can never be produced.',
+    );
+    expect(queryFn).not.toHaveBeenCalled();
+    expect(getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses when a resumed policy snapshot resolves the lane to plan', async () => {
+    const { registry, queryFn, getProviderKey } = buildHarness();
+
+    await expect(
+      registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+        resumePolicy: { permission: 'plan', network: 'allow' },
+        deliverables: ['report.md'],
+      }),
+    ).rejects.toThrow(
+      'permission "plan" refuses writes, so declared deliverables can never be produced.',
+    );
+    expect(queryFn).not.toHaveBeenCalled();
+    expect(getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('admits a plan-resolved lane with an empty deliverables list', async () => {
+    const { registry, queryFn } = buildHarness();
+
+    await registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'plan',
+      deliverables: [],
+    });
+
+    expect(queryFn).toHaveBeenCalled();
+  });
+
+  it('admits a plan-resolved lane with no deliverables', async () => {
+    const { registry, queryFn } = buildHarness();
+
+    await registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'yolo',
+      parentLevel: 'plan',
+    });
+
+    expect(queryFn).toHaveBeenCalled();
+  });
+
+  it('admits a write-capable lane with deliverables', async () => {
+    const { registry, queryFn } = buildHarness();
+
+    await registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'auto-edit',
+      deliverables: ['report.md'],
+    });
+
+    expect(queryFn).toHaveBeenCalled();
   });
 });
 

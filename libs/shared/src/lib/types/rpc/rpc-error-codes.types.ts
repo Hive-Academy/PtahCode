@@ -101,6 +101,8 @@ export const RPC_USER_ERROR_CODES = [
   'SESSION_DRIVER_LOCK_UNAVAILABLE',
   /** A `machines:*` call needs a connection the remote machine does not have now. */
   'MACHINE_UNREACHABLE',
+  'MACHINE_RE_PAIR_REQUIRED',
+  'MACHINE_TRUST_REQUIRED',
   /** The remote worker shares no protocol version with this app. */
   'MACHINE_VERSION_MISMATCH',
   /**

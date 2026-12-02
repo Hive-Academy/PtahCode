@@ -271,7 +271,7 @@ describe('unresolvedSessionOwnerKey', () => {
     expect(unresolvedSessionOwnerKey('c2', listed, 'openai-codex')).toBe('c2');
     expect(unresolvedSessionOwnerKey('a', listed, 'openai-codex')).toBe('c1');
     expect(unresolvedSessionOwnerKey(null, listed, 'anthropic')).toBe('a');
-    expect(unresolvedSessionOwnerKey('a', listed, 'kimi-code')).toBeNull();
+    expect(unresolvedSessionOwnerKey('a', listed, 'z-ai')).toBeNull();
   });
 
   it('keeps the last listed owner while the main provider is unknown', () => {

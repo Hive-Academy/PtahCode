@@ -3,40 +3,21 @@ import type {
   Logger,
   SentryService,
 } from '@ptah-extension/vscode-core';
-import type { IPlatformAuthProvider } from '@ptah-extension/platform-core';
 import type {
-  CopilotAuthService,
   ICodexAuthService,
-  IKimiCodeAuthService,
 } from '@ptah-extension/auth-providers';
-import type { KimiCodeCredentialSource } from '@ptah-extension/shared';
 import type {
   ProviderSessionAuthStatusProbe,
   ProviderSessionAuthStatusRows,
 } from '../../chat/provider-session-host/provider-session-auth-status';
 import { maskKeyHint } from '../../utils/mask-key-hint';
-import { getGitHubUsername } from './github-username';
 import { keyStoreReadFailure } from './key-store-read-failure';
 import { withProbeTimeout } from './probe-timeout';
 
-/** Copilot half of the status payload. */
-export interface CopilotProbeResult {
-  copilotAuthenticated: boolean;
-  copilotUsername?: string;
-}
-
 /** Codex half of the status payload. */
 export interface CodexProbeResult {
-  codexAuthenticated: boolean;
-  codexTokenStale: boolean;
-}
-
-/** Kimi Code part of the status payload. Disk and key store only. */
-export interface KimiCodeProbeResult {
-  kimiCodeCliDetected: boolean;
-  kimiCodeAuthenticated: boolean;
-  kimiCodeTokenStale: boolean;
-  kimiCodeCredentialSource: KimiCodeCredentialSource;
+  codexAuthenticated?: boolean;
+  codexTokenStale?: boolean;
 }
 
 /** Secret-store half of the status payload. */
@@ -52,17 +33,14 @@ export interface AuthStatusProbesDeps {
   readonly logger: Logger;
   readonly sentryService: SentryService;
   readonly authSecretsService: IAuthSecretsService;
-  readonly copilotAuth: CopilotAuthService;
   readonly codexAuth: ICodexAuthService;
-  readonly kimiCodeAuth: Pick<IKimiCodeAuthService, 'getStatus'>;
-  readonly platformAuth: IPlatformAuthProvider;
   /** Absent on a host that admits no provider-session profile. */
   readonly providerSessions?: ProviderSessionAuthStatusProbe;
 }
 
 /**
  * The stateless sources behind `auth:getAuthStatus`: the secret store, Copilot,
- * Codex, Kimi Code and the admitted provider-session profiles. The memoised Claude-CLI probe lives in `ClaudeCliHealthProbe`.
+ * Codex and the admitted provider-session profiles. The memoised Claude-CLI probe lives in `ClaudeCliHealthProbe`.
  */
 export class AuthStatusProbes {
   /** The last completed provider-session rows; answers a probe that times out. */
@@ -114,94 +92,33 @@ export class AuthStatusProbes {
     }
   }
 
-  /** Copilot probe. Non-fatal: a failure yields "not authenticated". */
-  async probeCopilot(): Promise<CopilotProbeResult> {
-    return withProbeTimeout(
-      this.deps.logger,
-      'Copilot',
-      this.runCopilotProbe(),
-      () => ({
-        copilotAuthenticated: false,
-      }),
-    );
-  }
-
-  private async runCopilotProbe(): Promise<CopilotProbeResult> {
-    try {
-      const copilotAuthenticated =
-        await this.deps.copilotAuth.isAuthenticated();
-      if (!copilotAuthenticated) return { copilotAuthenticated: false };
-      return {
-        copilotAuthenticated: true,
-        copilotUsername: await getGitHubUsername(this.deps.platformAuth),
-      };
-    } catch (copilotError: unknown) {
-      this.deps.logger.warn(
-        'Copilot auth status check failed (non-fatal)',
-        copilotError instanceof Error
-          ? copilotError
-          : new Error(String(copilotError)),
-      );
-      return { copilotAuthenticated: false };
-    }
-  }
-
-  /** Codex probe. Non-fatal: a failure yields "not authenticated, not stale". */
+  /** Codex probe. Failed reads leave sign-in status unknown. */
   async probeCodex(): Promise<CodexProbeResult> {
     return withProbeTimeout(
       this.deps.logger,
       'Codex',
       this.runCodexProbe(),
-      () => ({
-        codexAuthenticated: false,
-        codexTokenStale: false,
-      }),
+      () => ({}),
     );
   }
 
   private async runCodexProbe(): Promise<CodexProbeResult> {
     try {
       const codexStatus = await this.deps.codexAuth.getTokenStatus();
+      if (codexStatus.unavailable) return {};
       return {
         codexAuthenticated: codexStatus.authenticated,
         codexTokenStale: codexStatus.stale,
       };
     } catch (codexError: unknown) {
+      // degradation-audit: reported - the failure is logged and sign-in status is left unknown.
       this.deps.logger.warn(
         'Codex auth status check failed (non-fatal)',
         codexError instanceof Error
           ? codexError
           : new Error(String(codexError)),
       );
-      return { codexAuthenticated: false, codexTokenStale: false };
-    }
-  }
-
-  /** Kimi Code probe. Non-fatal: a failure yields "no credential". */
-  async probeKimiCode(): Promise<KimiCodeProbeResult> {
-    return withProbeTimeout(
-      this.deps.logger,
-      'Kimi Code',
-      this.runKimiCodeProbe(),
-      noKimiCodeCredential,
-    );
-  }
-
-  private async runKimiCodeProbe(): Promise<KimiCodeProbeResult> {
-    try {
-      const status = await this.deps.kimiCodeAuth.getStatus();
-      return {
-        kimiCodeCliDetected: status.cliDetected,
-        kimiCodeAuthenticated: status.loggedIn,
-        kimiCodeTokenStale: status.stale,
-        kimiCodeCredentialSource: status.credentialSource,
-      };
-    } catch (kimiError: unknown) {
-      this.deps.logger.warn(
-        'Kimi Code auth status check failed (non-fatal)',
-        kimiError instanceof Error ? kimiError : new Error(String(kimiError)),
-      );
-      return noKimiCodeCredential();
+      return {};
     }
   }
 
@@ -229,13 +146,4 @@ export class AuthStatusProbes {
       () => this.lastProviderSessions,
     );
   }
-}
-
-function noKimiCodeCredential(): KimiCodeProbeResult {
-  return {
-    kimiCodeCliDetected: false,
-    kimiCodeAuthenticated: false,
-    kimiCodeTokenStale: false,
-    kimiCodeCredentialSource: 'none',
-  };
 }

@@ -37,6 +37,7 @@ import {
 import type { Logger } from '@ptah-extension/vscode-core';
 
 import {
+  DEFAULT_SESSION_MAX_TURNS,
   SdkQueryOptionsBuilder,
   withPhaseDelivery,
   getActiveProviderId,
@@ -250,10 +251,7 @@ import {
   type IWorkspaceProvider,
   type McpCallerBinding,
 } from '@ptah-extension/platform-core';
-import {
-  CODEX_PROXY_TOKEN_PLACEHOLDER,
-  KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-} from '@ptah-extension/shared';
+import { CODEX_PROXY_TOKEN_PLACEHOLDER } from '@ptah-extension/shared';
 import { ModelNotAvailableError, SdkError } from '../errors';
 import { PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
 import type {
@@ -1608,6 +1606,20 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     });
     expect(options.systemPrompt).toContain('WORKSPACE STYLE');
     expect(options.settings).not.toContain('outputStyle');
+  });
+
+  // TASK_2026_2378 D1: the turn cap is its own setting; maxTokens never feeds it.
+  it.each([
+    [{}, DEFAULT_SESSION_MAX_TURNS],
+    [{ maxTokens: 200_000 }, DEFAULT_SESSION_MAX_TURNS],
+    [{ maxTurns: 42, maxTokens: 200_000 }, 42],
+  ])('caps turns from maxTurns, not maxTokens (%#)', async (extra, expected) => {
+    const input = fullPromptInput();
+    const { options } = await makeBuilderForPrepend(emptyInjector()).build({
+      ...input,
+      sessionConfig: { ...input.sessionConfig, ...extra },
+    });
+    expect(options.maxTurns).toBe(expected);
   });
 
   it.each([
@@ -3053,26 +3065,6 @@ describe('SdkQueryOptionsBuilder.buildMcpServers — caller session segment (TAS
   it('still returns {} without throwing when the MCP server is not running', () => {
     // No server means no URL to build, so a missing id is not a defect here.
     expect(makeMcpBuilder().buildMcpServers(false, undefined)).toEqual({});
-  });
-});
-
-describe('getActiveProviderId — Kimi Code behind its local proxy', () => {
-  it('maps the Kimi Code proxy placeholder to kimi-code', () => {
-    expect(
-      getActiveProviderId({
-        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4242',
-        ANTHROPIC_AUTH_TOKEN: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-      }),
-    ).toBe('kimi-code');
-  });
-
-  it('still recognises a direct Kimi Code base URL by host', () => {
-    expect(
-      getActiveProviderId({
-        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
-        ANTHROPIC_API_KEY: 'fake-kimi-key',
-      }),
-    ).toBe('kimi-code');
   });
 });
 

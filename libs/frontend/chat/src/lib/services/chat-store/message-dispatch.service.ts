@@ -85,7 +85,7 @@ export class MessageDispatchService {
    * Anthropic context-window + pricing tables, which the SDK does not resolve
    * for non-`api.anthropic.com` base URLs (it falls back to a hardcoded 200k
    * window and has no pricing for third-party models) — so the numbers are
-   * wrong on proxied providers (Copilot, Codex, Ollama, Kimi, LM Studio, …).
+   * wrong on proxied providers such as OpenRouter and LM Studio.
    *
    * `/compact` and `/review` are NOT here: both are summarization/review model
    * calls that route through the provider's own model via the translation
@@ -237,7 +237,7 @@ export class MessageDispatchService {
       view.sessionId !== null && tab.claudeSessionId !== view.sessionId;
     if (!reset && !replaced) return null;
     this.returnToComposer(view.tabId, content, options);
-    return { success: false, cancelled: true };
+    return { success: false, cancelled: true, draftAlreadyRestored: true };
   }
 
   /** What a waiting message was typed for: the tab, its session, its reset count. */

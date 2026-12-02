@@ -8,7 +8,7 @@ import { container } from 'tsyringe';
 import type { BotDefinitionV2, BotScope } from '@ptah-extension/shared';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '../testing/mock-logger';
-import { sql } from '../migrations/0080_bots';
+import { sql } from '../migrations/0084_bots';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { registerPersistenceSqliteServices } from '../di/register';
 import { PERSISTENCE_TOKENS } from '../di/tokens';

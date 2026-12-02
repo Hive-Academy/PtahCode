@@ -32,7 +32,8 @@ export type ResolvedConnectionState =
   | 'checking'
   | 'not-checked'
   | 'check-unavailable'
-  | 'check-failed';
+  | 'check-failed'
+  | 'authentication-deferred';
 
 export type ConnectionCardTone = 'neutral' | 'primary' | 'warning' | 'error';
 
@@ -80,10 +81,9 @@ export function applyRecordedCheck(
   check: ConnectionCheckRecord | null,
   routeProbedAt: string | null,
 ): ResolvedConnectionState {
-  if (!check || check.status !== 'failed' || check.reason === 'authentication-deferred' ||
-    !CHECK_FAILED_OVERRIDES.has(state)) return state;
+  if (!check || check.status !== 'failed' || !CHECK_FAILED_OVERRIDES.has(state)) return state;
   const checkedAt = Date.parse(check.checkedAt), probedAt = routeProbedAt ? Date.parse(routeProbedAt) : Number.NaN;
-  return !Number.isNaN(checkedAt) && !Number.isNaN(probedAt) && checkedAt < probedAt ? state : 'check-failed';
+  return !Number.isNaN(checkedAt) && !Number.isNaN(probedAt) && checkedAt < probedAt ? state : check.reason === 'authentication-deferred' ? 'authentication-deferred' : 'check-failed';
 }
 
 /** Short status label shown on the card face (prototype `.conn-card` labels). */
@@ -99,6 +99,7 @@ export function connectionStateLabel(state: ResolvedConnectionState, credentialR
     case 'checking': return 'Checking…';
     case 'not-checked': return 'Not checked';
     case 'check-unavailable': return 'Check unavailable';
+    case 'authentication-deferred': return 'Sign-in checked on open';
     case 'check-failed': return 'Check failed';
   }
 }
@@ -116,6 +117,7 @@ export function connectionStateCopy(state: ResolvedConnectionState, provider: st
     case 'checking': return `Checking ${provider}…`;
     case 'not-checked': return 'Connection has not been verified.';
     case 'check-unavailable': return 'Could not check this connection. Retry.';
+    case 'authentication-deferred': return `Run ${cliName} in a terminal and enter /login to sign in.`;
     case 'check-failed': return `The last check of ${provider} failed. Retry, or open the details for the reason.`;
   }
 }
@@ -184,6 +186,7 @@ export function primaryConnectionAction(
     case 'checking':
     case 'connected': return null;
     case 'needs-key': return 'add-key';
+    case 'authentication-deferred': return 'sign-in';
     case 'unauthenticated': return options.credentialRejected ? 'replace-key' : 'sign-in';
     case 'unreachable': return 'retry';
     case 'not-installed': return 'check-again';

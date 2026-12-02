@@ -385,9 +385,11 @@ export class WorkspaceScopeResolver {
 
   /**
    * Read the global-only Setup provider/model pair, bypassing app and workspace
-   * scopes completely. Preserves partial stored values (`provider` or `model`
-   * present while the other is null) so manual/legacy partial edits surface as
-   * invalid rather than silently falling back.
+   * scopes completely. Preserves partial stored values: `model` present while
+   * `provider` is null means "follow the active provider with this model"
+   * (#1559); `provider` present while `model` is null is a manual/legacy
+   * partial edit, left for the caller to surface as invalid rather than
+   * silently falling back.
    */
   readSetupPair(): StoredSetupPair {
     if (isGlobalBatchSettingsStore(this.store)) {
@@ -407,8 +409,12 @@ export class WorkspaceScopeResolver {
   }
 
   /**
-   * Atomically persist the global-only Setup provider/model pair (or clear
-   * both with `{ provider: '', model: '' }`) through `writeGlobalBatch`.
+   * Atomically persist the global-only Setup provider/model pair through
+   * `writeGlobalBatch`. Three shapes are valid: both empty strings clears
+   * Setup entirely (follow the workspace's own model too); an empty provider
+   * with a model follows the workspace's active provider but with that model
+   * preference (#1559); both set pins a concrete provider and model. A
+   * provider without a model is rejected: there is nothing to pin it to.
    *
    * Constructs the returned receipt strictly from the committed slice returned
    * by `writeGlobalBatch` — never from a trailing `readSetupPair()` — so
@@ -432,9 +438,9 @@ export class WorkspaceScopeResolver {
     const model = input.model.trim();
     const hasProvider = provider.length > 0;
     const hasModel = model.length > 0;
-    if (hasProvider !== hasModel) {
+    if (hasProvider && !hasModel) {
       throw new Error(
-        'Setup pair must specify both provider and model, or both empty strings to clear.',
+        'Setup pair must specify a model when a provider is given, or clear both.',
       );
     }
     if (!isGlobalBatchSettingsStore(this.store)) {
@@ -449,15 +455,22 @@ export class WorkspaceScopeResolver {
     });
     const committedProvider = normalizeSetupKey(committed[SETUP_PROVIDER_KEY]);
     const committedModel = normalizeSetupKey(committed[SETUP_MODEL_KEY]);
-    if (committedProvider === null && committedModel === null) {
+    // The committed slice must match what was actually requested — not merely
+    // one of the shapes this method accepts as input — so a store that loses
+    // or stales part of the batch surfaces as an error instead of being
+    // silently reinterpreted as a different (also valid-looking) pair state.
+    if (
+      (committedProvider !== null) !== hasProvider ||
+      (committedModel !== null) !== hasModel
+    ) {
+      throw new Error(
+        'Atomic Setup pair commit returned an incomplete committed slice.',
+      );
+    }
+    if (!hasModel || committedModel === null) {
       return null;
     }
-    if (committedProvider !== null && committedModel !== null) {
-      return { provider: committedProvider, model: committedModel };
-    }
-    throw new Error(
-      'Atomic Setup pair commit returned an incomplete committed slice.',
-    );
+    return { provider: committedProvider ?? '', model: committedModel };
   }
 
   onActiveChange(cb: () => void): IDisposable {

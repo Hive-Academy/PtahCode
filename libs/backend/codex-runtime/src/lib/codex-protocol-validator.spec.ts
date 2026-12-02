@@ -236,6 +236,7 @@ describe('frozen schema history methods', () => {
   });
 });
 const notifications: [string, unknown][] = [
+  ['account/updated', { authMode: 'chatgpt', planType: 'plus' }],
   ['account/rateLimits/updated', { rateLimits: {} }],
   ['mcpServer/startupStatus/updated', { name: 'mcp', status: 'starting' }],
   [

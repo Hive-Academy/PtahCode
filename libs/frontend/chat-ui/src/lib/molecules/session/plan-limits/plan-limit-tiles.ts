@@ -5,6 +5,7 @@
  * evidence and cooldown formatters here are also used for a lane's full
  * detail. Every state comes from the shared engine.
  */
+import { formatNumber } from '@angular/common';
 import {
   activeWindowExhaustion,
   applicableLimits,
@@ -176,7 +177,7 @@ function allowanceTiles(
         kind: 'status',
         label: `${allowance.label} allowance`,
         ...caption,
-        value: `${Math.min(100, Math.max(0, individual.remainingPercent))}% remaining`,
+        value: `${formatNumber(Math.min(100, Math.max(0, individual.remainingPercent)), 'en-US', '1.0-2')}% remaining`,
         resetLine: individual.resetsAt === undefined
           ? 'reset unknown'
           : `resets ${formatLocalWithRelative(individual.resetsAt, ctx.now, ctx.time)}`,

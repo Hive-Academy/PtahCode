@@ -65,15 +65,6 @@
           </button>
         }
       </dd>
-      @if (system.cli === 'copilot' && system.installed) {
-        <dt>
-          <lucide-angular [img]="icons.autoApprove" class="lane-detail-icon" aria-hidden="true" />
-          Auto-approve
-        </dt>
-        <dd class="lane-detail-switch" data-testid="lane-detail-auto-approve">
-          <ptah-copilot-auto-approve-toggle />
-        </dd>
-      }
     } @else if (instanceRow(); as instance) {
       @if (
         instance.keyStatus?.kind !== 'missing' && instance.keyStatus;

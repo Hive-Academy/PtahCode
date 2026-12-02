@@ -444,11 +444,11 @@ describe('HELP_DOCS — Batch 24c', () => {
 });
 
 // TASK_2026_712 Batch 34 (D31 drift check): the orchestration and agent help
-// derive their CLI lists from the shared `SYSTEM_CLI_TYPES` tuple. `claude`
-// joined the original seven as a system CLI; `ptah-cli` stays a separate
-// route for configured providers and is never a member of the tuple.
+// derive their CLI lists from the shared `SYSTEM_CLI_TYPES` tuple. It includes
+// eight system CLIs followed by the native Claude SDK lane. Configured providers
+// use the separate `ptahCliId` route.
 describe('HELP_DOCS — system CLI list drift (Batch 34)', () => {
-  const ORIGINAL_SEVEN = [
+  const SYSTEM_CLIS_BEFORE_CLAUDE = [
     'codex',
     'copilot',
     'cursor',
@@ -456,10 +456,14 @@ describe('HELP_DOCS — system CLI list drift (Batch 34)', () => {
     'opencode',
     'pi',
     'grok',
+    'kimi',
   ];
 
-  it('pins the tuple to the original seven plus claude, without ptah-cli', () => {
-    expect([...SYSTEM_CLI_TYPES]).toEqual([...ORIGINAL_SEVEN, 'claude']);
+  it('pins the tuple to the eight system CLIs plus claude', () => {
+    expect([...SYSTEM_CLI_TYPES]).toEqual([
+      ...SYSTEM_CLIS_BEFORE_CLAUDE,
+      'claude',
+    ]);
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');
   });
 

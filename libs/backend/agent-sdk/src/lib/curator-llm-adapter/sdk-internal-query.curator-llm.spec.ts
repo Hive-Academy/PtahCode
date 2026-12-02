@@ -490,7 +490,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     const logger = makeLogger();
     const resolver = makeResolver(async () => {
       throw new FakeProviderAuthError(
-        'github-copilot',
+        'kimi-code',
         'curator provider not authenticated',
       );
     });
@@ -499,7 +499,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
       internalQuery,
       makeWorkspaceFromConfig({
         'memory.curatorModel': 'claude-sonnet-4-5-20250101',
-        'memory.curatorProvider': 'github-copilot',
+        'memory.curatorProvider': 'kimi-code',
         authMethod: 'apiKey',
       }),
       resolver,
@@ -509,7 +509,7 @@ describe('SdkInternalQueryCuratorLlm — curator auth routing', () => {
     expect(capture.model).toBe('claude-sonnet-4-5-20250101');
     expect(logger.warn).toHaveBeenCalledWith(
       '[memory-curator] curator provider auth unavailable; riding active provider',
-      expect.objectContaining({ curatorProviderId: 'github-copilot' }),
+      expect.objectContaining({ curatorProviderId: 'kimi-code' }),
     );
   });
 
@@ -726,11 +726,11 @@ describe('SdkInternalQueryCuratorLlm — the quota gate (A2)', () => {
       internalQuery,
       makeWorkspaceFromConfig({
         'memory.curatorModel': 'claude-sonnet-4-5-20250101',
-        'memory.curatorProvider': 'github-copilot',
+        'memory.curatorProvider': 'kimi-code',
         authMethod: 'apiKey',
       }),
       makeResolver(async () => {
-        throw new FakeProviderAuthError('github-copilot', 'not authenticated');
+        throw new FakeProviderAuthError('kimi-code', 'not authenticated');
       }),
     );
 
@@ -1300,8 +1300,8 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
 
   it('with no curator provider pinned, uses the snapshot of the session workspace', async () => {
     const { adapter, capture, resolveForPath } = build({
-      providerId: 'kimi-code',
-      model: 'k3',
+      providerId: 'z-ai',
+      model: 'glm-5',
       auth: SNAPSHOT_AUTH,
     });
 
@@ -1315,7 +1315,7 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
     expect(capture.model).toBe(CURATOR_DEFAULT_MODEL_TIER);
     expect(capture.dispatch).toEqual({
       providerSource: 'override',
-      overrideProviderId: 'kimi-code',
+      overrideProviderId: 'z-ai',
       component: 'memory-curator',
       laneId: MEMORY_CURATOR_QUERY_LANE,
     });
@@ -1335,8 +1335,8 @@ describe('SdkInternalQueryCuratorLlm — inherits the curated workspace provider
 
   it('stalls without a query when the workspace provider is cooling down', async () => {
     const { adapter, internalQuery } = build({
-      providerId: 'kimi-code',
-      model: 'k3',
+      providerId: 'z-ai',
+      model: 'glm-5',
       auth: SNAPSHOT_AUTH,
       cooldownMs: 10_000,
     });

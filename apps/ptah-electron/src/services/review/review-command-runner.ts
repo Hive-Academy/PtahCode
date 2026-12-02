@@ -36,6 +36,9 @@ function isRepositoryRootGitCommand(command: string, args: readonly string[]): b
     return /^[a-f0-9]{40}\^\{commit\}$/i.test(args[2]);
   if (args.length === 4 && args[0] === 'fetch' && args[1] === '--no-tags' && args[2] === 'origin')
     return /^\+refs\/pull\/[1-9][0-9]{0,9}\/head$/.test(args[3]);
+  if (args.length === 2 && args[0] === 'rev-parse' && args[1] === '--git-common-dir') return true;
+  if (args.length === 4 && args[0] === 'worktree' && args[1] === 'list')
+    return args[2] === '--porcelain' && args[3] === '-z';
   if (args.length === 3 && args[0] === 'worktree' && args[1] === 'list') return args[2] === '--porcelain';
   return args.length === 2 && args[0] === 'worktree' && args[1] === 'prune';
 }

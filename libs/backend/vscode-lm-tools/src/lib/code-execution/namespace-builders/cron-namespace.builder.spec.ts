@@ -73,6 +73,9 @@ function makeJob(overrides: Partial<ScheduledJobDto> = {}): ScheduledJobDto {
     nextRunAt: NEXT_RUN_AT,
     createdBy: { kind: 'user' },
     lastRunStatus: null,
+    maxTurns: null,
+    providerId: null,
+    model: null,
     ...overrides,
   };
 }
@@ -184,6 +187,9 @@ describe('buildCronNamespace', () => {
             lastRunAt: LAST_RUN_ISO,
             lastRunStatus: 'succeeded',
             createdBy: { kind: 'session', sessionId: 'session-9' },
+            maxTurns: null,
+            providerId: null,
+            model: null,
           },
         ],
       });
@@ -349,6 +355,9 @@ describe('buildCronNamespace', () => {
           lastRunAt: null,
           lastRunStatus: null,
           createdBy: { kind: 'user' },
+          maxTurns: null,
+          providerId: null,
+          model: null,
         },
       });
     });

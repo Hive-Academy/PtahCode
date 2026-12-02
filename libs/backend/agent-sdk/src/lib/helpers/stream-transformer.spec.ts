@@ -34,6 +34,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   findModelPricing,
+  OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   registerModelContextWindows,
   registerProviderPricing,
 } from '@ptah-extension/shared';
@@ -588,13 +589,13 @@ describe('StreamTransformer — discovered context windows on proxies (TASK_2026
     const model = 'gpt-ctx-stream-proxy-414';
     registerModelContextWindows(
       [{ id: model, contextLength: 400_000 }],
-      'github-copilot',
+      'openrouter',
     );
 
     const usage = await runResult(
       makeAuthEnv({
         ANTHROPIC_BASE_URL: 'http://127.0.0.1:43123',
-        ANTHROPIC_AUTH_TOKEN: 'copilot-proxy-managed',
+        ANTHROPIC_AUTH_TOKEN: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
       }),
       model,
     );
@@ -1356,11 +1357,18 @@ describe('StreamTransformer — cost source inversion (TASK_2026_134 Batch C)', 
     const { captured, onResultStats } = captureStats();
     const inputTokens = 1000;
     const outputTokens = 500;
+    // A non-Anthropic id: resolveForCost's static rate card wins over
+    // pricingProvider for ANY id it recognizes (by design, so every
+    // provider is costed from the same published rates), so this fixture
+    // must stay a brand the Anthropic/Codex rate cards never list, or
+    // adding that model's rate later would silently skip the provider call
+    // this test exists to cover.
+    const thirdPartyOnlyModel = 'mistralai/mixtral-8x22b-instruct';
     const messages: SDKMessage[] = [
       resultMessageMulti({
         totalCostUsd: 999.0,
         modelUsage: {
-          'anthropic/claude-opus-4-7': {
+          [thirdPartyOnlyModel]: {
             inputTokens,
             outputTokens,
             costUSD: 0,
@@ -1372,13 +1380,13 @@ describe('StreamTransformer — cost source inversion (TASK_2026_134 Batch C)', 
     const iter = transformer.transform({
       sdkQuery: asAsyncIterable(messages),
       sessionId: 'sess-1' as SessionId,
-      initialModel: 'anthropic/claude-opus-4-7',
+      initialModel: thirdPartyOnlyModel,
       onResultStats,
     });
     await drain(iter);
 
     expect(pricingProvider.getPricing).toHaveBeenCalledWith(
-      'anthropic/claude-opus-4-7',
+      thirdPartyOnlyModel,
     );
     expect(captured).toHaveLength(1);
     const row = captured[0].modelUsage?.[0];
@@ -1435,8 +1443,12 @@ describe('StreamTransformer — cost source inversion (TASK_2026_134 Batch C)', 
       cacheCreationCostPerToken: 0,
       maxTokens: 200000,
     };
+    // See the "pricing hit" test above: this id must stay off the
+    // Anthropic/Codex static rate cards, or resolveForCost's card lookup
+    // would short-circuit the pricingProvider mock below.
+    const hitModel = 'mistralai/mixtral-8x22b-instruct';
     pricingProvider.getPricing.mockImplementation(async (modelId: string) =>
-      modelId === 'anthropic/claude-opus-4-7' ? hitPricing : null,
+      modelId === hitModel ? hitPricing : null,
     );
 
     const { captured, onResultStats } = captureStats();
@@ -1444,7 +1456,7 @@ describe('StreamTransformer — cost source inversion (TASK_2026_134 Batch C)', 
       resultMessageMulti({
         totalCostUsd: 0,
         modelUsage: {
-          'anthropic/claude-opus-4-7': {
+          [hitModel]: {
             inputTokens: 1000,
             outputTokens: 500,
             costUSD: 0,
@@ -1461,7 +1473,7 @@ describe('StreamTransformer — cost source inversion (TASK_2026_134 Batch C)', 
     const iter = transformer.transform({
       sdkQuery: asAsyncIterable(messages),
       sessionId: 'sess-1' as SessionId,
-      initialModel: 'anthropic/claude-opus-4-7',
+      initialModel: hitModel,
       onResultStats,
     });
     await drain(iter);
@@ -1470,7 +1482,7 @@ describe('StreamTransformer — cost source inversion (TASK_2026_134 Batch C)', 
     const byModel = new Map(
       (captured[0].modelUsage ?? []).map((m) => [m.model, m.costUSD]),
     );
-    const hitCost = byModel.get('anthropic/claude-opus-4-7');
+    const hitCost = byModel.get(hitModel);
     expect(typeof hitCost).toBe('number');
     expect(hitCost as number).toBeGreaterThan(0);
     expect(byModel.get('mystery-model-y')).toBeNull();

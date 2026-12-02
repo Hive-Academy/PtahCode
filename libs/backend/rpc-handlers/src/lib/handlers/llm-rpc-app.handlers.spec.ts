@@ -209,7 +209,6 @@ async function call<TResult>(
 const ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'OPENROUTER_API_KEY',
-  'KIMI_CODE_API_KEY',
   'Z_AI_API_KEY',
 ];
 
@@ -354,29 +353,6 @@ describe('LlmRpcHandlers', () => {
       expect(result.providers.find((p) => p.name === 'ollama')?.hasApiKey).toBe(
         false,
       );
-    });
-
-    it('reports the stored fallback key of an OAuth provider with apiKeyFallback (Kimi Code)', async () => {
-      const h = makeHarness({
-        authProviderKeys: { 'kimi-code': 'fake-kimi-key' },
-      });
-      h.handlers.register();
-
-      const result = await call<{
-        providers: Array<{
-          name: string;
-          hasApiKey: boolean;
-          authType: string;
-        }>;
-      }>(h, 'llm:getProviderStatus');
-
-      const kimi = result.providers.find((p) => p.name === 'kimi-code');
-      expect(kimi?.authType).toBe('oauth');
-      expect(kimi?.hasApiKey).toBe(true);
-      // OAuth providers without the flag keep reporting no key.
-      expect(
-        result.providers.find((p) => p.name === 'openai-codex')?.hasApiKey,
-      ).toBe(false);
     });
 
     it('defaults to anthropic when config has no defaultProvider set', async () => {
@@ -600,7 +576,7 @@ describe('LlmRpcHandlers', () => {
   describe('llm:getDefaultProvider', () => {
     it('returns the configured default provider', async () => {
       const h = makeHarness({
-        configSeed: { 'llm.defaultProvider': 'kimi-code' },
+        configSeed: { 'llm.defaultProvider': 'z-ai' },
       });
       h.handlers.register();
 
@@ -608,7 +584,7 @@ describe('LlmRpcHandlers', () => {
         h,
         'llm:getDefaultProvider',
       );
-      expect(result.provider).toBe('kimi-code');
+      expect(result.provider).toBe('z-ai');
     });
 
     it('falls back to "anthropic" when unset', async () => {
@@ -753,25 +729,6 @@ describe('LlmRpcHandlers', () => {
         { provider: 'openrouter', apiKey: `sk-or-${'x'.repeat(25)}` },
       );
       expect(result.valid).toBe(true);
-    });
-
-    it('validates Kimi Code keys by length only (no fixed prefix)', async () => {
-      const h = makeHarness();
-      h.handlers.register();
-
-      const good = await call<{ valid: boolean }>(
-        h,
-        'llm:validateApiKeyFormat',
-        { provider: 'kimi-code', apiKey: 'a'.repeat(11) },
-      );
-      expect(good.valid).toBe(true);
-
-      const short = await call<{ valid: boolean }>(
-        h,
-        'llm:validateApiKeyFormat',
-        { provider: 'kimi-code', apiKey: 'a'.repeat(5) },
-      );
-      expect(short.valid).toBe(false);
     });
 
     it('falls back to length>10 heuristic for unknown providers', async () => {

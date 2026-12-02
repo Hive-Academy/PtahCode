@@ -1,7 +1,5 @@
 import {
   ENHANCE_TIMEOUT_DEFAULT_MS,
-  ENHANCE_TIMEOUT_MAX_MS,
-  ENHANCE_TIMEOUT_MIN_MS,
   FILE_BASED_OBJECT_SETTINGS_KEYS,
   FILE_BASED_SETTINGS_KEYS,
   FILE_BASED_SETTINGS_DEFAULTS,
@@ -84,7 +82,7 @@ describe('isFileBasedSettingKey', () => {
 
     it('returns true for cliAgent tier patterns', () => {
       expect(
-        isFileBasedSettingKey('provider.kimi-code.cliAgent.modelTier.sonnet'),
+        isFileBasedSettingKey('provider.z-ai.cliAgent.modelTier.sonnet'),
       ).toBe(true);
       expect(
         isFileBasedSettingKey('provider.lm-studio.cliAgent.modelTier.haiku'),
@@ -163,23 +161,6 @@ describe('isFileBasedSettingKey', () => {
           'provider.thirdParty.openrouter.selectedModel',
         ),
       ).toBe(true);
-    });
-
-    it('routes the kimi-code built-in slots through the static Set', () => {
-      expect(
-        FILE_BASED_SETTINGS_KEYS.has(
-          'provider.thirdParty.kimi-code.reasoningEffort',
-        ),
-      ).toBe(true);
-      expect(
-        FILE_BASED_SETTINGS_KEYS.has('provider.kimi-code.modelTier.opus'),
-      ).toBe(true);
-      expect(
-        isFileBasedSettingKey('provider.thirdParty.kimi-code.reasoningEffort'),
-      ).toBe(true);
-      expect(isFileBasedSettingKey('provider.kimi-code.modelTier.opus')).toBe(
-        true,
-      );
     });
 
     it('still routes a stale moonshot key by pattern instead of dropping it', () => {

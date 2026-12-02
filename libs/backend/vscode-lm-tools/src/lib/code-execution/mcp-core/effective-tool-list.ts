@@ -9,7 +9,6 @@ import { isCronWriteDenied, isToolPermitted } from './mcp-caller-policy';
 import { applyPhaseToolFilter } from './mcp-caller-phase-filter';
 import { APPS_ONLY_TOOL_NAMES } from './mcp-tool-profile';
 
-import { buildAgentWaitTool } from './agent-wait.tool';
 import { buildRunCheckTool } from './run-check.tool';
 import { buildRunCheckWaitTool } from './run-check-wait.tool';
 import {
@@ -204,10 +203,9 @@ export function buildToolDefinitions(
           buildSessionReadTool(),
           buildSessionStopTool(),
           buildSessionClearFinishedTool(),
-          // Blocking waits (TASK_2026_597, D13): one call instead of a
-          // ptah_agent_status loop, and an Nx check that blocks until it ends.
+          // Nx checks (TASK_2026_597, D13): ptah_run_check blocks until the
+          // check ends, and ptah_run_check_wait collects a longer HTTP run.
           // Both are orchestration steps, so the `agent` toggle governs them.
-          buildAgentWaitTool(),
           buildRunCheckTool({ transport: 'http' }),
           buildRunCheckWaitTool(),
         ]

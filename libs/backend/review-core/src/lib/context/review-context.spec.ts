@@ -1,3 +1,5 @@
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { ReviewGitBaselineMissingError, ReviewWorktreeService } from './review-worktree.service';
 import { ReviewContextService } from './review-context.service';
 import { ReviewChecksService } from './review-checks.service';
@@ -44,10 +46,17 @@ describe('review exact SHA context', () => {
   };
 
   it('rejects a detached worktree whose HEAD differs from the requested SHA', async () => {
-    const runner: IReviewCommandRunner = { run: jest.fn(async (_repo, _cmd, args) => args[0] === 'rev-parse' ? ok('b'.repeat(40)) : ok()) };
-    const service = new ReviewWorktreeService(runner, files, logger);
-    await expect(service.create(repo, '/repo', '/attempts', 'attempt-1', 'a'.repeat(40), 1)).rejects.toThrow('HEAD differs');
-    expect(runner.run).toHaveBeenCalledWith(repo, 'git', ['worktree', 'add', '--detach', resolve('/attempts', 'attempt-1', 'src'), 'a'.repeat(40)], '/repo', 180_000, undefined);
+    const commonDir = await mkdtemp(resolve(tmpdir(), 'ptah-review-common-'));
+    try {
+      const runner: IReviewCommandRunner = { run: jest.fn(async (_repo, _cmd, args) =>
+        args[1] === '--git-common-dir' ? ok(commonDir) : args[0] === 'rev-parse' ? ok('b'.repeat(40)) : ok()) };
+      const service = new ReviewWorktreeService(runner, files, logger);
+      await expect(service.create(repo, '/repo', '/attempts', 'attempt-1', 'a'.repeat(40), 1)).rejects.toThrow('HEAD differs');
+      expect(runner.run).toHaveBeenCalledWith(repo, 'git', ['worktree', 'add', '--detach', resolve('/attempts', 'attempt-1', 'src'), 'a'.repeat(40)], '/repo', 180_000, undefined);
+    } finally {
+      await rmdir(resolve(commonDir, 'ptah-worktree.lock'));
+      await rmdir(commonDir);
+    }
   });
 
   it('finds unchanged callers outside the diff and flags a changed lockfile', async () => {

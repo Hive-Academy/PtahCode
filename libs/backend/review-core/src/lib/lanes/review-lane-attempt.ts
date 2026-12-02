@@ -11,8 +11,10 @@ import type { IReviewLaneClock } from './review-lane-admission.service';
 import { parseReviewLaneList } from './review-lane-list';
 import {
   reviewLaneEntryAvailability,
+  reviewLaneStopResetAt,
   selectReviewLane,
   type ReviewLaneCatalogs,
+  type ReviewLaneFailoverFrom,
   type ReviewLaneSelection,
   type ReviewLaneSource,
 } from './review-lane-selection';
@@ -38,6 +40,7 @@ export interface ReviewLaneChooseInput {
   usedFamilies?: readonly string[];
   /** Lenses that start after this one; their available pins count towards diversity now. */
   laterLenses?: readonly Lens[];
+  failoverFrom?: ReviewLaneFailoverFrom;
   /** Verifier only: merged candidates per author family. */
   authorFamilyCounts?: Readonly<Record<string, number>>;
 }
@@ -53,6 +56,7 @@ export interface ReviewLaneAttemptDeps {
   clock: IReviewLaneClock;
   logger: Pick<Logger, 'warn'>;
   signal?: AbortSignal;
+  observedStops?: Map<string, number>;
 }
 
 /** Lanes whose saved model needs a catalog check: pool entries and pins that name a model. */
@@ -71,8 +75,20 @@ export function catalogLaneIds(settings: ReviewLaneSettings): string[] {
 export class ReviewLaneAttempt {
   private settingsRead: Promise<ReviewLaneSettings> | null = null;
   private catalogRead: Promise<ReviewLaneCatalogs> | null = null;
+  private readonly observedStops: Map<string, number>;
 
-  constructor(private readonly deps: ReviewLaneAttemptDeps) {}
+  constructor(private readonly deps: ReviewLaneAttemptDeps) {
+    this.observedStops = deps.observedStops ?? new Map();
+  }
+
+  recordLaneStop(laneId: string, reason: string): void {
+    const now = this.deps.clock.now();
+    const resetAt = reviewLaneStopResetAt(reason, now);
+    if (resetAt === undefined || resetAt <= now) return;
+    // A shorter default must not cut an earlier, longer usage-limit expiry.
+    const existing = this.observedStops.get(laneId);
+    this.observedStops.set(laneId, existing !== undefined && existing > resetAt ? existing : resetAt);
+  }
 
   /**
    * Chooses the lane for one role. Throws `ReviewLaneSettingsUnavailableError` when the settings
@@ -83,23 +99,42 @@ export class ReviewLaneAttempt {
     const settings = await this.loadSettings();
     const catalog = await this.loadCatalog(settings);
     const listing = parseReviewLaneList(await this.deps.source.list(), this.deps.logger);
+    const now = this.deps.clock.now();
+    for (const [laneId, resetAt] of this.observedStops) {
+      if (resetAt <= now) this.observedStops.delete(laneId);
+    }
+    let lanes = listing.lanes.map((lane) => this.observedStops.has(lane.id)
+      ? { ...lane, limitState: 'at-limit' as const } : lane);
     const blocked = (model: string): boolean => this.deps.source.modelBlocked(model);
     const avoidFamilies = new Set(input.usedFamilies ?? []);
     for (const lens of input.laterLenses ?? []) {
       const pin = settings.pins[lens];
       if (!pin) continue;
-      const availability = reviewLaneEntryAvailability(pin, listing.lanes, catalog, blocked);
+      const availability = reviewLaneEntryAvailability(pin, lanes, catalog, blocked);
       if (availability.available) avoidFamilies.add(availability.lane.family);
     }
-    const selection = selectReviewLane({
+    let selection = selectReviewLane({
       kind: input.kind,
-      lanes: listing.lanes,
+      lanes,
       settings,
       catalog,
       blocked,
       avoidFamilies,
+      ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
       ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}),
     });
+    while (selection.choice && this.deps.source.resolveAvailableModel) {
+      const { lane, model } = selection.choice;
+      const available = await this.deps.source.resolveAvailableModel(lane.id, model, this.deps.signal);
+      if (available !== undefined) {
+        selection = { ...selection, choice: { lane, model: available } };
+        break;
+      }
+      lanes = lanes.map((candidate) => candidate.id === lane.id ? { ...candidate, limitState: 'at-limit' as const } : candidate);
+      selection = selectReviewLane({ kind: input.kind, lanes, settings, catalog, blocked, avoidFamilies,
+        ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
+        ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}) });
+    }
     return { ...selection, maxConcurrentAgents: listing.maxConcurrentAgents };
   }
 

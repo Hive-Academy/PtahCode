@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   OUTCOME_TASK_KINDS,
   SYSTEM_CLI_TYPES,
+  laneDeliverablesPlanRefusal,
   type ProviderAccountSelection,
   type SystemCliType,
 } from '@ptah-extension/shared';
@@ -148,6 +149,17 @@ export const AgentSpawnArgsSchema = z
         code: 'custom',
         path: ['accountSelection'],
         message: refusal,
+      });
+    }
+    const planDeliverablesRefusal = laneDeliverablesPlanRefusal({
+      permission: args.permission,
+      deliverables: args.deliverables,
+    });
+    if (planDeliverablesRefusal !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['deliverables'],
+        message: planDeliverablesRefusal,
       });
     }
   });

@@ -4,6 +4,7 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   EXTERNAL_COMPLETION_OUTBOX: Symbol.for('ExternalCompletionOutbox'),
   EXTERNAL_COMPLETION_RECORDER: Symbol.for('ExternalCompletionRecorder'),
   PARENT_DELIVERY_EVENT_SINK: Symbol.for('ParentDeliveryEventSink'),
+  PARENT_ACTIVATION_HOST: Symbol.for('ParentActivationHost'),
   AGENT_MESSAGE_COORDINATOR: Symbol.for('AgentMessageCoordinator'),
   /** Durable lane message envelopes (`AgentMessageEnvelopeStore`). */
   AGENT_MESSAGE_ENVELOPE_STORE: Symbol.for('AgentMessageEnvelopeStore'),

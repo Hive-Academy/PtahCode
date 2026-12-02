@@ -12,6 +12,7 @@
  * compares the two lists.
  */
 import { z } from 'zod';
+import { requiredOutputsSchema } from '@ptah-extension/cron-scheduler';
 import type { MCPToolDefinition, PtahAPI } from '../types';
 import type { LifecycleTool } from './lifecycle-tools';
 
@@ -67,6 +68,28 @@ const workspaceRoot = z
   .string()
   .min(1)
   .describe('Absolute path of the workspace the job runs in.');
+/** Mirrors `CRON_JOB_MAX_TURNS_CEILING` (cron-scheduler). */
+const CRON_MAX_TURNS_CEILING = 200;
+const maxTurns = z
+  .number()
+  .int()
+  .min(1)
+  .max(CRON_MAX_TURNS_CEILING)
+  .describe(
+    `Turn budget for the run. Omit to keep the default (25). Up to ${CRON_MAX_TURNS_CEILING}.`,
+  );
+const providerId = z
+  .string()
+  .min(1)
+  .describe(
+    "Provider id this job pins (e.g. 'z-ai'), instead of the workspace's active provider. " +
+      "A provider with no background route (Codex, a provider-session id) is refused.",
+  );
+const model = z
+  .string()
+  .min(1)
+  .max(200)
+  .describe('Model id/tier this job pins, independent of providerId.');
 
 export const CronListArgsSchema = z
   .object({
@@ -96,7 +119,11 @@ export const CronCreateArgsSchema = z
       )
       .optional(),
     timezone: timezone.optional(),
+    requiredOutputs: requiredOutputsSchema.optional(),
     enabled: z.boolean().describe('Default: true.').optional(),
+    maxTurns: maxTurns.optional(),
+    providerId: providerId.optional(),
+    model: model.optional(),
   })
   .strict();
 
@@ -111,7 +138,11 @@ export const CronUpdateArgsSchema = z
       .describe('Absolute path, or null to remove the workspace.')
       .optional(),
     timezone: timezone.optional(),
+    requiredOutputs: requiredOutputsSchema.optional(),
     enabled: z.boolean().optional(),
+    maxTurns: maxTurns.nullable().optional(),
+    providerId: providerId.nullable().optional(),
+    model: model.nullable().optional(),
   })
   .strict();
 
@@ -191,6 +222,8 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
       'Create a scheduled job: Ptah runs the prompt as a new agent session on the cron schedule, ' +
       'with nobody watching. Use it when the user asks for recurring or timed work ("every ' +
       'morning", "each Monday", "at 18:00"). Check the schedule with ptah_cron_next_fire first. ' +
+      'maxTurns raises the turn budget past the default (25); providerId/model pin this run to ' +
+      "a specific provider/model instead of the workspace's active one. " +
       'Returns the job id and the next fire time. ' +
       APPROVAL_NOTE,
     inputSchema: inputSchemaOf(CronCreateArgsSchema),
@@ -199,8 +232,8 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
   [CRON_UPDATE_TOOL_NAME]: {
     name: CRON_UPDATE_TOOL_NAME,
     description:
-      'Change a scheduled job: name, cron expression, prompt, workspace, timezone or enabled. ' +
-      'Only the fields you send change. ' +
+      'Change a scheduled job: name, cron expression, prompt, workspace, timezone, enabled, ' +
+      'maxTurns, providerId or model. Only the fields you send change. ' +
       APPROVAL_NOTE,
     inputSchema: inputSchemaOf(CronUpdateArgsSchema),
     annotations: { readOnlyHint: false },

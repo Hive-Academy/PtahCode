@@ -2,7 +2,7 @@ import {
   MIGRATIONS,
   type SqliteDatabase,
 } from '@ptah-extension/persistence-sqlite';
-import type { IGitHubReviewPublicationPort } from '@ptah-extension/review-github';
+import { GitHubReviewError, ReviewPublicationStaleHeadError, type IGitHubReviewPublicationPort } from '@ptah-extension/review-github';
 import { ReviewFindingSchema } from '@ptah-extension/review-contracts';
 import {
   PublicationOutboxService,
@@ -13,6 +13,75 @@ import { PublicationOutboxRepository } from './publication-outbox.repository';
 const sha = 'a'.repeat(40);
 
 describe('PublicationOutboxService', () => {
+  it('reconciles an unknown receipt only under its generation and preserves it across retargets', async () => {
+    const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
+    const db = new Database(':memory:');
+    try {
+      for (const version of [65, 66, 67, 68, 69, 74, 83]) {
+        const sql = MIGRATIONS.find(entry => entry.version === version)?.sql;
+        if (!sql) throw new Error(`Migration ${version} missing`);
+        db.exec(sql);
+      }
+      const repo = { owner: 'Hive-Academy', name: 'PtahCode' };
+      const repoId = 'hive-academy/ptahcode';
+      db.prepare(`INSERT INTO review_repositories (repo_id, owner, name, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`)
+        .run(repoId, repo.owner, repo.name);
+      db.prepare(`INSERT INTO review_heads (repo_id, pr_number, head_sha, state, discovered_at) VALUES (?, 1, ?, 'active', 1)`)
+        .run(repoId, sha);
+      db.prepare(`INSERT INTO review_attempts (attempt_id, repo_id, pr_number, head_sha, attempt_number, trigger,
+        state, queued_at, generation, target_generation, lease_owner, lease_expires_at)
+        VALUES ('attempt', ?, 1, ?, 1, 'automatic', 'running', 1, 1, 1, 'lease', ?)`).run(repoId, sha, Date.now() + 60_000);
+      const input: PublicationRequest = { attemptId: 'attempt', leaseOwner: 'lease',
+        target: { repo, number: 1, headSha: sha, generation: 1 }, walkthrough: 'walkthrough', overview: 'review',
+        candidates: [], validRightAnchors: new Set() };
+      const walkthrough = { id: 12, body: '', authorLogin: 'bot', createdAt: '' };
+      const review = { id: 34, body: '', submittedAt: '', threads: [] };
+      const publish = jest.fn<ReturnType<IGitHubReviewPublicationPort['publish']>, Parameters<IGitHubReviewPublicationPort['publish']>>();
+      publish.mockImplementationOnce(async (...args) => {
+        args[5]?.assertCurrent();
+        args[5]?.onWalkthrough?.(walkthrough);
+        throw new GitHubReviewError('timeout', 'lost review response');
+      }).mockImplementation(async (...args) => {
+        args[5]?.assertCurrent();
+        return { walkthrough, review, deferred: [], publishedFindingIds: ['reconciled'] };
+      });
+      const service = new PublicationOutboxService({ db }, { publish });
+      const receipts = () => db.prepare(`SELECT kind, state, github_id, marker FROM review_publications ORDER BY created_at, kind`).all();
+
+      await expect(service.publish(input)).rejects.toThrow('lost review response');
+      expect(receipts()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'walkthrough', state: 'confirmed', github_id: '12' }),
+        expect.objectContaining({ kind: 'review', state: 'unknown', marker: expect.stringContaining('generation:attempt:1') }),
+      ]));
+      await service.publish({ ...input, overview: 'Rebuilt review' });
+      expect(publish.mock.calls[1][5]?.reconcileReview).toBe(true);
+      expect(receipts()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'review', state: 'confirmed', github_id: '34',
+          marker: expect.stringContaining('ptah-review:finding:reconciled') }),
+      ]));
+      // Re-entry after requeue keeps the same intent; a confirmed review is reconciled by marker, never re-posted.
+      await service.publish({ ...input, overview: 'Rebuilt review',
+        candidates: [{ findingId: 'reconciled', path: 'src/a.ts', line: 1, body: 'Finding' }] });
+      expect(publish.mock.calls[2][5]?.reconcileReview).toBe(true);
+      publish.mockClear();
+
+      // The desired generation moves, then the same SHA returns in a newer generation.
+      db.prepare('UPDATE review_attempts SET target_generation = 2').run();
+      await expect(service.publish(input)).rejects.toBeInstanceOf(ReviewPublicationStaleHeadError);
+      expect(publish).not.toHaveBeenCalled();
+      db.prepare('UPDATE review_attempts SET generation = 2').run();
+      await service.publish({ ...input, target: { ...input.target, generation: 2 } });
+      expect(publish.mock.calls[0][5]?.reconcileReview).toBe(false);
+      expect(receipts()).toHaveLength(4);
+      expect(receipts()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'review', state: 'confirmed', marker: expect.stringContaining('generation:attempt:1') }),
+        expect.objectContaining({ kind: 'review', state: 'confirmed', marker: expect.stringContaining('generation:attempt:2') }),
+      ]));
+    } finally {
+      db.close();
+    }
+  });
+
   it('reconciles changed unknown intent and preserves same, distinct, uncertain identities and repeat follow-ups', async () => {
     const Database = require('better-sqlite3') as new (
       path: string,

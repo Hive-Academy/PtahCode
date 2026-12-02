@@ -2,10 +2,11 @@
  * Public types for the cron scheduler.
  *
  * Schema authority: `libs/backend/persistence-sqlite/src/lib/migrations/0004_cron.sql`
- * plus the forward-only `0076_cron_job_creator.ts`.
+ * plus the forward-only `0076_cron_job_creator.ts` and `0082_cron_job_budget.ts`.
  *  - `scheduled_jobs(id ULID, name, cron_expr, timezone DEFAULT 'UTC', prompt,
  *      workspace_root, enabled, created_at, updated_at, last_run_at, next_run_at,
- *      created_by_kind DEFAULT 'user', created_by_session_id)`
+ *      created_by_kind DEFAULT 'user', created_by_session_id,
+ *      max_turns, provider_id, model)`
  *  - `job_runs(id ULID, job_id FK CASCADE, scheduled_for INTEGER, started_at,
  *      ended_at, status CHECK(...), result_summary, error_message, session_id,
  *      UNIQUE(job_id, scheduled_for))`
@@ -17,7 +18,8 @@
  * policy needs durability later, add a forward-only migration — never edit
  * 0004_cron.sql in place.
  */
-import type { JobId, RunId } from '@ptah-extension/shared';
+import type { JobId, RequiredOutput, RunId } from '@ptah-extension/shared';
+export type { RequiredOutput } from '@ptah-extension/shared';
 
 /** Job run status. Mirrors the SQL CHECK constraint exactly. */
 export type JobRunStatus =
@@ -42,6 +44,8 @@ export type CronJobCreator =
 
 /** Persisted scheduled job row (returned by {@link IJobStore}). */
 export interface ScheduledJob {
+  requiredOutputs?: RequiredOutput[] | null;
+  requiredOutputsInvalid?: boolean;
   id: JobId;
   name: string;
   /** Croner-compatible expression (5- or 6-field). */
@@ -58,10 +62,31 @@ export interface ScheduledJob {
   createdBy: CronJobCreator;
   /** Status of the most recent run (by `scheduled_for`), or null when none. */
   lastRunStatus: JobRunStatus | null;
+  /**
+   * Turn budget for a prompt run (migration 0082, issue #1531 Phase A). `null`
+   * keeps the one-shot runner's own default (25). Validated at save time
+   * against a sane ceiling — see `CRON_JOB_MAX_TURNS_CEILING`.
+   */
+  maxTurns: number | null;
+  /**
+   * Provider id this job pins instead of following the workspace's active
+   * provider. `null` keeps today's behavior (resolve the workspace's main
+   * provider). Validated at save time: a provider with no background route
+   * (Codex, a provider-session id) is rejected before it can be saved.
+   */
+  providerId: string | null;
+  /** Model id/tier this job pins, independent of `providerId`. `null` keeps
+   * the resolved default for whichever provider the run uses. */
+  model: string | null;
 }
 
 /** Persisted job-run row (returned by {@link IRunStore}). */
 export interface JobRun {
+  terminalSubtype?: string | null;
+  numTurns?: number | null;
+  stopReason?: string | null;
+  cancelSource?: 'caller-signal' | 'runner-abort' | null;
+  missingOutputs?: string[] | null;
   id: RunId;
   jobId: JobId;
   /** The slot this run claims (epoch ms). UNIQUE(job_id, scheduled_for). */
@@ -83,11 +108,15 @@ export interface CreateJobInput {
   timezone?: string;
   prompt: string;
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
   /** Pre-computed by the scheduler before insert. */
   nextRunAt: number | null;
   /** Defaults to `{ kind: 'user' }` if omitted. */
   createdBy?: CronJobCreator;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 
 /**
@@ -103,9 +132,13 @@ export interface UpsertJobInput {
   timezone?: string;
   prompt: string;
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
   /** Pre-computed next run at, or null to leave unset. */
   nextRunAt?: number | null;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 
 /** Args for `IJobStore.update`. */
@@ -115,9 +148,13 @@ export interface UpdateJobPatch {
   timezone?: string;
   prompt?: string;
   workspaceRoot?: string | null;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
   nextRunAt?: number | null;
   lastRunAt?: number | null;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 
 /** Options injected into `CronScheduler` from settings (see file-settings-keys.ts). */

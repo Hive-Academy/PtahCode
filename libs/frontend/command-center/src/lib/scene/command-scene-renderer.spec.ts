@@ -1027,4 +1027,37 @@ describe('CommandSceneRenderer', () => {
     expect(context.arc.mock.calls.some((call) => call[2] === 2.6)).toBe(false);
     renderer.destroy();
   });
+
+  it('calls the default frame functions with the window as receiver (zoneless Chromium)', () => {
+    const originalRequest = window.requestAnimationFrame;
+    const originalCancel = window.cancelAnimationFrame;
+    // Chromium throws "Illegal invocation" when these run with another receiver.
+    const request = jest.fn(function (this: unknown) {
+      if (this !== undefined && this !== window)
+        throw new TypeError('Illegal invocation');
+      return 7;
+    });
+    const cancelFrame = jest.fn(function (this: unknown) {
+      if (this !== undefined && this !== window)
+        throw new TypeError('Illegal invocation');
+    });
+    window.requestAnimationFrame = request;
+    window.cancelAnimationFrame = cancelFrame;
+    try {
+      const defaults = new CommandSceneRenderer(
+        canvas,
+        context,
+        undefined,
+        undefined,
+        createBackdrop,
+      );
+      expect(() => defaults.setSnapshot(snapshot())).not.toThrow();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(() => defaults.destroy()).not.toThrow();
+      expect(cancelFrame).toHaveBeenCalledWith(7);
+    } finally {
+      window.requestAnimationFrame = originalRequest;
+      window.cancelAnimationFrame = originalCancel;
+    }
+  });
 });

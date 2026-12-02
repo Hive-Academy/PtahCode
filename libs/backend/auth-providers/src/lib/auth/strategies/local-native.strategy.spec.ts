@@ -18,7 +18,7 @@
  *         is invoked.
  *       * key present + custom baseUrl override → daemon path (escape hatch).
  *       * key absent → daemon path, `cloudMetadata.clearCache()` is invoked.
- *   - Cross-provider guard: copilot / lm-studio proxies stopped
+ *   - Cross-provider guard: LM Studio proxy stopped
  *     before configuring.
  *   - teardown() clears both caches.
  *
@@ -54,7 +54,6 @@ import { LocalNativeStrategy } from './local-native.strategy';
 import type { AuthConfigureContext } from '../auth-strategy.types';
 import type { OllamaModelDiscoveryService } from '../../providers/local/ollama-model-discovery.service';
 import type { OllamaCloudMetadataService } from '../../providers/local/ollama-cloud-metadata.service';
-import type { ICopilotTranslationProxy } from '../../providers/copilot/copilot-provider.types';
 import type { LocalModelTranslationProxy } from '../../providers/local/local-model-translation-proxy';
 import type {
   ProviderModelsService,
@@ -108,17 +107,6 @@ function createMockCloudMetadata(): jest.Mocked<CloudMetadataSurface> {
   };
 }
 
-function createMockCopilotProxy(): jest.Mocked<ICopilotTranslationProxy> {
-  return {
-    start: jest
-      .fn<Promise<{ port: number; url: string }>, []>()
-      .mockResolvedValue({ port: 0, url: '' }),
-    stop: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
-    isRunning: jest.fn<boolean, []>().mockReturnValue(false),
-    getUrl: jest.fn<string | undefined, []>().mockReturnValue(undefined),
-  };
-}
-
 interface LmStudioProxySurface {
   isRunning(): boolean;
   stop(): Promise<void>;
@@ -153,7 +141,6 @@ interface Harness {
   config: MockConfigManager;
   discovery: jest.Mocked<DiscoverySurface>;
   cloudMetadata: jest.Mocked<CloudMetadataSurface>;
-  copilotProxy: jest.Mocked<ICopilotTranslationProxy>;
   lmStudioProxy: jest.Mocked<LmStudioProxySurface>;
   authSecrets: MockAuthSecretsService;
   providerModels: jest.Mocked<ProviderModelsSurface>;
@@ -169,7 +156,6 @@ function makeStrategy(
   const config = createMockConfigManager({ values: options.config });
   const discovery = createMockDiscovery();
   const cloudMetadata = createMockCloudMetadata();
-  const copilotProxy = createMockCopilotProxy();
   const lmStudioProxy = createMockLmStudioProxy();
   const authSecrets = createMockAuthSecretsService({
     providerKeys: options.providerKeys,
@@ -182,7 +168,6 @@ function makeStrategy(
     asConfig(config),
     discovery as unknown as OllamaModelDiscoveryService,
     providerModels as unknown as ProviderModelsService,
-    copilotProxy,
     lmStudioProxy as unknown as LocalModelTranslationProxy,
     cloudMetadata as unknown as OllamaCloudMetadataService,
     authSecrets as unknown as IAuthSecretsService,
@@ -195,7 +180,6 @@ function makeStrategy(
     config,
     discovery,
     cloudMetadata,
-    copilotProxy,
     lmStudioProxy,
     authSecrets,
     providerModels,
@@ -271,14 +255,12 @@ describe('LocalNativeStrategy', () => {
       expect(harness.discovery.checkVersion).toHaveBeenCalledWith('ollama');
     });
 
-    it('stops running copilot / lm-studio proxies before configuring', async () => {
+    it('stops the running LM Studio proxy before configuring', async () => {
       const harness = makeStrategy();
-      harness.copilotProxy.isRunning.mockReturnValue(true);
       harness.lmStudioProxy.isRunning.mockReturnValue(true);
 
       await harness.strategy.configure(makeContext('ollama'));
 
-      expect(harness.copilotProxy.stop).toHaveBeenCalledTimes(1);
       expect(harness.lmStudioProxy.stop).toHaveBeenCalledTimes(1);
     });
   });

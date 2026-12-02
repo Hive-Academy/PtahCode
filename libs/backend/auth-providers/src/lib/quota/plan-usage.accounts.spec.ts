@@ -51,7 +51,7 @@ function harness() {
     .fn()
     .mockResolvedValue({ status: 'available', value: usage });
   const readPlanUsage = jest.fn().mockResolvedValue(usage);
-  const oauthReader = jest.fn(async () => ({ status: 'no-usage-source' as const, statusReason: 'no-oauth' as const, windowSetEstablished: false, windows: [] }));
+  const oauthReader = jest.fn(async () => ({ status: 'no-usage-source' as const, statusReason: 'cli-not-signed-in' as const, windowSetEstablished: false, windows: [] }));
   const recordWindowEvidence = jest.fn();
   const logger: Pick<Logger, 'debug' | 'warn'> = createMockLogger();
   const service = new PlanUsageService(
@@ -61,7 +61,6 @@ function harness() {
     { readAccountForRoute, readPlanUsageForRoute, readPlanUsage },
     { getAccountUsage: jest.fn() },
     Date.now,
-    undefined,
     oauthReader,
   );
   return {

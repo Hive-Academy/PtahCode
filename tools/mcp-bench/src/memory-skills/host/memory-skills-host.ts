@@ -83,15 +83,13 @@ import {
   bootstrapIsolatedCodexAuth,
   CODEX_AUTH_SOURCE_ENV,
   RECORDING_DEADLINE_ENV,
-  seedRecordModeOAuthEndpoint,
+  seedRecordModeAuthSettings,
   sha256File,
-  UNREACHABLE_OAUTH_TOKEN_ENDPOINT,
   type IsolatedCodexAuth,
 } from './recording-bootstrap';
 import { redactSecrets } from './redact-secrets';
 import {
   canonicalProductSettingsSha256,
-  OAUTH_TOKEN_ENDPOINT_SETTING,
   type ProductSettings,
 } from '../runner/runner-plan';
 
@@ -309,7 +307,7 @@ export async function runMemorySkillsHost(
           );
         }
         if (plan.cassetteMode === 'record') {
-          seedRecordModeOAuthEndpoint(isolation.userDataPath);
+          seedRecordModeAuthSettings(isolation.userDataPath);
         }
         const authSource = deps.env[CODEX_AUTH_SOURCE_ENV];
         if (authSource !== undefined) {
@@ -612,19 +610,12 @@ interface ProductConfigPort {
   setConfiguration(section: string, key: string, value: unknown): Promise<void>;
 }
 
-/**
- * Settings the host writes under section `ptah`. Record mode always adds the
- * unreachable Codex token endpoint, overwriting a plan value of the same key.
- * Replay with no settings returns `undefined` (nothing is written).
- */
-export function appliedProductSettings(
-  plan: Pick<MemorySkillsPlan, 'cassetteMode' | 'settings'>,
+function appliedProductSettings(
+  plan: Pick<MemorySkillsPlan, 'settings'>,
 ): ProductSettings | undefined {
-  const applied: ProductSettings = { ...(plan.settings ?? {}) };
-  if (plan.cassetteMode === 'record') {
-    applied[OAUTH_TOKEN_ENDPOINT_SETTING] = UNREACHABLE_OAUTH_TOKEN_ENDPOINT;
-  }
-  return Object.keys(applied).length === 0 ? undefined : applied;
+  return plan.settings && Object.keys(plan.settings).length > 0
+    ? { ...plan.settings }
+    : undefined;
 }
 
 async function writeProductSettings(

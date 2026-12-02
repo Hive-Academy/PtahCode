@@ -1,3 +1,4 @@
+import { copilotAcpProfile } from './profiles/copilot-acp-profile';
 /**
  * createAcpProviderSessionRuntime — the chat `ProviderSessionRuntime` against
  * the scripted fake ACP agent: open (new, resume, load with replay, a failed
@@ -389,6 +390,42 @@ describe('createAcpProviderSessionRuntime: open', () => {
 });
 
 describe('createAcpProviderSessionRuntime: prompt content', () => {
+  it('keeps the latest idle context for subsequent chat subscriptions', async () => {
+    const { agent, open } = harness();
+    const session = await open();
+    try {
+      await untilTerminal(session, () => session.prompt({ text: 'First' }));
+      const watcher = new AbortController();
+      const events = session.events(watcher.signal)[Symbol.asyncIterator]();
+      await agent.sessionUpdate(SESSION_ID, {
+        sessionUpdate: 'usage_update', used: 100, size: 1000,
+        cost: { amount: 0.01, currency: 'USD' },
+        _meta: { usage: { model: 'billed-model', costUsd: 0.01 } },
+      });
+      await events.next();
+      await agent.sessionUpdate(SESSION_ID, {
+        sessionUpdate: 'usage_update', used: 150, size: 1000,
+        _meta: { usage: { cacheReadTokens: 5, costUsd: 'malformed' } },
+      });
+      await events.next();
+      watcher.abort();
+
+      const nextTurn = await untilTerminal(session, () => session.prompt({ text: 'Second' }));
+      expect(nextTurn[0]).toMatchObject({
+        type: 'sessionUsage',
+        usage: {
+          contextTokens: 150, contextWindow: 1000,
+          model: 'billed-model', costUsd: 0.01, cacheReadTokens: 5,
+          cost: { amount: 0.01, currency: 'USD' },
+        },
+      });
+      expect(nextTurn[0]).not.toHaveProperty('turnId');
+      expect(nextTurn.at(-1)).not.toHaveProperty('usage');
+    } finally {
+      await session.close();
+    }
+  });
+
   it('sends text, image and file blocks; a Windows path becomes a file URI', async () => {
     const { agent, open } = harness();
     const session = await open();
@@ -1402,5 +1439,96 @@ describe('createAcpProviderSessionRuntime: yolo auto-approval and getPermission'
       outcome: { outcome: 'cancelled' },
     });
     await session.close();
+  });
+});
+
+describe('Copilot ACP provider sessions', () => {
+  it('directs signed-out users to terminal login', async () => {
+    const { open, transport } = harness({}, (fake) => {
+      fake.handle('session/new', () => ({
+        error: { code: -32000, message: 'Authentication required' },
+      }));
+    }, [copilotAcpProfile]);
+    await expect(open({ profile: 'copilot' })).rejects.toMatchObject({
+      code: 'auth-required',
+      message: expect.stringContaining('Launch `copilot` in a terminal and run `/login`.'),
+    });
+    await transport.exited;
+  });
+
+  it('only loads a prior Copilot session when the agent advertises load', async () => {
+    const { open, agent } = harness({ agentCapabilities: {} }, undefined, [copilotAcpProfile]);
+    await expect(open({
+      profile: 'copilot',
+      attach: { nativeSessionId: 'prior', method: 'load', onFailure: 'error' },
+    })).rejects.toMatchObject({ code: 'resume-failed' });
+    expect(sent(agent, 'session/load')).toHaveLength(0);
+  });
+
+  it('loads a prior Copilot session by native ID when load is advertised', async () => {
+    const { open, agent } = harness(
+      { agentCapabilities: { loadSession: true } },
+      undefined,
+      [copilotAcpProfile],
+    );
+    const session = await open({
+      profile: 'copilot',
+      attach: { nativeSessionId: 'prior', method: 'load', onFailure: 'error' },
+    });
+    try {
+      expect(session.restoredContext).toBe(true);
+      expect(sent(agent, 'session/load')).toEqual([
+        expect.objectContaining({ params: expect.objectContaining({ sessionId: 'prior' }) }),
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('sends ACP cancellation and retires the process without promising in-process continuation', async () => {
+    const { agent, open, transport } = harness(
+      {},
+      (fake) => fake.handle('session/prompt', () => ({ hold: true })),
+      [copilotAcpProfile],
+    );
+    const session = await open({ profile: 'copilot' });
+    try {
+      expect(session.capabilities().interrupt).toBe(false);
+      const { turnId } = await session.prompt({ text: 'test' });
+      await agent.next(({ method }) => method === 'session/prompt');
+      await expect(session.interrupt(turnId)).resolves.toBe(false);
+      expect(sent(agent, 'session/cancel')).toHaveLength(1);
+      await transport.exited;
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('routes Copilot permission requests through the approval sink and projects cancellation', async () => {
+    const sink: ProviderApprovalSink = {
+      request: jest.fn(async () => 'decline' as const),
+    };
+    const { open } = harness({}, (fake) => {
+      fake.handle('session/prompt', async (prompt, agent) => {
+        const response = await agent.request('session/request_permission', {
+          sessionId: prompt['sessionId'],
+          toolCall: { toolCallId: 'synthetic-tool', kind: 'execute', title: 'Run command' },
+          options: [{ optionId: 'reject', kind: 'reject_once', name: 'Reject' }],
+        });
+        expect(response.result).toEqual({
+          outcome: { outcome: 'selected', optionId: 'reject' },
+        });
+        return { result: { stopReason: 'cancelled' } };
+      });
+    }, [copilotAcpProfile]);
+    const session = await open({ profile: 'copilot', approvals: sink });
+    try {
+      const events = await untilTerminal(session, () => session.prompt({ text: 'test' }));
+      expect(sink.request).toHaveBeenCalledTimes(1);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'approvalRequested' }));
+      expect(events).toContainEqual(expect.objectContaining({ type: 'terminal' }));
+    } finally {
+      await session.close();
+    }
   });
 });

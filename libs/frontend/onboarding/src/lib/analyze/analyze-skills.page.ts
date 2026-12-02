@@ -22,6 +22,7 @@ import {
 } from '@ptah-extension/core';
 import {
   getAnthropicProvider,
+  unknownSetupProviderDetail,
   type SetupPairState,
   type WizardRecommendAnalysisSkillsResult,
 } from '@ptah-extension/shared';
@@ -146,7 +147,9 @@ function buildSetupBlock(
   const detail =
     state.cause === 'provider-missing'
       ? 'has no provider selected'
-      : `uses ${providerName}, which is ${state.cause === 'provider-unknown' ? 'no longer offered' : 'unsupported for Setup'}`;
+      : state.cause === 'provider-unknown'
+        ? unknownSetupProviderDetail(state.provider, providerName)
+        : `uses ${providerName}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     ...base,
     message: `${subject} ${detail}.${suffix}`,

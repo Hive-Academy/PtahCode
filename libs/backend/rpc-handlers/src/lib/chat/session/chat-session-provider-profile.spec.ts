@@ -81,7 +81,7 @@ const TAB_ID = 'f69cb197-0798-40bc-ac0c-6f7591e0a894';
 
 /** The global/app snapshot a workspace without an override resolves to. */
 const GLOBAL_SNAPSHOT: ProviderProfile = {
-  providerId: 'kimi-code',
+  providerId: 'z-ai',
   authEnv: {
     ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
     ANTHROPIC_AUTH_TOKEN: 'ms-key',
@@ -92,7 +92,7 @@ const GLOBAL_SNAPSHOT: ProviderProfile = {
 
 const REFUSAL = new AuthRequiredError(
   'Cannot start this session: Kimi Code is not ready for this workspace, and the active connection uses a different provider.',
-  { providerId: 'kimi-code' },
+  { providerId: 'z-ai' },
 );
 
 function emptyStream(): AsyncIterable<never> {
@@ -441,7 +441,7 @@ describe('fail closed: no snapshot and the shared env serves another provider', 
     expect(result).toMatchObject({
       success: false,
       errorCode: 'AUTH_REQUIRED',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
       error: REFUSAL.message,
     });
     expect(h.startChatSession).not.toHaveBeenCalled();
@@ -455,7 +455,7 @@ describe('fail closed: no snapshot and the shared env serves another provider', 
     expect(result).toMatchObject({
       success: false,
       errorCode: 'AUTH_REQUIRED',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     expect(h.resumeSession).not.toHaveBeenCalled();
   });
@@ -468,7 +468,7 @@ describe('fail closed: no snapshot and the shared env serves another provider', 
     expect(result).toMatchObject({
       success: false,
       errorCode: 'AUTH_REQUIRED',
-      providerId: 'kimi-code',
+      providerId: 'z-ai',
     });
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
   });

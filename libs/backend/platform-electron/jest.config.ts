@@ -12,6 +12,9 @@ export default {
     ],
   },
   moduleFileExtensions: ['ts', 'js', 'html'],
+  moduleNameMapper: {
+    '^vscode$': '<rootDir>/../../../__mocks__/vscode.ts',
+  },
   transformIgnorePatterns: ['node_modules/(?!(chokidar|readdirp)/)'],
   coverageDirectory: '../../../coverage/libs/backend/platform-electron',
   // `workspace-watch-host-rss-sampler.js` (Batch 15) is a plain-JS fixture

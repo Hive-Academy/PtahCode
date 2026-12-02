@@ -1,7 +1,8 @@
+import { formatNumber } from '@angular/common';
 import type { SessionBudgetState } from '@ptah-extension/shared';
 import type { PtahMeterTone } from '@ptah-extension/ui';
 import type { UsageTotal } from './session-usage-totals';
-import { formatUsageCost, formatUsageTokens } from './session-usage-format';
+import { floorDecimal, floorLowerBound, formatUsageCost, formatUsageTokens } from './session-usage-format';
 import {
   formatCost,
   formatOptionalTokens,
@@ -139,8 +140,15 @@ export function inspectorBudgetDisplay(budget: SessionBudgetState) {
   const numerator = used === null ? '—' : `${mark}${compact(used)}`;
   const limitText = dollars ? formatBudgetUsd(limit) : formatTokens(limit);
   const tone: PtahMeterTone = stage === 'limit' ? 'err' : stage === 'tighten' || stage === 'handoff' ? 'warn' : 'gold';
-  const full = (value: number) => (dollars ? '$' : '') + value.toLocaleString('en-US', { maximumSignificantDigits: 21 });
-  const amount = used === null ? 'Usage unavailable' : `${spoken}${full(used)} of ${full(limit)}`;
+  const full = (value: number) => (dollars ? '$' : '') + formatNumber(value, 'en-US', dollars ? '1.2-2' : '1.0-0');
+  // A lower bound must never round above the known amount, so it truncates.
+  const usedFull = (value: number) => {
+    if (!lowerBound) return full(value);
+    if (!dollars) return full(Number(floorDecimal(value, 0)));
+    const bound = floorLowerBound(value, 2);
+    return '$' + formatNumber(bound.value, 'en-US', `1.2-${bound.decimals}`);
+  };
+  const amount = used === null ? 'Usage unavailable' : `${spoken}${usedFull(used)} of ${full(limit)}`;
   const percentDetail = percent === null ? '' : `${spoken}${percentText} used. `;
   return {
     label, numerator, limitText, percent, percentText, stage, tone, lowerBound,

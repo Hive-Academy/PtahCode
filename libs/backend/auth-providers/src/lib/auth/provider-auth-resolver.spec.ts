@@ -29,10 +29,7 @@ import {
 } from './provider-quota.store';
 import type { CuratorProxyManager } from './curator-proxy-manager';
 import { ProviderModelsService } from '../provider-models.service';
-import type { ICopilotAuthService } from '../providers/copilot/copilot-provider.types';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
-import type { IKimiCodeAuthService } from '../providers/kimi-code/kimi-code-provider.types';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../providers/copilot';
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
@@ -63,8 +60,6 @@ interface Harness {
   /** This harness's OWN quota store — never the process-wide singleton. */
   quota: ProviderQuotaStore;
   ensureProxy: jest.Mock;
-  copilotAuthed: jest.Mock;
-  copilotRestore: jest.Mock;
   /** Records the `(providerId, scope)` pairs the resolver read tiers for. */
   getModelTiers: jest.Mock;
   /** Records which providers the resolver asked for a live-catalogue derivation. */
@@ -78,9 +73,7 @@ function createHarness(opts: {
   providerKeys?: Record<string, string>;
   configValues?: Record<string, unknown>;
   proxyUrl?: string;
-  copilotAuthed?: boolean;
-  /** Whether the Kimi Code auth service reports a CLI login or a stored key. */
-  kimiCodeAuthed?: boolean;
+  openRouterAuthed?: boolean;
   /**
    * Persisted tier overrides, keyed by provider id then scope. A scope with
    * no entry reads back as all-nulls, which is what a lane sees before the
@@ -136,45 +129,16 @@ function createHarness(opts: {
 
   const ensureProxy = jest.fn(async () => ({
     url: opts.proxyUrl ?? 'http://127.0.0.1:51234',
-    token: COPILOT_PROXY_TOKEN_PLACEHOLDER,
+    token: 'test-proxy-token',
   }));
   const proxyManager: ProxyManagerSurface = {
     ensureProxy,
     isProxyProvider: jest.fn(() => true),
   };
 
-  const copilotAuthed = jest.fn(async () => opts.copilotAuthed ?? true);
-  const copilotRestore = jest.fn(async () => false);
-  const copilotAuth = {
-    isAuthenticated: copilotAuthed,
-    tryRestoreAuth: copilotRestore,
-  } as unknown as ICopilotAuthService;
   const openRouterAuth = {
-    isAuthenticated: jest.fn(async () => true),
+    isAuthenticated: jest.fn(async () => opts.openRouterAuthed ?? true),
   } as unknown as IOpenRouterAuthService;
-  const kimiCodeAuth: IKimiCodeAuthService = {
-    getStatus: jest.fn(async () => ({
-      cliDetected: true,
-      loggedIn: opts.kimiCodeAuthed ?? true,
-      stale: false,
-      hasApiKey: false,
-      credentialSource:
-        (opts.kimiCodeAuthed ?? true)
-          ? ('cli-login' as const)
-          : ('none' as const),
-    })),
-    resolveRequestCredential: jest.fn(async () => ({
-      kind: 'oauth' as const,
-      accessToken: 'fake-access-token-1',
-    })),
-    ensureFresh: jest.fn(async () => true),
-    forceRefresh: jest.fn(async () => false),
-    isAuthenticated: jest.fn(async () => opts.kimiCodeAuthed ?? true),
-    clearCache: jest.fn(),
-    startWatching: jest.fn(),
-    stopWatching: jest.fn(),
-  };
-
   // A fresh store per harness. The production one is a module singleton and a
   // shared instance across cases would make the quota specs order-dependent.
   const quota = new ProviderQuotaStore();
@@ -190,10 +154,8 @@ function createHarness(opts: {
     authSecrets as unknown as IAuthSecretsService,
     providerModels as unknown as ProviderModelsService,
     proxyManager as unknown as CuratorProxyManager,
-    copilotAuth,
     openRouterAuth,
     quota,
-    kimiCodeAuth,
   );
 
   return {
@@ -202,8 +164,6 @@ function createHarness(opts: {
     config,
     quota,
     ensureProxy,
-    copilotAuthed,
-    copilotRestore,
     getModelTiers,
     getLiveDerivedTiers,
     logger,
@@ -217,13 +177,13 @@ describe('ProviderAuthResolver.resolve', () => {
   });
 
   it('returns null when the requested provider IS the active provider', async () => {
-    const { resolver } = createHarness({ activeProviderId: 'kimi-code' });
-    await expect(resolver.resolve('kimi-code')).resolves.toBeNull();
+    const { resolver } = createHarness({ activeProviderId: 'z-ai' });
+    await expect(resolver.resolve('z-ai')).resolves.toBeNull();
   });
 
   it('api-key (Anthropic direct) sets ANTHROPIC_API_KEY and no base url', async () => {
     const { resolver } = createHarness({
-      activeProviderId: 'kimi-code',
+      activeProviderId: 'z-ai',
       credentials: { apiKey: 'sk-ant-curator' },
     });
     const result = await resolver.resolve('anthropic');
@@ -234,7 +194,7 @@ describe('ProviderAuthResolver.resolve', () => {
   });
 
   it('api-key (Anthropic direct) throws ProviderAuthError when key missing', async () => {
-    const { resolver } = createHarness({ activeProviderId: 'kimi-code' });
+    const { resolver } = createHarness({ activeProviderId: 'z-ai' });
     await expect(resolver.resolve('anthropic')).rejects.toBeInstanceOf(
       ProviderAuthError,
     );
@@ -258,49 +218,6 @@ describe('ProviderAuthResolver.resolve', () => {
     expect(result?.env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
-  it('Kimi Code lanes go through the curator Kimi proxy, never a raw key', async () => {
-    const { resolver, ensureProxy } = createHarness({
-      activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'fake-kimi-key' },
-      proxyUrl: 'http://127.0.0.1:60002',
-    });
-    const result = await resolver.resolve('kimi-code');
-    expect(ensureProxy).toHaveBeenCalledWith('kimi-code');
-    expect(result?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:60002');
-    expect(result?.env.ANTHROPIC_API_KEY).toBeUndefined();
-    expect(JSON.stringify(result?.env)).not.toContain('fake-kimi-key');
-  });
-
-  it('Kimi Code lanes throw ProviderAuthError with no CLI login and no key', async () => {
-    const { resolver, ensureProxy } = createHarness({
-      activeProviderId: 'anthropic',
-      kimiCodeAuthed: false,
-    });
-    await expect(resolver.resolve('kimi-code')).rejects.toBeInstanceOf(
-      ProviderAuthError,
-    );
-    expect(ensureProxy).not.toHaveBeenCalled();
-  });
-
-  it('Kimi Code lanes declare the static tier capabilities so effort reaches the runtime', async () => {
-    const { resolver } = createHarness({
-      activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-    });
-    const result = await resolver.resolve('kimi-code');
-    const capabilities =
-      'thinking,interleaved_thinking,effort,xhigh_effort,max_effort';
-    expect(
-      result?.env.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES,
-    ).toBe(capabilities);
-    expect(
-      result?.env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES,
-    ).toBe(capabilities);
-    expect(
-      result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES,
-    ).toBe(capabilities);
-  });
-
   it('an unknown provider id (the retired moonshot) throws without reading a key', async () => {
     const { resolver, authSecrets } = createHarness({
       activeProviderId: 'anthropic',
@@ -309,6 +226,70 @@ describe('ProviderAuthResolver.resolve', () => {
     await expect(resolver.resolve('moonshot')).rejects.toBeInstanceOf(
       ProviderAuthError,
     );
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'github-copilot'])('rejects the retired active Copilot selection (%s) before reading a key', async (requested) => {
+    const { resolver, authSecrets, ensureProxy } = createHarness({
+      activeProviderId: 'github-copilot',
+      providerKeys: { 'github-copilot': 'stale-copilot-key' },
+    });
+    await expect(resolver.resolve(requested)).rejects.toMatchObject({
+      name: 'ProviderAuthError',
+      providerId: 'github-copilot',
+      message: expect.stringContaining('not available in this version'),
+    });
+    expect(authSecrets.getCredential).not.toHaveBeenCalled();
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+    expect(ensureProxy).not.toHaveBeenCalled();
+  });
+
+  it('refuses the native Copilot provider on the Claude SDK auth path', async () => {
+    const { resolver, authSecrets, ensureProxy } = createHarness({
+      activeProviderId: 'copilot-cli',
+    });
+    await expect(resolver.resolve('')).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'copilot-cli',
+    });
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+    expect(ensureProxy).not.toHaveBeenCalled();
+  });
+
+  it('an unknown provider id (the retired kimi-code) throws without reading a key, and never falls back to the default provider host', async () => {
+    // Same fail-closed guard as the `moonshot` case above (TASK_2026_2350):
+    // `kimi-code` is retired from the registry, so `resolve('kimi-code')`
+    // must refuse before `getProviderBaseUrl`/`getProviderAuthEnvVar` can
+    // silently route a stale stored key to the DEFAULT provider's host.
+    const { resolver, authSecrets } = createHarness({
+      activeProviderId: 'anthropic',
+      providerKeys: { 'kimi-code': 'stale-kimi-code-key' },
+    });
+    const attempt = resolver.resolve('kimi-code');
+    await expect(attempt).rejects.toBeInstanceOf(ProviderAuthError);
+    await expect(attempt).rejects.toThrow(
+      "Provider 'kimi-code' is not available in this version of Ptah. Choose a provider in Settings.",
+    );
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses to inherit when the SAVED ACTIVE provider itself is a retired id', async () => {
+    // P1's finding (TASK_2026_2337_6d89): the two `return null` ("ride the
+    // active provider") branches sit ABOVE the registry check, so a session
+    // whose saved anthropicProviderId is a retired id (here kimi-code) must
+    // still refuse on an inherit call, not silently answer "usable".
+    const { resolver, authSecrets } = createHarness({
+      activeProviderId: 'kimi-code',
+      providerKeys: { 'kimi-code': 'stale-kimi-code-key' },
+    });
+    const inherited = resolver.resolve('');
+    await expect(inherited).rejects.toBeInstanceOf(ProviderAuthError);
+    await expect(inherited).rejects.toThrow(
+      "Provider 'kimi-code' is not available in this version of Ptah. Choose a provider in Settings.",
+    );
+
+    const namedActive = resolver.resolve('kimi-code');
+    await expect(namedActive).rejects.toBeInstanceOf(ProviderAuthError);
     expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
   });
 
@@ -335,11 +316,11 @@ describe('ProviderAuthResolver.resolve', () => {
       activeProviderId: 'anthropic',
       proxyUrl: 'http://127.0.0.1:60001',
     });
-    const result = await resolver.resolve('github-copilot');
-    expect(ensureProxy).toHaveBeenCalledWith('github-copilot');
+    const result = await resolver.resolve('openrouter');
+    expect(ensureProxy).toHaveBeenCalledWith('openrouter');
     expect(result?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:60001');
     expect(result?.env.ANTHROPIC_AUTH_TOKEN).toBe(
-      COPILOT_PROXY_TOKEN_PLACEHOLDER,
+      'test-proxy-token',
     );
     expect(result?.baseUrl).toBe('http://127.0.0.1:60001');
   });
@@ -347,9 +328,9 @@ describe('ProviderAuthResolver.resolve', () => {
   it('proxy class throws ProviderAuthError when unauthenticated', async () => {
     const { resolver, ensureProxy } = createHarness({
       activeProviderId: 'anthropic',
-      copilotAuthed: false,
+      openRouterAuthed: false,
     });
-    await expect(resolver.resolve('github-copilot')).rejects.toBeInstanceOf(
+    await expect(resolver.resolve('openrouter')).rejects.toBeInstanceOf(
       ProviderAuthError,
     );
     expect(ensureProxy).not.toHaveBeenCalled();
@@ -374,7 +355,7 @@ describe('ProviderAuthResolver.resolve', () => {
    * `resolveCli()` instead, which is the empty-env path.
    */
   it("curator on the 'claude-cli' provider inherits the ambient login (empty auth env, no tier overrides)", async () => {
-    const { resolver } = createHarness({ activeProviderId: 'kimi-code' });
+    const { resolver } = createHarness({ activeProviderId: 'z-ai' });
     const result = await resolver.resolve('claude-cli');
 
     expect(result).not.toBeNull();
@@ -592,33 +573,33 @@ describe('ProviderAuthResolver — curator tier mapping (TASK_2026_159)', () => 
   it("prefers the user's persisted haiku override over the provider entry default", async () => {
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
       tierOverrides: {
-        'kimi-code': { mainAgent: { haiku: 'kimi-k2-turbo-preview' } },
+        'z-ai': { mainAgent: { haiku: 'kimi-k2-turbo-preview' } },
       },
     });
-    const result = await resolver.resolve('kimi-code');
+    const result = await resolver.resolve('z-ai');
 
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe(
       'kimi-k2-turbo-preview',
     );
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).not.toBe(
-      getAnthropicProvider('kimi-code')?.defaultTiers?.haiku,
+      getAnthropicProvider('z-ai')?.defaultTiers?.haiku,
     );
   });
 
   it('still falls back to the provider entry default for tiers the user has not overridden', async () => {
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
       tierOverrides: {
-        'kimi-code': { mainAgent: { haiku: 'kimi-k2-turbo-preview' } },
+        'z-ai': { mainAgent: { haiku: 'kimi-k2-turbo-preview' } },
       },
     });
-    const result = await resolver.resolve('kimi-code');
+    const result = await resolver.resolve('z-ai');
 
     expect(result?.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe(
-      getAnthropicProvider('kimi-code')?.defaultTiers?.sonnet,
+      getAnthropicProvider('z-ai')?.defaultTiers?.sonnet,
     );
   });
 
@@ -665,39 +646,39 @@ describe('ProviderAuthResolver — tier scope (TASK_2026_180)', () => {
   it("defaults to the 'mainAgent' scope when the caller passes none", async () => {
     const { resolver, getModelTiers } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
     });
 
-    await resolver.resolve('kimi-code');
+    await resolver.resolve('z-ai');
 
-    expect(getModelTiers).toHaveBeenCalledWith('kimi-code', 'mainAgent');
+    expect(getModelTiers).toHaveBeenCalledWith('z-ai', 'mainAgent');
   });
 
   it("forwards an explicit 'lane' scope to the tier lookup", async () => {
     const { resolver, getModelTiers } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
     });
 
-    await resolver.resolve('kimi-code', 'lane');
+    await resolver.resolve('z-ai', 'lane');
 
-    expect(getModelTiers).toHaveBeenCalledWith('kimi-code', 'lane');
-    expect(getModelTiers).not.toHaveBeenCalledWith('kimi-code', 'mainAgent');
+    expect(getModelTiers).toHaveBeenCalledWith('z-ai', 'lane');
+    expect(getModelTiers).not.toHaveBeenCalledWith('z-ai', 'mainAgent');
   });
 
   it("reads the lane mapping, not the user's mainAgent remap", async () => {
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
       tierOverrides: {
-        'kimi-code': {
+        'z-ai': {
           mainAgent: { haiku: 'foreground-haiku' },
           lane: { haiku: 'background-haiku' },
         },
       },
     });
 
-    const result = await resolver.resolve('kimi-code', 'lane');
+    const result = await resolver.resolve('z-ai', 'lane');
 
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('background-haiku');
   });
@@ -711,14 +692,14 @@ describe('ProviderAuthResolver — tier scope (TASK_2026_180)', () => {
   it("falls back to the provider entry's defaultTiers when the lane scope is empty", async () => {
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
       tierOverrides: {
-        'kimi-code': { mainAgent: { haiku: 'foreground-haiku' } },
+        'z-ai': { mainAgent: { haiku: 'foreground-haiku' } },
       },
     });
 
-    const result = await resolver.resolve('kimi-code', 'lane');
-    const defaults = getAnthropicProvider('kimi-code')?.defaultTiers;
+    const result = await resolver.resolve('z-ai', 'lane');
+    const defaults = getAnthropicProvider('z-ai')?.defaultTiers;
 
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe(defaults?.haiku);
     expect(result?.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe(defaults?.sonnet);
@@ -740,13 +721,13 @@ describe('ProviderAuthResolver — tier scope (TASK_2026_180)', () => {
       activeProviderId: 'anthropic',
       proxyUrl: 'http://127.0.0.1:60001',
       tierOverrides: {
-        'github-copilot': {
+        'openrouter': {
           lane: { haiku: 'lane-haiku', sonnet: 'lane-sonnet' },
         },
       },
     });
 
-    const result = await resolver.resolve('github-copilot', 'lane');
+    const result = await resolver.resolve('openrouter', 'lane');
 
     expect(result?.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:60001');
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('lane-haiku');
@@ -803,11 +784,11 @@ describe('ProviderAuthResolver — tier scope (TASK_2026_180)', () => {
     const before = { ...process.env };
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-      tierOverrides: { 'kimi-code': { lane: { haiku: 'lane-haiku' } } },
+      providerKeys: { 'z-ai': 'zai-key' },
+      tierOverrides: { 'z-ai': { lane: { haiku: 'lane-haiku' } } },
     });
 
-    await resolver.resolve('kimi-code', 'lane');
+    await resolver.resolve('z-ai', 'lane');
 
     expect({ ...process.env }).toEqual(before);
   });
@@ -836,59 +817,54 @@ describe('ProviderAuthResolver — live-catalogue tiers for a lane (TASK_2026_26
     for (const knownModelIds of [undefined, [], ['catalogue-new']]) {
       const { resolver } = createHarness({
         activeProviderId: 'anthropic',
-        providerKeys: { 'kimi-code': 'kimi-key' },
-        tierOverrides: { 'kimi-code': { lane: { sonnet: 'user-choice' } } },
-        knownModelIds: knownModelIds && { 'kimi-code': knownModelIds },
-        derivedTiers: { 'kimi-code': { sonnet: 'catalogue-new' } },
+        providerKeys: { 'z-ai': 'zai-key' },
+        tierOverrides: { 'z-ai': { lane: { sonnet: 'user-choice' } } },
+        knownModelIds: knownModelIds && { 'z-ai': knownModelIds },
+        derivedTiers: { 'z-ai': { sonnet: 'catalogue-new' } },
       });
-      const result = await resolver.resolve('kimi-code', 'lane');
+      const result = await resolver.resolve('z-ai', 'lane');
       expect(result?.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('user-choice');
     }
   });
 
   it('keeps a static default without a known live catalog or with static fallback only', async () => {
-    const fallback = getAnthropicProvider('kimi-code')?.defaultTiers?.sonnet;
+    const fallback = getAnthropicProvider('z-ai')?.defaultTiers?.sonnet;
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-      derivedTiers: { 'kimi-code': { sonnet: 'catalogue-new' } },
+      providerKeys: { 'z-ai': 'zai-key' },
+      derivedTiers: { 'z-ai': { sonnet: 'catalogue-new' } },
     });
     expect(
-      (await resolver.resolve('kimi-code', 'lane'))?.env
+      (await resolver.resolve('z-ai', 'lane'))?.env
         .ANTHROPIC_DEFAULT_SONNET_MODEL,
     ).toBe(fallback);
   });
 
   it('keeps a static default when the catalog contains its id with a trailing context suffix', async () => {
-    const fallback = getAnthropicProvider('kimi-code')?.defaultTiers?.sonnet;
-    if (!fallback) throw new Error('Kimi Code fixture needs sonnet');
+    const fallback = getAnthropicProvider('z-ai')?.defaultTiers?.sonnet;
+    if (!fallback) throw new Error('Z.AI fixture needs sonnet');
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-      knownModelIds: { 'kimi-code': [`${fallback}[1m]`] },
-      derivedTiers: { 'kimi-code': { sonnet: 'catalogue-new' } },
+      providerKeys: { 'z-ai': 'zai-key' },
+      knownModelIds: { 'z-ai': [`${fallback}[1m]`] },
+      derivedTiers: { 'z-ai': { sonnet: 'catalogue-new' } },
     });
     expect(
-      (await resolver.resolve('kimi-code', 'lane'))?.env
+      (await resolver.resolve('z-ai', 'lane'))?.env
         .ANTHROPIC_DEFAULT_SONNET_MODEL,
     ).toBe(fallback);
   });
 
-  it('uses a live tier when the static id disappears, logs once, and passes final ids to capability mapping', async () => {
-    const fallback = getAnthropicProvider('kimi-code')?.defaultTiers?.sonnet;
+  it('uses a live tier when the static id disappears and logs once', async () => {
+    const fallback = getAnthropicProvider('z-ai')?.defaultTiers?.sonnet;
     const { resolver, logger } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-      knownModelIds: { 'kimi-code': ['catalogue-new'] },
-      derivedTiers: { 'kimi-code': { sonnet: 'catalogue-new' } },
+      providerKeys: { 'z-ai': 'zai-key' },
+      knownModelIds: { 'z-ai': ['catalogue-new'] },
+      derivedTiers: { 'z-ai': { sonnet: 'catalogue-new' } },
     });
-    const first = await resolver.resolve('kimi-code', 'lane');
+    const first = await resolver.resolve('z-ai', 'lane');
     expect(first?.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('catalogue-new');
-    // Kimi declares its capabilities for every live model, so the live
-    // replacement id carries them too.
-    expect(
-      first?.env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES,
-    ).toBe(getAnthropicProvider('kimi-code')?.liveModelCapabilities?.join(','));
     const replacementWarnings = () =>
       (logger.warn as jest.Mock).mock.calls.filter(
         ([message]) =>
@@ -898,7 +874,7 @@ describe('ProviderAuthResolver — live-catalogue tiers for a lane (TASK_2026_26
       [
         '[provider-auth] tier preference not in live catalog',
         {
-          providerId: 'kimi-code',
+          providerId: 'z-ai',
           tier: 'sonnet',
           preferred: fallback,
           resolved: 'catalogue-new',
@@ -906,19 +882,19 @@ describe('ProviderAuthResolver — live-catalogue tiers for a lane (TASK_2026_26
         },
       ],
     ]);
-    await resolver.resolve('kimi-code', 'lane');
+    await resolver.resolve('z-ai', 'lane');
     expect(replacementWarnings()).toHaveLength(1);
   });
 
   it('keeps a static default when no live tier can replace it', async () => {
-    const fallback = getAnthropicProvider('kimi-code')?.defaultTiers?.sonnet;
+    const fallback = getAnthropicProvider('z-ai')?.defaultTiers?.sonnet;
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-      knownModelIds: { 'kimi-code': ['other-model'] },
+      providerKeys: { 'z-ai': 'zai-key' },
+      knownModelIds: { 'z-ai': ['other-model'] },
     });
     expect(
-      (await resolver.resolve('kimi-code', 'lane'))?.env
+      (await resolver.resolve('z-ai', 'lane'))?.env
         .ANTHROPIC_DEFAULT_SONNET_MODEL,
     ).toBe(fallback);
   });
@@ -952,30 +928,30 @@ describe('ProviderAuthResolver — live-catalogue tiers for a lane (TASK_2026_26
     // writers.
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
-      tierOverrides: { 'kimi-code': { lane: { haiku: 'lane-haiku' } } },
+      providerKeys: { 'z-ai': 'zai-key' },
+      tierOverrides: { 'z-ai': { lane: { haiku: 'lane-haiku' } } },
       derivedTiers: {
-        'kimi-code': { haiku: 'catalogue-haiku', sonnet: 'catalogue-sonnet' },
+        'z-ai': { haiku: 'catalogue-haiku', sonnet: 'catalogue-sonnet' },
       },
     });
 
-    const result = await resolver.resolve('kimi-code', 'lane');
+    const result = await resolver.resolve('z-ai', 'lane');
 
     expect(result?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('lane-haiku');
     expect(result?.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe(
-      getAnthropicProvider('kimi-code')?.defaultTiers?.sonnet,
+      getAnthropicProvider('z-ai')?.defaultTiers?.sonnet,
     );
   });
 
   it('never reaches for a catalogue when the static data already covers every tier', async () => {
-    // Bounded work, and the reason the derivation is consulted lazily: kimi-code
+    // Bounded work, and the reason the derivation is consulted lazily: z-ai
     // declares all three tiers, so there is no hole to fill.
     const { resolver, getLiveDerivedTiers } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
     });
 
-    await resolver.resolve('kimi-code', 'lane');
+    await resolver.resolve('z-ai', 'lane');
 
     expect(getLiveDerivedTiers).not.toHaveBeenCalled();
   });
@@ -1110,11 +1086,11 @@ describe('ProviderAuthResolver.resolve — the quota gate', () => {
     // work on providers that are perfectly healthy.
     const { resolver } = createHarness({
       activeProviderId: 'anthropic',
-      providerKeys: { 'kimi-code': 'kimi-key' },
+      providerKeys: { 'z-ai': 'zai-key' },
       rateLimited: { 'lm-studio': undefined },
     });
 
-    await expect(resolver.resolve('kimi-code', 'lane')).resolves.not.toBeNull();
+    await expect(resolver.resolve('z-ai', 'lane')).resolves.not.toBeNull();
   });
 
   it('re-opens once the cooldown expires', async () => {
@@ -1266,25 +1242,13 @@ describe('ProviderAuthResolver draft endpoints', () => {
     expect(ensureProxy).toHaveBeenCalledWith('lm-studio');
     expect(result.baseUrl).toBe('http://127.0.0.1:51234');
   });
-  it('resolves an oauth draft through the persisted proxy and never the draft URL', async () => {
-    // The draft UI lets the user type a base URL for every mode, but an oauth
-    // provider's credential lives behind the curator proxy — a draft URL
-    // would pair saved tokens with an endpoint that never issued them.
-    const { resolver, ensureProxy } = createHarness({
-      activeProviderId: 'anthropic',
-    });
-    const result = await resolver.buildDraftOverride({
-      providerId: 'github-copilot',
+  it('rejects a retired OAuth draft before attempting to acquire a proxy', async () => {
+    const { resolver, ensureProxy } = createHarness({ activeProviderId: 'anthropic' });
+    await expect(resolver.buildDraftOverride({
+      providerId: 'kimi-code',
       authMode: 'oauth',
-      baseUrl: 'http://draft.example:9999',
-    });
-    expect(ensureProxy).toHaveBeenCalledWith('github-copilot');
-    expect(result.baseUrl).toBe('http://127.0.0.1:51234');
-    expect(result.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:51234');
-    expect(result.env.ANTHROPIC_BASE_URL).not.toBe('http://draft.example:9999');
-    expect(result.env.ANTHROPIC_AUTH_TOKEN).toBe(
-      COPILOT_PROXY_TOKEN_PLACEHOLDER,
-    );
+    })).rejects.toBeInstanceOf(ProviderAuthError);
+    expect(ensureProxy).not.toHaveBeenCalled();
   });
   it('fails closed for an apiKey draft with a retired provider id and no base URL', async () => {
     // `getProviderBaseUrl` falls back to the default provider's host for an id

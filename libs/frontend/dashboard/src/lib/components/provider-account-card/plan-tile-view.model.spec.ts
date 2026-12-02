@@ -58,6 +58,35 @@ describe('plan-tile-view.model', () => {
     ]);
   });
 
+  it('shows the API key auth kind instead of "Subscription quota" for a credential owner', () => {
+    const reading = owner([win()], {
+      owner: {
+        key: 'anthropic#credential:0123456789abcdef',
+        providerId: 'anthropic',
+        identityKind: 'credential',
+        label: 'Anthropic API key',
+      },
+    });
+    expect(buildPlanTile(reading, NOW, TIME).identity).toBe(
+      'API key · pay-as-you-go',
+    );
+  });
+
+  it('keeps the account-activity signal for a credential owner that has activity data', () => {
+    const reading = owner([win()], {
+      owner: {
+        key: 'anthropic#credential:0123456789abcdef',
+        providerId: 'anthropic',
+        identityKind: 'credential',
+        label: 'Anthropic API key',
+      },
+      activity: { lifetimeTokens: '42', dailyUsage: [] },
+    });
+    expect(buildPlanTile(reading, NOW, TIME).identity).toBe(
+      'API key · pay-as-you-go and account activity',
+    );
+  });
+
   it.each(['copilot', 'cursor', 'pi'])(
     'shows no usage source for %s',
     (providerId) => {

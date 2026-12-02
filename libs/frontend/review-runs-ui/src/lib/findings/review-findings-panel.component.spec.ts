@@ -30,4 +30,16 @@ describe('ReviewFindingsPanelComponent', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Broken call');
   });
+  it.each([
+    [null, '0 findings'],
+    [{ completed: 0, total: 0 }, 'Not reviewed: no lens ran'],
+    [{ completed: 0, total: 4 }, 'Not reviewed: no lens ran'],
+    [{ completed: 2, total: 4 }, '0 findings from 2 of 4 lenses (partial review)'],
+  ])('labels the findings total for partial coverage %j (#1519)', (coverage, label) => {
+    const fixture = TestBed.createComponent(ReviewFindingsPanelComponent);
+    fixture.componentRef.setInput('findings', []);
+    fixture.componentRef.setInput('partialCoverage', coverage);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[data-testid="review-findings-total"]').textContent.trim()).toBe(label);
+  });
 });

@@ -3,8 +3,11 @@ import type { MachineVersions } from '@ptah-extension/shared';
 import { displayText } from './display-text';
 import {
   MACHINE_REASON_COPY,
+  MachineCommandValidationError,
   PAIRING_COMMAND,
   READINESS_COMMAND,
+  buildPairingCommand,
+  buildRevokeCommand,
   durationText,
   noWorkerModeCopy,
   reasonNeedsRepair,
@@ -20,6 +23,54 @@ describe('machine copy', () => {
   it('builds the commands from WORKER_REMOTE_COMMAND', () => {
     expect(PAIRING_COMMAND).toBe(`${WORKER_REMOTE_COMMAND} pair`);
     expect(READINESS_COMMAND).toBe(`${WORKER_REMOTE_COMMAND} status`);
+  });
+
+  it('quotes each explicitly selected workspace and fixes the TTL in seconds', () => {
+    const inventory = [
+      'ws_0123456789ab',
+      'ws_1123456789ab',
+      'ws_2123456789ab',
+    ] as const;
+    expect(buildPairingCommand([inventory[2], inventory[0]])).toBe(
+      `${WORKER_REMOTE_COMMAND} pair --workspace 'ws_2123456789ab' --workspace 'ws_0123456789ab' --ttl 600`,
+    );
+  });
+
+  it.each([
+    ['empty', []],
+    ['duplicate', ['ws_0123456789ab', 'ws_0123456789ab']],
+    ['path', ['/home/user/workspace']],
+    ['option', ['--all']],
+    ['apostrophe', ["ws_0123456789ab'; id #"]],
+    ['command substitution', ['$(id)']],
+    ['trailing newline', ['ws_0123456789ab\n']],
+  ] as const)('rejects a workspace selection containing %s', (_name, ids) => {
+    expect(() => buildPairingCommand(ids)).toThrow(
+      new MachineCommandValidationError('invalid-workspace-selection'),
+    );
+    expect(() => buildPairingCommand(ids)).toThrow(MachineCommandValidationError);
+  });
+
+  it('renders the exact worker revoke command with only the quoted public ID', () => {
+    expect(buildRevokeCommand('012345ABCXYZ')).toBe(
+      `${WORKER_REMOTE_COMMAND} grants revoke '012345ABCXYZ'`,
+    );
+  });
+
+  it.each([
+    ['empty', ''],
+    ['option', '--json'],
+    ['apostrophe', "012345ABCXYZ'; id #"],
+    ['trailing newline', '012345ABCXYZ\n'],
+    ['pairing code', '0123ABCD'],
+    ['bearer', 'ptw1.012345ABCXYZ.' + 'A'.repeat(43)],
+  ])('rejects an invalid revoke ID (%s)', (_name, tokenId) => {
+    expect(() => buildRevokeCommand(tokenId)).toThrow(
+      new MachineCommandValidationError('invalid-token-id'),
+    );
+    expect(() => buildRevokeCommand(tokenId)).toThrow(
+      MachineCommandValidationError,
+    );
   });
 
   it('has fixed copy for every reason and repairs only identity and token causes', () => {

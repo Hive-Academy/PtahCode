@@ -108,6 +108,9 @@ asarUnpack:
 extraResources:
   - from: 'renderer'
     to: 'renderer'
+  # OpenSSH runs this local reporter with the desktop executable in Node mode.
+  - from: '../../../apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs'
+    to: 'ssh-host-key-candidate.cjs'
   # kokoro-js voice style vectors (54 `<voice>.bin` files, ~28 MB). kokoro-js
   # loads these with `fs.readFile(path.resolve(<moduleDir>, '../voices/<name>.
   # bin'))` and IGNORES the transformers `env.cacheDir`, so — unlike the model
@@ -199,13 +202,15 @@ appx:
   artifactName: ${productName}-${version}-store.${ext}
 
 linux:
-  # Ship the worker launcher and unit outside app.asar, under resources/bin/.
+  # Ship the worker launcher, unit and tunnel-key helper outside app.asar.
   extraResources:
     - from: '../../../apps/ptah-electron/worker-host'
       to: 'bin'
       filter:
         - 'ptah-worker'
         - 'ptah-worker.service'
+        - 'ptah-tunnel-key'
+        - 'tunnel-key-core.cjs'
   category: Development
   desktop:
     entry:
@@ -227,6 +232,11 @@ linux:
     - '!**/node_modules/@img/sharp-win32-*/**'
     - '!**/node_modules/@img/sharp-libvips-darwin-*/**'
     - '!**/node_modules/@img/sharp-libvips-win32-*/**'
+
+deb:
+  # FPM assigns ownership throughout the payload, including the helper's
+  # parent directories. Stage helper modes from the Linux checkout.
+  fpm: ['--deb-user', 'root', '--deb-group', 'root']
 
 nsis:
   oneClick: false

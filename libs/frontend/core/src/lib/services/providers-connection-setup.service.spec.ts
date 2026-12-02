@@ -411,7 +411,7 @@ describe('ProvidersConnectionSetupService', () => {
     it('does not accept a probe verified for another provider', async () => {
       await service.verifyDraft({
         probeId: 'p1',
-        providerId: 'kimi-code',
+        providerId: 'requesty',
         authMode: 'apiKey',
       });
       await service.connectProvider(draft(), context, hooks);
@@ -562,9 +562,80 @@ describe('ProvidersConnectionSetupService', () => {
       TestBed.tick();
       expect(service.externalAuth().data?.signInState).toBe('idle');
     });
+    it('verifies a Copilot draft through the native status check', async () => {
+      const checkedAt = '2026-11-29T00:00:00.000Z';
+      handlers.set('auth:checkConnection', async () =>
+        success({ status: 'verified', reason: null, checkedAt, latencyMs: null }),
+      );
+      await service.verifyDraft({ providerId: 'copilot-cli', authMode: 'cli', probeId: 'copilot-check' });
+      expect(methods()).toEqual(['auth:checkConnection']);
+      expect(service.verification().data).toMatchObject({
+        probeId: 'copilot-check', outcome: 'verified', checkedAt, modelUsed: null,
+      });
+    });
+
+    it('lets a deferred ACP sign-in pass setup while it stays Not verified', async () => {
+      const checkedAt = '2026-11-29T00:00:00.000Z';
+      handlers.set('auth:checkConnection', async () =>
+        success({ status: 'failed', reason: 'authentication-deferred', checkedAt, latencyMs: null }),
+      );
+      await service.verifyDraft({ providerId: 'antigravity-cli', authMode: 'cli', probeId: 'agy-check' });
+      expect(service.verification().data).toMatchObject({
+        probeId: 'agy-check',
+        outcome: 'verified',
+        authenticationCheckedOnOpen: true,
+        reason: null,
+        detail: 'Not verified. ACP checks sign-in when a session opens.',
+      });
+    });
+
+    it.each([
+      ['signed-out', 'credential-rejected'],
+      ['not-installed', 'unclassified'],
+    ] as const)('keeps a %s provider-session check failed', async (reason, expected) => {
+      handlers.set('auth:checkConnection', async () =>
+        success({ status: 'failed', reason, checkedAt: '2026-11-29T00:00:00.000Z', latencyMs: null }),
+      );
+      await service.verifyDraft({ providerId: 'antigravity-cli', authMode: 'cli', probeId: 'agy-fail' });
+      const data = service.verification().data;
+      expect(data).toMatchObject({ outcome: 'failed', reason: expected });
+      expect(data?.authenticationCheckedOnOpen).toBeUndefined();
+    });
+
+    it('refreshes Copilot through the host before reading sign-in on Check again', async () => {
+      let terminalSignedIn = false;
+      let cachedSignedIn = false;
+      handlers.set('auth:checkConnection', async () => {
+        cachedSignedIn = terminalSignedIn;
+        return success({
+          status: cachedSignedIn ? 'verified' : 'failed',
+          reason: cachedSignedIn ? null : 'signed-out',
+          checkedAt: '2026-11-29T00:00:00.000Z',
+          latencyMs: null,
+        });
+      });
+      handlers.set('auth:getAuthStatus', async () => success({
+        providerSessionStatus: {
+          copilot: { installed: true, authenticated: cachedSignedIn, signInHint: 'Run copilot then /login.' },
+        },
+      }));
+
+      terminalSignedIn = true;
+      await service.performExternalAuth('copilot-cli', 'cli-check', hooks);
+      expect(service.externalAuth().data?.signInState).toBe('signed-in');
+
+      terminalSignedIn = false;
+      await service.performExternalAuth('copilot-cli', 'cli-check', hooks);
+      expect(service.externalAuth().data?.signInState).toBe('idle');
+      expect(methods()).toEqual([
+        'auth:checkConnection', 'auth:getAuthStatus',
+        'auth:checkConnection', 'auth:getAuthStatus',
+      ]);
+    });
+
     it('explains unsupported actions without calling the host', async () => {
       await service.performExternalAuth(
-        'github-copilot',
+        'copilot-cli',
         'sign-in-cancel',
         hooks,
       );
@@ -576,18 +647,13 @@ describe('ProvidersConnectionSetupService', () => {
     });
 
     it('confirms a sign-in from the auth status, then re-reads connections and route', async () => {
-      handlers.set('auth:copilotLogin', async () => success({ success: true }));
       handlers.set('auth:getAuthStatus', async () =>
-        success({ copilotAuthenticated: true }),
+        success({ providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } } }),
       );
-      await service.performExternalAuth('github-copilot', 'sign-in', hooks);
-      expect(call).toHaveBeenCalledWith(
-        'auth:copilotLogin',
-        {},
-        { timeout: 310000 },
-      );
+      await service.performExternalAuth('copilot-cli', 'sign-in', hooks);
+      expect(methods()).toEqual(['auth:getAuthStatus']);
       expect(service.externalAuth().data).toMatchObject({
-        providerId: 'github-copilot',
+        providerId: 'copilot-cli',
         signInState: 'signed-in',
       });
       expect(events).toEqual(['refreshConnections', 'refreshRoute']);
@@ -618,311 +684,6 @@ describe('ProvidersConnectionSetupService', () => {
         expect(events).toEqual(['refreshConnections', 'refreshRoute']);
       },
     );
-  });
-
-  describe('in-app Kimi Code sign-in', () => {
-    const push = (payload: unknown) =>
-      service.handleMessage({ type: 'auth:kimiCodeLoginStatus', payload });
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-    it('handles only the Kimi Code sign-in push', () => {
-      expect(service.handledMessageTypes).toEqual(['auth:kimiCodeLoginStatus']);
-    });
-
-    it('starts the login, shows the link and code, then confirms the sign-in and re-reads the page', async () => {
-      handlers.set('auth:kimiCodeLogin', async () =>
-        success({ success: true, state: { status: 'starting' } }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      expect(call).toHaveBeenCalledWith('auth:kimiCodeLogin', {}, undefined);
-      expect(service.kimiCodeLogin()).toEqual({ status: 'starting' });
-      expect(service.externalAuth().data).toMatchObject({
-        providerId: 'kimi-code',
-        signInState: 'in-flight',
-      });
-      // No terminal launch, no auth read before the sign-in ends.
-      expect(methods()).toEqual(['auth:kimiCodeLogin']);
-
-      push({
-        status: 'awaiting-browser',
-        verificationUrl: 'https://auth.example.test/device?code=FAKE-1234',
-        userCode: 'FAKE-1234',
-        browserOpened: true,
-      });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({
-        status: 'awaiting-browser',
-        verificationUrl: 'https://auth.example.test/device?code=FAKE-1234',
-        userCode: 'FAKE-1234',
-        browserOpened: true,
-      });
-
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: true, kimiCodeTokenStale: false }),
-      );
-      push({ status: 'succeeded' });
-      await settle();
-      expect(call).toHaveBeenCalledWith(
-        'auth:getAuthStatus',
-        { providerId: 'kimi-code' },
-        undefined,
-      );
-      expect(service.externalAuth().data).toMatchObject({
-        providerId: 'kimi-code',
-        signInState: 'signed-in',
-        message: 'Sign-in detected. Verify the connection before using it.',
-      });
-      expect(refreshSharedAuth).toHaveBeenCalledTimes(1);
-      expect(hooks.refreshAuthStatus).not.toHaveBeenCalled();
-      expect(events).toEqual([
-        'refreshAuthStatus',
-        'refreshConnections',
-        'refreshRoute',
-      ]);
-
-      // A repeated final push ends nothing twice.
-      push({ status: 'succeeded' });
-      await settle();
-      expect(refreshSharedAuth).toHaveBeenCalledTimes(1);
-    });
-
-    it('does not claim a finished login that the auth status does not confirm', async () => {
-      handlers.set('auth:kimiCodeLogin', async () =>
-        success({ success: true, state: { status: 'succeeded' } }),
-      );
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: true, kimiCodeTokenStale: true }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      expect(service.externalAuth().data).toMatchObject({
-        signInState: 'idle',
-      });
-      expect(service.externalAuth().data?.message).toContain('kimi login');
-    });
-
-    it('shows a missing CLI as a failed start with the host fixed copy', async () => {
-      handlers.set('auth:kimiCodeLogin', async () =>
-        success({
-          success: false,
-          error: 'Kimi Code CLI is not installed.',
-          state: {
-            status: 'failed',
-            errorCode: 'not-installed',
-            error: 'Kimi Code CLI is not installed.',
-          },
-        }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      // Only the code is kept; the UI shows its own copy for it.
-      expect(service.kimiCodeLogin()).toEqual({
-        status: 'failed',
-        errorCode: 'not-installed',
-      });
-      expect(service.externalAuth().data?.signInState).toBe('failed');
-      expect(events).toEqual([]);
-    });
-
-    it('a failed start RPC keeps no text, never the transport error', async () => {
-      handlers.set('auth:kimiCodeLogin', async () => {
-        throw new Error('spawn ENOENT /home/someone/.kimi-code/bin/kimi');
-      });
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      expect(service.kimiCodeLogin()).toEqual({ status: 'failed' });
-      expect(service.externalAuth().data?.signInState).toBe('failed');
-    });
-
-    it('a host error string never enters view state', async () => {
-      push({ status: 'failed', errorCode: 'exited', error: 'fake-secret-text' });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({
-        status: 'failed',
-        errorCode: 'exited',
-      });
-      expect(JSON.stringify(service.externalAuth())).not.toContain(
-        'fake-secret-text',
-      );
-    });
-
-    it('a sign-in that ends after a reload refreshes shared auth and the loaded page once', async () => {
-      // Fresh service (reload): no local start; the Providers page registered itself on open.
-      service.registerKimiLoginOwner(hooks);
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: true, kimiCodeTokenStale: false }),
-      );
-      push({ status: 'awaiting-browser', userCode: 'FAKE-1234' });
-      await settle();
-      push({ status: 'succeeded' });
-      await settle();
-      expect(methods()).toEqual(['auth:getAuthStatus']);
-      expect(service.externalAuth().data?.signInState).toBe('signed-in');
-      expect(refreshSharedAuth).toHaveBeenCalledTimes(1);
-      expect(events).toEqual([
-        'refreshAuthStatus',
-        'refreshConnections',
-        'refreshRoute',
-      ]);
-    });
-
-    it('refreshes shared auth on success even when no Providers page is loaded', async () => {
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: true }),
-      );
-      push({ status: 'succeeded' });
-      await settle();
-      expect(refreshSharedAuth).toHaveBeenCalledTimes(1);
-      expect(events).toEqual(['refreshAuthStatus']);
-    });
-
-    it('keeps a final phase until a new start: an old push neither reopens nor re-finishes it', async () => {
-      service.registerKimiLoginOwner(hooks);
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: true }),
-      );
-      push({ status: 'succeeded' });
-      await settle();
-      push({ status: 'awaiting-browser', userCode: 'FAKE-OLD' });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({ status: 'succeeded' });
-      expect(service.externalAuth().data?.signInState).toBe('signed-in');
-      push({ status: 'succeeded' });
-      push({ status: 'failed', errorCode: 'exited' });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({ status: 'succeeded' });
-      expect(refreshSharedAuth).toHaveBeenCalledTimes(1);
-      expect(methods()).toEqual(['auth:getAuthStatus']);
-
-      // An explicit new start resets it.
-      handlers.set('auth:kimiCodeLogin', async () =>
-        success({ success: true, state: { status: 'starting' } }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      push({ status: 'awaiting-browser', userCode: 'FAKE-NEW' });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({
-        status: 'awaiting-browser',
-        userCode: 'FAKE-NEW',
-      });
-    });
-
-    it('a start that rejects after a success push keeps the success', async () => {
-      const reply = deferred<RpcResult<unknown>>();
-      handlers.set('auth:kimiCodeLogin', () => reply.promise);
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: true }),
-      );
-      const started = service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      push({ status: 'succeeded' });
-      await settle();
-      reply.resolve(new RpcResult(false, undefined, 'fake-secret-text'));
-      await started;
-      expect(service.kimiCodeLogin()).toEqual({ status: 'succeeded' });
-      expect(service.externalAuth().data?.signInState).toBe('signed-in');
-      expect(refreshSharedAuth).toHaveBeenCalledTimes(1);
-    });
-
-    it('a failed start response cannot replace a push that arrived while it was pending', async () => {
-      const reply = deferred<RpcResult<unknown>>();
-      handlers.set('auth:kimiCodeLogin', () => reply.promise);
-      const started = service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      push({ status: 'cancelled' });
-      await settle();
-      reply.resolve(success({ success: false, error: 'fake-secret-text' }));
-      await started;
-      expect(service.kimiCodeLogin()).toEqual({ status: 'cancelled' });
-      expect(service.externalAuth().data?.signInState).toBe('idle');
-    });
-
-    it('discards a start response that settles after a newer start', async () => {
-      const first = deferred<RpcResult<unknown>>();
-      const second = deferred<RpcResult<unknown>>();
-      const replies = [first.promise, second.promise];
-      handlers.set('auth:kimiCodeLogin', () => replies.shift() ?? first.promise);
-      const older = service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      const newer = service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      second.resolve(
-        success({
-          success: true,
-          state: { status: 'awaiting-browser', userCode: 'FAKE-NEW' },
-        }),
-      );
-      await newer;
-      first.resolve(success({ success: false }));
-      await older;
-      expect(service.kimiCodeLogin()).toEqual({
-        status: 'awaiting-browser',
-        userCode: 'FAKE-NEW',
-      });
-      expect(service.externalAuth().data?.signInState).toBe('in-flight');
-    });
-
-    it('clears a stale running phase when the host had no sign-in to cancel', async () => {
-      push({ status: 'awaiting-browser', userCode: 'FAKE-1234' });
-      await settle();
-      handlers.set('auth:kimiCodeLoginCancel', async () =>
-        success({ cancelled: false }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in-cancel', hooks);
-      expect(service.kimiCodeLogin()).toBeNull();
-      expect(service.externalAuth().data?.signInState).toBe('idle');
-    });
-
-    it('cancels through the host; the cancelled push ends the sign-in', async () => {
-      handlers.set('auth:kimiCodeLogin', async () =>
-        success({ success: true, state: { status: 'awaiting-browser' } }),
-      );
-      handlers.set('auth:kimiCodeLoginCancel', async () =>
-        success({ cancelled: true }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      await service.performExternalAuth('kimi-code', 'sign-in-cancel', hooks);
-      expect(call).toHaveBeenCalledWith(
-        'auth:kimiCodeLoginCancel',
-        {},
-        undefined,
-      );
-      push({ status: 'cancelled', error: 'Sign-in cancelled.' });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({ status: 'cancelled' });
-      expect(service.externalAuth().data?.signInState).toBe('idle');
-      expect(events).toEqual([]);
-    });
-
-    it('drops malformed pushes, non-https links and an older phase', async () => {
-      handlers.set('auth:kimiCodeLogin', async () =>
-        success({ success: true, state: { status: 'starting' } }),
-      );
-      await service.performExternalAuth('kimi-code', 'sign-in', hooks);
-      push({ status: 'logged-in' });
-      push('awaiting-browser');
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({ status: 'starting' });
-      push({
-        status: 'awaiting-browser',
-        verificationUrl: 'javascript:alert(1)',
-        userCode: 'FAKE-0000',
-      });
-      await settle();
-      expect(service.kimiCodeLogin()).toEqual({
-        status: 'awaiting-browser',
-        userCode: 'FAKE-0000',
-      });
-      push({ status: 'starting' });
-      await settle();
-      expect(service.kimiCodeLogin()?.status).toBe('awaiting-browser');
-    });
-
-    it('Check again re-reads the status without starting a login', async () => {
-      handlers.set('auth:getAuthStatus', async () =>
-        success({ kimiCodeAuthenticated: false }),
-      );
-      await service.performExternalAuth('kimi-code', 'cli-check', hooks);
-      expect(methods()).toEqual(['auth:getAuthStatus']);
-      expect(service.externalAuth().data).toMatchObject({
-        providerId: 'kimi-code',
-        signInState: 'idle',
-      });
-      expect(service.externalAuth().data?.message).toContain('kimi login');
-    });
   });
 
   describe('writes for the redesigned surface (Component 7)', () => {
@@ -974,16 +735,6 @@ describe('ProvidersConnectionSetupService', () => {
         readBack: 'auth:getAuthStatus',
         matches: { hasApiKey: false },
         mismatches: { hasApiKey: true },
-      },
-      {
-        name: 'disconnectCopilot',
-        run: () => service.disconnectCopilot(context, hooks),
-        write: 'auth:copilotLogout',
-        ok: { success: true },
-        rejected: { success: false },
-        readBack: 'auth:getAuthStatus',
-        matches: { copilotAuthenticated: false },
-        mismatches: { copilotAuthenticated: true },
       },
       {
         name: 'removeCustomEntry',
@@ -1141,7 +892,6 @@ describe('ProvidersConnectionSetupService', () => {
       await verified('ollama');
       const refused = await Promise.all([
         service.deleteStoredKey('openrouter', context, hooks),
-        service.disconnectCopilot(context, hooks),
         service.removeCustomEntry('first', context, hooks),
         service.updateCustomEntryFields('x', { helpUrl: '' }, context, hooks),
         service.updateCustomEntryEndpoint(
@@ -1159,7 +909,7 @@ describe('ProvidersConnectionSetupService', () => {
           hooks,
         ),
       ]);
-      expect(refused).toEqual([false, false, false, false, false, false]);
+      expect(refused).toEqual([false, false, false, false, false]);
       expect(commits.commit().status).toBe('saving');
       expect(methods()).toEqual([]);
       release();
@@ -1357,10 +1107,10 @@ describe('ProvidersConnectionSetupService', () => {
     );
 
     it.each([
-      ['a built-in API-key connection', 'kimi-code'],
+      ['a built-in API-key connection', 'requesty'],
       ['the Claude API key', 'anthropic'],
       ['the Claude CLI', 'claude-cli'],
-      ['GitHub Copilot', 'github-copilot'],
+      ['GitHub Copilot', 'copilot-cli'],
       ['OpenAI Codex', 'openai-codex'],
     ])(
       'checks %s on the host, then re-reads the route that carries the record',
@@ -1372,7 +1122,7 @@ describe('ProvidersConnectionSetupService', () => {
         });
         hooks = {
           ...hooks,
-          refreshRoute: async () => void order.push('refreshRoute'),
+          refreshRoute: jest.fn(async () => void order.push('refreshRoute')),
         };
         await service.checkConnection(providerId, hooks);
         expect(call).toHaveBeenCalledWith(
@@ -1381,6 +1131,9 @@ describe('ProvidersConnectionSetupService', () => {
           { timeout: 35000 },
         );
         expect(order).toEqual(['check', 'refreshRoute']);
+        expect(hooks.refreshRoute).toHaveBeenCalledWith(
+          ...(providerId === 'claude-cli' ? [false] : []),
+        );
         expect(service.connectionCheck()).toEqual({
           providerId,
           status: 'done',
@@ -1423,10 +1176,10 @@ describe('ProvidersConnectionSetupService', () => {
     it('reads "checking" until the route re-read finished', async () => {
       const reread = deferred<void>();
       hooks = { ...hooks, refreshRoute: () => reread.promise };
-      const running = service.checkConnection('kimi-code', hooks);
+      const running = service.checkConnection('requesty', hooks);
       await Promise.resolve();
       expect(service.connectionCheck()).toEqual({
-        providerId: 'kimi-code',
+        providerId: 'requesty',
         status: 'checking',
       });
       await new Promise((done) => setTimeout(done, 0));
@@ -1442,9 +1195,9 @@ describe('ProvidersConnectionSetupService', () => {
         async () =>
           new RpcResult(false, undefined, 'raw host error sk-secret-123'),
       );
-      await service.checkConnection('kimi-code', hooks);
+      await service.checkConnection('requesty', hooks);
       expect(service.connectionCheck()).toEqual({
-        providerId: 'kimi-code',
+        providerId: 'requesty',
         status: 'failed',
       });
       expect(JSON.stringify(service.connectionCheck())).not.toContain(
@@ -1456,11 +1209,11 @@ describe('ProvidersConnectionSetupService', () => {
     it('the latest check wins: an earlier one that settles late publishes nothing', async () => {
       const slow = deferred<RpcResult<unknown>>();
       handlers.set('auth:checkConnection', (params) =>
-        (params as { providerId: string }).providerId === 'kimi-code'
+        (params as { providerId: string }).providerId === 'requesty'
           ? slow.promise
           : Promise.resolve(success(record)),
       );
-      const first = service.checkConnection('kimi-code', hooks);
+      const first = service.checkConnection('requesty', hooks);
       await service.checkConnection('z-ai', hooks);
       slow.resolve(new RpcResult(false, undefined, 'late failure'));
       await first;

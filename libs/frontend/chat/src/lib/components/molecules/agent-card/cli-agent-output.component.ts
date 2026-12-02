@@ -1,3 +1,4 @@
+import { CurrencyPipe } from '@angular/common';
 import {
   afterNextRender,
   Component,
@@ -86,7 +87,7 @@ function withUserEchoes(
 @Component({
   selector: 'ptah-cli-agent-output',
   standalone: true,
-  imports: [LaneTranscriptComponent, AgentCardOutputComponent],
+  imports: [CurrencyPipe, LaneTranscriptComponent, AgentCardOutputComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
@@ -124,7 +125,7 @@ function withUserEchoes(
           }
           @if (stats.costUsd !== undefined) {
             <span class="text-[9px] font-mono text-warning/70">
-              {{ usage()?.partial ? '≥ ' : '' }}{{ '$' + stats.costUsd.toFixed(4) }}
+              {{ usage()?.partial ? '≥ ' : '' }}{{ stats.costUsd | currency: 'USD': 'symbol': '1.4-4' }}
             </span>
           }
           @if (

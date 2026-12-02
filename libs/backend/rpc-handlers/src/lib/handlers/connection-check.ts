@@ -10,16 +10,12 @@
  * - Custom entries run the same round trip as `provider:testCustomEntry`
  *   (`probeCustomProvider` with the stored key), so both write one verdict.
  * - Sign-in and CLI connections (Copilot, Codex, Claude CLI) are checked by
- *   their existing token read or CLI detection. No request is made, so they
+ *   their existing token read or CLI authentication status. No model request is made, so they
  *   record `latencyMs: null`.
  * - Provider-session connections (Antigravity) answer from the host's
  *   provider-session auth status row (install and sign-in, read from disk).
- *   No agent process is spawned and no model turn is sent, so they record
- *   `latencyMs: null`; a host that does not admit the profile has no row and
- *   records `not-installed`.
- * - Kimi Code is checked by the credential that serves it: a CLI sign-in by
- *   its token read and refresh (no request), the stored-key fallback by the
- *   stored-key probe above.
+ *   Copilot can initialize an ACP session to check sign-in without a prompt.
+ *   These checks record `latencyMs: null`. Missing profiles record `not-installed`.
  *
  * Every outcome is recorded in {@link ConnectionCheckRecorder} and returned.
  * A check never rejects: a probe that throws records `failed`/`unclassified`.
@@ -34,12 +30,10 @@
  */
 
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { ClaudeCliDetector } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
+  ClaudeAmbientLoginStatusReader,
   DraftVerificationService,
   ICodexAuthService,
-  IKimiCodeAuthService,
 } from '@ptah-extension/auth-providers';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
@@ -68,15 +62,11 @@ import {
 export type ConnectionCheckKind =
   | 'apiKey'
   | 'custom'
-  | 'copilot'
   | 'codex'
-  | 'kimi-code'
   | 'claude-cli'
   | 'provider-session';
 
-const COPILOT_PROVIDER_ID = 'github-copilot';
 const CODEX_PROVIDER_ID = 'openai-codex';
-const KIMI_CODE_PROVIDER_ID = 'kimi-code';
 
 /** Classify a saved connection. `undefined` = unknown id; `null` = no check (local servers). */
 export function connectionCheckKind(
@@ -87,9 +77,7 @@ export function connectionCheckKind(
   if (!provider) return undefined;
   if (provider.nativeAuth) return 'claude-cli';
   if (getProviderSessionProfile(provider.id)) return 'provider-session';
-  if (provider.id === COPILOT_PROVIDER_ID) return 'copilot';
   if (provider.id === CODEX_PROVIDER_ID) return 'codex';
-  if (provider.id === KIMI_CODE_PROVIDER_ID) return 'kimi-code';
   if (provider.isCustom) return 'custom';
   // Local servers and key-optional routes (e.g. Ollama Cloud) have no stored-key check.
   return (provider.authType ?? 'apiKey') === 'apiKey' && !provider.isLocal
@@ -100,13 +88,8 @@ export function connectionCheckKind(
 export interface ConnectionCheckerDeps {
   readonly recorder: ConnectionCheckRecorder;
   readonly draftVerification: Pick<DraftVerificationService, 'verify'>;
-  readonly copilotAuth: Pick<CopilotAuthService, 'isAuthenticated'>;
   readonly codexAuth: Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>;
-  readonly kimiCodeAuth: Pick<
-    IKimiCodeAuthService,
-    'getStatus' | 'ensureFresh' | 'clearCache'
-  >;
-  readonly cliDetector: Pick<ClaudeCliDetector, 'performHealthCheck'>;
+  readonly ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>;
   /** The provider-session auth rows; absent on a host that admits no profile. */
   readonly providerSessionAuth?: Pick<ProviderSessionAuthStatusProbe, 'probe'>;
   /** Stored key of a custom entry, for its probe (`IAuthSecretsService.getProviderKey`). */
@@ -204,32 +187,31 @@ export class ConnectionChecker {
           ),
         );
       }
-      case 'copilot':
-        return (await this.deps.copilotAuth.isAuthenticated())
-          ? verified(null)
-          : failedCheck('signed-out');
       case 'codex': {
-        // An explicit check re-reads ~/.codex/auth.json instead of the cache.
+        // An explicit check requests a fresh account snapshot.
         this.deps.codexAuth.clearCache();
         const token = await this.deps.codexAuth.getTokenStatus();
+        if (token.unavailable) return failedCheck('unclassified');
         return token.authenticated && !token.stale
           ? verified(null)
           : failedCheck('signed-out');
       }
-      case 'kimi-code':
-        return this.probeKimiCode(providerId, sequence);
-      case 'claude-cli':
-        return (await this.deps.cliDetector.performHealthCheck()).available
-          ? verified(null)
-          : failedCheck('not-installed');
+      case 'claude-cli': {
+        const status = await this.deps.ambientLogin?.read({ refresh: true });
+        if (status?.state === 'connected') return verified(null);
+        if (status?.state === 'signed-out') return failedCheck('signed-out');
+        if (status?.reason === 'cli-missing') return failedCheck('not-installed');
+        if (status?.reason === 'timeout') return failedCheck('timeout');
+        return failedCheck('unclassified');
+      }
       case 'provider-session':
         return this.probeProviderSession(providerId);
     }
   }
 
   /**
-   * A provider session is checked using its auth status row. Profiles that
-   * authenticate on open report that the check is deferred to ACP.
+   * A provider session may defer sign-in until ACP opens. An explicit Copilot
+   * check refreshes sign-in with a bounded ACP open and close, without a prompt.
    */
   private async probeProviderSession(
     providerId: string,
@@ -237,46 +219,11 @@ export class ConnectionChecker {
     const profile = getProviderSessionProfile(providerId);
     const row =
       profile && this.deps.providerSessionAuth
-        ? (await this.deps.providerSessionAuth.probe())[profile]
+        ? (await this.deps.providerSessionAuth.probe({ refreshProfile: profile }))[profile]
         : undefined;
+    if (row?.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
     if (!row?.installed) return failedCheck('not-installed');
-    if (row.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
     return row.authenticated ? verified(null) : failedCheck('signed-out');
-  }
-
-  /**
-   * Kimi Code: the credential that serves requests decides the check. A CLI
-   * sign-in is re-read from disk and refreshed (no inference request); the
-   * stored-key fallback gets the same real round trip as every API-key
-   * connection, against the direct endpoint.
-   */
-  private async probeKimiCode(
-    providerId: string,
-    sequence: number,
-  ): Promise<ConnectionCheckRecord> {
-    const { kimiCodeAuth } = this.deps;
-    kimiCodeAuth.clearCache();
-    const status = await kimiCodeAuth.getStatus();
-    if (status.credentialSource === 'cli-login') {
-      if (await kimiCodeAuth.ensureFresh()) return verified(null);
-      // The sign-in is not ready (rejected, or a transient refresh failure
-      // left it expired). Requests then fall back to the stored key, so a
-      // stored key is verified directly. The status still says `cli-login`
-      // after a transient failure, so the key's presence decides, not the
-      // reported source.
-      const after = await kimiCodeAuth.getStatus();
-      if (!after.hasApiKey) return failedCheck('signed-out');
-    } else if (status.credentialSource === 'none') {
-      return failedCheck('signed-out');
-    }
-    return fromDraftProbe(
-      await this.deps.draftVerification.verify({
-        probeId: `connection-check:${providerId}:${sequence}`,
-        providerId,
-        authMode: 'apiKey',
-        credential: { kind: 'stored' },
-      }),
-    );
   }
 }
 

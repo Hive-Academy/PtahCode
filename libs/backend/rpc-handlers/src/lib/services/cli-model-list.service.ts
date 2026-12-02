@@ -5,10 +5,6 @@ import type {
   CliModelInfo,
 } from '@ptah-extension/cli-agent-runtime';
 import type { IModelDiscovery } from '@ptah-extension/platform-core';
-import {
-  AUTH_PROVIDERS_TOKENS,
-  type CopilotAuthService,
-} from '@ptah-extension/auth-providers';
 import type {
   AgentModelEntry,
   AgentModelProvider,
@@ -34,8 +30,6 @@ export class CliModelListService {
     private readonly cliDetection: CliDetectionService,
     @inject(TOKENS.MODEL_DISCOVERY)
     private readonly modelDiscovery: IModelDiscovery,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuthService: CopilotAuthService,
   ) {}
 
   async listAll(): Promise<CliModels> {
@@ -88,21 +82,17 @@ export class CliModelListService {
     // therefore always provider-reported; there is no other Codex source.
     const codex = modelMap['codex'] ?? [];
     const codexReported = codex.length > 0;
-    // Hosts with a Language Model API (VS Code) report the models the user
-    // actually has. Elsewhere the signed-in Copilot account's /models list
-    // does; the adapter's own `listModels()` answer (empty for Copilot) is
-    // used only when neither answers.
-    let copilot = await this.getCopilotModelsFromHost();
-    if (copilot.length === 0) copilot = await this.getCopilotModelsFromAuth();
+    // Editor hosts supply their own language model catalog. Electron and the
+    // CLI host get Copilot models from the lane adapter's ACP catalog.
+    const hostCopilot = await this.getCopilotModelsFromHost();
+    const copilot = hostCopilot.length > 0 ? hostCopilot : (modelMap['copilot'] ?? []);
     const copilotReported = copilot.length > 0;
-    if (!copilotReported) {
-      copilot = modelMap['copilot'] ?? [];
-    }
     const cursor = modelMap['cursor'] ?? [];
     const antigravity = modelMap['antigravity'] ?? [];
     const opencode = modelMap['opencode'] ?? [];
     const pi = modelMap['pi'] ?? [];
     const grok = modelMap['grok'] ?? [];
+    const kimi = modelMap['kimi'] ?? [];
     // The system Claude lane's list comes from `ClaudeCliAdapter.listModels()`
     // (the ambient native Claude model service) via detection; empty when the
     // Claude Agent SDK is not installed.
@@ -116,6 +106,7 @@ export class CliModelListService {
       opencode,
       pi,
       grok,
+      kimi,
       claude,
     };
 
@@ -136,25 +127,6 @@ export class CliModelListService {
     } catch {
       // degradation-audit: optional-capability - the host Language Model API
       // is optional; an empty list lets the next live source answer.
-      return [];
-    }
-  }
-
-  /**
-   * Copilot models for the signed-in Copilot account, from its /models
-   * endpoint. Empty when not signed in or offline.
-   */
-  private async getCopilotModelsFromAuth(): Promise<CliModelInfo[]> {
-    try {
-      const models = await this.copilotAuthService.listModels();
-      return models.map((model) => ({
-        id: model.id,
-        name: model.name || this.formatModelDisplayName(model.id),
-      }));
-    } catch {
-      // degradation-audit: optional-capability - the Copilot /models endpoint
-      // needs a signed-in, online account; an empty list leaves the adapter's
-      // own list (empty for Copilot) as the answer.
       return [];
     }
   }

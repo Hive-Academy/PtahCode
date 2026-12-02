@@ -407,6 +407,7 @@ export {
   type ProcessRunResult,
 } from './utils/run-process-to-completion';
 export { WindowsOrphanDescendants, queryWindowsProcesses, type ProcessQuery } from './utils/windows-orphan-descendants';
+export { ProcessTerminationError, terminateProcessHandle } from './utils/terminate-process-handle';
 export { defaultOrphanCleanupDependencies, scheduleWindowsOrphanCleanup, type OrphanCleanupDependencies } from './utils/windows-orphan-cleanup';
 export {
   createExecutableEditorDefinitions,

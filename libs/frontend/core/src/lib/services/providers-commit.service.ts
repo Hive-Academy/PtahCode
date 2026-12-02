@@ -334,7 +334,6 @@ export class ProvidersCommitService {
       'disabledClis',
       'preferredAgentOrder',
       'maxConcurrentAgents',
-      'copilotAutoApprove',
       'subagentPromptCacheTtl',
     ] as const) {
       const value = patch.orchestration?.[field];
@@ -380,15 +379,8 @@ export class ProvidersCommitService {
         write: async () => {
           switch (command.action) {
             case 'create':
-              // The host contract for Copilot-backed instances: OAuth instances carry this non-secret marker.
               return (
-                await this.require('ptahCli:create', {
-                  ...command.params,
-                  apiKey:
-                    command.params.providerId === 'github-copilot'
-                      ? 'copilot-oauth'
-                      : command.params.apiKey,
-                })
+                await this.require('ptahCli:create', command.params)
               ).success;
             case 'update':
               return (await this.require('ptahCli:update', command.params))

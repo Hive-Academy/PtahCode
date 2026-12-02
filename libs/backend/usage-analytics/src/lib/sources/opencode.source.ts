@@ -77,8 +77,8 @@ export class OpenCodeSource implements UsageSource {
         if (!workspaceMatches(root, workspacePath)) continue;
         const value = entry.data;
         const provider = value.providerID ?? value.model?.providerID ?? 'unknown';
-        const model = value.modelID ?? value.model?.modelID ?? 'unknown';
-        contributions.push({ key: row.data.id, timestampMs: value.time.created, sessionId: row.data.sessionId, sessionTitle: row.data.sessionTitle ?? "Session " + row.data.sessionId.slice(0, 8), providerId: 'opencode', modelId: `${provider}/${model}`, modelProviderId: provider, workspaceRoot: root, inputUncachedTokens: value.tokens.input, cacheReadTokens: value.tokens.cache?.read ?? 0, cacheWriteTokens: value.tokens.cache?.write ?? 0, outputTokens: value.tokens.output, ...(value.cost !== undefined && value.cost > 0 ? { reportedCostUsd: value.cost } : {}), requestCount: 1, sourceId: 'opencode' });
+        const model = value.modelID ?? value.model?.modelID;
+        contributions.push({ key: row.data.id, timestampMs: value.time.created, sessionId: row.data.sessionId, sessionTitle: row.data.sessionTitle ?? "Session " + row.data.sessionId.slice(0, 8), providerId: 'opencode', modelId: model ? `${provider}/${model}` : '', modelProviderId: provider, workspaceRoot: root, inputUncachedTokens: value.tokens.input, cacheReadTokens: value.tokens.cache?.read ?? 0, cacheWriteTokens: value.tokens.cache?.write ?? 0, outputTokens: value.tokens.output, ...(value.cost !== undefined && value.cost > 0 ? { reportedCostUsd: value.cost } : {}), requestCount: 1, sourceId: 'opencode' });
       }
       const result: UsageSourceResult = { contributions, status: { sourceId: 'opencode', status: partial || malformed ? 'partial' : 'complete', scannedFiles: 1, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : stalled ? 'Paging cursor stalled' : 'Query limit or workspace metadata incomplete' } : {}) } };
       if (!signal?.aborted && !stalled) {

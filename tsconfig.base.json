@@ -157,6 +157,9 @@
       "@ptah-extension/git-ui/diff-renderer": [
         "./libs/frontend/git-ui/src/diff-renderer.ts"
       ],
+      "@ptah-extension/git-ui/open-in": [
+        "./libs/frontend/git-ui/src/open-in.ts"
+      ],
       "@ptah-extension/platform-cli": [
         "./libs/backend/platform-cli/src/index.ts"
       ],

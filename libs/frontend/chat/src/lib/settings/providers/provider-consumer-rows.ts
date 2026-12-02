@@ -1,6 +1,8 @@
 import {
   PROVIDER_SESSION_PROVIDER_IDS,
   getAnthropicProvider,
+  retiredProviderSuccessor,
+  unknownSetupProviderDetail,
   type ProviderModelTier,
   type SetupPairState,
 } from '@ptah-extension/shared';
@@ -71,7 +73,8 @@ export function formatProviderDisplayName(id: string): string {
 /**
  * Providers the Memory curator cannot run on. The backend refuses `openai-codex` for SDK-internal queries such as
  * curation (`libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts:165-167`, `codexNativeRuntimeRequired`):
- * Codex runs only through its native runtime. The picker hides it and readiness blocks a save.
+ * Codex runs only through its native runtime. The picker lists it disabled ("not supported here") and readiness
+ * blocks a save.
  */
 export const CURATOR_UNSUPPORTED_PROVIDER_IDS = [
   'openai-codex',
@@ -124,7 +127,7 @@ export interface BackgroundConsumerRow {
   readonly loaded: boolean;
   /** Which state-service section a retry re-reads. */
   readonly retryKey: 'setup' | 'memory' | 'enhancement';
-  /** Provider ids this role cannot run on: hidden in its picker and blocked by `providerReadiness`. */
+  /** Provider ids this role cannot run on: listed disabled in its picker and blocked by `providerReadiness`. */
   readonly unsupportedProviders: readonly string[];
 }
 
@@ -154,6 +157,38 @@ export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
     id,
     name: modality && id !== 'claude-cli' ? `${provider} · ${modality}` : provider,
   };
+}
+
+/**
+ * The provider Setup's "Active provider (default)" option stands for: the workspace provider that Setup's own
+ * resolution reports (`wizard:get-setup-model`), not the main agent's route. While Setup follows the workspace the
+ * RPC names that provider; once Setup is pinned it no longer reports the workspace provider, so the main route
+ * identity stands in. `null` only when neither is known.
+ */
+export function setupInheritedProvider(
+  state: SetupPairState | undefined,
+  route: ConsumerRouteInfo | null,
+): { readonly id: string; readonly name: string } | null {
+  if (
+    state?.kind === 'invalid' &&
+    state.source === 'workspace' &&
+    (state.cause === 'provider-unsupported' || state.cause === 'provider-unknown')
+  ) {
+    // The workspace's own active provider cannot run Setup, or no longer
+    // exists (#1544). Loading its models, or letting Save silently pin it,
+    // is the same dead end the issue banner already names a way out of —
+    // there is nothing usable to inherit, and the main route is the same
+    // unsupported provider, so it is not a fallback either.
+    return null;
+  }
+  const id =
+    state?.kind === 'unset'
+      ? state.effective.provider
+      : (state?.kind === 'invalid' || state?.kind === 'unavailable') && state.source === 'workspace'
+        ? state.provider
+        : null;
+  if (id) return { id, name: formatProviderDisplayName(id) };
+  return inheritedConsumerProvider(route);
 }
 
 /** A setting key's source as `ProvidersSettingsStateService.scopeEntry` reports it. */
@@ -392,10 +427,13 @@ export function setupModelIssue(state: SetupPairState | undefined): {
       canUseWorkspace,
     };
   }
+  // #1544: name the way out, so a Codex main connection does not read as a dead end.
   const problem =
     cause === 'provider-missing'
       ? 'has no provider selected'
-      : `uses ${name}, a provider that is ${cause === 'provider-unknown' ? 'no longer offered' : 'unsupported'}`;
+      : cause === 'provider-unknown'
+        ? unknownSetupProviderDetail(provider, name)
+        : `uses ${name}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     message: `${subject} ${problem}.`,
     action: 'provider',
@@ -439,6 +477,7 @@ export function providerReadiness(
   providers: readonly ProviderRouteStatus[],
   hasActiveProvider: boolean,
   unsupportedProviders: readonly string[] = [],
+  roleName = 'This role',
 ): ProviderReadiness | null {
   if (!provider) {
     return hasActiveProvider
@@ -451,9 +490,21 @@ export function providerReadiness(
         };
   }
   const name = formatProviderDisplayName(provider);
+  // A retired id (#1586) has no connection to set up: name its replacement and offer no setup action.
+  const successor = retiredProviderSuccessor(provider);
+  if (successor) {
+    return {
+      message: successor.providerSession
+        ? `${provider} is a retired provider id. ${roleName} cannot run on its replacement, ${successor.name}. Choose another provider.`
+        : `${provider} is a retired provider id. Choose ${successor.name} or another provider.`,
+      setupProviderId: null,
+      providerDisplayName: name,
+      blocking: true,
+    };
+  }
   if (unsupportedProviders.includes(provider)) {
     return {
-      message: `Memory curation cannot run on ${name}. Choose another provider.`,
+      message: `${roleName} cannot run on ${name}. Choose another provider.`,
       setupProviderId: null,
       providerDisplayName: name,
       blocking: true,
@@ -462,7 +513,7 @@ export function providerReadiness(
   const status =
     providers.find((entry) => entry.id === provider)?.status ??
     'not-configured';
-  if (status === 'connected' || status === 'reachable') return null;
+  if (status === 'connected' || status === 'reachable' || status === 'authentication-deferred') return null;
   // Local servers are `skipped` and some sign-ins `unknown`: the host cannot check them. Not a failure.
   if (status === 'skipped' || status === 'unknown') {
     return {

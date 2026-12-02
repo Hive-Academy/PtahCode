@@ -282,6 +282,7 @@ class WorkerBackedProcess
   private childPid: number | null = null;
   private resolveSpawned: ((pid: number | null) => void) | null = null;
   private pendingKill: NodeJS.Signals | null = null;
+  orphanCleanupDone?: Promise<void>;
   private killedFlag = false;
   private code: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
@@ -533,7 +534,7 @@ class WorkerBackedProcess
       case 'exit': {
         if (!this.settled && !this.killedFlag && this.plan.cleanupOrphanDescendants &&
             this.rootStartedAt !== null) {
-          scheduleWindowsOrphanCleanup(
+          this.orphanCleanupDone = scheduleWindowsOrphanCleanup(
             this.childPid, this.rootStartedAt, this.plan.detached,
             (error) => this.logger.error(`${SERVICE_TAG} Orphan cleanup failed`, error),
             this.orphanCleanup,
@@ -739,6 +740,7 @@ class InlineProcess
   readonly stderr: Readable | null;
   /** An inline spawn already has its pid, so the port's promise is settled. */
   readonly whenSpawned: Promise<number | null>;
+  orphanCleanupDone?: Promise<void>;
   private observedExit = false;
   /** Windows stops the tree with taskkill, so `child.killed` stays false. */
   private killRequested = false;
@@ -772,7 +774,7 @@ class InlineProcess
       this.closeJob();
       this.finish();
       if (this.cleanupOrphanDescendants && !this.killRequested) {
-        scheduleWindowsOrphanCleanup(
+        this.orphanCleanupDone = scheduleWindowsOrphanCleanup(
           child.pid, this.rootStartedAt, this.detached,
           (error) => this.logger.error(`${SERVICE_TAG} Orphan cleanup failed`, error),
           this.orphanCleanup,

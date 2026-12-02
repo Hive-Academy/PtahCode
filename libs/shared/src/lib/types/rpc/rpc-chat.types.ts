@@ -17,7 +17,10 @@ import type { SubagentRecord } from '../subagent-registry.types';
 import type { RpcUserErrorCode } from './rpc-error-codes.types';
 import type { SessionStatsEntry } from './rpc-session.types';
 import type { SessionBudgetState } from '../session-budget.types';
-import type { AgentSessionOpenedPayload } from '../messages/agent-session';
+import type {
+  AgentSessionOpenedPayload,
+  AgentSessionStartupSnapshot,
+} from '../messages/agent-session';
 import type { ProviderAccountSelection } from '../provider-account.types';
 import type {
   QueuedFollowUpSnapshot,
@@ -398,7 +401,18 @@ export interface ChatAgentSessionsParams {
  */
 export interface ChatAgentSessionsResult {
   sessions: AgentSessionOpenedPayload[];
+  startup?: AgentSessionStartupSnapshot;
 }
+
+export interface ChatCancelQueuedStartParams {
+  workspaceRoot: string;
+  childSessionId: string;
+}
+
+export type ChatCancelQueuedStartResult =
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'already-advanced' }
+  | { readonly kind: 'unavailable' };
 
 /** Parameters for chat:pending-questions RPC method */
 export interface ChatPendingQuestionsParams {

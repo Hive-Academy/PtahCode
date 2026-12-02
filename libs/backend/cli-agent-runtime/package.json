@@ -23,7 +23,6 @@
     "cross-spawn": "*",
     "which": "*",
     "@cursor/sdk": "*",
-    "uuid": "*",
     "@ptah-extension/auth-providers": "0.0.1",
     "@ptah-extension/auth-providers-tokens": "0.0.1",
     "zod": "*"

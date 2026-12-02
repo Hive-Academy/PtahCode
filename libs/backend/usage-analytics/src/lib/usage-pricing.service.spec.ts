@@ -50,4 +50,12 @@ describe('UsagePricingService', () => {
     expect(await service.price(row)).toMatchObject({ costUsd: 0.14, costSource: 'model-priced', priceSource: 'openrouter' });
     expect(router.getPricing).toHaveBeenCalledWith('anthropic/missing-model-xyz');
   });
+
+  it('prices Claude Haiku 5.5 using the row context size instead of staying unpriced', async () => {
+    router.getPricing.mockResolvedValue(null);
+    expect(await service.price({
+      ...row, modelId: 'claude-haiku-5-5',
+      inputUncachedTokens: 50_000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 100,
+    })).toMatchObject({ costSource: 'model-priced', priceSource: 'bundled' });
+  });
 });

@@ -19,7 +19,7 @@ import {
   type CronJobCreator,
   type CronJobService,
 } from '@ptah-extension/cron-scheduler';
-import type { JobRunDto, ScheduledJobDto } from '@ptah-extension/shared';
+import type { JobRunDto, RequiredOutput, ScheduledJobDto } from '@ptah-extension/shared';
 
 /** Prompt preview length in a list row. `get` returns the full prompt. */
 const LIST_PROMPT_PREVIEW_MAX = 200;
@@ -48,6 +48,13 @@ export interface CronJobView {
   lastRunAt: string | null;
   lastRunStatus: ScheduledJobDto['lastRunStatus'];
   createdBy: ScheduledJobDto['createdBy'];
+  /** Turn budget for a prompt run. `null` keeps the runner's own default. */
+  maxTurns: number | null;
+  /** Provider id this job pins, or `null` to follow the workspace's active
+   * provider. */
+  providerId: string | null;
+  /** Model id/tier this job pins, or `null` for the resolved default. */
+  model: string | null;
 }
 
 export interface CronRunView {
@@ -68,7 +75,14 @@ export interface CronCreateArgs {
   prompt: string;
   workspaceRoot?: string;
   timezone?: string;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
+  /** Turn budget for the prompt run; omit to keep the default (25). */
+  maxTurns?: number | null;
+  /** Provider id to pin, instead of the workspace's active provider. */
+  providerId?: string | null;
+  /** Model id/tier to pin, independent of `providerId`. */
+  model?: string | null;
 }
 
 export interface CronUpdateArgs {
@@ -79,7 +93,11 @@ export interface CronUpdateArgs {
   /** `null` removes the workspace from the job. */
   workspaceRoot?: string | null;
   timezone?: string;
+  requiredOutputs?: RequiredOutput[];
   enabled?: boolean;
+  maxTurns?: number | null;
+  providerId?: string | null;
+  model?: string | null;
 }
 
 export interface CronNextFireArgs {
@@ -174,6 +192,9 @@ function toJobView(job: ScheduledJobDto, previewPrompt: boolean): CronJobView {
     lastRunAt: iso(job.lastRunAt),
     lastRunStatus: job.lastRunStatus,
     createdBy: job.createdBy,
+    maxTurns: job.maxTurns,
+    providerId: job.providerId,
+    model: job.model,
   };
 }
 
@@ -314,7 +335,11 @@ export function buildCronNamespace(
             // unless the caller names another one.
             workspaceRoot:
               args.workspaceRoot ?? deps.getWorkspaceRoot() ?? null,
+            requiredOutputs: args.requiredOutputs,
             enabled: args.enabled,
+            maxTurns: args.maxTurns,
+            providerId: args.providerId,
+            model: args.model,
           },
           creator,
         );
@@ -345,11 +370,17 @@ export function buildCronNamespace(
           cronExpr: args.cronExpression,
           prompt: args.prompt,
           timezone: args.timezone,
+          requiredOutputs: args.requiredOutputs,
           enabled: args.enabled,
           // Absent = unchanged; only pass the key when the caller sent it.
           ...(args.workspaceRoot !== undefined
             ? { workspaceRoot: args.workspaceRoot }
             : {}),
+          ...(args.maxTurns !== undefined ? { maxTurns: args.maxTurns } : {}),
+          ...(args.providerId !== undefined
+            ? { providerId: args.providerId }
+            : {}),
+          ...(args.model !== undefined ? { model: args.model } : {}),
         });
         return { status: 'ok' as const, job: toJobView(job, false) };
       }),

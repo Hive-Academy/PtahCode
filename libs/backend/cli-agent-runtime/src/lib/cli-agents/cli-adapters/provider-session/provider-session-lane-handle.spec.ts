@@ -17,8 +17,8 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import {
   ACP_CANCEL_GRACE_MS,
   ACP_HANDSHAKE_TIMEOUTS_MS,
-  ACP_USAGE_DRAIN_MS,
   antigravityAcpProfile,
+  copilotAcpProfile,
   grokAcpProfile,
   readAcpErrorDetail,
   type AcpRequestFailure,
@@ -265,70 +265,80 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     expect(h.handle.getObservedNativeThreadId?.()).toBe('sess-1');
   });
 
-  it('reconciles usage_update metadata when the prompt response omits usage', async () => {
+  it('retains response usage on a refused turn without charging session updates', async () => {
     const h = start({
-      options: { model: 'requested-alias' },
       script: (agent) =>
         agent.handle('session/prompt', async (params, active) => {
           await active.sessionUpdate(String(params['sessionId']), {
             sessionUpdate: 'usage_update',
             used: 25,
             size: 1000,
-            _meta: {
-              usage: {
-                inputTokens: 12,
-                outputTokens: 4,
-                model: 'billed-model',
-              },
-            },
+            _meta: { usage: { inputTokens: 99, outputTokens: 99 } },
           });
-          return { result: { stopReason: 'end_turn' } };
+          return {
+            result: {
+              stopReason: 'refusal',
+              usage: { inputTokens: 12, outputTokens: 4 },
+              _meta: { usage: { model: 'billed-model', cacheReadTokens: 3, costUsd: 0.01 } },
+            },
+          };
         }),
     });
-    await expect(h.handle.done).resolves.toBe(0);
-    expect(h.segments.filter((item) => item.turnTelemetry)).toEqual([
+    await expect(h.handle.done).resolves.toBe(1);
+    expect(h.segments.filter((item) => item.usage)).toEqual([
       expect.objectContaining({
-        turnTelemetry: expect.objectContaining({
-          status: 'reported',
-          usage: expect.objectContaining({
-            inputTokens: 12,
-            outputTokens: 4,
-            requestContextTokens: expect.objectContaining({
-              status: 'reported',
-              value: 25,
-            }),
-            modelId: 'billed-model',
-          }),
-        }),
+        usage: { inputTokens: 12, outputTokens: 4, model: 'billed-model', cacheReadTokens: 3, costUsd: 0.01 },
       }),
     ]);
   });
 
-  it('reconciles usage_update after the prompt response', async () => {
-    const h = start({
-      script: (agent) =>
-        agent.handle('session/prompt', (params, active) => {
-          setTimeout(() => {
-            void active.sessionUpdate(String(params['sessionId']), {
-              sessionUpdate: 'usage_update',
-              used: 25,
-              size: 1000,
-              _meta: {
-                usage: {
-                  inputTokens: 12,
-                  outputTokens: 4,
-                  model: 'billed-model',
-                },
-              },
-            });
-          }, 150);
-          return { result: { stopReason: 'end_turn' } };
-        }),
-    });
+  it('merges idle and late session usage without charging the next prompt', async () => {
+    const h = start({ profile: copilotAcpProfile });
     await expect(h.handle.done).resolves.toBe(0);
-    expect(
-      h.segments.find((item) => item.turnTelemetry)?.turnTelemetry?.status,
-    ).toBe('reported');
+    await h.agent.sessionUpdate(SESSION_ID, {
+      sessionUpdate: 'usage_update',
+      used: 25,
+      size: 1000,
+      cost: { amount: 2, currency: 'USD' },
+    });
+    await settle();
+
+    const evidence = jest.fn();
+    h.handle.onSessionUsage?.(evidence);
+    expect(evidence).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: SESSION_ID,
+      usage: expect.objectContaining({ contextTokens: 25 }),
+    }));
+
+    h.agent.handle('session/prompt', async (_params, active) => {
+      await active.sessionUpdate(SESSION_ID, {
+        sessionUpdate: 'usage_update',
+        _meta: { usage: { model: 'observed-model' } },
+        used: 30,
+        size: 1000,
+      });
+      return {
+        result: {
+          stopReason: 'end_turn',
+          _meta: { usage: { inputTokens: 4, outputTokens: 2 } },
+        },
+      };
+    });
+    const next = await h.handle.continue?.('Follow up');
+    await expect(next?.done).resolves.toBe(0);
+    expect(evidence).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: SESSION_ID,
+      usage: expect.objectContaining({
+        contextTokens: 30,
+        cost: { amount: 2, currency: 'USD' },
+        model: 'observed-model',
+      }),
+    }));
+    expect(h.segments.filter((item) => item.usage)).toEqual([
+      expect.objectContaining({
+        usage: { inputTokens: 4, outputTokens: 2, model: 'Copilot CLI/unknown' },
+      }),
+    ]);
   });
 
   it('emits one unavailable record per completed turn without usable prompt usage', async () => {
@@ -1316,7 +1326,6 @@ describe('createProviderSessionLaneHandle — handshake timeout', () => {
     const h = start();
     await h.agent.next(byMethod('session/prompt'));
     await settle();
-    await jest.advanceTimersByTimeAsync(ACP_USAGE_DRAIN_MS);
     await expect(h.handle.done).resolves.toBe(0);
     expect(jest.getTimerCount()).toBe(0);
   });

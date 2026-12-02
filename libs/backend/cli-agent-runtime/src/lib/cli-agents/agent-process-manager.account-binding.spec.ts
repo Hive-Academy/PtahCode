@@ -51,7 +51,7 @@ import {
 import { manifestFixture } from './testing/manifest.fixture';
 
 /** The roster before the native Claude lane joined, in auto-detect order. */
-const PREVIOUS_SEVEN = ['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok'] as const;
+const NON_CLAUDE_SYSTEM_CLIS = ['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok', 'kimi'] as const;
 
 // The peer adapters and native Codex factory use doubles so detection never
 // runs a real `which`/version probe. The Claude adapter under test is real.
@@ -63,13 +63,13 @@ function mockRosterAdapter(name: CliType) {
     parseOutput: (raw: string) => raw,
   };
 }
-jest.mock('./cli-adapters/copilot-sdk.adapter', () => ({ CopilotSdkAdapter: jest.fn(() => mockRosterAdapter('copilot')) }));
-jest.mock('./cli-adapters/copilot-permission-bridge', () => ({ CopilotPermissionBridge: jest.fn(() => ({})) }));
+jest.mock('./cli-adapters/copilot-cli.adapter', () => ({ CopilotCliAdapter: jest.fn(() => mockRosterAdapter('copilot')) }));
 jest.mock('./cli-adapters/cursor-cli.adapter', () => ({ CursorCliAdapter: jest.fn(() => mockRosterAdapter('cursor')) }));
 jest.mock('./cli-adapters/antigravity-cli.adapter', () => ({ AntigravityCliAdapter: jest.fn(() => mockRosterAdapter('antigravity')) }));
 jest.mock('./cli-adapters/opencode-cli.adapter', () => ({ OpencodeCliAdapter: jest.fn(() => mockRosterAdapter('opencode')) }));
 jest.mock('./cli-adapters/pi-cli.adapter', () => ({ PiCliAdapter: jest.fn(() => mockRosterAdapter('pi')) }));
 jest.mock('./cli-adapters/grok-cli.adapter', () => ({ GrokCliAdapter: jest.fn(() => mockRosterAdapter('grok')) }));
+jest.mock('./cli-adapters/kimi-cli.adapter', () => ({ KimiCliAdapter: jest.fn(() => mockRosterAdapter('kimi')) }));
 
 const CLAUDE: CliType = 'claude';
 // An absolute path at the filesystem root, so no `.git` marker sits above it.
@@ -149,7 +149,6 @@ function harness(
     workspaceRoot: jest.fn().mockReturnValue(ROOT),
     resolveModel: jest.fn().mockReturnValue({ source: 'cli-default' }),
     resolveReasoningEffort: jest.fn().mockReturnValue({ step: 'default', ignored: [] }),
-    resolveAutoApprove: jest.fn().mockReturnValue(false),
     resolveLanePolicy: jest.fn().mockReturnValue({}),
     resolveAgentBudgetSettings: jest.fn().mockReturnValue({
       warnRatio: 0.99, stopWeightedTokens: 100_000_000,
@@ -556,14 +555,14 @@ function detection(claude: ClaudeCliAdapter | null) {
 }
 
 describe('Batch 26 system Claude roster activation', () => {
-  it('appends claude to the tuple after the unchanged previous seven', () => {
-    expect(SYSTEM_CLI_TYPES.slice(0, PREVIOUS_SEVEN.length)).toEqual(PREVIOUS_SEVEN);
-    expect(SYSTEM_CLI_TYPES).toHaveLength(PREVIOUS_SEVEN.length + 1);
-    expect(SYSTEM_CLI_TYPES[PREVIOUS_SEVEN.length]).toBe('claude');
+  it('appends claude to the tuple after the other system CLIs', () => {
+    expect(SYSTEM_CLI_TYPES.slice(0, NON_CLAUDE_SYSTEM_CLIS.length)).toEqual(NON_CLAUDE_SYSTEM_CLIS);
+    expect(SYSTEM_CLI_TYPES).toHaveLength(NON_CLAUDE_SYSTEM_CLIS.length + 1);
+    expect(SYSTEM_CLI_TYPES[NON_CLAUDE_SYSTEM_CLIS.length]).toBe('claude');
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');
   });
 
-  it('detects the real Claude adapter beside the seven without starting a query', async () => {
+  it('detects the real Claude adapter beside the other system adapters without starting a query', async () => {
     const claude = claudeAdapter({});
     const { service } = detection(claude.adapter);
     const results = await service.detectAll();
@@ -575,13 +574,13 @@ describe('Batch 26 system Claude roster activation', () => {
     expect(claude.models.getNativeClaudeModels).not.toHaveBeenCalled();
   });
 
-  it('isolates a missing Claude SDK: claude is uninstalled, the seven are untouched', async () => {
+  it('isolates a missing Claude SDK: claude is uninstalled, the other system CLIs remain installed', async () => {
     const claude = claudeAdapter({ getQueryFunction: jest.fn().mockRejectedValue(new Error('module not found')) });
     const { service, sentry } = detection(claude.adapter);
     const results = await service.detectAll();
     expect(results.find((r) => r.cli === CLAUDE)?.installed).toBe(false);
     expect(results.filter((r) => r.cli !== CLAUDE).map((r) => [r.cli, r.installed]))
-      .toEqual(PREVIOUS_SEVEN.map((cli) => [cli, true]));
+      .toEqual(NON_CLAUDE_SYSTEM_CLIS.map((cli) => [cli, true]));
     expect(sentry.captureException).not.toHaveBeenCalled();
   });
 
@@ -599,9 +598,9 @@ describe('Batch 26 system Claude roster activation', () => {
     expect(claude.admission).not.toHaveBeenCalled();
   });
 
-  it('keeps the previous seven-adapter roster when no Claude adapter is supplied', async () => {
+  it('keeps all other system adapters when no Claude adapter is supplied', async () => {
     const { service } = detection(null);
-    expect((await service.detectAll()).map((r) => r.cli)).toEqual([...PREVIOUS_SEVEN]);
+    expect((await service.detectAll()).map((r) => r.cli)).toEqual([...NON_CLAUDE_SYSTEM_CLIS]);
     expect(service.getAdapter(CLAUDE)).toBeUndefined();
   });
 });
@@ -664,7 +663,11 @@ describe('Batch 26 typed Claude runtime policy', () => {
     expect(await environment(order).preferredCli()).toBe(CLAUDE);
     expect(await environment({ ...order, 'agentOrchestration.disabledClis': ['claude'] }).preferredCli()).toBe('codex');
     expect(await environment(order, ['grok']).preferredCli()).toBe('grok');
-    expect(await environment({ 'agentOrchestration.disabledClis': [...PREVIOUS_SEVEN] }, SYSTEM_CLI_TYPES).preferredCli()).toBe(CLAUDE);
+    expect(await environment({ 'agentOrchestration.disabledClis': [...NON_CLAUDE_SYSTEM_CLIS] }, SYSTEM_CLI_TYPES).preferredCli()).toBe(CLAUDE);
+    expect(await environment({
+      'agentOrchestration.preferredAgentOrder': ['kimi', 'claude'],
+      'agentOrchestration.disabledClis': ['kimi'],
+    }).preferredCli()).toBe(CLAUDE);
     expect(await environment({}, []).preferredCli()).toBeNull();
   });
 

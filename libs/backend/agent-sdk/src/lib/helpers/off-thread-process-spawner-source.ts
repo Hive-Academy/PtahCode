@@ -210,7 +210,7 @@ function killChild(state, signal) {
             if (!state.exited) {
               try { state.child.kill(signal || 'SIGTERM'); }
               catch (killErr) {
-                if (!killErr || killErr.code !== 'ESRCH') send(state, flattenError(killErr));
+                if (!killErr || killErr.code !== 'ESRCH') send(state, { ...flattenError(killErr), code: 'TREE_KILL_FAILED' });
               }
             }
             send(state, { type: 'error', code: 'TREE_KILL_FAILED',
@@ -224,7 +224,7 @@ function killChild(state, signal) {
       if (!state.exited) {
         try { state.child.kill(signal || 'SIGTERM'); }
         catch (killErr) {
-          if (!killErr || killErr.code !== 'ESRCH') send(state, flattenError(killErr));
+          if (!killErr || killErr.code !== 'ESRCH') send(state, { ...flattenError(killErr), code: 'TREE_KILL_FAILED' });
         }
       }
       send(state, { type: 'error', code: 'TREE_KILL_FAILED',
@@ -236,7 +236,7 @@ function killChild(state, signal) {
   try {
     state.child.kill(signal || 'SIGTERM');
   } catch (err) {
-    if (!err || err.code !== 'ESRCH') send(state, flattenError(err));
+    if (!err || err.code !== 'ESRCH') send(state, { ...flattenError(err), code: 'TREE_KILL_FAILED' });
   }
 }
 

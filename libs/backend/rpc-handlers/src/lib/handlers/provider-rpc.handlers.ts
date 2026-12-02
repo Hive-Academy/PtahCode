@@ -9,7 +9,7 @@
  * - provider:getAccountUsage - The selected provider's plan usage
  * - provider:getPlanLimits - Every in-scope quota owner's plan limits
  *
- * Supports all Anthropic-compatible providers (OpenRouter, Kimi Code, Z.AI).
+ * Supports all Anthropic-compatible providers (OpenRouter, Z.AI).
  */
 
 import { injectable, inject } from 'tsyringe';
@@ -47,7 +47,6 @@ import {
   testCustomEntryAndRecord,
 } from './connection-check';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import type { IModelDiscovery } from '@ptah-extension/platform-core';
 import { SettingsPersistError } from '@ptah-extension/platform-core';
 import {
   SdkAgentAdapter,
@@ -59,15 +58,12 @@ import {
   AUTH_PROVIDERS_TOKENS,
   ProviderModelsService,
   CODEX_PROVIDER_ENTRY,
-  KimiCodeAuthUnavailableError,
   ModelListError,
   ClaudeAmbientLoginStatusReader,
   classifyModelListFailure,
   type ProviderModelList,
   OllamaModelDiscoveryService,
-  CopilotAuthService,
   CodexAuthService,
-  type IKimiCodeAuthService,
   type ICodexAccountUsageService,
 } from '@ptah-extension/auth-providers';
 import { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
@@ -98,10 +94,8 @@ import {
   getModelPricingDescription,
   getModelContextWindow,
   isDirectAnthropic,
-  parseKimiCodeModels,
   modelListErrorText,
   modelListNoticeText,
-  getAnthropicProvider,
   getPtahCliLaneProvider,
   getProviderSessionProfile,
   PROVIDER_SESSION_PROVIDER_IDS,
@@ -152,16 +146,12 @@ export class ProviderRpcHandlers {
     private readonly providerModels: ProviderModelsService,
     @inject(TOKENS.CLI_DETECTION_SERVICE)
     private readonly cliDetection: CliDetectionService,
-    @inject(TOKENS.MODEL_DISCOVERY)
-    private readonly modelDiscovery: IModelDiscovery,
     @inject(SDK_TOKENS.SDK_AGENT_ADAPTER)
     private readonly sdkAdapter: SdkAgentAdapter,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
     private readonly authEnv: AuthEnv,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OLLAMA_DISCOVERY)
     private readonly ollamaDiscovery: OllamaModelDiscoveryService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_COPILOT_AUTH)
-    private readonly copilotAuthService: CopilotAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
     private readonly codexAuthService: CodexAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_ACCOUNT_USAGE)
@@ -183,8 +173,6 @@ export class ProviderRpcHandlers {
     },
     @inject(ClaudeAmbientLoginStatusReader)
     private readonly ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_KIMI_CODE_AUTH, { isOptional: true })
-    private readonly kimiAuth?: IKimiCodeAuthService,
     /**
      * The host's admitted runtimes. The Electron bootstrap registers the final
      * value before the RPC surface (and so this handler) is resolved; absent in
@@ -198,9 +186,7 @@ export class ProviderRpcHandlers {
    * Register all provider RPC methods
    */
   register(): void {
-    this.registerCopilotDynamicFetcher();
     this.registerCodexDynamicFetcher();
-    this.registerKimiCodeDynamicFetcher();
     this.registerProviderSessionDynamicFetchers();
     this.registerAnthropicDirectFetcher();
     this.registerOllamaDynamicFetchers();
@@ -296,106 +282,6 @@ export class ProviderRpcHandlers {
   }
 
   /**
-   * Register a dynamic fetcher for GitHub Copilot models.
-   *
-   * Live sources only, in order; the first non-empty answer wins:
-   * 1. Host LM discovery (`getCopilotModels`), subscription-filtered.
-   * 2. The Copilot account `/models` endpoint (`CopilotAuthService.listModels`).
-   * 3. The Copilot CLI adapter (`listModels`).
-   *
-   * When none answers, the fetcher throws a `ModelListError`:
-   * `not-signed-in` when the account source has no Copilot session, else the
-   * classified reason of the last source that failed (`empty` when every
-   * source answered with no models). `ProviderModelsService` turns that into a
-   * persisted or unavailable list; nothing here substitutes a repository list.
-   */
-  private registerCopilotDynamicFetcher(): void {
-    this.providerModels.registerDynamicFetcher('github-copilot', async () => {
-      let lastFailure: ModelListFailureReason = 'empty';
-      try {
-        const platformModels = await this.modelDiscovery.getCopilotModels();
-        if (platformModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${platformModels.length} Copilot models from platform discovery`,
-          );
-          return platformModels.map((m) => ({
-            id: m.id,
-            name: this.formatCopilotModelName(m.id),
-            description: '',
-            contextLength: m.contextLength,
-            ...(typeof m.contextLength === 'number' &&
-            Number.isFinite(m.contextLength) &&
-            m.contextLength > 0
-              ? { contextLengthSource: 'provider' as const }
-              : {}),
-            supportsToolUse: true,
-          }));
-        }
-      } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below when no later source answers.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Platform model discovery unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const authModels = await this.copilotAuthService.listModels();
-        if (authModels.length > 0) {
-          this.logger.info(
-            `[ProviderRpc] Fetched ${authModels.length} Copilot models from auth service API`,
-          );
-          return authModels;
-        }
-      } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below when no later source answers.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Copilot auth service model listing unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      try {
-        const copilotAdapter = this.cliDetection.getAdapter('copilot');
-        if (copilotAdapter?.listModels) {
-          const cliModels = await copilotAdapter.listModels();
-          if (cliModels.length > 0) {
-            this.logger.info(
-              `[ProviderRpc] Fetched ${cliModels.length} Copilot models from CLI SDK`,
-            );
-            return cliModels.map((m) => ({
-              id: m.id,
-              name: m.name || this.formatCopilotModelName(m.id),
-              description: '',
-              contextLength: 0,
-              supportsToolUse: true,
-            }));
-          }
-        }
-      } catch (error) {
-        // degradation-audit: reported - the classified reason is thrown below.
-        lastFailure = classifyModelListFailure(error);
-        this.logger.debug(
-          `[ProviderRpc] Copilot CLI SDK unavailable: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-      const signedIn = await this.readSignIn('Copilot', () =>
-        this.copilotAuthService.isAuthenticated(),
-      );
-      const reason: ModelListFailureReason =
-        signedIn === false ? 'not-signed-in' : lastFailure;
-      this.logger.info('[ProviderRpc] No live Copilot model source answered', {
-        reason,
-      });
-      throw new ModelListError(reason);
-    });
-  }
-
-  /**
    * Register a dynamic fetcher for OpenAI Codex models.
    *
    * One dynamic source: the selected Codex app-server's own `model/list`
@@ -404,21 +290,24 @@ export class ProviderRpcHandlers {
    * model appears without a Ptah release. Ptah no longer reads the private
    * ChatGPT account model route.
    *
-   * When the catalog lists no model, the fetcher throws a `ModelListError`:
-   * `not-signed-in` when the Codex account reports no login, else the
-   * classified reason the catalog read failed with. Only when the catalog
-   * answered with no models is the result `[]` (reported as `empty`). There is
+   * Without models, a signed-out account yields `not-signed-in`.
+   * Otherwise a catalog error keeps its classified reason. An unreadable
+   * account yields `not-signed-in` if there is no such error, and a missing
+   * catalog yields `no-live-source` for a signed-in account. An empty catalog
+   * from a signed-in account returns `[]` (reported as `empty`). There is
    * no static fallback: a hardcoded ID list would hide every model that
    * shipped after it.
    */
   private registerCodexDynamicFetcher(): void {
     this.providerModels.registerDynamicFetcher('openai-codex', async () => {
       let lastFailure: ModelListFailureReason | undefined;
+      let catalogAnswered = false;
       try {
         const adapter = this.cliDetection.getAdapter('codex');
         const catalog = adapter?.listModels
           ? await adapter.listModels()
           : undefined;
+        catalogAnswered = catalog !== undefined;
         if (catalog && catalog.length > 0) {
           this.logger.info(
             `[ProviderRpc] Fetched ${catalog.length} Codex models from the selected app-server catalog`,
@@ -440,9 +329,10 @@ export class ProviderRpcHandlers {
           }`,
         );
       }
-      const signedIn = await this.readSignIn('Codex', () =>
-        this.codexAuthService.isAuthenticated(),
-      );
+      const signedIn = await this.readSignIn('Codex', async () => {
+        const status = await this.codexAuthService.getSignInOutcome();
+        return status === 'unreadable' ? undefined : status === 'signed-in';
+      });
       if (signedIn === false) {
         this.logger.info(
           '[ProviderRpc] Codex is not signed in; no live model list',
@@ -458,6 +348,8 @@ export class ProviderRpcHandlers {
         );
         throw new ModelListError(lastFailure);
       }
+      if (signedIn === undefined) throw new ModelListError('not-signed-in');
+      if (!catalogAnswered) throw new ModelListError('no-live-source');
       this.logger.info('[ProviderRpc] The Codex model catalog listed nothing');
       return [];
     });
@@ -528,7 +420,7 @@ export class ProviderRpcHandlers {
    */
   private async readSignIn(
     label: string,
-    check: () => Promise<boolean>,
+    check: () => Promise<boolean | undefined>,
   ): Promise<boolean | undefined> {
     try {
       return await check();
@@ -539,93 +431,6 @@ export class ProviderRpcHandlers {
       });
       return undefined;
     }
-  }
-
-  /**
-   * Live Kimi Code catalog (`/coding/v1/models`), parsed by
-   * `parseKimiCodeModels`. Every failure throws a `ModelListError`, never a
-   * list: `ProviderModelsService` caches and persists any non-empty answer as
-   * a live catalog, so a failure reported as rows would poison both.
-   *
-   * - No auth service or no base URL -> `no-live-source`.
-   * - No CLI login and no stored key -> `not-signed-in`.
-   * - HTTP 401/403 -> `auth-rejected`; any other non-OK status -> `http-error`.
-   * - A payload the parser cannot read (`null`) -> `bad-response`.
-   * - A thrown fetch (timeout, network) -> its classified reason.
-   */
-  private registerKimiCodeDynamicFetcher(): void {
-    this.providerModels.registerDynamicFetcher('kimi-code', async () => {
-      if (!this.kimiAuth) throw new ModelListError('no-live-source');
-      const baseUrl = getAnthropicProvider('kimi-code')?.baseUrl;
-      if (!baseUrl) throw new ModelListError('no-live-source');
-      let credential: Awaited<
-        ReturnType<IKimiCodeAuthService['resolveRequestCredential']>
-      >;
-      try {
-        credential = await this.kimiAuth.resolveRequestCredential();
-      } catch (error) {
-        if (error instanceof KimiCodeAuthUnavailableError) {
-          throw new ModelListError('not-signed-in');
-        }
-        throw error;
-      }
-      const headers: Record<string, string> =
-        credential.kind === 'oauth'
-          ? {
-              Authorization: `Bearer ${credential.accessToken}`,
-              'x-api-key': credential.accessToken,
-            }
-          : { 'x-api-key': credential.apiKey };
-      let response: Response;
-      try {
-        response = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/models`, {
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        });
-      } catch (error) {
-        // degradation-audit: reported - rethrown as a classified ModelListError; the raw message stays in the debug log.
-        this.logger.debug('[ProviderRpc] Kimi Code model catalog unavailable', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw new ModelListError(classifyModelListFailure(error));
-      }
-      if (!response.ok) {
-        this.logger.debug('[ProviderRpc] Kimi Code model catalog unavailable', {
-          status: response.status,
-        });
-        throw new ModelListError(
-          response.status === 401 || response.status === 403
-            ? 'auth-rejected'
-            : 'http-error',
-        );
-      }
-      const payload: unknown = await response.json().catch((error: unknown) => {
-        // degradation-audit: reported - an unreadable body is reported as bad-response by the parse below.
-        this.logger.debug('[ProviderRpc] Kimi Code model catalog is not JSON', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return undefined;
-      });
-      const models = parseKimiCodeModels(payload);
-      if (models === null) {
-        // The live row shape is not confirmed. Record the shape (never the
-        // content) so that a wrong schema is visible in the log.
-        this.logger.debug(
-          '[ProviderRpc] Kimi Code model catalog has an unknown shape',
-          {
-            payloadType: Array.isArray(payload) ? 'array' : typeof payload,
-            keys:
-              payload !== null &&
-              typeof payload === 'object' &&
-              !Array.isArray(payload)
-                ? Object.keys(payload).slice(0, 10)
-                : [],
-          },
-        );
-        throw new ModelListError('bad-response');
-      }
-      return models;
-    });
   }
 
   /**
@@ -651,9 +456,9 @@ export class ProviderRpcHandlers {
    */
   private registerAnthropicDirectFetcher(): void {
     const fetcher = async (): Promise<ProviderModelInfo[]> => {
-      // Only a key bound for api.anthropic.com may list Anthropic models. A
-      // third-party provider that authenticates with ANTHROPIC_API_KEY (Kimi
-      // Code) would otherwise send its key to its own host's /v1/models.
+      // Only a key bound for api.anthropic.com may list Anthropic models. An
+      // ANTHROPIC_API_KEY set beside a third-party ANTHROPIC_BASE_URL would
+      // otherwise be sent to that host's /v1/models.
       const hasApiKey =
         !!this.authEnv.ANTHROPIC_API_KEY && isDirectAnthropic(this.authEnv);
 
@@ -739,7 +544,7 @@ export class ProviderRpcHandlers {
     // spawns with an EMPTY auth env (see CLAUDE_CLI_PROVIDER_ENTRY /
     // PtahCliRegistry.buildAuthEnv), so it always talks to the host's real
     // Claude login. The fetcher above reads the PROCESS-GLOBAL AuthEnv — when a
-    // third-party provider is active (Codex, Copilot, Kimi Code, …) its proxy
+    // third-party provider is active (such as OpenRouter) its proxy
     // owns ANTHROPIC_BASE_URL and the SDK reports THAT catalog instead. Ask the
     // SDK under the native login so this list always matches what the agent
     // actually runs on, whatever the active provider happens to be.
@@ -803,7 +608,7 @@ export class ProviderRpcHandlers {
    * make that selection, creating a chicken-and-egg where the dropdown was
    * always empty until the user had already configured Ollama.
    *
-   * Registering at startup (same pattern as Copilot, Codex, Anthropic direct)
+   * Registering at startup (same pattern as Codex and Anthropic direct)
    * makes the dropdown populate as soon as the UI queries it, independent of
    * which provider is currently active. An unreachable daemon throws a
    * classified `ModelListError`; `ProviderModelsService` then reports the
@@ -825,14 +630,6 @@ export class ProviderRpcHandlers {
     this.logger.debug(
       '[ProviderRpc] Registered eager Ollama and LM Studio dynamic fetchers',
     );
-  }
-
-  /** Convert model ID slug to display name: "gpt-5.3-codex" → "GPT 5.3 Codex" */
-  private formatCopilotModelName(id: string): string {
-    return id
-      .split('-')
-      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-      .join(' ');
   }
 
   /**

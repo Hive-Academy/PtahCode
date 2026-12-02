@@ -225,4 +225,24 @@ describe('selectReviewLane', () => {
       fallback: [{ source: 'pool', lane: 'b', model: null, reason: 'at-limit' }],
     });
   });
+describe('failover with a pin (#1519)', () => {
+    const settings: ReviewLaneSettings = { pool: [], pins: { 'contracts-callers': { lane: 'a', model: null } } };
+    const lanes = [lane('a', 'fx'), lane('b', 'fx'), lane('c', 'fy')];
+
+    it('prefers another family over a pin from the failed family', () => {
+      const result = select({ kind: 'contracts-callers', lanes, settings, failoverFrom: { lane: 'b', family: 'fx' } });
+      expect(result.choice?.lane.id).toBe('c');
+    });
+
+    it('keeps the same-family pin when no other family is available', () => {
+      const result = select({ kind: 'contracts-callers', lanes: [lane('a', 'fx'), lane('b', 'fx'), lane('c', 'fy', 'at-limit')],
+        settings, failoverFrom: { lane: 'b', family: 'fx' } });
+      expect(result.choice?.lane.id).toBe('a');
+    });
+
+    it('keeps normal pin precedence without failover', () => {
+      expect(select({ kind: 'contracts-callers', lanes, settings }).choice?.lane.id).toBe('a');
+    });
+  });
 });
+

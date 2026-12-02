@@ -146,6 +146,8 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   // Used only by the REAL git namespace the worktree-capture suite below
   // loads with `jest.requireActual`: git itself never runs.
   execGit: jest.fn(),
+  assertSafeRef: jest.fn(),
+  addManagedWorktree: jest.fn(),
   resolveWorktreePath: (_root: string, _branch: string, requested?: string) =>
     requested ?? 'D:\\worktrees\\default',
   WORKTREE_GIT_TIMEOUT_MS: 300_000,
@@ -1269,7 +1271,7 @@ describe('PtahAPIBuilder execute_code Apps namespace gates', () => {
  * TASK_2026_580 AC4/AC8 reachability: an agent's `ptah_git_worktree_add`
  * reaches the session-organization recorder through the git namespace, keyed
  * by the caller's SDK session id. The REAL git namespace runs here (only
- * `execGit` is mocked), so this fails if production stops wiring the capture.
+ * `addManagedWorktree` is mocked), so this fails if production stops wiring the capture.
  */
 describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)', () => {
   const TAB_ID = 'tab-7';
@@ -1277,9 +1279,9 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   const TAB_ROOT = 'D:\\tab-root';
   const WORKTREE = 'D:\\worktrees\\feat-x';
 
-  const execGitMock = (
-    jest.requireMock('@ptah-extension/vscode-core') as { execGit: jest.Mock }
-  ).execGit;
+  const addManagedWorktreeMock = (
+    jest.requireMock('@ptah-extension/vscode-core') as { addManagedWorktree: jest.Mock }
+  ).addManagedWorktree;
   const realBuildGitNamespace = (
     jest.requireActual('./namespace-builders/git-namespace.builder') as {
       buildGitNamespace: typeof namespaceBuilders.buildGitNamespace;
@@ -1348,7 +1350,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   }
 
   it('records the worktree on the caller SDK session id, never the tab id', async () => {
-    execGitMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+    addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const sessionManager = makeCallerSessionManager(SDK_ID);
     const recorder = makeRecorder();
     const webviewManager = makeWebviewManager();
@@ -1359,7 +1361,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
       () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
 
-    expect(result).toEqual({ success: true, worktreePath: WORKTREE });
+    expect(result).toEqual({ success: true, worktreePath: WORKTREE, dependencyLink: 'source-absent' });
     expect(sessionManager.find).toHaveBeenCalledWith(TAB_ID);
     expect(recorder.recordWorktree).toHaveBeenCalledTimes(1);
     expect(recorder.recordWorktree).toHaveBeenCalledWith({
@@ -1380,7 +1382,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   });
 
   it('records an ACP caller worktree under its canonical session', async () => {
-    execGitMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+    addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const recorder = makeRecorder();
     const api = buildWithRealGit(makeCallerSessionManager(null), recorder, undefined, undefined, {
       resolve: (id) => id === TAB_ID ? {
@@ -1397,7 +1399,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   });
 
   it('drops and logs a caller whose tab has no SDK session id yet', async () => {
-    execGitMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+    addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const recorder = makeRecorder();
     const webviewManager = makeWebviewManager();
     const api = buildWithRealGit(
@@ -1418,7 +1420,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   });
 
   it('records nothing outside an MCP request context', async () => {
-    execGitMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+    addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const sessionManager = makeCallerSessionManager(SDK_ID);
     const recorder = makeRecorder();
     const api = buildWithRealGit(sessionManager, recorder);
@@ -1434,11 +1436,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   });
 
   it('records nothing when git fails', async () => {
-    execGitMock.mockResolvedValueOnce({
-      stdout: '',
-      stderr: 'fatal: already exists',
-      exitCode: 128,
-    });
+    addManagedWorktreeMock.mockRejectedValueOnce(new Error('fatal: already exists'));
     const recorder = makeRecorder();
     const api = buildWithRealGit(makeCallerSessionManager(SDK_ID), recorder);
 
@@ -1452,7 +1450,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   });
 
   it('skips the capture without failing the add when no recorder is registered (VS Code)', async () => {
-    execGitMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+    addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const api = buildWithRealGit(makeCallerSessionManager(SDK_ID), undefined);
 
     const result = await runWithMcpRequestContext(
@@ -1460,11 +1458,11 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
       () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
 
-    expect(result).toEqual({ success: true, worktreePath: WORKTREE });
+    expect(result).toEqual({ success: true, worktreePath: WORKTREE, dependencyLink: 'source-absent' });
   });
 
   it('keeps the add successful and logs one debug line when the recorder throws', async () => {
-    execGitMock.mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0 });
+    addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const recorder = makeRecorder();
     recorder.recordWorktree.mockImplementation(() => {
       throw new Error('recorder boom');
@@ -1485,7 +1483,7 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
       () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
 
-    expect(result).toEqual({ success: true, worktreePath: WORKTREE });
+    expect(result).toEqual({ success: true, worktreePath: WORKTREE, dependencyLink: 'source-absent' });
     expect(recorder.recordWorktree).toHaveBeenCalledTimes(1);
     expect(debug).toHaveBeenCalledTimes(1);
     expect(debug.mock.calls[0][0]).toContain('Worktree capture failed');

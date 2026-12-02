@@ -1,3 +1,4 @@
+import { FlexibleConnectedPositionStrategy } from '@angular/cdk/overlay';
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { PtahTooltipDirective } from './tooltip.directive';
@@ -70,6 +71,37 @@ it('shows on pointer enter, hides on leave and destroys with host', () => {
   jest.advanceTimersByTime(250);
   fixture.destroy();
   expect(document.querySelector('[role="tooltip"]')).toBeNull();
+});
+it('positions the panel inside show(), not only in the deferred render hook', () => {
+  // `show` runs from a focus handler or a timer, outside change detection, so in
+  // the zoneless renderer the CDK's own `afterNextRender` apply lands a frame
+  // after the pane is in the document and the browser paints it at the viewport
+  // top-left. This spec runs under zone.js, where both applies happen in the same
+  // synchronous burst, so the guard is the count: the directive's own apply
+  // during `show()` plus the CDK's deferred one. Without the fix there is one.
+  // Each entry is the panel text the pane carried when that apply measured it.
+  const applied: string[] = [];
+  const real = FlexibleConnectedPositionStrategy.prototype.apply;
+  const spy = jest
+    .spyOn(FlexibleConnectedPositionStrategy.prototype, 'apply')
+    .mockImplementation(function (this: FlexibleConnectedPositionStrategy) {
+      applied.push(document.querySelector('[role="tooltip"]')?.textContent ?? '');
+      real.call(this);
+    });
+  const fixture = TestBed.createComponent(Host);
+  try {
+    fixture.detectChanges();
+    const button = fixture.nativeElement.querySelector('button') as HTMLButtonElement;
+    button.focus();
+    expect(applied.length).toBeGreaterThanOrEqual(2);
+    // The first apply must already see the rendered panel. A call moved above
+    // the panel's own change detection would measure an empty pane and let the
+    // CDK size guards clamp the deferred apply to that empty box.
+    expect(applied[0]).toBe('Helpful hint');
+  } finally {
+    spy.mockRestore();
+    fixture.destroy();
+  }
 });
 it('updates open text, hides for empty text, and cancels pending hover', () => {
   jest.useFakeTimers();

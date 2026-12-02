@@ -94,6 +94,7 @@ import {
   type QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
+import { copilotLaneOwner } from './lane-owner.resolver';
 import {
   NO_OPEN_SESSION,
   namedSourceMaterial,
@@ -152,7 +153,6 @@ export type SelectedProviderDiscovery =
 export type DiscoveryOwnerSource = Pick<
   ProviderOwnerResolver,
   | 'ownerForProviderKey'
-  | 'ownerForKimiCode'
   | 'ownerForPtahCli'
   | 'ownerForClaudeAccount'
   | 'ownerForCodexHome'
@@ -458,17 +458,13 @@ export class PlanLimitOwnerDiscoveryService {
         origin,
       );
     }
-    if (driver === 'kimi-code') {
-      return this.entryFor(await this.owners.ownerForKimiCode(), origin);
-    }
     if (STORED_KEY_PROVIDERS.has(driver)) {
       return this.entryFor(
         await this.owners.ownerForProviderKey(driver),
         origin,
       );
     }
-    // A provider-session main agent bills its CLI's own account, the owner its
-    // CLI-store card reads, never an "owner unknown" placeholder (#1459).
+    // The selected provider-session uses the same owner as its CLI lane.
     const profile = getProviderSessionProfile(driver);
     if (profile !== undefined) {
       return this.entryFor(this.providerSessionOwner(profile), origin);
@@ -487,8 +483,12 @@ export class PlanLimitOwnerDiscoveryService {
     switch (profile) {
       case 'antigravity':
         return this.owners.ownerForAntigravity();
+      case 'copilot':
+        return copilotLaneOwner();
       case 'grok':
         return this.owners.ownerForCliStore('grok');
+      case 'kimi':
+        return this.owners.ownerForCliStore('kimi');
       case 'opencode':
         return this.owners.ownerForOpenCode();
     }
@@ -511,6 +511,11 @@ export class PlanLimitOwnerDiscoveryService {
     if (isInstalled(detected, 'grok')) {
       entries.push(
         this.entryFor(this.owners.ownerForCliStore('grok'), 'cli-store'),
+      );
+    }
+    if (isInstalled(detected, 'kimi')) {
+      entries.push(
+        this.entryFor(this.owners.ownerForCliStore('kimi'), 'cli-store'),
       );
     }
     return entries;
@@ -650,7 +655,7 @@ export class PlanLimitOwnerDiscoveryService {
   }
 
   /**
-   * Enabled Ptah CLI agents on Ollama Cloud or Kimi Code, each under its own
+   * Enabled Ptah CLI agents on Ollama Cloud, each under its own
    * key or the shared provider connection. A Ptah
    * CLI Claude lane has no owner until its run reads its own account, so it
    * is listed through that run's `ownerKeys` entry instead.
@@ -659,7 +664,7 @@ export class PlanLimitOwnerDiscoveryService {
     Array<DiscoveredPlanOwner | undefined>
   > {
     const agents = (await this.ptahCliAgents.listAgents()).filter(
-      (agent) => agent.enabled && (agent.providerId === 'ollama-cloud' || agent.providerId === 'kimi-code'),
+      (agent) => agent.enabled && agent.providerId === 'ollama-cloud',
     );
     return Promise.all(
       agents.map(async (agent) =>
@@ -771,6 +776,9 @@ export class PlanLimitOwnerDiscoveryService {
     origin: PlanOwnerOrigin,
     context: PlanOwnerReadContext = {},
   ): DiscoveredPlanOwner | undefined {
+    if (owner.providerId === 'copilot-cli') {
+      return this.known(owner, { status: 'no-usage-source' }, origin);
+    }
     const plan = planOwnerRead(owner, context);
     if (!plan) return undefined;
     const details = this.owners.detailsFor(owner);

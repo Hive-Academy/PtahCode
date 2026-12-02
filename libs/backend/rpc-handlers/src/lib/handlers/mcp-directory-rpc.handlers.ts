@@ -110,6 +110,8 @@ import type {
   McpDirectoryUninstallResult,
   McpDirectoryListInstalledParams,
   McpDirectoryListInstalledResult,
+  McpDirectorySetStdioApprovalParams,
+  McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
   McpDirectorySetSmitheryApiKeyParams,
@@ -163,6 +165,10 @@ import {
   UninstallMcpSchema,
   InstallMcpSchema,
   MakeMcpGlobalSchema,
+  SetMcpStdioApprovalSchema,
+  MCP_APPROVAL_COMMAND_CHANGED_ERROR,
+  MCP_APPROVAL_INVALID_ERROR,
+  mcpApprovalFailureCopy,
   MCP_INSTALL_INVALID_ERROR,
   MCP_NO_WORKSPACE_ERROR,
   MCP_HOME_TARGET_NEEDS_GLOBAL_ERROR,
@@ -199,6 +205,7 @@ export class McpDirectoryRpcHandlers {
     'mcpDirectory:install',
     'mcpDirectory:uninstall',
     'mcpDirectory:listInstalled',
+    'mcpDirectory:setStdioApproval',
     'mcpDirectory:makeGlobal',
     'mcpDirectory:getPopular',
     'mcpDirectory:setSmitheryApiKey',
@@ -308,6 +315,10 @@ export class McpDirectoryRpcHandlers {
       {
         smithery: this.smitheryManifest,
         oauth: this.oauthManifest,
+        // Every install through this handler comes from the marketplace UI,
+        // which only the user can drive, so its stdio commands need no
+        // second approval (#1506).
+        provenance: 'user',
         // Results carry fixed copy only; the raw cause lands here.
         warn: (message, detail) => this.logger.warn(message, detail),
         // A running session hears an install or uninstall at once.
@@ -364,6 +375,7 @@ export class McpDirectoryRpcHandlers {
     this.registerInstall();
     this.registerUninstall();
     this.registerListInstalled();
+    this.registerSetStdioApproval();
     this.registerMakeGlobal();
     this.registerGetPopular();
     this.registerSetSmitheryApiKey();
@@ -390,6 +402,7 @@ export class McpDirectoryRpcHandlers {
         'mcpDirectory:install',
         'mcpDirectory:uninstall',
         'mcpDirectory:listInstalled',
+        'mcpDirectory:setStdioApproval',
         'mcpDirectory:makeGlobal',
         'mcpDirectory:getPopular',
         'mcpDirectory:setSmitheryApiKey',
@@ -683,6 +696,76 @@ export class McpDirectoryRpcHandlers {
           results: [],
           error: mcpMakeGlobalFailureCopy(input.serverKey),
         };
+      }
+    });
+  }
+
+  /**
+   * `mcpDirectory:setStdioApproval` (#1506): record the user's Allow or Block
+   * for one agent-recorded stdio command.
+   *
+   * The renderer sends the fingerprint AND the `requestedAt` its prompt
+   * showed, so a run that the agent changed in between is refused instead of
+   * approved. The timestamp also catches a swapped environment value, which no
+   * fingerprint can show. A refusal carries fixed copy; the cause stays in the
+   * log.
+   */
+  private registerSetStdioApproval(): void {
+    this.rpcHandler.registerMethod<
+      McpDirectorySetStdioApprovalParams,
+      McpDirectorySetStdioApprovalResult
+    >('mcpDirectory:setStdioApproval', async (params) => {
+      const parsed = SetMcpStdioApprovalSchema.safeParse(params);
+      if (!parsed.success) {
+        throw new RpcUserError(MCP_APPROVAL_INVALID_ERROR, 'INVALID_PARAMS');
+      }
+      const input = parsed.data;
+      const workspaceRoot = this.getWorkspaceRoot();
+      if (input.scope === 'workspace' && workspaceRoot === undefined) {
+        throw new RpcUserError(MCP_NO_WORKSPACE_ERROR, 'WORKSPACE_NOT_OPEN');
+      }
+
+      this.logger.info('RPC: mcpDirectory:setStdioApproval', {
+        serverKey: input.serverKey,
+        scope: input.scope,
+        decision: input.decision,
+      });
+      try {
+        const approval = this.installService.setStdioApproval(input.serverKey, {
+          scope: input.scope === 'workspace' ? 'workspace' : 'global',
+          ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          decision: input.decision,
+          expectedFingerprint: input.fingerprint,
+          ...(input.requestedAt === undefined
+            ? {}
+            : { expectedRequestedAt: input.requestedAt }),
+        });
+        return { success: true, approval };
+      } catch (error: unknown) {
+        // degradation-audit: reported - the cause is logged (and sent to
+        // Sentry unless it is the store's expected refusal); the user gets
+        // fixed copy and the decision is NOT recorded.
+        const err = error instanceof Error ? error : new Error(String(error));
+        const scopeError =
+          err.name === 'McpIntentScopeError'
+            ? (err as { code?: string }).code
+            : undefined;
+        if (scopeError === undefined) {
+          this.sentryService.captureException(withoutStoreCause(err), {
+            errorSource: 'McpDirectoryRpcHandlers.registerSetStdioApproval',
+          });
+        }
+        this.logger.error('RPC: mcpDirectory:setStdioApproval failed', err);
+        return scopeError === 'command-changed'
+          ? {
+              success: false,
+              commandChanged: true,
+              error: MCP_APPROVAL_COMMAND_CHANGED_ERROR,
+            }
+          : {
+              success: false,
+              error: mcpApprovalFailureCopy(input.serverKey),
+            };
       }
     });
   }
@@ -1643,4 +1726,20 @@ function callFailureCode(
   return error instanceof McpIntentPersistError
     ? 'intent-unreadable'
     : fallback;
+}
+
+/**
+ * The same failure with no `cause`, for an external error report (#1506).
+ *
+ * SECURITY: an {@link McpIntentPersistError} carries the filesystem or
+ * `JSON.parse` failure as its `cause`, and a parse failure quotes a snippet of
+ * the intent file. That snippet can hold an MCP server's environment VALUE, so
+ * Sentry gets the coded failure alone, with no path and no cause. The local log
+ * still gets the whole error, cause included.
+ */
+function withoutStoreCause(error: Error): Error {
+  if (!(error instanceof McpIntentPersistError)) return error;
+  const safe = new Error(`${error.message} (${error.code})`);
+  safe.name = error.name;
+  return safe;
 }

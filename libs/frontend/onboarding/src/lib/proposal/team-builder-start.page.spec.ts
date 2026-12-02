@@ -2933,4 +2933,346 @@ describe('TeamBuilderStartPage', () => {
       fixture.destroy();
     });
   });
+
+  describe('Continue without skills (#1548)', () => {
+    const recommendation = (n: number) => ({
+      skill: {
+        source: `owner/repo-${n}`,
+        skillId: `skill-${n}`,
+        name: `Skill ${n}`,
+        description: `Skill ${n} description`,
+        installs: n,
+        isInstalled: false,
+      },
+      evidence: 'package.json',
+      score: 10 - n,
+    });
+
+    const mockReview = (facts: unknown[]) =>
+      call.mockImplementation(async (method: string) => ({
+        isSuccess: () => true,
+        data:
+          method === 'wizard:list-analyses'
+            ? { analyses: [] }
+            : method === 'wizard:recommend-skills'
+              ? { skills: [1, 2, 3, 4, 5, 6].map(recommendation) }
+              : method === 'wizard:get-project-guidance'
+                ? { facts, ownerDecisionPrompt: '' }
+                : method === 'harness:workflow-prompt'
+                  ? { prompt: 'CONFIGURE_PREAMBLE' }
+                  : { skills: [] },
+      }));
+
+    async function openReview() {
+      const fixture = TestBed.createComponent(TeamBuilderStartPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      page.onIntentChange(
+        'Create a small team to perform a weekly dependency-audit report.',
+      );
+      await page.submit(submitEvent());
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const primary = () =>
+        root.querySelector<HTMLButtonElement>(
+          '[data-testid="skill-install-primary"]',
+        );
+      return { fixture, page, root, primary };
+    }
+
+    it('hands off to the team-builder chat when no skill is selected', async () => {
+      mockReview([]);
+      const { fixture, page, primary } = await openReview();
+      try {
+        expect(page.viewStage()).toBe('review');
+        expect(page.state.recommendations()).toHaveLength(6);
+        expect(primary()?.textContent?.trim()).toBe('Continue without skills');
+        expect(primary()?.disabled).toBe(false);
+        primary()?.click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+        expect(sendOrQueueMessage).toHaveBeenCalledTimes(1);
+        expect(page.viewStage()).toBe('handed-off');
+      } finally {
+        fixture.destroy();
+      }
+    });
+
+    it('blocks on an unanswered owner decision with a visible, focused question', async () => {
+      mockReview([
+        { category: 'testing', label: 'tolerate', fact: 'No tests yet' },
+      ]);
+      const { fixture, page, root, primary } = await openReview();
+      try {
+        primary()?.click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.ownerDecisionError()).toBe(true);
+        expect(
+          [...root.querySelectorAll('[role="alert"]')].some((node) =>
+            node.textContent?.includes('Choose how to handle existing practices'),
+          ),
+        ).toBe(true);
+        expect(document.activeElement?.getAttribute('name')).toBe(
+          'owner-decision',
+        );
+      } finally {
+        fixture.destroy();
+      }
+    });
+
+    it('waits for project guidance that is still loading instead of dropping the click', async () => {
+      let resolveGuidance: (value: unknown) => void = () => undefined;
+      const guidance = new Promise((resolve) => {
+        resolveGuidance = resolve;
+      });
+      call.mockImplementation(async (method: string) => {
+        if (method === 'wizard:get-project-guidance') {
+          await guidance;
+          return {
+            isSuccess: () => true,
+            data: { facts: [], ownerDecisionPrompt: '' },
+          };
+        }
+        return {
+          isSuccess: () => true,
+          data:
+            method === 'wizard:list-analyses'
+              ? { analyses: [] }
+              : method === 'wizard:recommend-skills'
+                ? { skills: [1, 2, 3].map(recommendation) }
+                : method === 'harness:workflow-prompt'
+                  ? { prompt: 'CONFIGURE_PREAMBLE' }
+                  : { skills: [] },
+        };
+      });
+      const fixture = TestBed.createComponent(TeamBuilderStartPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      try {
+        page.onIntentChange(
+          'Create a small team to perform a weekly dependency-audit report.',
+        );
+        const submitting = page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.state.recommendations()).toHaveLength(3);
+        expect(page.state.loading()).toBe(true);
+
+        const launching = page.launchChat();
+        await Promise.resolve();
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        resolveGuidance(undefined);
+        await launching;
+        await submitting;
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(sendOrQueueMessage).toHaveBeenCalledTimes(1);
+        expect(page.viewStage()).toBe('handed-off');
+      } finally {
+        resolveGuidance(undefined);
+        fixture.destroy();
+      }
+    });
+
+    it('does not launch after the user returns to intent while project guidance was still loading', async () => {
+      let resolveGuidance: (value: unknown) => void = () => undefined;
+      const guidance = new Promise((resolve) => {
+        resolveGuidance = resolve;
+      });
+      call.mockImplementation(async (method: string) => {
+        if (method === 'wizard:get-project-guidance') {
+          await guidance;
+          return {
+            isSuccess: () => true,
+            data: { facts: [], ownerDecisionPrompt: '' },
+          };
+        }
+        return {
+          isSuccess: () => true,
+          data:
+            method === 'wizard:list-analyses'
+              ? { analyses: [] }
+              : method === 'wizard:recommend-skills'
+                ? { skills: [1, 2, 3].map(recommendation) }
+                : method === 'harness:workflow-prompt'
+                  ? { prompt: 'CONFIGURE_PREAMBLE' }
+                  : { skills: [] },
+        };
+      });
+      const fixture = TestBed.createComponent(TeamBuilderStartPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      try {
+        page.onIntentChange(
+          'Create a small team to perform a weekly dependency-audit report.',
+        );
+        const submitting = page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.state.recommendations()).toHaveLength(3);
+        expect(page.state.loading()).toBe(true);
+
+        const launching = page.launchChat();
+        await Promise.resolve();
+        page.backToIntent();
+        resolveGuidance(undefined);
+        await launching;
+        await submitting;
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.viewStage()).toBe('intent');
+      } finally {
+        resolveGuidance(undefined);
+        fixture.destroy();
+      }
+    });
+
+    it('does not let a click from an earlier review launch a newer review that finished first', async () => {
+      let resolveFirstGuidance: (value: unknown) => void = () => undefined;
+      const firstGuidance = new Promise((resolve) => {
+        resolveFirstGuidance = resolve;
+      });
+      let guidanceCalls = 0;
+      call.mockImplementation(async (method: string) => {
+        if (method === 'wizard:get-project-guidance') {
+          guidanceCalls++;
+          if (guidanceCalls === 1) await firstGuidance;
+          return {
+            isSuccess: () => true,
+            data: { facts: [], ownerDecisionPrompt: '' },
+          };
+        }
+        return {
+          isSuccess: () => true,
+          data:
+            method === 'wizard:list-analyses'
+              ? { analyses: [] }
+              : method === 'wizard:recommend-skills'
+                ? { skills: [1, 2, 3].map(recommendation) }
+                : method === 'harness:workflow-prompt'
+                  ? { prompt: 'CONFIGURE_PREAMBLE' }
+                  : { skills: [] },
+        };
+      });
+      const fixture = TestBed.createComponent(TeamBuilderStartPage);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const page = fixture.componentInstance;
+      try {
+        page.onIntentChange(
+          'Create a small team to perform a weekly dependency-audit report.',
+        );
+        const firstSubmit = page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.state.loading()).toBe(true);
+
+        // Continue during load A, then Back and a second review (load B)
+        // that finishes before A does.
+        const staleLaunch = page.launchChat();
+        await Promise.resolve();
+        page.backToIntent();
+        await page.submit(submitEvent());
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(page.viewStage()).toBe('review');
+        expect(page.state.loading()).toBe(false);
+
+        resolveFirstGuidance(undefined);
+        await staleLaunch;
+        await firstSubmit;
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.viewStage()).toBe('review');
+      } finally {
+        resolveFirstGuidance(undefined);
+        fixture.destroy();
+      }
+    });
+
+    it('returns to the review with a reason when another run owns the workspace', async () => {
+      mockReview([]);
+      const { fixture, page, primary } = await openReview();
+      const launch = jest
+        .spyOn(TestBed.inject(TeamBuilderRunCoordinator), 'launch')
+        .mockResolvedValue({ kind: 'ignored', reason: 'workspace-busy' });
+      try {
+        primary()?.click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.viewStage()).toBe('review');
+        expect(page.state.error()).toContain(
+          'Another team-builder run is already active in this workspace',
+        );
+        const record = page.activeRecord();
+        expect(record?.status).toBe('needs-input');
+        expect(record?.step).toBe('review');
+        expect(primary()?.disabled).toBe(false);
+      } finally {
+        launch.mockRestore();
+        fixture.destroy();
+      }
+    });
+
+    it('stays quiet when the run went inactive because its record ended elsewhere', async () => {
+      mockReview([]);
+      const { fixture, page, primary } = await openReview();
+      const launch = jest
+        .spyOn(TestBed.inject(TeamBuilderRunCoordinator), 'launch')
+        .mockResolvedValue({ kind: 'ignored' });
+      try {
+        primary()?.click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(page.state.error() ?? '').not.toContain(
+          'Another team-builder run',
+        );
+      } finally {
+        launch.mockRestore();
+        fixture.destroy();
+      }
+    });
+
+    it('returns to review with a message instead of a stuck spinner when the run goes inactive without moving off launching', async () => {
+      mockReview([]);
+      const { fixture, page, primary } = await openReview();
+      const launch = jest
+        .spyOn(TestBed.inject(TeamBuilderRunCoordinator), 'launch')
+        .mockResolvedValue({ kind: 'ignored' });
+      try {
+        primary()?.click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(sendOrQueueMessage).not.toHaveBeenCalled();
+        expect(page.viewStage()).toBe('review');
+        expect(page.state.error()).toBe('The run did not continue. Try again.');
+        const record = page.activeRecord();
+        expect(record?.status).toBe('needs-input');
+        expect(record?.step).toBe('review');
+      } finally {
+        launch.mockRestore();
+        fixture.destroy();
+      }
+    });
+  });
 });

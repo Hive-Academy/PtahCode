@@ -56,7 +56,7 @@ Every tool call resends the thread — minimize calls:
  * The runtime records `<agent-lane-completed>` and drains pending signals on
  * parent activity or session-id resolution.
  */
-const CLI_DELEGATION_PATTERN = `**CLI Delegation (Spawn → signal → Read):** 1) \`ptah_agent_spawn { task, deliverables, cli | ptahCliId }\` — save agent ID even when status is \`starting\` (\`idempotencyKey\` replays that lane). 2) Wait via \`ptah_agent_wait\` or \`<agent-lane-completed>\` (pending until parent activity; never use shell sleep/poll loops). 3) \`ptah_agent_read { agentId }\` after the signal; without push, check status/read once, then at most 5 status checks ≥60s apart.`;
+const CLI_DELEGATION_PATTERN = `**CLI Delegation (Spawn → signal → Read):** 1) \`ptah_agent_spawn { task, deliverables, cli | ptahCliId }\` — save agent ID even when status is \`starting\` (\`idempotencyKey\` replays that lane). 2) Wait for \`<agent-lane-completed>\` (pending until parent activity; never use shell sleep/poll loops). 3) \`ptah_agent_read { agentId }\` after the signal; without push, check status/read once, then at most 5 status checks ≥60s apart.`;
 
 /**
  * Ptah Core System Prompt

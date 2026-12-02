@@ -92,7 +92,7 @@ describe(InspectorSessionStatsComponent.name, () => {
     expect(tile('tokens').getAttribute('aria-label')).toContain('25,900,001 tokens');
     expect(tile('tokens').getAttribute('aria-label')).not.toContain('at least');
     expect(tile('cost').textContent).toContain('≥~$17.54');
-    expect(tile('cost').getAttribute('aria-label')).toContain('at least about $17.548');
+    expect(tile('cost').getAttribute('aria-label')).toContain('at least about $17.54');
     const sourceText = tile('cost').querySelector('[role="meter"]')?.getAttribute('aria-valuetext');
     expect(sourceText).toContain('1 of 2 lanes report no cost');
     expect(root.querySelector('[data-testid="session-source-legend"]')?.textContent).toContain('1 unreported (cost)');

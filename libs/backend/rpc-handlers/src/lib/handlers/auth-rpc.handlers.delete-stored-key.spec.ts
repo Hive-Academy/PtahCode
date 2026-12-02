@@ -29,11 +29,9 @@ import {
   type MockSentryService,
 } from '@ptah-extension/vscode-core/testing';
 import type {
-  IPlatformAuthProvider,
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import {
-  createMockAuthProvider,
   createMockPlatformCommands,
 } from '@ptah-extension/platform-core/testing';
 import type {
@@ -41,7 +39,6 @@ import type {
   SdkAgentAdapter,
 } from '@ptah-extension/agent-sdk';
 import type {
-  CopilotAuthService,
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
@@ -56,10 +53,6 @@ import type {
   AuthDeleteStoredKeyResult,
 } from '@ptah-extension/shared';
 
-import {
-  createFakeKimiCodeAuth,
-  createFakeKimiCodeLogin,
-} from '../../test-utils/kimi-code-fakes';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import { AuthRpcHandlers } from './auth-rpc.handlers';
 
@@ -154,17 +147,6 @@ function createMockProviderModels(): MockProviderModels {
   };
 }
 
-type MockCopilot = jest.Mocked<
-  Pick<CopilotAuthService, 'isAuthenticated' | 'login' | 'logout'>
->;
-function createMockCopilot(): MockCopilot {
-  return {
-    isAuthenticated: jest.fn().mockResolvedValue(false),
-    login: jest.fn().mockResolvedValue(true),
-    logout: jest.fn().mockResolvedValue(undefined),
-  } as unknown as MockCopilot;
-}
-
 type MockCodex = jest.Mocked<
   Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>
 >;
@@ -215,10 +197,8 @@ function makeHarness(
   });
   const sdkAdapter = createMockSdkAdapter();
   const providerModels = createMockProviderModels();
-  const copilot = createMockCopilot();
   const codex = createMockCodex();
   const platformCommands = createMockPlatformCommands();
-  const platformAuth = createMockAuthProvider();
   const cliDetector = createMockCliDetector();
   const sentry = createMockSentryService();
   const scopeResolver = createMockScopeResolver();
@@ -227,8 +207,6 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
   );
 
-  const kimiCodeAuth = createFakeKimiCodeAuth();
-  const kimiCodeLogin = createFakeKimiCodeLogin();
   const handlers = new AuthRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -237,12 +215,8 @@ function makeHarness(
     sdkAdapter as unknown as SdkAgentAdapter,
     providerModels as unknown as ProviderModelsService,
     activeProviderResolver,
-    copilot as unknown as CopilotAuthService,
     codex as unknown as ICodexAuthService,
-    kimiCodeAuth,
-    kimiCodeLogin,
     platformCommands as unknown as IPlatformCommands,
-    platformAuth as unknown as IPlatformAuthProvider,
     cliDetector as unknown as ClaudeCliDetector,
     sentry as unknown as SentryService,
     scopeResolver as unknown as WorkspaceScopeResolver,

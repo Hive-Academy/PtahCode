@@ -10,8 +10,12 @@
  * verify the upsert idempotency contract without needing a real SQLite file.
  */
 import 'reflect-metadata';
+import { DatabaseSync } from 'node:sqlite';
+import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
 import * as path from 'node:path';
 import { JobStore } from './job.store';
+import { CronJobValidationError } from './errors';
+import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 
@@ -398,6 +402,31 @@ describe('JobStore.upsert', () => {
     expect(String(job.id)).toBe('@ptah/daily-backup');
   });
 
+  it('rejects a maxTurns outside 1..CRON_JOB_MAX_TURNS_CEILING instead of writing it to SQLite', () => {
+    const { store, fakeDb } = buildStore();
+
+    expect(() =>
+      store.upsert({
+        id: '@ptah/daily-backup',
+        name: 'Daily SQLite Backup',
+        cronExpr: '0 3 * * *',
+        prompt: 'handler:backup:daily',
+        maxTurns: CRON_JOB_MAX_TURNS_CEILING + 1,
+      }),
+    ).toThrow(CronJobValidationError);
+    expect(fakeDb.getRow('@ptah/daily-backup')).toBeUndefined();
+
+    expect(() =>
+      store.upsert({
+        id: '@ptah/daily-backup',
+        name: 'Daily SQLite Backup',
+        cronExpr: '0 3 * * *',
+        prompt: 'handler:backup:daily',
+        maxTurns: -1,
+      }),
+    ).toThrow(CronJobValidationError);
+  });
+
   it('preserves last_run_at of the existing row during an update', () => {
     const { store, fakeDb } = buildStore();
 
@@ -711,4 +740,46 @@ describe('JobStore creator and last run status (0076)', () => {
     expect(sql).toMatch(/FROM job_runs r\s+WHERE r\.job_id = j\.id/);
     expect(sql).toMatch(/ORDER BY r\.scheduled_for DESC\s+LIMIT 1/);
   });
+});
+
+it('round trips output metadata and warns on corrupt JSON', () => {
+  const db = new DatabaseSync(':memory:');
+  const logger = { debug: jest.fn(), warn: jest.fn() };
+  const connection = { db } as unknown as SqliteConnectionService;
+  try {
+    for (const migration of MIGRATIONS.filter((m) =>
+      [4, 76, 81, 82].includes(m.version),
+    )) {
+      if (migration.sql) db.exec(migration.sql);
+    }
+    const store = new JobStore(connection, logger as unknown as Logger);
+    const job = store.create({
+      name: 'x',
+      prompt: 'p',
+      cronExpr: '* * * * *',
+      nextRunAt: null,
+      requiredOutputs: [{ kind: 'file', path: 'report' }],
+    });
+    expect(store.get(job.id)?.requiredOutputs).toEqual(job.requiredOutputs);
+    store.update(job.id, {
+      requiredOutputs: [{ kind: 'verdict', marker: 'OK' }],
+    });
+    expect(store.list()[0].requiredOutputs).toEqual([
+      { kind: 'verdict', marker: 'OK' },
+    ]);
+    db.exec("UPDATE scheduled_jobs SET required_outputs = 'invalid'");
+    expect(store.get(job.id)).toMatchObject({
+      requiredOutputs: null,
+      requiredOutputsInvalid: true,
+    });
+    store.update(job.id, { lastRunAt: 10 });
+    expect(store.list()[0].requiredOutputsInvalid).toBe(true);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(
+      store.update(job.id, { requiredOutputs: [] }).requiredOutputsInvalid,
+    ).toBeUndefined();
+    expect(store.get(job.id)?.requiredOutputs).toEqual([]);
+  } finally {
+    db.close();
+  }
 });

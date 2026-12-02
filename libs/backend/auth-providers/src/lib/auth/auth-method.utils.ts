@@ -10,7 +10,7 @@
  * shim also rewrites legacy `'claudeCli'` → `'claude-cli'` on first boot.
  * Downstream SDK code, however, still switches on the legacy
  * `LegacyAuthMethod` triad. Without this helper, `auth use claude-cli` and
- * `auth use github-copilot` silently fall back to `'apiKey'`.
+ * `auth use kimi-code` silently fall back to `'apiKey'`.
  *
  * Mapping (first match wins):
  *   'apiKey'                          → 'apiKey'

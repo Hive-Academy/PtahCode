@@ -21,7 +21,28 @@ export type RequestUserPermissionFn = (
   signal?: AbortSignal,
   cliAgentResolver?: () => string | undefined,
   tabId?: TabId,
+  routingHint?: string,
+  unattendedDenyWindowMs?: number,
+  childLabel?: string,
 ) => Promise<PermissionResult>;
+
+export interface ExitPlanModeRoutingOptions {
+  /** Display label of the child session that asked, when routed to its parent's tab. */
+  readonly childLabel?: string;
+  /**
+   * Bounds how long the routed prompt waits for a human before it is denied.
+   * Unset keeps the normal unbounded chat wait (the attended-session default).
+   */
+  readonly denyWindowMs?: number;
+  /**
+   * Whether to broadcast `PLAN_MODE_CHANGED` globally on approval. Default
+   * `true`. `AutopilotStateService` on the frontend is one signal for the
+   * whole app with no per-tab scoping, so a child-routed approval must not
+   * flip the plan-mode indicator on whatever tab the user has open — pass
+   * `false` for that case.
+   */
+  readonly broadcastPlanModeChange?: boolean;
+}
 
 export class ExitPlanModeService {
   constructor(
@@ -36,6 +57,7 @@ export class ExitPlanModeService {
     sessionId?: SessionId,
     signal?: AbortSignal,
     tabId?: TabId,
+    options?: ExitPlanModeRoutingOptions,
   ): Promise<PermissionResult> {
     if (!isExitPlanModeToolInput(input)) {
       this.logger.warn(
@@ -65,22 +87,27 @@ export class ExitPlanModeService {
       signal,
       undefined,
       tabId,
+      undefined,
+      options?.denyWindowMs,
+      options?.childLabel,
     );
 
     if (result.behavior === 'allow') {
       this.logger.info(
         '[SdkPermissionHandler] ExitPlanMode approved — SDK will clear context and begin execution',
       );
-      this.webviewManager
-        .sendMessage('ptah.main', MESSAGE_TYPES.PLAN_MODE_CHANGED, {
-          active: false,
-        })
-        .catch((error) => {
-          this.logger.error(
-            `[SdkPermissionHandler] Failed to send plan mode exited event`,
-            { error },
-          );
-        });
+      if (options?.broadcastPlanModeChange !== false) {
+        this.webviewManager
+          .sendMessage('ptah.main', MESSAGE_TYPES.PLAN_MODE_CHANGED, {
+            active: false,
+          })
+          .catch((error) => {
+            this.logger.error(
+              `[SdkPermissionHandler] Failed to send plan mode exited event`,
+              { error },
+            );
+          });
+      }
     } else {
       this.logger.info(
         '[SdkPermissionHandler] ExitPlanMode denied — agent stays in plan mode',

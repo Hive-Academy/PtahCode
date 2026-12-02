@@ -106,6 +106,7 @@ export const SYSTEM_CLI_TYPES = [
   'opencode',
   'pi',
   'grok',
+  'kimi',
   'claude',
 ] as const;
 
@@ -284,7 +285,7 @@ export interface EffectiveLanePolicy {
 }
 
 export interface LaneSpawnPolicyRefusal {
-  readonly code: 'UNSUPPORTED_LANE_POLICY';
+  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT';
   readonly field: 'permission' | 'network' | 'combination';
   readonly cli: CliType | 'ptah-cli';
   readonly requested: EffectiveLanePolicy;
@@ -350,6 +351,8 @@ export interface AgentProcessInfo {
   };
   /** Latest native session values (2.12.3). Absent: the handle reports none. */
   reportedSession?: LaneReportedSession;
+  /** Native session evidence, separate from per-turn usage and billing. */
+  sessionUsageEvidence?: LaneSessionUsageEvidence;
   readonly routeFacts?: RouteSpawnFacts;
   /** Display name of the Ptah CLI agent (only set when cli === 'ptah-cli') */
   readonly ptahCliName?: string;
@@ -704,9 +707,9 @@ export interface CliDetectionResult {
   readonly ptahCliId?: string;
   /** Display name of the Ptah CLI agent (only set when cli === 'ptah-cli') */
   readonly ptahCliName?: string;
-  /** Provider name (e.g., 'OpenRouter', 'Kimi Code') — only set when cli === 'ptah-cli' */
+  /** Provider name (e.g., 'OpenRouter', 'Z.AI') — only set when cli === 'ptah-cli' */
   readonly providerName?: string;
-  /** Provider ID (e.g., 'kimi-code', 'z-ai') — only set when cli === 'ptah-cli' */
+  /** Provider ID (e.g., 'openrouter', 'z-ai') — only set when cli === 'ptah-cli' */
   readonly providerId?: string;
   /**
    * Lane family of this row (`laneFamilyOf` over cli / ptahCliId /
@@ -764,6 +767,18 @@ export type CliOutputSegmentType =
  * `@ptah-extension/platform-core`.
  */
 export type UsageScope = 'message' | 'turn' | 'cumulative';
+
+/** Latest provider evidence for one native session. */
+export interface LaneSessionUsageEvidence {
+  readonly sessionId?: string;
+  readonly processGeneration: number;
+  readonly usage: Readonly<Pick<NonNullable<CliOutputSegment['usage']>,
+    'model' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' |
+    'contextTokens' | 'costUsd'>> & {
+    readonly contextWindow?: number;
+    readonly cost?: { readonly amount: number; readonly currency: string };
+  };
+}
 
 /**
  * A single structured output segment from a CLI agent.

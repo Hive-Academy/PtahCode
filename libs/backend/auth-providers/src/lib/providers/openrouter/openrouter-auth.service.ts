@@ -4,7 +4,7 @@
  * Thin injectable service that reads the OpenRouter API key from SecretStorage
  * via IAuthSecretsService.getProviderKey('openrouter').
  *
- * Much simpler than CopilotAuthService — no OAuth, no device code flow, no
+ * OpenRouter uses an API key — no OAuth, no device code flow, no
  * token refresh, no caching beyond what SecretStorage provides. OpenRouter
  * uses a single user-provided API key (sk-or-v1-...) which is passed directly
  * in the Authorization header.

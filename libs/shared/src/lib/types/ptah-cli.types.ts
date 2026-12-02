@@ -2,7 +2,7 @@
  * Ptah CLI Agent Type Definitions
  *
  * Types for user-configured Ptah CLI agent instances that connect to
- * Anthropic-compatible providers (OpenRouter, Kimi Code, Z.AI, etc.)
+ * Anthropic-compatible providers (OpenRouter, Z.AI, etc.)
  * via the Claude Agent SDK's query() function.
  */
 
@@ -13,9 +13,9 @@
 export interface PtahCliConfig {
   /** Unique instance ID (UUID, generated on creation) */
   readonly id: string;
-  /** User-facing display name (e.g., "My Kimi Agent") */
+  /** User-facing display name (e.g., "My GLM Agent") */
   readonly name: string;
-  /** Provider ID from the Anthropic-compatible registry (e.g., 'openrouter', 'kimi-code', 'z-ai') */
+  /** Provider ID from the Anthropic-compatible registry (e.g., 'openrouter', 'z-ai') */
   readonly providerId: string;
   /** Omitted on legacy instances, which continue to use their instance key. */
   readonly credentialSource?: 'instance' | 'shared-connection';

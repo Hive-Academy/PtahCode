@@ -4,7 +4,7 @@ import type { CliType } from '@ptah-extension/shared';
 
 /**
  * THE `cliId -> providerId` table for CLI lane marks. Every id resolves in
- * `ptah-provider-mark`: seven through `PROVIDER_BRAND_SLUGS` (vendored art) and
+ * `ptah-provider-mark`: eight through `PROVIDER_BRAND_SLUGS` (vendored art) and
  * `pi` / `ptah-cli` through `PROVIDER_MARKS` (hand-authored strokes). Keyed by
  * `CliType`, so a new CLI fails typecheck until it gets a row.
  *
@@ -23,6 +23,7 @@ export const CLI_PROVIDER_MARK_IDS: Readonly<
   antigravity: 'antigravity',
   opencode: 'opencode',
   grok: 'grok',
+  kimi: 'kimi',
   pi: 'pi',
   'ptah-cli': 'ptah-cli',
   claude: 'claude-cli',
@@ -43,7 +44,6 @@ export const PTAH_CLI_PROVIDER_MARK_IDS: Readonly<Record<string, string>> = {
   ollama: 'ollama',
   'ollama-cloud': 'ollama',
   openrouter: 'openrouter',
-  'kimi-code': 'kimi-code',
   'z-ai': 'z-ai',
   'lm-studio': 'lm-studio',
   opencode: 'opencode',
@@ -51,6 +51,7 @@ export const PTAH_CLI_PROVIDER_MARK_IDS: Readonly<Record<string, string>> = {
   'opencode-go': 'opencode-go',
   'openai-codex': 'openai-codex',
   'github-copilot': 'github-copilot',
+  'copilot-cli': 'github-copilot',
   openai: 'openai',
   xai: 'xai',
 };

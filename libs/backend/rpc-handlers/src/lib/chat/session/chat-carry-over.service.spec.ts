@@ -445,7 +445,7 @@ describe('ChatCarryOverService', () => {
   describe('check: no lasting side effect (review fix 1)', () => {
     // Resolving a proxy-backed provider's profile acquires a pooled proxy that
     // the pool never releases on its own, so the offer must not resolve it.
-    it.each(['openrouter', 'github-copilot', 'lm-studio'])(
+    it.each(['openrouter', 'sakana', 'lm-studio'])(
       'a check without a click acquires no proxy for %s',
       async (active) => {
         const h = makeHarness({ active, execution: claudeExecution(active) });
@@ -477,7 +477,7 @@ describe('ChatCarryOverService', () => {
       expect(h.prepare).not.toHaveBeenCalled();
     });
 
-    it.each(['openrouter', 'github-copilot'])(
+    it.each(['openrouter', 'lm-studio'])(
       'an unauthorized folder gets no offer for %s and acquires no proxy (R3)',
       async (active) => {
         const h = makeHarness({
@@ -503,10 +503,10 @@ describe('ChatCarryOverService', () => {
       const h = makeHarness({ active: 'openrouter', execution: claudeExecution('openrouter') });
 
       await h.service.check(checkParams());
-      h.state.active = 'github-copilot';
+      h.state.active = 'lm-studio';
       await expect(h.service.check(checkParams())).resolves.toMatchObject({
         eligible: true,
-        providerId: 'github-copilot',
+        providerId: 'lm-studio',
       });
       // Neither offer resolved a profile, so no proxy is held for either provider.
       expect(h.prepare).not.toHaveBeenCalled();
@@ -515,11 +515,11 @@ describe('ChatCarryOverService', () => {
       // The click still runs the full readiness resolution on the current provider.
       await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({
         success: true,
-        providerId: 'github-copilot',
+        providerId: 'lm-studio',
       });
       expect(h.prepare).toHaveBeenCalledTimes(1);
       expect(h.startSession).toHaveBeenCalledWith(expect.anything(), {
-        expectedProviderId: 'github-copilot',
+        expectedProviderId: 'lm-studio',
       });
     });
 

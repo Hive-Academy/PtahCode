@@ -40,6 +40,7 @@ import {
   safeErrorKind,
   withRestoredOutputLoss,
   type AgentProcessManager,
+  type ParentActivationResult,
   SessionChildRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
@@ -332,6 +333,7 @@ type ChatFollowUpQueue = Pick<
   | 'assertTabOwnsSession'
   | 'adoptTab'
   | 'noteTabSession'
+  | 'isTabBoundToSession'
   | 'beginAdmission'
   | 'acceptedRetry'
   | 'endAdmission'
@@ -371,6 +373,8 @@ type WatchdogRecoveryResult =
       readonly reason: 'already-active' | 'stopped' | 'resume-failed' | 'send-failed';
       readonly detail?: string;
     };
+
+const PARENT_RUNTIME_MISMATCH = 'Parent delivery requires a Claude SDK session';
 
 /** A watchdog recovery in progress; a user activation of its session marks it. */
 interface RecoveryWatch {
@@ -2658,8 +2662,10 @@ export class ChatSessionService {
       // The session may be live under an earlier tab id (its tab was closed
       // and the user opened it again). This tab now queues its follow-ups.
       // This tab shows the session now, so it may queue follow-ups for it.
-      if (params.tabId)
+      if (params.tabId) {
+        this.streamBroadcaster.invalidateStreamEndsForTab?.(params.tabId, sessionId);
         this.followUpQueue?.noteTabSession(sessionId, params.tabId);
+      }
       if (params.adoptFollowUps === true && params.tabId) {
         this.followUpQueue?.adoptTab(sessionId, params.tabId);
       }
@@ -2817,10 +2823,7 @@ export class ChatSessionService {
         source: params.source ?? 'unspecified',
         cause,
       });
-      this.followUpQueue?.advanceStopGeneration(sessionId);
-      // Before any await: an open continue or resume of this id never
-      // activates the session after this stop (TASK_2026_2288 C).
-      this.cancelUserIntents(sessionId);
+      this.recordSessionStop(sessionId);
       const customAbortResult = await this.ptahCli.handleAbort(params);
       if (customAbortResult.error !== '__NOT_PTAH_CLI__') {
         return customAbortResult;
@@ -2989,6 +2992,7 @@ export class ChatSessionService {
     workspacePath: string,
     systemPrompt?: string,
     cancelled: () => boolean = () => false,
+    claudeOnly = false,
   ): Promise<SessionActivation> {
     try {
       await this.gateAccount({ sessionId });
@@ -3012,12 +3016,14 @@ export class ChatSessionService {
         return { resumed: false, error: 'stopped' };
       }
 
-      const outcome = await this.autoResumeIfInactive(sessionId, tabId, '', {
+      const outcome = await this.autoResumeIfInactive(
         sessionId,
         tabId,
-        workspacePath,
-        systemPrompt,
-      });
+        '',
+        { sessionId, tabId, workspacePath, systemPrompt },
+        true,
+        { deliversFollowUp: false, ...(claudeOnly ? { parentDeliveryCancelled: cancelled } : {}) },
+      );
 
       if ('error' in outcome) {
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
@@ -3034,6 +3040,96 @@ export class ChatSessionService {
       throw error;
     } finally {
       await this.driverLock.settleDrive(sessionId, driveAttempt);
+    }
+  }
+
+  recordSessionStop(sessionId: string): void {
+    this.followUpQueue?.advanceStopGeneration(sessionId);
+    this.streamBroadcaster?.noteUserStop?.(sessionId);
+    // Cancel an open continue or resume before it can activate after the stop.
+    this.cancelUserIntents(sessionId);
+  }
+
+  async activateForParentDelivery(
+    parentSessionId: string,
+    deliveryId: string,
+  ): Promise<ParentActivationResult> {
+    const result = await this.activateOfflineParent(parentSessionId as SessionId);
+    this.logger.info('[RPC] Parent delivery activation', {
+      parentSessionId,
+      deliveryId,
+      activated: result.activated,
+      ...(!result.activated ? { reason: result.reason } : {}),
+    });
+    return result;
+  }
+
+  private async activateOfflineParent(sessionId: SessionId): Promise<ParentActivationResult> {
+    const end = this.streamBroadcaster.getStreamEnd(sessionId);
+    const keys = end ? [sessionId, end.tabId] : [sessionId];
+    const stopped = () => end?.clean === true && (
+      end.stopped || keys.some((id) => this.followUpQueue?.stoppedSince(id, end.endedAt))
+    );
+    try {
+      if (stopped()) return { activated: false, reason: 'stopped' };
+      if (this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId)) {
+        return { activated: false, reason: 'unsupported-runtime' };
+      }
+      if (!end && this.hasLiveSessionStream(sessionId, sessionId)) return { activated: true };
+      if (!end?.clean) return { activated: false, reason: 'no-clean-end' };
+
+      const result = await this.withRecoveryWatch(keys, (watch) =>
+        this.withActivationGate(keys, 'recovery', async (): Promise<ParentActivationResult> => {
+          const preflight = (): ParentActivationResult | undefined => {
+            if (stopped()) return { activated: false, reason: 'stopped' };
+            if (this.hasLiveSessionStream(sessionId, end.tabId)) return { activated: true };
+            if (watch.userArrived || this.hasUserIntent(keys)) {
+              return { activated: false, reason: 'user-active' };
+            }
+            if (end.tabRebound || this.streamBroadcaster.getStreamEnd(sessionId) !== end ||
+                !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)) {
+              return { activated: false, reason: 'not-owned' };
+            }
+            return undefined;
+          };
+          const beforeRead = preflight();
+          if (beforeRead) return beforeRead;
+          const metadata = await this.sessionMetadataStore.get(sessionId);
+          const afterMetadata = preflight();
+          if (afterMetadata) return afterMetadata;
+          if (metadata?.codexExecution?.runtime === 'codex-app-server' ||
+              metadata?.providerSessionExecution?.runtime === 'provider-session') {
+            return { activated: false, reason: 'unsupported-runtime' };
+          }
+          const folder = await this.historyRead.resolveSessionFolder(sessionId);
+          const afterFolder = preflight();
+          if (afterFolder) return afterFolder;
+          if (!folder) return { activated: false, reason: 'resume-failed', detail: 'Session folder is missing' };
+          const activation = await this.activateSession(
+            sessionId, end.tabId, folder, undefined, () => preflight() !== undefined, true,
+          );
+          // Older sessions can have transcript history without metadata.
+          const deleted = !stopped() && metadata != null && !(await this.sessionMetadataStore.get(sessionId));
+          if (stopped() || deleted) {
+            if ('resumed' in activation && activation.resumed) await this.endRecoveredSession(sessionId);
+            return { activated: false, reason: 'stopped' };
+          }
+          if ('resumed' in activation && activation.resumed &&
+              (end.tabRebound || !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId))) {
+            await this.endRecoveredSession(sessionId);
+            return { activated: false, reason: 'not-owned' };
+          }
+          if ('alreadyActive' in activation || activation.resumed) return { activated: true };
+          return preflight() ?? (activation.error === PARENT_RUNTIME_MISMATCH
+            ? { activated: false, reason: 'unsupported-runtime' }
+            : { activated: false, reason: 'resume-failed', detail: activation.error });
+        }),
+      );
+      return stopped() ? { activated: false, reason: 'stopped' } : result;
+    } catch (error: unknown) {
+      return stopped()
+        ? { activated: false, reason: 'stopped' }
+        : { activated: false, reason: 'resume-failed', detail: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -3070,6 +3166,17 @@ export class ChatSessionService {
     if (this.hasUserIntent(keys)) {
       return { recovered: false, reason: 'already-active' };
     }
+    return this.withRecoveryWatch(keys, (watch) =>
+      this.withActivationGate(keys, 'recovery', () =>
+        this.runWatchdogRecovery(input, stoppedSinceEnd, watch),
+      ),
+    );
+  }
+
+  private async withRecoveryWatch<T>(
+    keys: readonly string[],
+    run: (watch: RecoveryWatch) => Promise<T>,
+  ): Promise<T> {
     const watch: RecoveryWatch = { userArrived: false };
     for (const key of keys) {
       const watches = this.recoveryWatches.get(key) ?? new Set<RecoveryWatch>();
@@ -3077,9 +3184,7 @@ export class ChatSessionService {
       this.recoveryWatches.set(key, watches);
     }
     try {
-      return await this.withActivationGate(keys, 'recovery', () =>
-        this.runWatchdogRecovery(input, stoppedSinceEnd, watch),
-      );
+      return await run(watch);
     } finally {
       for (const key of keys) {
         const watches = this.recoveryWatches.get(key);
@@ -3342,7 +3447,7 @@ export class ChatSessionService {
      * does register, passes the real answer.
      */
     mcpRegisteredForSubagents = true,
-    options: { deliversFollowUp: boolean } = { deliversFollowUp: false },
+    options: { deliversFollowUp: boolean; parentDeliveryCancelled?: () => boolean } = { deliversFollowUp: false },
   ): Promise<
     | { justResumed: boolean; promptDelivered?: boolean }
     | { error: ChatContinueResult }
@@ -3521,6 +3626,9 @@ export class ChatSessionService {
           return { config, execution, knownSessionChild };
         },
       );
+      if (options.parentDeliveryCancelled && execution.runtime !== 'claude-sdk') {
+        return { error: { success: false, sessionId, error: PARENT_RUNTIME_MISMATCH } };
+      }
       const mainChat = !knownSessionChild && !params.surfaceMode &&
         params.mcpToolProfile !== 'apps';
       const resumeConfig: AgentSessionResumeConfig = {
@@ -3571,6 +3679,9 @@ export class ChatSessionService {
       let nativeSucceeded = false;
       let stream: Awaited<ReturnType<IAgentAdapter['resumeSession']>>;
       const wasActive = this.sdkAdapter.isSessionActive(sessionId);
+      if (options.parentDeliveryCancelled?.()) {
+        return { error: { success: false, sessionId, cancelled: true } };
+      }
       try {
         stream = await this.sdkAdapter.resumeSession(
           sessionId,

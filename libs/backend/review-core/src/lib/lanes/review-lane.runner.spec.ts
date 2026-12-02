@@ -22,7 +22,7 @@ describe('ReviewLaneRunner', () => {
   let runner: ReviewLaneRunner;
   let laneSettings: ReviewLaneSettings | Error;
   let request: ReviewLaneRequest;
-  const logger = { error: jest.fn() };
+  const logger = { error: jest.fn(), warn: jest.fn() };
   const attemptFor = (): ReviewLaneAttempt => new ReviewLaneAttempt({ source: gateway, clock, logger: { warn: jest.fn() },
     settings: { get: async () => { if (laneSettings instanceof Error) throw laneSettings; return laneSettings; } } });
 
@@ -48,6 +48,23 @@ describe('ReviewLaneRunner', () => {
           maintainerLogins: ['maintainer'], pollMinutes: 10, globalPublicationPaused: false, laneCapPerPr: 6, fallbackFamilies: [] }),
         baseConfig: async () => null });
     logger.error.mockClear();
+    logger.warn.mockClear();
+  });
+
+  it('aborts the active lane with the deadline cause when the runner cap elapses', async () => {
+    clock.setTimeout = (handler, delay) => {
+      expect(delay).toBe(480_000);
+      return setTimeout(() => { now += delay; handler(); }, 0);
+    };
+    const onStop = jest.fn();
+    gateway.spawn = ({ signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => {
+        onStop(signal.reason);
+        resolve(ended);
+      }, { once: true });
+    });
+    await expect(runner.run({ ...request, runDeadlineMs: 600_000 })).resolves.toMatchObject({ status: 'partial', reason: 'deadline' });
+    expect(onStop).toHaveBeenCalledWith('deadline');
   });
 
   it('runs in the attempt root and accepts a validated payload', async () => {

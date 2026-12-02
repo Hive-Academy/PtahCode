@@ -41,7 +41,6 @@ const orchestration = (
   detectedClis: [],
   disabledClis: [],
   preferredAgentOrder: [],
-  copilotAutoApprove: true,
   codexModel: '',
   copilotModel: '',
   cursorModel: '',
@@ -367,20 +366,9 @@ describe('cliMatrixRows', () => {
       }
     });
 
-    it("attaches each CLI's permission note, with Copilot's saved auto-approve", () => {
+    it('attaches the lane permission notes', () => {
       expect(row('codex').permission).toEqual(cliPermissionNote('codex'));
-      expect(row('copilot').permission.badge).toBe('Auto-approve: On');
-      const off = cliMatrixRows({
-        ...PROTOTYPE,
-        orchestration: {
-          ...PROTOTYPE_ORCHESTRATION,
-          copilotAutoApprove: false,
-        },
-      });
-      expect(
-        system(off.installed.find((entry) => entry.id === 'copilot')).permission
-          .badge,
-      ).toBe('Auto-approve: Off');
+      expect(row('copilot').permission).toEqual(cliPermissionNote('copilot'));
     });
   });
 
@@ -431,21 +419,6 @@ describe('cliMatrixRows', () => {
         glm({ hasStoredKey: false, hasApiKey: false, providerId: 'anthropic' })
           .keyStatus,
       ).toEqual({ kind: 'missing', label: 'No API key' });
-    });
-
-    it('labels a key-less Kimi Code instance by its host sign-in', () => {
-      expect(
-        glm({ hasStoredKey: false, hasApiKey: true, providerId: 'kimi-code' })
-          .keyStatus,
-      ).toEqual({ kind: 'keyless', label: 'Kimi Code connection' });
-      expect(
-        glm({ hasStoredKey: false, hasApiKey: false, providerId: 'kimi-code' })
-          .keyStatus,
-      ).toEqual({ kind: 'missing', label: 'Not signed in' });
-      expect(
-        glm({ hasStoredKey: true, hasApiKey: true, providerId: 'kimi-code' })
-          .keyStatus,
-      ).toEqual({ kind: 'key-set', label: 'Key set' });
     });
 
     it('shows tier badges in Sonnet, Opus, Haiku order (#54)', () => {

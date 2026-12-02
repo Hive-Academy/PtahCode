@@ -9,8 +9,7 @@ import {
 import { CuratorProxyManager } from './curator-proxy-manager';
 import { TranslationProxyBase } from '../translation';
 import type { ITranslationProxy } from '../translation';
-import { COPILOT_PROXY_TOKEN_PLACEHOLDER } from '../providers/copilot';
-import { KIMI_CODE_PROXY_TOKEN_PLACEHOLDER } from '@ptah-extension/shared';
+import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from '../providers/openrouter';
 
 function asLogger(mock: MockLogger): Logger {
   return mock as unknown as Logger;
@@ -51,24 +50,16 @@ function createIdleProxy(): jest.Mocked<ITranslationProxy> {
 
 describe('CuratorProxyManager', () => {
   let logger: MockLogger;
-  let copilotProxy: StubTranslationProxy;
-  let kimiCodeProxy: jest.Mocked<ITranslationProxy>;
+  let openRouterProxy: StubTranslationProxy;
   let manager: CuratorProxyManager;
 
   beforeEach(() => {
     logger = createMockLogger();
-    copilotProxy = new StubTranslationProxy(asLogger(logger));
-    kimiCodeProxy = createIdleProxy();
-    kimiCodeProxy.start.mockResolvedValue({
-      port: 4242,
-      url: 'http://127.0.0.1:4242',
-    });
+    openRouterProxy = new StubTranslationProxy(asLogger(logger));
     manager = new CuratorProxyManager(
       asLogger(logger),
-      copilotProxy,
+      openRouterProxy,
       createIdleProxy(),
-      createIdleProxy(),
-      kimiCodeProxy,
       50,
     );
   });
@@ -78,10 +69,10 @@ describe('CuratorProxyManager', () => {
   });
 
   it('ensureProxy starts a proxy on a real OS port and returns its url + token', async () => {
-    const handle = await manager.ensureProxy('github-copilot');
+    const handle = await manager.ensureProxy('openrouter');
     expect(handle.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(handle.token).toBe(COPILOT_PROXY_TOKEN_PLACEHOLDER);
-    expect(copilotProxy.isRunning()).toBe(true);
+    expect(handle.token).toBe(OPENROUTER_PROXY_TOKEN_PLACEHOLDER);
+    expect(openRouterProxy.isRunning()).toBe(true);
   });
 
   it('rejects a Codex proxy request with a coded native-runtime error', async () => {
@@ -93,35 +84,25 @@ describe('CuratorProxyManager', () => {
   });
 
   it('reuses the same running proxy on the second ensureProxy call', async () => {
-    const startSpy = jest.spyOn(copilotProxy, 'start');
-    const first = await manager.ensureProxy('github-copilot');
-    const second = await manager.ensureProxy('github-copilot');
+    const startSpy = jest.spyOn(openRouterProxy, 'start');
+    const first = await manager.ensureProxy('openrouter');
+    const second = await manager.ensureProxy('openrouter');
     expect(second.url).toBe(first.url);
     expect(startSpy).toHaveBeenCalledTimes(1);
   });
 
   it('idle-disposes the proxy after the TTL elapses', async () => {
-    await manager.ensureProxy('github-copilot');
-    expect(copilotProxy.isRunning()).toBe(true);
+    await manager.ensureProxy('openrouter');
+    expect(openRouterProxy.isRunning()).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 120));
-    expect(copilotProxy.isRunning()).toBe(false);
+    expect(openRouterProxy.isRunning()).toBe(false);
   });
 
   it('disposeAll stops every running curator proxy', async () => {
-    await manager.ensureProxy('github-copilot');
-    expect(copilotProxy.isRunning()).toBe(true);
+    await manager.ensureProxy('openrouter');
+    expect(openRouterProxy.isRunning()).toBe(true);
     await manager.disposeAll();
-    expect(copilotProxy.isRunning()).toBe(false);
-  });
-
-  it('serves kimi-code through its own curator proxy with the Kimi placeholder', async () => {
-    expect(manager.isProxyProvider('kimi-code')).toBe(true);
-    const handle = await manager.ensureProxy('kimi-code');
-    expect(handle).toEqual({
-      url: 'http://127.0.0.1:4242',
-      token: KIMI_CODE_PROXY_TOKEN_PLACEHOLDER,
-    });
-    expect(kimiCodeProxy.start).toHaveBeenCalledTimes(1);
+    expect(openRouterProxy.isRunning()).toBe(false);
   });
 
   it('rejects providers that are not proxy-class', async () => {
@@ -132,15 +113,15 @@ describe('CuratorProxyManager', () => {
     const chatProxy = new StubTranslationProxy(asLogger(logger));
     await chatProxy.start();
 
-    await manager.ensureProxy('github-copilot');
-    expect(copilotProxy.isRunning()).toBe(true);
+    await manager.ensureProxy('openrouter');
+    expect(openRouterProxy.isRunning()).toBe(true);
     expect(chatProxy.isRunning()).toBe(true);
 
     await stopProxyIfRunning(chatProxy);
 
     expect(chatProxy.isRunning()).toBe(false);
-    expect(copilotProxy.isRunning()).toBe(true);
-    expect(chatProxy).not.toBe(copilotProxy);
+    expect(openRouterProxy.isRunning()).toBe(true);
+    expect(chatProxy).not.toBe(openRouterProxy);
   });
 });
 

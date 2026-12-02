@@ -9,10 +9,12 @@
  * provider-session ports without the core. A failure here is logged by the
  * caller and leaves `providerSessions: []`; Claude and Codex are unaffected.
  */
+import { randomUUID } from 'node:crypto';
 import type { DependencyContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
+  ProcessTerminationError,
   resolveAuthProviderKey,
   type IMcpCallerCredentials,
   type IProcessSpawner,
@@ -32,6 +34,9 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
+  quotaOwnerRefFromKey,
+  unknownOwnerKey,
+  type PlanLimitLedgerService,
   prewarmAntigravityCliUsage,
 } from '@ptah-extension/auth-providers';
 import {
@@ -43,7 +48,11 @@ import {
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
   ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
   antigravityAcpProfile,
+  copilotAcpProfile,
+  AcpProviderSessionError,
+  copilotPromptLimit,
   createAcpProviderSessionRuntime,
+  kimiAcpProfile,
   type AcpCommandPreparer,
   type AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
@@ -60,6 +69,7 @@ import {
   type NativeSessionControlsDeps,
   type ProviderSessionAuthLane,
   type ProviderSessionAuthProfile,
+  type ProviderSessionAuthStatusProbe,
   type ProviderSessionChatHostPorts,
   type ProviderSessionChatHostPortsDeps,
   type ProviderSessionDeleteRelease,
@@ -78,15 +88,16 @@ import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
 import { trackElectronProviderSessionBinding } from './provider-session-binding-registry';
 
-/** The profiles this host admits (P8: Antigravity; Grok P10, OpenCode P11c). */
+/** The profiles this host admits for native chat. */
 export const ELECTRON_PROVIDER_SESSION_PROFILES = [
   'antigravity',
+  'copilot',
+  'kimi',
 ] as const satisfies readonly ProviderSessionProfileId[];
 
 /**
- * Per admitted profile: the ACP vendor profile, whether the agent advertises
- * `session/load` (agy does: `loadSession:true`, preflight PF-4), and the
- * prefix the agent puts on Ptah MCP tool names (agy: `mcp_ptah_lane_`).
+ * Per-profile ACP behavior. The load flag enables an attempt; the runtime
+ * still checks the agent's advertised capabilities before sending a request.
  */
 type AdmittedProfile = (typeof ELECTRON_PROVIDER_SESSION_PROFILES)[number];
 const PROFILE_TABLE: Readonly<
@@ -95,9 +106,9 @@ const PROFILE_TABLE: Readonly<
     {
       readonly acp: AcpVendorProfile;
       readonly load: boolean;
-      readonly ptahMcpToolPrefix: string;
+      readonly ptahMcpToolPrefix?: string;
       /** The name the agent gives Ptah's attachment. */
-      readonly ptahMcpServerName: string;
+      readonly ptahMcpServerName?: string;
     }
   >
 > = {
@@ -106,6 +117,25 @@ const PROFILE_TABLE: Readonly<
     load: true,
     ptahMcpToolPrefix: ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
     ptahMcpServerName: ANTIGRAVITY_ACP_PTAH_MCP_NAME,
+  },
+  copilot: {
+    acp: copilotAcpProfile,
+    load: true,
+  },
+  // No live `kimi acp` probe confirms `session/load` (history replay) or the
+  // tool-name prefix the agent puts on Ptah's MCP tools (kimi-acp-profile.ts
+  // documents the same verification gap). `load: false` is the conservative
+  // default: a resumed session reopens fresh rather than risking a guessed
+  // replay path. The prefix follows Ptah's own attachment name (`'ptah'`,
+  // unrenamed by `kimiAcpProfile.buildMcpServers`) in the same `mcp_<name>_`
+  // shape Antigravity's agent uses; if Kimi's agent names tool calls
+  // differently, this prefix simply never matches, so the UI drops the
+  // cosmetic Ptah-tool relabeling instead of mislabeling something else.
+  kimi: {
+    acp: kimiAcpProfile,
+    load: false,
+    ptahMcpToolPrefix: 'mcp_ptah_',
+    ptahMcpServerName: 'ptah',
   },
 };
 
@@ -272,6 +302,8 @@ export function createProviderSessionContextDeps(
   return deps;
 }
 
+const COPILOT_AUTH_PROBE_TIMEOUT_MS = 10_000;
+
 /** The lane adapter surface of one profile, read on every probe. */
 function authLane(
   cliDetection: Pick<CliDetectionService, 'getAdapter'>,
@@ -283,10 +315,6 @@ function authLane(
       const lane = adapter();
       return lane ? lane.detect() : { installed: false };
     },
-    // Read on every probe (never captured at bind time): the Antigravity
-    // adapter answers from agy's keyring entry, model-free; a lane without a
-    // reader counts an installed CLI as signed in, and a missing sign-in then
-    // surfaces as `auth-required` on open.
     ensureTokensFresh: async () => {
       const lane = adapter();
       return lane?.ensureTokensFresh
@@ -336,13 +364,39 @@ export function bindElectronProviderSessionChat(
   const metadataStore = container.resolve<SessionMetadataStore>(
     SDK_TOKENS.SDK_SESSION_METADATA_STORE,
   );
-  const runtime = createAcpProviderSessionRuntime({
+  let copilotAuthentication: 'deferred' | 'signed-out' | 'authenticated' = 'deferred';
+  let copilotAuthRevision = 0;
+  const acpRuntime = createAcpProviderSessionRuntime({
     spawner,
     logger,
     profiles: profiles.map((profile) => PROFILE_TABLE[profile].acp),
     // Same spawn policy as the Antigravity lane: a Windows `.cmd` shim is
     // resolved to its target, then the command-line length is checked.
     prepareCommand: input.prepareCommand ?? laneAcpCommandPreparer,
+    onPromptError: (request, error) => {
+      if (request.profile !== 'copilot') return;
+      const observedAt = Date.now();
+      const limit = copilotPromptLimit(error, observedAt);
+      if (!limit) return;
+      const ledger = container.resolve<PlanLimitLedgerService>(
+        AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER,
+      );
+      const owner = quotaOwnerRefFromKey(
+        unknownOwnerKey('copilot-cli', `session:${request.runId}`),
+      );
+      if (limit.kind === 'rate-limit' && limit.resetsAt !== undefined) {
+        ledger.recordCooldown(owner, { observedAt, until: limit.resetsAt });
+        return;
+      }
+      ledger.recordOwnerEvidence(owner, {
+        observedAt,
+        source: 'error-derived',
+        ...(limit.resetsAt !== undefined && {
+          resetsAt: limit.resetsAt,
+          resetSource: 'error-derived',
+        }),
+      });
+    },
   });
   const runtimes = new Map<
     ProviderSessionProfileId,
@@ -351,9 +405,24 @@ export function bindElectronProviderSessionChat(
     profiles.map((profile) => [
       profile,
       {
-        runtime: profile === 'antigravity'
-          ? withAntigravityUsagePrewarm(runtime, logger)
-          : runtime,
+        runtime: profile === 'copilot' ? {
+          async open(request, signal) {
+            const revision = ++copilotAuthRevision;
+            try {
+              const session = await acpRuntime.open(request, signal);
+              if (revision === copilotAuthRevision) copilotAuthentication = 'authenticated';
+              return session;
+            } catch (error: unknown) {
+              if (revision === copilotAuthRevision &&
+                  error instanceof AcpProviderSessionError && error.code === 'auth-required') {
+                copilotAuthentication = 'signed-out';
+              }
+              throw error;
+            }
+          },
+        } : profile === 'antigravity'
+          ? withAntigravityUsagePrewarm(acpRuntime, logger)
+          : acpRuntime,
         load: PROFILE_TABLE[profile].load,
       },
     ]),
@@ -495,20 +564,128 @@ export function bindElectronProviderSessionChat(
       await pool.release(sessionId, 'deleted');
     },
   };
-  const authStatus = createProviderSessionAuthStatusProbe({
-    profiles: profiles.map((profile): ProviderSessionAuthProfile => ({
-      profile,
-      lane: authLane(cliDetection, profile),
-      signInHint: PROFILE_TABLE[profile].acp.signInHint,
-    })),
+  const authStatusProbe = createProviderSessionAuthStatusProbe({
+    profiles: profiles
+      .filter((profile) => profile !== 'copilot')
+      .map((profile): ProviderSessionAuthProfile => ({
+        profile,
+        lane: authLane(cliDetection, profile),
+        signInHint: PROFILE_TABLE[profile].acp.signInHint,
+      })),
     logger,
   });
 
+  type Detection = Awaited<ReturnType<CliDetectionService['getDetection']>>;
+  let copilotDetection: Detection;
+  let copilotRefresh: {
+    readonly controller: AbortController;
+    readonly response: Promise<void>;
+    readonly settled: Promise<void>;
+  } | undefined;
+  let disposed: Promise<void> | undefined;
+
+  const detectCopilot = async (waitForFresh = false): Promise<Detection> => {
+    copilotDetection = await cliDetection.getDetection('copilot', { waitForFresh });
+    return copilotDetection;
+  };
+
+  const startCopilotRefresh = () => {
+    const revision = ++copilotAuthRevision;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const check = async (): Promise<typeof copilotAuthentication> => {
+      try {
+        const detection = await detectCopilot(true);
+        if (!detection?.installed || !detection.path || signal.aborted) return 'deferred';
+        const session = await acpRuntime.open({
+          profile: 'copilot',
+          binaryPath: detection.path,
+          policy: { cwd: process.cwd(), permission: 'ask' },
+          mcp: [],
+          approvals: { request: async () => 'cancel' },
+          baseEnv: (input.baseEnv ?? laneAcpBaseEnv)(),
+          consumer: 'chat',
+          runId: `copilot-auth:${randomUUID()}`,
+          waitForProcessExit: true,
+        }, signal);
+        await session.close();
+        return 'authenticated';
+      } catch (error: unknown) {
+        // degradation-audit: optional-capability — an aborted or failed probe
+        // reports 'deferred' (unknown sign-in state); other failures are logged.
+        if (signal.aborted && !(error instanceof ProcessTerminationError)) return 'deferred';
+        if (error instanceof AcpProviderSessionError && error.code === 'auth-required') {
+          return 'signed-out';
+        }
+        logger.warn('Copilot ACP sign-in check could not establish authentication', {
+          errorType: error instanceof Error ? error.name : typeof error,
+        });
+        return 'deferred';
+      }
+    };
+    const aborted = new Promise<'deferred'>((resolve) => {
+      signal.addEventListener('abort', () => resolve('deferred'), { once: true });
+    });
+    const timer = setTimeout(() => controller.abort(), COPILOT_AUTH_PROBE_TIMEOUT_MS);
+    const work = check();
+    const response = Promise.race([aborted, work]).then((result) => {
+      clearTimeout(timer);
+      if (revision === copilotAuthRevision) copilotAuthentication = result;
+    });
+    // The deadline completes the response. A retry shares that response until
+    // teardown finishes or reports a termination failure.
+    const settled = work.then(async () => {
+      await response;
+      copilotRefresh = undefined;
+    });
+    return { controller, response, settled };
+  };
+
+  const authStatus: ProviderSessionAuthStatusProbe = {
+    async probe(options) {
+      if (!profiles.includes('copilot')) return authStatusProbe.probe();
+      const refresh = options?.refreshProfile === 'copilot';
+      const rows = refresh ? {} : await authStatusProbe.probe();
+      if (refresh && !disposed) {
+        copilotRefresh ??= startCopilotRefresh();
+        await copilotRefresh.response;
+      } else if (!copilotRefresh && !disposed) {
+        try {
+          await detectCopilot();
+        } catch (error: unknown) {
+          logger.warn('Copilot CLI detection failed', {
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      }
+      const installed = copilotDetection?.installed ?? false;
+      const deferred = copilotDetection?.installed !== false &&
+        copilotAuthentication === 'deferred';
+      return {
+        ...rows,
+        copilot: {
+          installed,
+          authenticated: installed && copilotAuthentication === 'authenticated',
+          ...(copilotDetection?.version && { version: copilotDetection.version }),
+          ...(deferred && { authenticationCheckedOnOpen: true as const }),
+          signInHint: installed || deferred
+            ? PROFILE_TABLE.copilot.acp.signInHint
+            : 'Install the Copilot CLI, then try again.',
+        },
+      };
+    },
+  };
+
   let registered = false;
   let untrack: (() => void) | undefined;
-  let disposed: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
-    disposed ??= pool.dispose().finally(() => untrack?.());
+    if (!disposed) {
+      const refresh = copilotRefresh;
+      refresh?.controller.abort();
+      disposed = pool.dispose()
+        .finally(() => refresh?.settled)
+        .finally(() => untrack?.());
+    }
     return disposed;
   };
   return {

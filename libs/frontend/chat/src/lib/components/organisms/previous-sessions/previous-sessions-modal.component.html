@@ -100,6 +100,81 @@
       "
       data-testid="previous-sessions-list"
     >
+      @if (agentSessions.startupRows(); as startupRows) {
+        @if (startupRows.length > 0) {
+          <section aria-labelledby="session-startup-heading" class="mb-2 px-1.5">
+            <h2 id="session-startup-heading" class="py-1 text-xs font-semibold text-base-content-muted">
+              Child session starts
+            </h2>
+            <ul class="flex flex-col gap-1 p-0" aria-live="polite">
+              @for (row of startupRows; track row.childSessionId) {
+                @let state = row.state;
+                <li class="rounded-md border border-base-content/10 px-3 py-2 text-xs" data-testid="session-startup-row">
+                  <div class="flex items-start gap-2">
+                    <div class="min-w-0 flex-1 break-words">
+                      <div class="font-semibold text-base-content">{{ row.label }}</div>
+                      @switch (state.kind) {
+                        @case ('queued') {
+                          <div class="text-base-content-muted">Queued · {{ state.detail }}</div>
+                        }
+                        @case ('provisioning') {
+                          <div class="text-base-content-muted">
+                            Provisioning
+                            @switch (state.stage) {
+                              @case ('routing') { · Selecting a provider }
+                              @case ('checkout') { · Preparing the worktree }
+                              @case ('provider') { · Starting the provider }
+                            }
+                          </div>
+                        }
+                        @case ('failed') {
+                          <div class="text-error">Failed · {{ state.detail }}</div>
+                        }
+                        @case ('reconciliation-required') {
+                          <div class="text-warning">Reconciliation required · {{ state.detail }}</div>
+                          <p class="text-base-content-muted">
+                            Verify that Git has finished and inspect the worktree and branch before retrying.
+                          </p>
+                          @if (state.worktree; as worktree) {
+                            <p class="break-all text-base-content-muted">{{ worktree.worktreePath }} · {{ worktree.branch }}</p>
+                          }
+                        }
+                      }
+                      @if ((state.kind === 'failed' || state.kind === 'reconciliation-required') && state.rollback?.length) {
+                        <details class="mt-1 text-base-content-muted">
+                          <summary tabindex="0">Rollback steps</summary>
+                          <ul>
+                            @for (step of state.rollback; track $index) {
+                              <li>
+                                {{ step.phase ?? step.step }} · {{ step.status ?? (step.ok ? 'done' : 'failed') }}
+                                @if (step.detail) { · {{ step.detail }} }
+                              </li>
+                            }
+                          </ul>
+                        </details>
+                      }
+                    </div>
+                    @if (state.kind === 'queued') {
+                      @let cancelling = agentSessions.startupCancellations().has(row.childSessionId);
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        [disabled]="cancelling"
+                        [attr.aria-label]="'Cancel queued start for ' + row.label"
+                        (click)="agentSessions.cancelQueuedStart(row)"
+                        data-testid="cancel-session-start"
+                      >{{ cancelling ? 'Cancelling…' : 'Cancel' }}</button>
+                    }
+                  </div>
+                </li>
+              }
+            </ul>
+          </section>
+        }
+      }
+      <p role="status" class="px-1.5 text-xs text-base-content-muted empty:hidden">{{ agentSessions.startupCancelNotice() }}</p>
+
       <!-- One row. Rendered for every group below; `depth` > 0 only when
            grouping by parent nests a child under its parent. -->
       <ng-template #sessionRow let-row>
@@ -222,7 +297,7 @@
             Clear filters
           </button>
         </div>
-      } @else {
+      } @else if (agentSessions.startupRows().length === 0) {
         <div
           class="min-h-full grid place-content-center justify-items-center gap-1 p-6 text-center"
           data-testid="previous-sessions-empty"

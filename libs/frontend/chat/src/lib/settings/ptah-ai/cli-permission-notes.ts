@@ -26,8 +26,13 @@ export const PENDING_USER_REVIEW_IDS: readonly CliType[] = [
  * :350-359, :530-540, :580-590, :631-641, :701-711). Badges follow `prototypes/final/orchestration.html`.
  */
 const FIXED_NOTES: Readonly<
-  Record<Exclude<CliType, 'copilot'>, CliPermissionNote>
+  Record<CliType, CliPermissionNote>
 > = {
+  copilot: {
+    badge: 'Follows lane policy',
+    tone: 'info',
+    detail: 'Copilot tool approvals follow the lane permission policy.',
+  },
   codex: {
     badge: 'Full auto',
     tone: 'warning',
@@ -68,6 +73,14 @@ const FIXED_NOTES: Readonly<
   // approves a `session/request_permission` whenever an allow option is offered: it selects the allow-once
   // option when the request offers one, and otherwise accepts the only allow option offered — a persistent
   // grant, noted with an info line. A request with no allow option gets reject-once (or is cancelled). It is an auto-approve CLI, so it carries the same warning tone as "Full auto".
+  kimi: {
+    badge: 'Auto-approve',
+    tone: 'warning',
+    detail:
+      'Ptah approves Kimi Code tool requests, shell commands and file edits included. ' +
+      'Kimi Code has no native approval-bypass flag, so every request goes through the ACP ' +
+      'permission round trip, and Ptah answers it as allow.',
+  },
   grok: {
     badge: 'Auto-approve',
     tone: 'warning',
@@ -89,39 +102,7 @@ const FIXED_NOTES: Readonly<
   },
 };
 
-/**
- * NEW copy, pending user review. Copilot's auto-approve maps to the permission bridge presets
- * (`copilot-permission-bridge.ts`): on = fullAuto, off = readOnly (read-only tools and `read` requests only).
- */
-const COPILOT_NOTES = {
-  on: {
-    badge: 'Auto-approve: On',
-    tone: 'warning',
-    detail: 'Copilot runs every tool call without asking for approval.',
-  },
-  off: {
-    badge: 'Auto-approve: Off',
-    tone: 'neutral',
-    detail:
-      'Copilot runs read-only tools without asking. Every other tool call waits for your approval.',
-  },
-  unknown: {
-    badge: 'Auto-approve: unknown',
-    tone: 'neutral',
-    detail:
-      'The saved Copilot auto-approve setting has not loaded, so its permissions are unknown.',
-  },
-} as const satisfies Record<string, CliPermissionNote>;
-
-/**
- * The permission note for a CLI. Copilot's depends on its saved auto-approve value; `null` means that value
- * is not loaded and the note says so instead of guessing (the host default is on).
- */
-export function cliPermissionNote(
-  cli: CliType,
-  copilotAutoApprove: boolean | null = null,
-): CliPermissionNote {
-  if (cli !== 'copilot') return FIXED_NOTES[cli];
-  if (copilotAutoApprove === null) return COPILOT_NOTES.unknown;
-  return copilotAutoApprove ? COPILOT_NOTES.on : COPILOT_NOTES.off;
+/** The permission note for a CLI. */
+export function cliPermissionNote(cli: CliType): CliPermissionNote {
+  return FIXED_NOTES[cli];
 }

@@ -46,9 +46,18 @@ describe('session usage formatting', () => {
     [0.1, '$0.10'],
     [12.5, '$12.50'],
     [0, '$0.00'],
-    [0.00000003, '$0.00000003'],
-    [1234.56789, '$1,234.56789'],
-  ])('speaks cost %s as %s with at least two decimals and all reported precision', (value, expected) => {
+    [0.00000003, 'less than $0.001'],
+    [17.548, '$17.55'],
+    [1234.56789, '$1,234.57'],
+  ])('speaks cost %s as the rounded value %s', (value, expected) => {
     expect(usageDetailsText(figure(value), 'cost', 'Session')).toBe(`Session: ${expected}`);
+  });
+
+  it.each([
+    [0.00000003, 'at least $0.00000003'],
+    [0.00042, 'at least $0.0004'],
+    [17.548, 'at least $17.54'],
+  ])('keeps a positive cost lower bound %s visible as %s', (value, expected) => {
+    expect(usageDetailsText(figure(value, 'lower-bound'), 'cost', 'Session')).toBe(`Session: ${expected}`);
   });
 });

@@ -47,11 +47,11 @@ const DRAWERS: readonly {
   readonly tab?: string;
   readonly ready?: string;
 }[] = [
-  { card: 'Kimi Code', name: 'drawer-kimi-code' },
+  { card: 'Z.AI (GLM)', name: 'drawer-z-ai' },
   { card: 'sovereigneg', name: 'drawer-sovereigneg' },
   {
-    card: 'Kimi Code',
-    name: 'drawer-kimi-code-credentials',
+    card: 'Z.AI (GLM)',
+    name: 'drawer-z-ai-credentials',
     tab: 'Credentials',
   },
   {
@@ -61,8 +61,8 @@ const DRAWERS: readonly {
   },
   // Batch 22. `ready`: the pickers' catalogue has loaded (their tool-use summary renders).
   {
-    card: 'Kimi Code',
-    name: 'drawer-kimi-code-models',
+    card: 'Z.AI (GLM)',
+    name: 'drawer-z-ai-models',
     tab: 'Models & Tiers',
     ready:
       '[data-tier="haiku"] [data-testid="provider-model-picker-tooluse-summary"]',
@@ -473,13 +473,13 @@ async function captureMatrixPopovers(
   ).toHaveCount(0);
   await page.locator('#lane-detail-codex').scrollIntoViewIfNeeded();
   await capture(page, 'orchestration-popover-permission', host, theme);
-  // Decision 19: the Copilot detail has the auto-approve switch inline, and Cursor's Credentials popover.
+  // Copilot describes the lane permission policy inline.
   await expandMatrixDetail(page, 'copilot');
   await expect(
     page.locator(
-      '#lane-detail-copilot [data-testid="lane-detail-auto-approve"] [data-testid="copilot-auto-approve"]',
+      '#lane-detail-copilot [data-testid="lane-detail-native"]',
     ),
-  ).toBeEnabled();
+  ).toContainText('Copilot tool approvals follow the lane permission policy.');
   await expect(
     page.locator(
       '#lane-detail-copilot [data-testid="cli-provider-popover-content"]',
@@ -544,7 +544,7 @@ async function captureMatrixPopovers(
         .fill('Glm-Secondary');
       await choosePtahSelect(
         dialog.locator('[data-testid="add-cli-instance-provider"]'),
-        'Kimi Code · OAuth',
+        'Z.AI (GLM) · API key',
       );
     } else {
       await expect(

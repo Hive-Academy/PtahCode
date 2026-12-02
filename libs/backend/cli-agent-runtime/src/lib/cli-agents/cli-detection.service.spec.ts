@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { ProcessTerminationError } from '@ptah-extension/platform-core';
 import type {
   AgentRoleChannel,
   CliAdapterManifest,
@@ -36,11 +37,8 @@ function mockAdapterFor(name: CliType): MockAdapter {
   return adapter;
 }
 
-jest.mock('./cli-adapters/copilot-sdk.adapter', () => ({
-  CopilotSdkAdapter: jest.fn(() => mockAdapterFor('copilot')),
-}));
-jest.mock('./cli-adapters/copilot-permission-bridge', () => ({
-  CopilotPermissionBridge: jest.fn(() => ({})),
+jest.mock('./cli-adapters/copilot-cli.adapter', () => ({
+  CopilotCliAdapter: jest.fn(() => mockAdapterFor('copilot')),
 }));
 const mockCursorCtor = jest.fn(
   (_logger?: unknown, _resolveApiKey?: () => Promise<string | undefined>) =>
@@ -64,6 +62,9 @@ const mockGrokCtor = jest.fn((_spawner?: unknown, _logger?: unknown) =>
 jest.mock('./cli-adapters/grok-cli.adapter', () => ({
   GrokCliAdapter: mockGrokCtor,
 }));
+jest.mock('./cli-adapters/kimi-cli.adapter', () => ({
+  KimiCliAdapter: jest.fn(() => mockAdapterFor('kimi')),
+}));
 const currentPath = (): string => process.env['PATH'] ?? '';
 const mockFixPathReady = jest.fn<Promise<string>, []>(() =>
   Promise.resolve(currentPath()),
@@ -84,6 +85,7 @@ const CHANNELS: ReadonlyArray<[CliType, AgentRoleChannel]> = [
   ['opencode', 'task-prompt'],
   ['pi', 'task-prompt'],
   ['grok', 'task-prompt'],
+  ['kimi', 'task-prompt'],
 ];
 
 function createAdapter(
@@ -188,6 +190,17 @@ describe('CliDetectionService login-shell PATH refresh', () => {
     for (const [name, channel] of CHANNELS) {
       mockAdapters.set(name, createAdapter(name, channel));
     }
+  });
+
+  it('registers the real Copilot ACP adapter in the canonical roster', () => {
+    const { CopilotCliAdapter } = jest.requireActual<typeof import('./cli-adapters/copilot-cli.adapter')>(
+      './cli-adapters/copilot-cli.adapter',
+    );
+    const { CopilotCliAdapter: adapterFactory } = jest.requireMock<typeof import('./cli-adapters/copilot-cli.adapter')>(
+      './cli-adapters/copilot-cli.adapter',
+    );
+    jest.mocked(adapterFactory).mockImplementationOnce(() => new CopilotCliAdapter());
+    expect(createService().service.getAdapter('copilot')).toBeInstanceOf(CopilotCliAdapter);
   });
 
   afterEach(() => {
@@ -466,11 +479,10 @@ describe('CliDetectionService role stamp', () => {
       const stuck = service.detectAll();
 
       clock.mockReturnValue(1_000_000 + 15_000);
-      const fresh = service.refresh();
+      await service.refresh();
       for (const [name] of CHANNELS) {
         expect(mockAdapterFor(name).detect).toHaveBeenCalledTimes(2);
       }
-      await fresh;
 
       if (!releaseCodex) throw new Error('Codex detection did not start');
       releaseCodex({ cli: 'codex', installed: true, messagingMode: 'queue' });
@@ -480,10 +492,10 @@ describe('CliDetectionService role stamp', () => {
     }
   });
 
-  it('does not join or cache a scan that started before invalidateCache()', async () => {
-    let releaseCodex: ((result: CliDetectionResult) => void) | undefined;
-    mockAdapterFor('codex').detect.mockImplementationOnce(
-      () => new Promise((resolve) => { releaseCodex = resolve; }),
+  it('restarts an invalidated scan after its live Copilot probe exits', async () => {
+    let releaseCopilot: ((result: CliDetectionResult) => void) | undefined;
+    mockAdapterFor('copilot').detect.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseCopilot = resolve; }),
     );
     const { service } = createService();
     const stale = service.detectAll();
@@ -491,11 +503,11 @@ describe('CliDetectionService role stamp', () => {
     service.invalidateCache();
     const fresh = service.refresh();
     for (const [name] of CHANNELS) {
-      expect(mockAdapterFor(name).detect).toHaveBeenCalledTimes(2);
+      expect(mockAdapterFor(name).detect).toHaveBeenCalledTimes(name === 'copilot' ? 1 : 2);
     }
 
-    if (!releaseCodex) throw new Error('Codex detection did not start');
-    releaseCodex({ cli: 'codex', installed: true, messagingMode: 'queue' });
+    if (!releaseCopilot) throw new Error('Copilot detection did not start');
+    releaseCopilot({ cli: 'copilot', installed: true, messagingMode: 'queue' });
     await stale;
     await fresh;
 
@@ -594,6 +606,24 @@ describe('CliDetectionService named detection', () => {
     ]);
     expect(first).toEqual(second);
     expect(mockAdapterFor('codex').detect).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed version child registered across invalidation until it exits', async () => {
+    const { service } = createService();
+    let markExited: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => { markExited = resolve; });
+    const failure = new ProcessTerminationError(exited, new Error('kill denied'));
+    const detect = mockAdapterFor('copilot').detect;
+    detect.mockRejectedValueOnce(failure);
+    const refresh = () => service.getDetection('copilot', { waitForFresh: true });
+    await expect(refresh()).rejects.toBe(failure);
+    service.invalidateCache();
+    await expect(refresh()).rejects.toBe(failure);
+    expect(detect).toHaveBeenCalledTimes(1);
+    markExited();
+    await exited;
+    expect(await refresh()).toMatchObject({ installed: true });
+    expect(detect).toHaveBeenCalledTimes(2);
   });
 
   it('returns undefined for an unregistered CLI', async () => {

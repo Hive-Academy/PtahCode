@@ -9,8 +9,8 @@ describe('resolveAuthProviderKey', () => {
     });
 
     it('returns "thirdParty.<providerId>" for other valid provider ids', () => {
-      expect(resolveAuthProviderKey('thirdParty', 'kimi-code')).toBe(
-        'thirdParty.kimi-code',
+      expect(resolveAuthProviderKey('thirdParty', 'z-ai')).toBe(
+        'thirdParty.z-ai',
       );
       expect(resolveAuthProviderKey('thirdParty', 'ollama')).toBe(
         'thirdParty.ollama',

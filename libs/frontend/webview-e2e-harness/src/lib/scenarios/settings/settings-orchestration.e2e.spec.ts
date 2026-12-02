@@ -5,7 +5,7 @@ import { choosePtahSelect } from '../../choose-ptah-select';
  * carry-forward (finding 3) for the two CLI-matrix modals: focus moves into the dialog on open, stays inside it on Tab,
  * and returns to the opener (the "Add Ptah CLI Instance" button / Glm's Tiers) after Esc, a backdrop click and a
  * submit. Batch 36 adds the tab's validation-note scenes (batches.md Task 36.1): a matrix cell pick, on/off, the full
- * tier object, the Copilot sign-in gate, the roles collapsed by default, and the preferred-order popover. Batch 36c adds the "More actions" menu
+ * tier object, the roles collapsed by default, and the preferred-order popover. Batch 36c adds the "More actions" menu
  * bounds. Batch 36d adds the Cursor key scenes (opt-in key store, `settings-cursor-key.fixtures.ts`).
  *
  * Runs against the real `ptah-extension-webview` build in both hosts. Each scene boots fresh, so the fixture state
@@ -16,7 +16,6 @@ import { expandMatrixDetail } from './settings-matrix-detail';
 
 import { test, expect } from '../../test-fixtures';
 import {
-  AUTH_STATUS_FIXTURE,
   bootSettings,
   getFixtureState,
   waitForSettled,
@@ -483,42 +482,6 @@ for (const host of HOSTS) {
   });
 
   test.describe(`webview > settings > orchestration scenes, changed reads (${host})`, () => {
-    test('adding a Copilot-backed instance uses an existing GitHub sign-in', async ({
-      page,
-      fixtureServer,
-    }) => {
-      await bootOrchestration(page, fixtureServer.url, host, {
-        'auth:getAuthStatus': { ...AUTH_STATUS_FIXTURE, copilotAuthenticated: true },
-      });
-      const modal = MODALS[0];
-      const dialog = await open(page, modal);
-      await dialog
-        .locator('[data-testid="add-cli-instance-name"]')
-        .fill('Copilot-agent');
-      await choosePtahSelect(
-        dialog.locator('[data-testid="add-cli-instance-provider"]'),
-        'GitHub Copilot · OAuth',
-      );
-      const create = dialog.locator('[data-testid="add-cli-instance-submit"]');
-      const signIn = dialog.locator(
-        '[data-testid="add-cli-instance-copilot-state"]',
-      );
-      await expect(signIn).toHaveText('Signed in');
-      await expect(create).toBeEnabled();
-      const before = getFixtureState(page).calls.length;
-      await create.click();
-      await expectCall(
-        page,
-        before,
-        'ptahCli:create',
-        expect.objectContaining({
-          name: 'Copilot-agent',
-          providerId: 'github-copilot',
-        }),
-      );
-      await expectClosedToOpener(page, modal);
-    });
-
     test('Cursor key (Batch 36d.b): save, then remove; the row moves within the table, the detail and popover stay open, and Esc returns focus to the credentials trigger', async ({
       page,
       fixtureServer,

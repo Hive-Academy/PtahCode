@@ -8,7 +8,7 @@ import { RepoIdentitySchema, ShaSchema } from '@ptah-extension/review-contracts'
 import { PLATFORM_TOKENS, type ISecretStorage } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_GITHUB_TOKEN_KEY, REVIEW_GITHUB_TOKENS } from '../di/tokens';
-import { GitHubReviewError } from './github-review.error';
+import { checkGitHubAuthorization, describeNetworkCause, gitHubRateLimitError, GitHubReviewError } from './github-review.error';
 import type { GitHubFindingThreads, IGitHubFindingThreadPort } from './github-finding-thread.port';
 
 const identity = z.object({ id: z.number().int().positive() });
@@ -61,6 +61,12 @@ const commentPageSchema = z.object({
   }) }).nullable() }),
   errors: z.array(z.object({ message: z.string() })).optional(),
 });
+const graphQLErrorEnvelope = z.object({
+  errors: z.array(z.object({
+    type: z.string().optional(),
+    extensions: z.object({ code: z.string().optional() }).optional(),
+  })),
+});
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_PAGES = 100;
 /** GitHub lists at most 3000 files (30 pages of 100) for one pull request. */
@@ -73,9 +79,9 @@ const githubErrorSchema = z.object({
 const FINDING_THREAD_PAGES = 10;
 const API = 'https://api.github.com';
 
-function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+function parse<T>(schema: z.ZodType<T>, value: unknown, status?: number): T {
   const result = schema.safeParse(value);
-  if (!result.success) throw new GitHubReviewError('malformed-response', 'GitHub returned an invalid response');
+  if (!result.success) throw new GitHubReviewError('malformed-response', 'GitHub returned an invalid response', undefined, status);
   return result.data;
 }
 
@@ -121,7 +127,7 @@ function fileSection(file: z.infer<typeof filesSchema>[number]): string {
 }
 
 function aborted(): GitHubReviewError {
-  return new GitHubReviewError('timeout', 'GitHub request aborted');
+  return new GitHubReviewError('timeout', 'GitHub request aborted', undefined, undefined, [], undefined, 'aborted');
 }
 
 /** A retry backoff that an aborted `signal` ends early with the abort error. */
@@ -164,12 +170,15 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
   private async request(path: string, accept = 'application/vnd.github+json', etag?: string, signal?: AbortSignal): Promise<Response> {
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
+    let timeouts = 0;
     for (let attempt = 0; attempt < 3; attempt++) {
+      const started = Date.now();
       if (signal?.aborted) throw aborted();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15_000);
       const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
       let response: Response;
+      let status: number | undefined;
       try {
         const received = await this.fetcher(`${API}${path}`, {
           method: 'GET', signal: requestSignal,
@@ -179,29 +188,30 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
             ...(etag ? { 'If-None-Match': etag } : {}),
           },
         });
+        status = received.status;
+        checkGitHubAuthorization(received);
         // Consume the body while the same 15-second deadline is active.
         const body = [204, 205, 304].includes(received.status) ? null : await received.text();
-        if (body !== null && body.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
-        response = new Response(body, { status: received.status, headers: received.headers });
+        if (received.ok && body !== null && body.length > MAX_BYTES)
+          throw new GitHubReviewError('malformed-response', 'GitHub response is too large', undefined, status);
+        response = new Response(body !== null && body.length > MAX_BYTES ? null : body, { status, headers: received.headers });
       } catch (error: unknown) {
         if (signal?.aborted) throw aborted();
-        if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub request timed out');
         if (error instanceof GitHubReviewError) throw error;
-        throw new GitHubReviewError('http', 'GitHub request failed');
+        if (status !== undefined && status >= 400 && status < 500)
+          throw new GitHubReviewError('http', `GitHub returned HTTP ${status}`, undefined, status);
+        const timedOut = controller.signal.aborted;
+        this.logger.warn(`[review-github] attempt=${attempt + 1} path=${path.split('?')[0]} elapsedMs=${Date.now() - started} timedOut=${timedOut} cause=${describeNetworkCause(error)}`);
+        if (timedOut) timeouts++;
+        if (attempt < 2 && (!timedOut || timeouts < 2)) {
+          await delay(100 * (2 ** attempt) + Math.random() * 100, signal);
+          continue;
+        }
+        if (timedOut) throw new GitHubReviewError('timeout', 'GitHub request timed out', undefined, status, [], error);
+        throw new GitHubReviewError('http', 'GitHub request failed', undefined, status, [], error, 'network');
       } finally {
         clearTimeout(timer);
       }
-      if (response.status === 401) throw new GitHubReviewError('authentication', 'GitHub bot authentication failed');
-      const remaining = response.headers.get('x-ratelimit-remaining');
-      const retryAfter = response.headers.get('retry-after');
-      if (response.status === 429 || (response.status === 403 && (remaining === '0' || retryAfter))) {
-        const seconds = retryAfter === null ? NaN : Number(retryAfter);
-        const reset = Number(response.headers.get('x-ratelimit-reset'));
-        const at = Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000
-          : Number.isFinite(reset) && reset > 0 ? reset * 1000 : Date.now() + 60_000;
-        throw new GitHubReviewError('rate-limit', 'GitHub requests are deferred', new Date(at));
-      }
-      if (response.status === 403) throw new GitHubReviewError('permission', 'GitHub bot lacks permission');
       if (response.status >= 500 && attempt < 2) {
         this.logger.warn('[review-github] retrying GitHub GET');
         await delay(100 * (2 ** attempt) + Math.random() * 100, signal);
@@ -214,20 +224,20 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
       }
       return response;
     }
-    throw new GitHubReviewError('http', 'GitHub request failed');
+    throw new GitHubReviewError('http', 'GitHub request failed', undefined, undefined, [], undefined, 'network');
   }
 
   private async json<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
     const length = Number(response.headers.get('content-length'));
-    if (length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
+    if (length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large', undefined, response.status);
     let body: string;
     try { body = await response.text(); }
-    catch { throw new GitHubReviewError('malformed-response', 'GitHub response could not be read'); }
-    if (body.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
-    try { return parse(schema, JSON.parse(body)); }
+    catch { throw new GitHubReviewError('malformed-response', 'GitHub response could not be read', undefined, response.status); }
+    if (body.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large', undefined, response.status);
+    try { return parse(schema, JSON.parse(body), response.status); }
     catch (error: unknown) {
       if (error instanceof GitHubReviewError) throw error;
-      throw new GitHubReviewError('malformed-response', 'GitHub returned invalid JSON');
+      throw new GitHubReviewError('malformed-response', 'GitHub returned invalid JSON', undefined, response.status);
     }
   }
 
@@ -263,7 +273,7 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
       if (!(error instanceof GitHubReviewError && error.status === 406 && error.reasons.includes('too_large'))) throw error;
       return { headSha: pr.headSha, baseSha: pr.baseSha, ...await this.diffFromFiles(base, signal) };
     }
-    const patch = parse(z.string().min(1).max(MAX_BYTES), await response.text());
+    const patch = parse(z.string().min(1).max(MAX_BYTES), await response.text(), response.status);
     const filesResponse = await this.request(`${base}/files?per_page=100&page=1`, undefined, undefined, signal);
     const files = await this.json(filesResponse, filesSchema);
     return { headSha: pr.headSha, baseSha: pr.baseSha, patch,
@@ -321,27 +331,48 @@ export class GithubReviewAdapter implements IGitHubReviewPort, IGitHubFindingThr
   private async graphql(query: string, variables: object): Promise<unknown> {
     const token = await this.secrets.get(REVIEW_GITHUB_TOKEN_KEY);
     if (!token) throw new GitHubReviewError('missing-token', 'GitHub bot token is unavailable');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
-    let response: Response;
-    try {
-      response = await this.fetcher(`${API}/graphql`, { method: 'POST', signal: controller.signal,
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
-          'Content-Type': 'application/json', 'User-Agent': 'PtahReview/1.0' },
-        body: JSON.stringify({ query, variables }),
-      });
-      const text = await response.text();
-      if (text.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
-      response = new Response(text, { status: response.status, headers: response.headers });
-    } catch (error) {
-      if (controller.signal.aborted) throw new GitHubReviewError('timeout', 'GitHub GraphQL request timed out');
-      if (error instanceof GitHubReviewError) throw error;
-      throw new GitHubReviewError('http', 'GitHub GraphQL request failed');
-    } finally { clearTimeout(timer); }
-    if (response.status === 401) throw new GitHubReviewError('authentication', 'GitHub bot authentication failed');
-    if (response.status === 403) throw new GitHubReviewError('permission', 'GitHub bot lacks permission');
-    if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`);
-    return response.json();
+    let timeouts = 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const started = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      let response: Response;
+      try {
+        response = await this.fetcher(`${API}/graphql`, { method: 'POST', signal: controller.signal,
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json', 'User-Agent': 'PtahReview/1.0' },
+          body: JSON.stringify({ query, variables }),
+        });
+        checkGitHubAuthorization(response);
+        const text = response.ok ? await response.text() : null;
+        if (text !== null && text.length > MAX_BYTES) throw new GitHubReviewError('malformed-response', 'GitHub response is too large');
+        response = new Response(text, { status: response.status, headers: response.headers });
+      } catch (error) {
+        if (error instanceof GitHubReviewError) throw error;
+        const timedOut = controller.signal.aborted;
+        this.logger.warn(`[review-github] attempt=${attempt + 1} path=/graphql elapsedMs=${Date.now() - started} timedOut=${timedOut} cause=${describeNetworkCause(error)}`);
+        if (timedOut) timeouts++;
+        if (attempt < 2 && (!timedOut || timeouts < 2)) {
+          await delay(100 * (2 ** attempt) + Math.random() * 100);
+          continue;
+        }
+        if (timedOut) throw new GitHubReviewError('timeout', 'GitHub GraphQL request timed out', undefined, undefined, [], error);
+        throw new GitHubReviewError('http', 'GitHub GraphQL request failed', undefined, undefined, [], error, 'network');
+      } finally { clearTimeout(timer); }
+      if (response.status >= 500 && attempt < 2) {
+        this.logger.warn('[review-github] retrying GitHub GraphQL query');
+        await delay(100 * (2 ** attempt) + Math.random() * 100);
+        continue;
+      }
+      if (!response.ok) throw new GitHubReviewError('http', `GitHub returned HTTP ${response.status}`, undefined, response.status);
+      const payload = await this.json(response, z.unknown());
+      const envelope = graphQLErrorEnvelope.safeParse(payload);
+      if (envelope.success && envelope.data.errors.some(error =>
+        error.type === 'RATE_LIMITED' || error.extensions?.code === 'RATE_LIMITED'))
+        throw gitHubRateLimitError(response);
+      return payload;
+    }
+    throw new GitHubReviewError('http', 'GitHub GraphQL request failed', undefined, undefined, [], undefined, 'network');
   }
 
   private async threadResolutions(repo: RepoIdentity, number: number): Promise<Map<number, boolean>> {

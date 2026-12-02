@@ -21,7 +21,6 @@
  */
 
 import 'reflect-metadata';
-import { prepareCompletion } from './completion-delivery';
 
 import * as fs from 'fs';
 import * as os from 'os';
@@ -138,6 +137,7 @@ import {
   type AgentRoleErrorCode,
 } from '@ptah-extension/cli-agent-runtime';
 import { AgentMessageControlIdentityError } from '../namespace-builders/agent-message-control-actor';
+import { McpCallerTokenRegistry } from '../mcp-http/mcp-caller-token-registry';
 
 // ---------------------------------------------------------------------------
 // Typed mock helpers
@@ -335,105 +335,6 @@ describe('terminal lane read acknowledgment', () => {
     expect(wasTerminalReadAcknowledged(key)).toBe(true);
   });
 
-  it('wait on a terminal lane acknowledges its observed transition', async () => {
-    const waitForAgents = jest.fn().mockResolvedValue({
-      mode: 'all',
-      timedOut: false,
-      cancelled: false,
-      waitedMs: 0,
-      entries: [{ agentId: agent.agentId, state: 'exited', info: agent }],
-    });
-    const read = jest.fn().mockResolvedValue({
-      agentId: agent.agentId,
-      stdout: '',
-      stderr: '',
-      lineCount: 0,
-      totalLines: 0,
-      omittedLines: 0,
-      stdoutTotalLines: 0,
-      stderrTotalLines: 0,
-      truncated: false,
-    });
-    const resolveCallerParentId = jest
-      .fn()
-      .mockReturnValue('dispatcher-parent');
-    const deps = buildDeps({
-      ptahAPI: buildPtahAPIStub({
-        agent: { waitForAgents, read, resolveCallerParentId },
-      }),
-    });
-    await handleMCPRequest(
-      makeRequest({
-        method: 'tools/call',
-        _callerSessionId: 'wait-tab-alias',
-        params: {
-          name: 'ptah_agent_wait',
-          arguments: { agentIds: [agent.agentId], timeoutSec: 0 },
-        },
-      }),
-      deps,
-    );
-    expect(resolveCallerParentId).toHaveBeenCalledWith('wait-tab-alias');
-    expect(wasTerminalReadAcknowledged(key)).toBe(true);
-  });
-
-  it('does not tombstone an HTTP completion when wait has an internal caller session', async () => {
-    const owner = {
-      transport: 'http' as const,
-      principal: 'a'.repeat(32),
-      exclusive: true,
-    };
-    const box = new ExternalCompletionOutbox(
-      Object.assign(Object.create(Logger.prototype), {
-        info: jest.fn(),
-      }) as Logger,
-    );
-    const waitForAgents = jest.fn().mockResolvedValue({
-      mode: 'all',
-      timedOut: false,
-      cancelled: false,
-      waitedMs: 0,
-      entries: [{ agentId: agent.agentId, state: 'exited', info: agent }],
-    });
-    const deps = buildDeps({
-      ptahAPI: buildPtahAPIStub({
-        agent: {
-          waitForAgents,
-          read: jest.fn().mockResolvedValue({ stdout: '', stderr: '' }),
-        },
-      }),
-    });
-    const response = await handleMCPRequest(
-      makeRequest({
-        method: 'tools/call',
-        _callerSessionId: 'internal-parent',
-        _externalOwner: owner,
-        params: {
-          name: 'ptah_agent_wait',
-          arguments: { agentIds: [agent.agentId], timeoutSec: 0 },
-        },
-      }),
-      deps,
-    );
-    const prepared = prepareCompletion(
-      response,
-      'tools/call',
-      owner,
-      box,
-      'http',
-    );
-    prepared.success();
-    box.record({
-      completionId: `${agent.agentId}:${agent.completedAt}`,
-      agentId: agent.agentId,
-      owner,
-      body: 'late',
-      completedAt: agent.completedAt ?? '',
-      recordedAt: Date.now(),
-    });
-    expect(box.pendingCount(owner)).toBe(1);
-  });
-
   it.each(['status', 'resolver', 'cancellation'] as const)(
     'read returns output when %s fails',
     async (failure) => {
@@ -485,60 +386,6 @@ describe('terminal lane read acknowledgment', () => {
       );
       expect(response.result).toBeDefined();
       expect(JSON.stringify(response.result)).toContain('output');
-    },
-  );
-
-  it.each(['resolver', 'cancellation'] as const)(
-    'wait processes entries when %s fails',
-    async (failure) => {
-      const info = { ...agent, agentId: `wait-failure-${failure}` };
-      const waitForAgents = jest.fn().mockResolvedValue({
-        mode: 'all',
-        timedOut: false,
-        cancelled: false,
-        waitedMs: 0,
-        entries: [{ agentId: info.agentId, state: 'exited', info }],
-      });
-      const read = jest.fn().mockResolvedValue({
-        agentId: info.agentId,
-        stdout: 'wait output',
-        stderr: '',
-        lineCount: 1,
-        totalLines: 1,
-        omittedLines: 0,
-        stdoutTotalLines: 1,
-        stderrTotalLines: 0,
-        truncated: false,
-      });
-      const resolveCallerParentId = jest.fn().mockImplementation(() => {
-        if (failure === 'resolver') throw new Error('resolver failed');
-        return 'dispatcher-parent';
-      });
-      if (failure === 'cancellation')
-        await reconcilePendingCompletionRead(
-          `${info.agentId}:${info.completedAt}`,
-          async () => {
-            throw new Error('cancel failed');
-          },
-        );
-      const deps = buildDeps({
-        ptahAPI: buildPtahAPIStub({
-          agent: { waitForAgents, read, resolveCallerParentId },
-        }),
-      });
-      const response = await handleMCPRequest(
-        makeRequest({
-          method: 'tools/call',
-          _callerSessionId: 'tab-alias',
-          params: {
-            name: 'ptah_agent_wait',
-            arguments: { agentIds: [info.agentId], timeoutSec: 0 },
-          },
-        }),
-        deps,
-      );
-      expect(response.result).toBeDefined();
-      expect(read).toHaveBeenCalled();
     },
   );
 });
@@ -1766,7 +1613,6 @@ describe('protocol-handlers › tools/list eager _meta marking', () => {
       'ptah_agent_message_status',
       'ptah_route_decide',
       'ptah_outcome_report',
-      'ptah_agent_wait',
     ]) {
       expect(isEager(tools.find((tool) => tool.name === name))).toBe(false);
     }
@@ -8826,7 +8672,7 @@ describe('protocol-handlers › agent status throttle and read window (TASK_2026
   const unchangedLine = (iso: string, status: string) =>
     `Status unchanged since ${iso} (${status}). Wait for <agent-lane-completed> instead of polling.`;
 
-  it('directs an ownerless lane to wait or keep checking status', async () => {
+  it('directs an ownerless lane to a bounded status re-check', async () => {
     const status = jest
       .fn()
       .mockResolvedValue(runningAgent({ parentSessionId: undefined }));
@@ -8835,7 +8681,9 @@ describe('protocol-handlers › agent status throttle and read window (TASK_2026
     h.clock.now = T0 + 1_000;
     expect(
       textOf(await h.call('ownerless-2', { _callerAgentId: 'child-1' })),
-    ).toContain('Use ptah_agent_wait or continue status checks.');
+    ).toContain(
+      'Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.',
+    );
   });
 
   it('answers a repeat status call for the same agent within 60 s with one line, and the full body again after 60 s', async () => {
@@ -9478,14 +9326,14 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       const apps = await list('apps');
       expect(await list('coding')).toEqual(coding);
       expect(await list('admin')).toEqual(coding);
-      // +3: agent_wait, run_check and HTTP-only run_check_wait. +1:
+      // +2: run_check and HTTP-only run_check_wait. +1:
       // ptah_session_handoff, always-on (TASK_2026_655). +1:
       // ptah_agent_message_control (P1-E). +1: ptah_agent_message_ack (P2-G).
       // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_*
       // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
       // ptah_grep); the five write tools are hidden from a
       // caller whose credential has no `cronWriteApproval`.
-      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
+      expect(coding).toHaveLength(hasIDECapabilities ? 80 : 77);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -11070,7 +10918,7 @@ describe('protocol-handlers › MCP gateway', () => {
     sessionId: 'tab-1',
     workspaceRoot: '/ws',
     capability: 'privileged',
-    gatewayApproval: true,
+    gatewayApproval: { mode: 'host-prompted' },
   };
 
   interface FakeGateway extends IMcpGateway {
@@ -11091,7 +10939,6 @@ describe('protocol-handlers › MCP gateway', () => {
         _meta: { upstream: true },
       })),
       status: jest.fn(() => []),
-      servedFileServerNames: jest.fn(async () => []),
       onToolsChanged: jest.fn(() => ({ dispose: jest.fn() })),
       refresh: jest.fn(async () => undefined),
       dispose: jest.fn(),
@@ -11165,6 +11012,141 @@ describe('protocol-handlers › MCP gateway', () => {
     const withGateway = await list(fakeGateway(), bound(SESSION_BINDING));
     expect(withGateway.slice(0, without.length)).toEqual(without);
     expect(withGateway).toHaveLength(without.length + 2);
+  });
+
+  function authenticate(binding: McpCallerBinding): Partial<MCPRequest> {
+    const registry = new McpCallerTokenRegistry({ logger: createMockLogger() });
+    const token = registry.issue(binding, 'test-caller', 60_000);
+    const auth = registry.authorize({
+      token,
+      sessionId: binding.sessionId,
+      agentId: binding.agentId,
+      workspaceRoot: binding.workspaceRoot,
+    });
+    if (!auth.ok) throw new Error('Expected the test credential to authenticate');
+    return bound(auth.binding);
+  }
+
+  it('authorizes one Codex connector invocation for one approved prompt', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const codexGatewayPrompt = jest.fn().mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true).mockResolvedValue(false);
+    const request = authenticate({ ...SESSION_BINDING,
+      gatewayApproval: { mode: 'per-call-callback', prompt: codexGatewayPrompt },
+    });
+    const names = (await list(gateway, request)).map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['ptah_workspace_analyze', ALPHA.name]));
+    expect(codexGatewayPrompt).not.toHaveBeenCalled();
+
+    const args = { query: 'benign' };
+    const invoke = () => call(gateway, request, ALPHA.name, args);
+    expect((await invoke()).error?.message).toContain('approval denied');
+    expect(gateway.callTool).not.toHaveBeenCalled();
+    expect((await invoke()).result).toBeDefined();
+    expect((await invoke()).error?.message).toContain('approval denied');
+    expect(codexGatewayPrompt).toHaveBeenCalledTimes(3);
+    expect(codexGatewayPrompt).toHaveBeenCalledWith(ALPHA.name, args, undefined);
+    expect(gateway.callTool).toHaveBeenCalledTimes(1);
+    expect(gateway.callTool).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'session', gatewayApproval: true }),
+      ALPHA.name,
+      args,
+      undefined,
+    );
+  });
+
+  it('refuses a Codex connector call after cancellation while approval is pending', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const controller = new AbortController();
+    const request = authenticate({
+      ...SESSION_BINDING,
+      gatewayApproval: {
+        mode: 'per-call-callback',
+        prompt: async () => {
+          controller.abort();
+          return true;
+        },
+      },
+    });
+    await list(gateway, request);
+    const response = await call(
+      gateway,
+      { ...request, _abortSignal: controller.signal },
+      ALPHA.name,
+    );
+    expect(response.error?.code).toBe(MCP_CALLER_FORBIDDEN_CODE);
+    expect(gateway.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['throws', (): never => { throw new Error('Prompt failure'); }],
+    ['cannot be delivered', async (): Promise<'unavailable'> => 'unavailable'],
+  ] as const)(
+    'refuses a Codex connector call when its prompt %s',
+    async (_, prompt) => {
+      const gateway = fakeGateway([ALPHA]);
+      const request = authenticate({
+        ...SESSION_BINDING,
+        gatewayApproval: { mode: 'per-call-callback', prompt },
+      });
+      await list(gateway, request);
+      expect((await call(gateway, request, ALPHA.name)).error).toMatchObject({
+        code: MCP_CALLER_FORBIDDEN_CODE,
+        message: expect.stringContaining('could not be delivered'),
+      });
+      expect(gateway.callTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it('refuses a connector call when its approval timer expires', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const approvalWindow = 100;
+    const prompt = jest.fn(() => new Promise<'timed-out'>((resolve) => {
+      setTimeout(() => resolve('timed-out'), approvalWindow);
+    }));
+    const request = authenticate({
+      ...SESSION_BINDING,
+      gatewayApproval: { mode: 'per-call-callback', prompt },
+    });
+    await list(gateway, request);
+    jest.useFakeTimers();
+    try {
+      const pending = call(gateway, request, ALPHA.name);
+      await jest.advanceTimersByTimeAsync(approvalWindow);
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect((await pending).error).toMatchObject({
+        code: MCP_CALLER_FORBIDDEN_CODE,
+        message: expect.stringContaining('timed out without a response'),
+      });
+      expect(gateway.callTool).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('withholds connectors when a malformed Codex credential has no callback', async () => {
+    const gateway = fakeGateway([ALPHA]);
+    const malformed = {
+      ...SESSION_BINDING,
+      gatewayApproval: { mode: 'per-call-callback' as const },
+    };
+    // @ts-expect-error Simulate a malformed runtime credential at the boundary.
+    const request = authenticate(malformed);
+    const names = (await list(gateway, request)).map((tool) => tool.name);
+    expect(names).toContain('ptah_workspace_analyze');
+    expect(names).not.toContain(ALPHA.name);
+    expect((await call(gateway, request, ALPHA.name)).error?.code).toBe(-32602);
+    expect(gateway.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each<McpCallerBinding>([
+    SESSION_BINDING,
+    { kind: 'agent', agentId: 'lane-a', capability: 'privileged', workspaceRoot: '/ws' },
+  ])('preserves connector dispatch for $kind callers with existing authorization', async (binding) => {
+    const gateway = fakeGateway([ALPHA]);
+    const request = authenticate(binding);
+    expect((await call(gateway, request, ALPHA.name)).result).toBeDefined();
+    expect(gateway.callTool).toHaveBeenCalledTimes(1);
   });
 
   it.each<[string, McpCallerBinding]>([

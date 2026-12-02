@@ -1,12 +1,13 @@
 import { inject, injectable } from 'tsyringe';
 import { PERSISTENCE_TOKENS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { ReviewFindingSchema, rightAnchorKey, type ReviewUsageTotal } from '@ptah-extension/review-contracts';
-import { ReviewPolicyService } from '../review-policy.service';
+import { ReviewPublicationStaleHeadError } from '@ptah-extension/review-github';
+import { ReviewPolicyService, type EffectiveReviewSettings } from '../review-policy.service';
 import type { ReviewQueueClaim } from '../review-queue.service';
 import type { VerificationResult } from '../stages/verification-stage.runner';
 import type { IncrementalScope } from '../context/incremental-scope.service';
-import { PublicationOutboxRepository } from './publication-outbox.repository';
-import { PublicationOutboxService } from './publication-outbox.service';
+import { assertPublicationCurrent, PublicationOutboxRepository } from './publication-outbox.repository';
+import { PublicationOutboxService, type PublicationRequest } from './publication-outbox.service';
 import { safeText } from './publication-text';
 import { escapeText, renderInline, renderSummary, type ReviewRunRow } from './review-markdown.renderer';
 import { diffStats } from './walkthrough/diff-stats';
@@ -64,8 +65,21 @@ export class ReviewPublicationService {
     if (!decision.allowed) return;
     const settings = this.policy.effectiveSettings(settingsInput, baseConfig);
     if (!settings) throw new Error('Review publication settings unavailable');
-    if (signal?.aborted) throw new Error('Review publication aborted');
-    if (scope && scope.headSha !== claim.headSha) throw new Error('Incremental scope head mismatch');
+    signal?.throwIfAborted();
+    if (scope && scope.headSha !== claim.headSha)
+      throw new ReviewPublicationStaleHeadError(claim.headSha, claim.generation, scope.headSha);
+    const prepare = (): PublicationRequest => {
+      assertPublicationCurrent(this.sqlite.db, { ...claim, leaseOwner: claim.lease.owner });
+      return this.preparePublication(claim, walkthrough, diff, verdicts, settings, secrets, scope, runRows, options);
+    };
+    const request = claim.generation === undefined ? prepare() : this.sqlite.db.transaction(prepare)();
+    await this.outbox.publish(request, signal);
+  }
+
+  private preparePublication(claim: ReviewQueueClaim, walkthrough: string | TriageContent, diff: string,
+    verdicts: readonly VerificationResult[], settings: EffectiveReviewSettings, secrets: readonly string[],
+    scope: IncrementalScope | undefined, runRows: readonly ReviewRunRow[],
+    options: { readonly diffTruncated?: boolean; readonly usage?: ReviewUsageTotal | null }): PublicationRequest {
     const repository = new PublicationOutboxRepository(this.sqlite.db);
     const suppressed: string[] = [];
     /** Findings of an earlier run that this run confirmed again. They are not dismissed. */
@@ -108,7 +122,7 @@ export class ReviewPublicationService {
       const verdict = repository.proposeIdentity(claim.attemptId, output.candidateId, finding, item.identity);
       const identity = repository.identity(claim.attemptId, finding, verdict, output.verifierFamily);
       if (identity.findingId === null) { suppressed.push(`${safeText(finding.title, secrets)}: identity-uncertain`); continue; }
-      if (identity.outcome === 'reopened' || repository.pendingFollowUp(claim.attemptId, identity.findingId) === 'reopened') {
+      if (identity.outcome === 'reopened' || repository.pendingFollowUp(claim.attemptId, identity.findingId, claim.generation) === 'reopened') {
          followUps.push({ findingId: identity.findingId, body: escapeText(safeText(`Reopened finding ${identity.findingId}: ${finding.title}. Evidence: ${finding.evidence.map(e => `${e.path}:${e.line} ${e.excerpt}`).join('; ')}`, secrets))
           + `\n<!-- ptah-review:reopened:${identity.findingId} -->` });
         continue;
@@ -159,9 +173,10 @@ export class ReviewPublicationService {
       diffStats: diffStats(diff, options.diffTruncated === true),
       redact: value => safeText(value, secrets),
     });
-    await this.outbox.publish({ attemptId: claim.attemptId, target: { repo: claim.repo, number: claim.prNumber, headSha: claim.headSha },
+    return { attemptId: claim.attemptId, leaseOwner: claim.lease.owner,
+      target: { repo: claim.repo, number: claim.prNumber, headSha: claim.headSha, generation: claim.generation },
       walkthrough: safeText(walkthroughBody, secrets), overview,
       candidates: inline.map(({ findingId, path, line, body }) => ({ findingId, path, line, body })),
-      followUps, validRightAnchors: anchors }, signal);
+      followUps, validRightAnchors: anchors };
   }
 }

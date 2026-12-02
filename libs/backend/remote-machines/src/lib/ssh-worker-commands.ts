@@ -5,11 +5,19 @@ import {
   WORKER_REMOTE_COMMAND,
 } from '@ptah-extension/worker-protocol';
 import { validateSshAlias } from './ssh-alias';
+import type { PinnedSshInvocation } from './ssh-host-trust';
 
 type Spawn = typeof spawn;
 export class SshWorkerCommandError extends Error {
   constructor(
-    readonly code: 'version-mismatch' | 'unreachable' | 'invalid-output',
+    readonly code:
+      | 'version-mismatch'
+      | 'unreachable'
+      | 'invalid-output'
+      | 'invalid-options'
+      | 'pin-required'
+      | 'trust-required'
+      | 'operator-unavailable',
     message: string,
   ) {
     super(message);
@@ -21,44 +29,119 @@ export interface PairOptions {
   ttlSeconds?: number;
 }
 
-export async function runSshWorkerCommand(
-  alias: string,
+export interface SshWorkerWorkspace {
+  workspaceId: string;
+  name: string;
+  path: string;
+}
+
+const workspaceIdPattern = /^ws_[0-9a-f]{12}$/;
+
+function parseWorkspaceList(value: unknown): SshWorkerWorkspace[] {
+  if (!Array.isArray(value)) throw new Error('Expected a workspace list');
+  const ids = new Set<string>();
+  return value.map((entry: unknown) => {
+    if (!entry || typeof entry !== 'object')
+      throw new Error('Invalid workspace record');
+    const { workspaceId, name, path } = entry as Record<string, unknown>;
+    if (
+      typeof workspaceId !== 'string' ||
+      !workspaceIdPattern.test(workspaceId) ||
+      ids.has(workspaceId) ||
+      typeof name !== 'string' ||
+      typeof path !== 'string'
+    )
+      throw new Error('Invalid workspace record');
+    ids.add(workspaceId);
+    return { workspaceId, name, path };
+  });
+}
+
+function pairArgs({ workspaces, ttlSeconds }: PairOptions): string[] {
+  if (!Array.isArray(workspaces) || workspaces.length === 0)
+    throw new SshWorkerCommandError(
+      'invalid-options',
+      'Select at least one workspace.',
+    );
+  const args: string[] = [];
+  for (const workspace of workspaces) {
+    if (typeof workspace !== 'string' || !workspaceIdPattern.test(workspace))
+      throw new SshWorkerCommandError(
+        'invalid-options',
+        'Invalid workspace option.',
+      );
+    args.push('--workspace', workspace);
+  }
+  if (ttlSeconds !== 600)
+    throw new SshWorkerCommandError(
+      'invalid-options',
+      'TTL must be 600 seconds.',
+    );
+  return [...args, '--ttl', String(ttlSeconds)];
+}
+
+type WorkerCommand = 'status' | 'pair' | 'workspace-list';
+
+export function runSshWorkerCommand(
+  invocation: PinnedSshInvocation,
+  command: 'workspace-list',
+  options?: PairOptions,
+  spawnChild?: Spawn,
+  machineLabel?: string,
+): Promise<SshWorkerWorkspace[]>;
+export function runSshWorkerCommand(
+  invocation: PinnedSshInvocation | string,
   command: 'status' | 'pair',
+  options?: PairOptions,
+  spawnChild?: Spawn,
+  machineLabel?: string,
+): Promise<unknown>;
+export async function runSshWorkerCommand(
+  invocation: PinnedSshInvocation | string,
+  command: WorkerCommand,
   options: PairOptions = {},
   spawnChild: Spawn = spawn,
-  machineLabel = alias,
+  machineLabel?: string,
 ): Promise<unknown> {
-  validateSshAlias(alias);
+  if (typeof invocation === 'string')
+    throw new SshWorkerCommandError(
+      'pin-required',
+      'Verify the SSH host before running worker commands.',
+    );
+
+  const alias = invocation.route.alias;
+  try {
+    validateSshAlias(alias);
+  } catch {
+    throw new SshWorkerCommandError('invalid-options', 'Invalid SSH alias.');
+  }
+  machineLabel ??= alias;
+
+  let remoteArgs: string[];
+  switch (command) {
+    case 'status':
+      remoteArgs = ['status', '--json'];
+      break;
+    case 'pair':
+      remoteArgs = ['pair', '--json', ...pairArgs(options)];
+      break;
+    case 'workspace-list':
+      remoteArgs = ['workspace', 'list', '--json'];
+      break;
+    default:
+      throw new SshWorkerCommandError(
+        'invalid-options',
+        'Unsupported worker command.',
+      );
+  }
   const args = [
-    '-o',
-    'BatchMode=yes',
-    '-o',
-    'ConnectTimeout=10',
+    ...invocation.args,
+    '-T',
     '--',
     alias,
     WORKER_REMOTE_COMMAND,
-    command,
-    '--json',
+    ...remoteArgs,
   ];
-  if (command === 'pair') {
-    for (const workspace of options.workspaces ?? []) {
-      if (
-        !/^[A-Za-z0-9_./:@-]{1,256}$/.test(workspace) ||
-        workspace.startsWith('-')
-      )
-        throw new Error('Invalid workspace option');
-      args.push('--workspace', workspace);
-    }
-    if (options.ttlSeconds !== undefined) {
-      if (
-        !Number.isInteger(options.ttlSeconds) ||
-        options.ttlSeconds < 60 ||
-        options.ttlSeconds > 900
-      )
-        throw new Error('TTL must be between 60 and 900 seconds');
-      args.push('--ttl', String(options.ttlSeconds));
-    }
-  }
   return new Promise((resolve, reject) => {
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
@@ -135,7 +218,30 @@ export async function runSshWorkerCommand(
       if (settled) return;
       settled = true;
       cleanup();
-      if (code === 127 || /not found/i.test(stderr)) {
+      if (code === 255 && /^Host key verification failed\.?\r?$/m.test(stderr)) {
+        reject(
+          new SshWorkerCommandError(
+            'trust-required',
+            'Verify the SSH host key before retrying.',
+          ),
+        );
+        return;
+      }
+      if (
+        code === 255 &&
+        /^(?:[^\s]+: Permission denied(?: \([^\r\n]+\))?\.?|No more authentication methods to try\.)$/im.test(
+          stderr,
+        )
+      ) {
+        reject(
+          new SshWorkerCommandError(
+            'operator-unavailable',
+            `SSH operator authentication failed for ${machineLabel}. Use a pairing code from the worker.`,
+          ),
+        );
+        return;
+      }
+      if (code === 127 || (code !== 0 && /not found/i.test(stderr))) {
         reject(
           new SshWorkerCommandError(
             'version-mismatch',
@@ -154,11 +260,16 @@ export async function runSshWorkerCommand(
         return;
       }
       try {
+        const value: unknown = JSON.parse(stdout);
+        if (command === 'workspace-list') {
+          resolve(parseWorkspaceList(value));
+          return;
+        }
         const schema =
           command === 'status'
             ? WORKER_METHOD_SCHEMAS['admin.status'].result
             : WORKER_METHOD_SCHEMAS['admin.pairing.open'].result;
-        resolve(schema.parse(JSON.parse(stdout)));
+        resolve(schema.parse(value));
       } catch {
         reject(
           new SshWorkerCommandError(

@@ -68,9 +68,10 @@
  */
 
 import 'reflect-metadata';
+import { mkdirSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { mkdtemp, realpath, rm, rmdir, writeFile } from 'fs/promises';
 
 // ---------------------------------------------------------------------------
 // Mock cross-spawn so we control stdout/stderr/exitCode per test.
@@ -229,19 +230,75 @@ describe('GitInfoService — new git methods (TASK_2026_111)', () => {
       await expect(service.getWorktrees(WS)).resolves.toEqual([]);
     });
 
-    it('uses the shared nested default for UI/backend creation', async () => {
-      mockSpawn.mockImplementation(() =>
-        makeSpawnResult({ stdout: '', exitCode: 0 }),
+    const fixtureDirectories: string[] = [];
+
+    afterEach(async () => {
+      for (const directory of fixtureDirectories.splice(0).reverse()) {
+        await rmdir(directory);
+      }
+    });
+
+    async function mockWorktreeAdd(
+      addResult = { stdout: '', stderr: '', exitCode: 0 },
+    ) {
+      const fixtureDir = await realpath(
+        await mkdtemp(path.join(os.tmpdir(), 'ptah-worktree-spec-')),
       );
+      fixtureDirectories.push(fixtureDir);
+      const root = path.join(fixtureDir, 'primary');
+      const leaseDir = path.join(root, 'ptah-worktree.lock');
+      mkdirSync(leaseDir, { recursive: true });
+      fixtureDirectories.push(root, leaseDir);
+      let target: string | undefined;
+      mockSpawn.mockImplementation((_cmd: string, args: string[]) => {
+        if (args[0] === 'rev-parse') {
+          return makeSpawnResult({
+            stdout: args[1] === '--git-common-dir' ? root : 'a'.repeat(40),
+            exitCode: 0,
+          });
+        }
+        if (args[0] === 'worktree' && args[1] === 'list') {
+          const entries = target ? [root, target] : [root];
+          return makeSpawnResult({
+            stdout: entries.map((entry) => `worktree ${entry}\0\0`).join(''),
+            exitCode: 0,
+          });
+        }
+        if (
+          args[0] === 'worktree' &&
+          args[1] === 'add' &&
+          addResult.exitCode === 0 &&
+          !target
+        ) {
+          target = args[3];
+          const parent = path.dirname(target);
+          if (path.relative(fixtureDir, parent) !== '') {
+            mkdirSync(parent);
+            fixtureDirectories.push(parent);
+          }
+          mkdirSync(target);
+          fixtureDirectories.push(target);
+        }
+        return makeSpawnResult(addResult);
+      });
+      return root;
+    }
+
+    it('uses the shared nested default for UI/backend creation', async () => {
+      const root = await mockWorktreeAdd();
       const branch = 'feature/ui-default';
 
-      const result = await service.addWorktree(WS, { branch });
+      const result = await service.addWorktree(root, { branch });
 
       expect(result.success).toBe(true);
       expect(result.worktreePath).toContain(
         `${path.sep}.claude-worktrees${path.sep}`,
       );
-      expect((mockSpawn.mock.calls[0][1] as string[]).at(-1)).toBe(branch);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        expect.any(String),
+        ['worktree', 'add', '--end-of-options', result.worktreePath, branch],
+        expect.any(Object),
+      );
     });
 
     it('rejects an escaping relative custom path before spawning git', async () => {
@@ -256,44 +313,37 @@ describe('GitInfoService — new git methods (TASK_2026_111)', () => {
     });
 
     it('retains an explicit absolute custom path', async () => {
-      mockSpawn.mockImplementation(() =>
-        makeSpawnResult({ stdout: '', exitCode: 0 }),
-      );
-      const explicit = path.resolve('/worktrees/ui-explicit');
+      const root = await mockWorktreeAdd();
+      const explicit = path.resolve(root, '..', 'ui-explicit');
 
-      const result = await service.addWorktree(WS, {
+      const result = await service.addWorktree(root, {
         branch: 'feature/x',
         path: explicit,
       });
 
       expect(result).toEqual({ success: true, worktreePath: explicit });
-      expect(mockSpawn.mock.calls[0][1]).toEqual([
-        'worktree',
-        'add',
-        '--end-of-options',
-        explicit,
-        'feature/x',
-      ]);
+      expect(mockSpawn).toHaveBeenCalledWith(
+        expect.any(String),
+        ['worktree', 'add', '--end-of-options', explicit, 'feature/x'],
+        expect.any(Object),
+      );
     });
 
     it('reports the minimum git version when worktree add rejects --end-of-options', async () => {
-      mockSpawn.mockImplementationOnce(() =>
-        makeSpawnResult({
-          stdout: '',
-          stderr:
-            "error: unknown option `end-of-options'\nusage: git worktree add [<options>] <path> [<commit-ish>]\n",
-          exitCode: 129,
-        }),
-      );
+      const root = await mockWorktreeAdd({
+        stdout: '',
+        stderr: "error: unknown option `end-of-options'\n",
+        exitCode: 129,
+      });
 
-      const result = await service.addWorktree(WS, {
+      const result = await service.addWorktree(root, {
         branch: 'feature/x',
-        path: path.resolve('/worktrees/old-git'),
+        path: path.resolve(root, '..', 'old-git'),
       });
 
       expect(result).toEqual({
         success: false,
-        error: 'Git 2.24 or later is required for this action.',
+        error: 'Git 2.36 or later is required to manage worktrees.',
       });
     });
   });

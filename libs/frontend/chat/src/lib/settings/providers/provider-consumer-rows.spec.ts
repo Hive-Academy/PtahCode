@@ -1,6 +1,7 @@
 import type { ProvidersSettingsSection } from '@ptah-extension/core';
 import {
   BACKGROUND_ROLE_IDS,
+  BACKGROUND_UNSUPPORTED_PROVIDER_IDS,
   CURATOR_UNSUPPORTED_PROVIDER_IDS,
   ENHANCEMENT_HELPER_COPY,
   PROVIDER_CONSUMER_IDS,
@@ -8,6 +9,7 @@ import {
   consumerPatch,
   formatResolvedSummary,
   providerReadiness,
+  setupInheritedProvider,
   setupModelIssue,
   toBackendEnhancementModel,
   toPickerModel,
@@ -20,7 +22,7 @@ const workspacePair = { provider: 'anthropic', model: 'claude-sonnet' };
 const sources = (): ConsumerSources => ({
   setup: ready({ state: { kind: 'unset', effective: workspacePair }, committed: null, commitSeq: 0 }),
   memory: ready({ curatorProvider: '', curatorModel: '' }),
-  enhancement: ready({ provider: 'kimi-code', model: 'inherit', timeoutMs: 120000 }),
+  enhancement: ready({ provider: 'z-ai', model: 'inherit', timeoutMs: 120000 }),
 });
 
 describe('provider consumer rows', () => {
@@ -42,7 +44,7 @@ describe('provider consumer rows', () => {
       name: 'Enhancement',
       retryKey: 'enhancement',
       helperCopy: ENHANCEMENT_HELPER_COPY,
-      provider: 'kimi-code',
+      provider: 'z-ai',
       model: '',
       providerFieldName: 'Enhancement provider',
       modelFieldName: 'Enhancement model',
@@ -78,11 +80,11 @@ describe('provider consumer rows', () => {
     expect(toPickerModel('inherit')).toBe('');
     expect(toBackendEnhancementModel('  ')).toBe('inherit');
     expect(toBackendEnhancementModel(' kimi ')).toBe('kimi');
-    expect(consumerPatch('enhancement', 'kimi-code', '')).toEqual({
-      enhancement: { provider: 'kimi-code', model: 'inherit' },
+    expect(consumerPatch('enhancement', 'z-ai', '')).toEqual({
+      enhancement: { provider: 'z-ai', model: 'inherit' },
     });
-    expect(consumerPatch('memory-curator', 'kimi-code', 'kimi')).toEqual({
-      memory: { curatorProvider: 'kimi-code', curatorModel: 'kimi' },
+    expect(consumerPatch('memory-curator', 'z-ai', 'kimi')).toEqual({
+      memory: { curatorProvider: 'z-ai', curatorModel: 'kimi' },
     });
   });
 
@@ -91,7 +93,7 @@ describe('provider consumer rows', () => {
     const [, inherited, direct] = buildConsumerRows(sources(), route, () => null);
     expect(inherited.followsMain).toBe(true);
     expect(direct.followsMain).toBe(false);
-    expect(direct.cellLabel).toContain('Kimi Code');
+    expect(direct.cellLabel).toContain('Z.AI (GLM)');
   });
 
   it('shows the tier alias for a provider whose runtime can customize the tier', () => {
@@ -123,7 +125,7 @@ describe('provider consumer rows', () => {
   });
 
   it('lists Codex as unsupported for Setup and Memory curator, and provider sessions for every role', () => {
-    const sessions = ['antigravity-cli', 'grok-cli', 'opencode-cli'];
+    const sessions = ['antigravity-cli', 'copilot-cli', 'grok-cli', 'kimi-cli', 'opencode-cli'];
     expect(CURATOR_UNSUPPORTED_PROVIDER_IDS).toEqual(['openai-codex', ...sessions]);
     const [setup, curator, enhancement] = buildConsumerRows(sources(), route, () => null);
     expect(setup.unsupportedProviders).toBe(CURATOR_UNSUPPORTED_PROVIDER_IDS);
@@ -143,6 +145,19 @@ describe('provider consumer rows', () => {
       canUseWorkspace: false,
       message: 'The workspace model has no provider selected.',
     });
+    expect(setupModelIssue({ ...issue, cause: 'provider-unsupported', provider: 'openai-codex', source: 'workspace' })).toMatchObject({
+      action: 'provider',
+      provider: 'openai-codex',
+      message: expect.stringMatching(/Setup cannot run\. Choose Claude or another Anthropic-compatible provider\.$/),
+    });
+    // #1586: a retired id names its replacement; other unknown ids keep the generic wording.
+    expect(setupModelIssue({ ...issue, cause: 'provider-unknown', provider: 'kimi-code', source: 'setup' })?.message).toBe(
+      'Setup uses kimi-code, a retired provider id. Its replacement, Kimi Code, runs only as a chat provider, ' +
+        'which Setup cannot use. Choose another provider.',
+    );
+    expect(setupModelIssue({ ...issue, cause: 'provider-unknown', provider: 'retired-vendor', source: 'setup' })?.message).toBe(
+      'Setup uses retired-vendor, a provider that is no longer offered.',
+    );
     const [row] = buildConsumerRows({
       ...sources(),
       setup: ready({ state: { ...issue, source: 'setup' }, committed: { provider: '', model: 'custom-model' }, commitSeq: 0 }),
@@ -150,18 +165,54 @@ describe('provider consumer rows', () => {
     expect(row.cellLabel).toBe('(no provider) / custom-model');
   });
 
+  it('has nothing usable to inherit for a workspace provider Setup cannot run or no longer offers (#1544)', () => {
+    const codexRoute = { driverProviderId: 'openai-codex', resolvedAuthModality: 'api-key' };
+    expect(
+      setupInheritedProvider(
+        { kind: 'invalid', source: 'workspace', cause: 'provider-unsupported', provider: 'openai-codex', model: null },
+        codexRoute,
+      ),
+    ).toBeNull();
+    expect(
+      setupInheritedProvider(
+        { kind: 'invalid', source: 'workspace', cause: 'provider-unknown', provider: 'retired-vendor', model: null },
+        route,
+      ),
+    ).toBeNull();
+    // A workspace provider that is merely missing a model is still usable to inherit.
+    expect(
+      setupInheritedProvider(
+        { kind: 'invalid', source: 'workspace', cause: 'model-missing', provider: 'anthropic', model: null },
+        route,
+      ),
+    ).toEqual({ id: 'anthropic', name: 'anthropic' });
+  });
+
   it('blocks an unsupported provider even when it is connected, with no setup action', () => {
     const connected = [{ id: 'openai-codex', status: 'connected' }];
     expect(
-      providerReadiness('openai-codex', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS),
+      providerReadiness('openai-codex', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS, 'Memory curator'),
     ).toEqual({
-      message: 'Memory curation cannot run on OpenAI Codex. Choose another provider.',
+      message: 'Memory curator cannot run on OpenAI Codex. Choose another provider.',
       setupProviderId: null,
       providerDisplayName: 'OpenAI Codex',
       blocking: true,
     });
+    // #1586: each row names itself, so the Enhancement row does not talk about memory curation.
+    expect(
+      providerReadiness('kimi-cli', [{ id: 'kimi-cli', status: 'connected' }], true, BACKGROUND_UNSUPPORTED_PROVIDER_IDS, 'Enhancement')
+        ?.message,
+    ).toBe('Enhancement cannot run on Kimi Code. Choose another provider.');
     // Without the list (other roles) a connected Codex stays ready.
     expect(providerReadiness('openai-codex', connected, true)).toBeNull();
+    // #1586: a retired id names its replacement and offers no setup for the retired id.
+    expect(
+      providerReadiness('kimi-code', connected, true, CURATOR_UNSUPPORTED_PROVIDER_IDS, 'Memory curator'),
+    ).toEqual(expect.objectContaining({
+      message: 'kimi-code is a retired provider id. Memory curator cannot run on its replacement, Kimi Code. Choose another provider.',
+      setupProviderId: null,
+      blocking: true,
+    }));
     // Following the main agent is not affected by the list.
     expect(providerReadiness('', [], true, CURATOR_UNSUPPORTED_PROVIDER_IDS)).toBeNull();
   });

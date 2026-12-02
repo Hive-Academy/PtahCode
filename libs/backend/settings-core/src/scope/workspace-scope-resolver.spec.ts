@@ -906,8 +906,8 @@ describe('WorkspaceScopeResolver.readSetupPair / commitSetupPair', () => {
     // Write shadowing values at workspace, app, and app+workspace scopes.
     await resolver.write('setup.provider', 'z-ai', 'workspace', false);
     await resolver.write('setup.model', 'glm-5.2', 'workspace', false);
-    await resolver.write('setup.provider', 'kimi-code', 'app', true);
-    await resolver.write('setup.model', 'k3', 'app', true);
+    await resolver.write('setup.provider', 'lm-studio', 'app', true);
+    await resolver.write('setup.model', 'local-model', 'app', true);
     await resolver.write('setup.provider', 'ollama', 'workspace', true);
     await resolver.write('setup.model', 'qwen3:32b', 'workspace', true);
 
@@ -969,16 +969,13 @@ describe('WorkspaceScopeResolver.readSetupPair / commitSetupPair', () => {
     });
   });
 
-  it('commitSetupPair rejects partial and non-string inputs without touching the store', async () => {
+  it('commitSetupPair rejects a provider given without a model, and non-string inputs, without touching the store', async () => {
     const store = makeBatchMemoryStore();
     const resolver = new WorkspaceScopeResolver(store, makeSource(PATH_A));
 
     await expect(
       resolver.commitSetupPair({ provider: 'openrouter', model: '' }),
-    ).rejects.toThrow(/both provider and model/i);
-    await expect(
-      resolver.commitSetupPair({ provider: '   ', model: 'glm-5.2' }),
-    ).rejects.toThrow(/both provider and model/i);
+    ).rejects.toThrow(/model when a provider/i);
     await expect(
       resolver.commitSetupPair({
         provider: null as unknown as string,
@@ -993,6 +990,24 @@ describe('WorkspaceScopeResolver.readSetupPair / commitSetupPair', () => {
     ).rejects.toThrow(/string/i);
 
     expect(store.batchCalls).toHaveLength(0);
+  });
+
+  it('commitSetupPair accepts an empty provider with a model: follow the active provider with a preference (#1559)', async () => {
+    const store = makeBatchMemoryStore();
+    const resolver = new WorkspaceScopeResolver(
+      store,
+      makeSource(PATH_A),
+      'app.electron',
+    );
+
+    const saved = await resolver.commitSetupPair({
+      provider: '   ',
+      model: '  sonnet  ',
+    });
+    expect(saved).toEqual({ provider: '', model: 'sonnet' });
+    expect(store.batchCalls).toEqual([
+      { 'setup.provider': '', 'setup.model': 'sonnet' },
+    ]);
   });
 
   it('commitSetupPair rejects stores without atomic batch write support', async () => {

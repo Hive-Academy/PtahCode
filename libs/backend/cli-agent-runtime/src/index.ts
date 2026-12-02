@@ -16,7 +16,15 @@ export * from './lib/mcp-directory';
 export * from './lib/skills-directory';
 export * from './lib/roles';
 export * from './lib/session-children';
-export type { SessionChildEligibility } from './lib/session-children/session-spawner.port';
+export type {
+  SessionChildEligibility,
+  SessionChildReconciliation,
+  SessionChildStartupCancelResult,
+  SessionChildStartupRow,
+  SessionChildStartupSnapshot,
+  SessionChildStartupState,
+  SessionChildStartupUpdate,
+} from './lib/session-children/session-spawner.port';
 export {
   CapabilityToggleStore,
   CapabilityToggleStoreError,
@@ -124,6 +132,11 @@ export {
   type AgentMessageAckResult,
 } from './lib/cli-agents/messaging/agent-message-ack.service';
 export { ParentDeliveryDrainerService } from './lib/cli-agents/parent-delivery/parent-delivery-drainer.service';
+export type {
+  IParentActivationHost,
+  ParentActivationDeclineReason,
+  ParentActivationResult,
+} from './lib/cli-agents/parent-delivery/parent-activation-host.port';
 export {
   AgentMessageEnvelopeStore,
   AgentMessageStorageError,
@@ -169,3 +182,5 @@ export type { AgentDeliveryReceiptEventSink } from './lib/cli-agents/messaging/a
 export { LaneSpawnPolicyError, findBlockedLaneModel } from './lib/cli-agents/lane-spawn-policy';
 export { CodexRolloutUsageCollector, listCodexRolloutFiles, selectedCodexUsageRoots } from './lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader';
 export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollout-file-source';
+
+export { antigravityModelPool, antigravityGroupPool } from './lib/cli-agents/limits/antigravity-pool';

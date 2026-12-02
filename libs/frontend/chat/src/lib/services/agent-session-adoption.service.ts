@@ -1,12 +1,27 @@
-import { Injectable, Injector, computed, effect, inject } from '@angular/core';
+import {
+  DOCUMENT,
+  DestroyRef,
+  Injectable,
+  Injector,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
 import {
   CHILD_SETTING_SOURCES,
   EFFORT_LEVELS,
+  MESSAGE_TYPES,
+  agentSessionStartupUpdateSchema,
+  normalizeWorkspaceRoot,
   SessionId,
   type ChildSettingSource,
   type EffortLevel,
   type AgentSessionOpenedPayload,
+  type AgentSessionStartupRow,
+  type AgentSessionStartupSnapshot,
   type SessionHandoffLinkedPayload,
   type SessionHandoffOpenedPayload,
 } from '@ptah-extension/shared';
@@ -200,8 +215,6 @@ export class AgentSessionAdoptionService {
   private readonly tabManager = inject(TabManagerService);
   private readonly injector = inject(Injector);
 
-  private readonly sessionLoader = inject(SessionLoaderService);
-
   private readonly settled = new Set<string>();
   /**
    * One-shot marker: agent tabs whose history load was started on this page.
@@ -210,6 +223,57 @@ export class AgentSessionAdoptionService {
    */
   private readonly historyRequested = new Set<string>();
   private started = false;
+  private readonly hostWindow = inject(DOCUMENT).defaultView;
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly startupScope = signal<{ readonly root: string | null }>({ root: null });
+  // A snapshot covers every row through its revision. Keep newer removals
+  // alongside changed rows so a late snapshot cannot resurrect them.
+  private snapshotRevision = -1;
+  private readonly startupEntries = signal(new Map<string, {
+    readonly revision: number;
+    readonly row?: AgentSessionStartupRow;
+  }>());
+  private readonly cancelling = signal<ReadonlySet<string>>(new Set());
+  private readonly cancelNotice = signal('');
+  private readonly startupScopeIsActive = computed(() => {
+    const { root } = this.startupScope();
+    return root !== null && root === this.tabManager.activeWorkspacePath$();
+  });
+  readonly startupRows = computed(() =>
+    this.startupScopeIsActive()
+      ? [...this.startupEntries().values()].flatMap(({ row }) => row ? [row] : [])
+      : [],
+  );
+  readonly startupCancellations = computed(() =>
+    this.startupScopeIsActive() ? this.cancelling() : new Set<string>(),
+  );
+  readonly startupCancelNotice = computed(() =>
+    this.startupScopeIsActive() ? this.cancelNotice() : '',
+  );
+
+  private readonly onStartupMessage = (event: MessageEvent<unknown>): void => {
+    const message = event.data;
+    if (typeof message !== 'object' || message === null ||
+        !('type' in message) || message.type !== MESSAGE_TYPES.AGENT_SESSION_STARTUP_CHANGED ||
+        !('payload' in message)) return;
+    const parsed = agentSessionStartupUpdateSchema.safeParse(message.payload);
+    if (!parsed.success) return;
+    const update = parsed.data;
+    const identity = update.kind === 'changed' ? update.row : update;
+    const activeRoot = this.tabManager.activeWorkspacePath$();
+    if (!activeRoot || normalizeWorkspaceRoot(activeRoot) !== normalizeWorkspaceRoot(identity.workspaceRoot)) return;
+    this.useStartupScope(activeRoot);
+    const { childSessionId, revision } = identity;
+    if (revision <= this.snapshotRevision ||
+        revision <= (this.startupEntries().get(childSessionId)?.revision ?? -1)) return;
+    const entries = new Map(this.startupEntries());
+    if (update.kind === 'changed' && !this.settled.has(childSessionId)) {
+      entries.set(childSessionId, { revision, row: update.row });
+    } else {
+      entries.set(childSessionId, { revision });
+    }
+    this.startupEntries.set(entries);
+  };
 
   /**
    * `tabId|sessionId` of the active tab while it is a late-adopted agent tab
@@ -231,10 +295,14 @@ export class AgentSessionAdoptionService {
   start(): void {
     if (this.started) return;
     this.started = true;
+    this.hostWindow?.addEventListener('message', this.onStartupMessage);
+    this.destroyRef.onDestroy(() => {
+      this.hostWindow?.removeEventListener('message', this.onStartupMessage);
+    });
     effect(
       () => {
         const workspaceRoot = this.tabManager.activeWorkspacePath$();
-        void this.adoptLiveChildren(workspaceRoot);
+        untracked(() => void this.adoptLiveChildren(workspaceRoot));
       },
       { injector: this.injector },
     );
@@ -267,7 +335,7 @@ export class AgentSessionAdoptionService {
     if (!targetTabId || !session) return;
     this.historyRequested.add(tabId);
     try {
-      await this.sessionLoader.switchSession(session, { targetTabId });
+      await this.injector.get(SessionLoaderService).switchSession(session, { targetTabId });
     } catch (error: unknown) {
       // degradation-audit: optional-capability - the tab keeps working and
       // the sidebar can still load the session; the marker is cleared so the
@@ -286,6 +354,7 @@ export class AgentSessionAdoptionService {
    * RPC leaves the children reachable from the sidebar.
    */
   async adoptLiveChildren(workspaceRoot: string | null): Promise<void> {
+    const scope = this.useStartupScope(workspaceRoot);
     let sessions: unknown;
     try {
       const result = await this.rpc.call(
@@ -298,6 +367,10 @@ export class AgentSessionAdoptionService {
           result.error,
         );
         return;
+      }
+      if (!this.isCurrentScope(scope)) return;
+      if (workspaceRoot && result.data?.startup) {
+        this.applyStartupSnapshot(workspaceRoot, result.data.startup);
       }
       sessions = result.data?.sessions;
     } catch (error: unknown) {
@@ -321,6 +394,83 @@ export class AgentSessionAdoptionService {
     }
   }
 
+  private useStartupScope(root: string | null): { readonly root: string | null } {
+    const scope = this.startupScope();
+    if (scope.root === root) return scope;
+    const next = { root };
+    this.startupScope.set(next);
+    this.snapshotRevision = -1;
+    this.startupEntries.set(new Map());
+    this.cancelling.set(new Set());
+    this.cancelNotice.set('');
+    return next;
+  }
+
+  private isCurrentScope(scope: { readonly root: string | null }): boolean {
+    return !this.destroyRef.destroyed && scope === this.startupScope() &&
+      (!this.started || scope.root === this.tabManager.activeWorkspacePath$());
+  }
+
+  private applyStartupSnapshot(workspaceRoot: string, snapshot: AgentSessionStartupSnapshot): void {
+    if (snapshot.revision < this.snapshotRevision) return;
+    const entries = new Map<string, { revision: number; row?: AgentSessionStartupRow }>();
+    for (const row of snapshot.rows) {
+      if (normalizeWorkspaceRoot(row.workspaceRoot) === normalizeWorkspaceRoot(workspaceRoot) &&
+          !this.settled.has(row.childSessionId)) {
+        entries.set(row.childSessionId, { revision: row.revision, row });
+      }
+    }
+    for (const [id, entry] of this.startupEntries()) {
+      if (entry.revision > snapshot.revision) entries.set(id, entry);
+    }
+    this.snapshotRevision = snapshot.revision;
+    this.startupEntries.set(entries);
+  }
+
+  async cancelQueuedStart(row: AgentSessionStartupRow): Promise<void> {
+    const scope = this.startupScope();
+    const id = row.childSessionId;
+    if (!scope.root || !this.isCurrentScope(scope) ||
+        this.startupEntries().get(id)?.row?.state.kind !== 'queued' ||
+        this.cancelling().has(id)) return;
+
+    this.cancelling.update((pending) => new Set(pending).add(id));
+    this.cancelNotice.set('');
+    try {
+      const result = await this.rpc.call('chat:cancel-queued-start', {
+        workspaceRoot: scope.root,
+        childSessionId: id,
+      });
+      if (!this.isCurrentScope(scope)) return;
+      switch (result.success ? result.data?.kind : undefined) {
+        case 'cancelled':
+          this.cancelNotice.set(`Cancelled queued start for ${row.label}.`);
+          break;
+        case 'already-advanced':
+          this.cancelNotice.set(`${row.label} has already advanced past the queue.`);
+          break;
+        case 'unavailable':
+          this.cancelNotice.set(`The queued start for ${row.label} is unavailable.`);
+          break;
+        default:
+          this.cancelNotice.set(`Could not cancel the queued start for ${row.label}.`);
+      }
+    } catch (error: unknown) {
+      console.warn('[AgentSessionAdoption] queued start cancellation failed:', error);
+      if (this.isCurrentScope(scope)) {
+        this.cancelNotice.set(`Could not cancel the queued start for ${row.label}.`);
+      }
+    } finally {
+      if (this.isCurrentScope(scope)) {
+        this.cancelling.update((pending) => {
+          const next = new Set(pending);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+  }
+
   /**
    * Adopt one child tab. Used by the `agentSession:opened` push (`live`) and
    * by {@link adoptLiveChildren} (`late`). A child already settled on this
@@ -338,6 +488,12 @@ export class AgentSessionAdoptionService {
       // be loaded yet, and the next workspace switch must try again.
       if (outcome === 'adopted' || outcome === 'exists') {
         this.settled.add(descriptor.tabId);
+        const entry = this.startupEntries().get(descriptor.tabId);
+        if (entry?.row) {
+          const entries = new Map(this.startupEntries());
+          entries.set(descriptor.tabId, { revision: entry.revision });
+          this.startupEntries.set(entries);
+        }
         this.requestCanvasTile(descriptor.tabId, descriptor.label, false);
       }
     } catch (error: unknown) {

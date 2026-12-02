@@ -19,7 +19,6 @@ export function createWorkerRpcHostProfile(): HostProfile {
     hostHandlers: {},
     wiring: {
       worktree: false,
-      copilotPermission: false,
       persistCliSession: false,
       sdkSessionIdLookup: false,
       sessionMetadataEvents: false,

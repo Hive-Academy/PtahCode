@@ -1,3 +1,4 @@
+import { classifyReviewFailureRetry } from '../review-failure';
 import { inject, injectable } from 'tsyringe';
 import {
   OperatorSettingsSchema, REVIEW_LANE_POOL_MAX, RepoIdentitySchema, ReviewLaneFallbackSchema, ReviewLaneIdSchema, ReviewModelIdSchema,
@@ -6,7 +7,7 @@ import {
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
 import { ReviewLaneAdmissionService, REVIEW_LANE_TOKENS, type IReviewLaneClock } from './review-lane-admission.service';
-import type { ReviewLaneSource } from './review-lane-selection';
+import type { ReviewLaneFailoverFrom, ReviewLaneSource } from './review-lane-selection';
 import { LANE_SETTINGS_UNAVAILABLE, ReviewLaneSettingsUnavailableError, type ReviewLaneAttempt, type ReviewLaneAttemptChoice } from './review-lane-attempt';
 import { ReviewOutputParser } from './review-output.parser';
 import { ReviewLaneRunUsageSchema, ReviewLaneSpawnError, UNKNOWN_LANE_RUN_USAGE, type ReviewLaneRunUsage, type ReviewLaneSpawnResult } from './review-lane-usage';
@@ -60,6 +61,7 @@ export interface ReviewLaneRequest {
   usedFamilies?: readonly string[];
   /** Lenses: lenses that start after this one; their available pins count towards diversity. */
   laterLenses?: readonly Lens[];
+  failoverFrom?: ReviewLaneFailoverFrom;
   /** Verifier: merged candidates per author family. */
   authorFamilyCounts?: Readonly<Record<string, number>>;
 }
@@ -72,6 +74,8 @@ export interface ReviewLaneRequest {
 export type ReviewLaneResult =
   | { status: 'completed'; family: string; limitCheck?: 'unavailable'; lane?: ReviewLaneUse; run?: ReviewLaneRunUsage; output: ReturnType<ReviewOutputParser['parseLens']> | ReturnType<ReviewOutputParser['parseVerdict']> | ReturnType<ReviewOutputParser['parseVerdictBatch']> }
   | { status: 'partial'; reason: string; limitCheck?: 'unavailable'; lane?: ReviewLaneUse; run?: ReviewLaneRunUsage };
+
+const REVIEW_LANE_WINDOW_MS = 480_000;
 
 /**
  * The usage of one spawn call. A resolved value is parsed (an unreadable one is unknown, not partial);
@@ -89,7 +93,8 @@ function laneRunOf(outcome: { ok: true; value: unknown } | { ok: false; error: u
 
 @injectable()
 export class ReviewLaneRunner {
-  private readonly parser = new ReviewOutputParser();
+  private readonly parser = new ReviewOutputParser((count) =>
+    this.logger.warn(`Review lane coverage normalized: ${count} empty or overlong entries`));
   /** Attempts whose unreadable lane settings were already logged; weak, so ended attempts are released. */
   private readonly settingsFailureLogged = new WeakSet<ReviewLaneAttempt>();
 
@@ -98,7 +103,7 @@ export class ReviewLaneRunner {
     @inject(REVIEW_LANE_TOKENS.FILES) private readonly files: IReviewLaneFiles,
     @inject(REVIEW_LANE_TOKENS.CLOCK) private readonly clock: IReviewLaneClock,
     @inject(REVIEW_LANE_TOKENS.ADMISSION) private readonly admission: ReviewLaneAdmissionService,
-    @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'error'>,
+    @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'error' | 'warn'>,
     @inject(REVIEW_CORE_TOKENS.ENVIRONMENT) private readonly environment: ReviewStageEnvironment,
   ) {}
 
@@ -135,6 +140,7 @@ export class ReviewLaneRunner {
       return await request.attempt.choose({ kind: request.kind,
         ...(request.usedFamilies ? { usedFamilies: request.usedFamilies } : {}),
         ...(request.laterLenses ? { laterLenses: request.laterLenses } : {}),
+        ...(request.failoverFrom ? { failoverFrom: request.failoverFrom } : {}),
         ...(request.authorFamilyCounts ? { authorFamilyCounts: request.authorFamilyCounts } : {}) });
     } catch (error: unknown) {
       if (!(error instanceof ReviewLaneSettingsUnavailableError)) throw error;
@@ -146,14 +152,17 @@ export class ReviewLaneRunner {
     }
   }
 
+  hasFailoverWindow(runDeadlineMs: number): boolean {
+    return runDeadlineMs - this.clock.now() >= REVIEW_LANE_WINDOW_MS;
+  }
+
   async run(request: ReviewLaneRequest): Promise<ReviewLaneResult> {
     if (request.signal?.aborted) return { status: 'partial', reason: 'aborted' };
     RepoIdentitySchema.parse(request.repo);
     ShaSchema.parse(request.headSha);
     z.string().min(1).max(128).parse(request.attemptId);
     if (!Number.isFinite(request.runDeadlineMs)) throw new Error('Invalid run deadline');
-    const limit = 480_000;
-    const deadline = Math.min(request.runDeadlineMs, this.clock.now() + limit);
+    const deadline = Math.min(request.runDeadlineMs, this.clock.now() + REVIEW_LANE_WINDOW_MS);
     if (this.clock.now() >= deadline) return { status: 'partial', reason: 'deadline' };
     const chosen = await this.choose(request);
     if (!chosen) return { status: 'partial', reason: LANE_SETTINGS_UNAVAILABLE };
@@ -172,7 +181,7 @@ export class ReviewLaneRunner {
     const onAbort = (): void => controller.abort();
     request.signal?.addEventListener('abort', onAbort, { once: true });
     if (request.signal?.aborted) controller.abort();
-    const timer = this.clock.setTimeout(() => controller.abort(), Math.max(0, deadline - this.clock.now()));
+    const timer = this.clock.setTimeout(() => controller.abort('deadline'), Math.max(0, deadline - this.clock.now()));
     let completed = false;
     // Set right after the spawn call, so every later return, including a failure, carries it.
     let run: ReviewLaneRunUsage | undefined;
@@ -180,12 +189,15 @@ export class ReviewLaneRunner {
       const before = await this.files.prepare(request.repo, request.attemptRoot, request.headSha, controller.signal);
       if (controller.signal.aborted || this.clock.now() >= deadline) return { status: 'partial', reason: request.signal?.aborted ? 'aborted' : 'deadline', lane };
       await this.files.clearOutput(request.attemptRoot, request.kind === 'triage');
+      if (controller.signal.aborted || this.clock.now() >= deadline)
+        return { status: 'partial', reason: request.signal?.aborted ? 'aborted' : 'deadline', lane };
       let spawnError: unknown;
       let resolved: unknown;
       try {
         resolved = await this.gateway.spawn({ laneId: choice.lane.id, ...(choice.model !== null ? { model: choice.model } : {}),
           cwd: request.attemptRoot, prompt: request.prompt, signal: controller.signal, repo: request.repo });
       } catch (error: unknown) { spawnError = error; }
+      if (spawnError instanceof Error) request.attempt.recordLaneStop(choice.lane.id, spawnError.message);
       run = laneRunOf(spawnError === undefined ? { ok: true, value: resolved } : { ok: false, error: spawnError });
       const after = await this.files.sourceChecksum(request.repo, request.attemptRoot, request.headSha, controller.signal);
       if (before !== after) throw new Error('Lane mutated source');
@@ -219,6 +231,7 @@ export class ReviewLaneRunner {
     } catch (error: unknown) {
       if (controller.signal.aborted || this.clock.now() >= deadline)
         return { status: 'partial', reason: request.signal?.aborted ? 'aborted' : 'deadline', lane, ...(run ? { run } : {}) };
+      if (classifyReviewFailureRetry(error).kind === 'transient') throw error;
       const failure = error instanceof Error ? error : new Error('Review lane failed');
       this.logger.error(new Error(failure.message === 'Lane mutated source' ? 'Lane mutated source' : 'Review lane failed'));
       const precise = /^(output-missing|output-invalid:|status-failed:|timeout|cancelled)/.test(failure.message);

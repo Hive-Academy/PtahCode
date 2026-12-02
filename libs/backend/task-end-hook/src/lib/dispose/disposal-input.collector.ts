@@ -30,6 +30,7 @@ import {
 } from '@ptah-extension/shared';
 import { TASK_ID_PATTERN } from '@ptah-extension/shared/schemas';
 import {
+  inspectWorktreeNodeModules,
   WORKTREE_GIT_TIMEOUT_MS,
   type Logger,
 } from '@ptah-extension/vscode-core';
@@ -357,7 +358,7 @@ export class DisposalInputCollector {
     // stay `error` and are not consulted (decideDisposal skips P7).
     if (resolved.dirExists && resolved.resolution.kind === 'resolved') {
       const realPath = resolved.resolution.realPath;
-      const status = await this.readStatus(realPath, signal);
+      const status = await this.readStatus(survey.run.mainRoot, realPath, signal);
       if (status.kind === 'ok') {
         porcelain = {
           kind: 'ok',
@@ -577,7 +578,7 @@ export class DisposalInputCollector {
   }
 
   /** Row 3 in the candidate (only when its directory exists). */
-  private async readStatus(realPath: string, signal: AbortSignal) {
+  private async readStatus(mainRoot: string, realPath: string, signal: AbortSignal) {
     const result = await this.runGit(
       READ_ONLY_GIT_VECTORS.status(),
       realPath,
@@ -586,7 +587,40 @@ export class DisposalInputCollector {
     );
     if (result === null || result.exitCode !== 0)
       return { kind: 'error' as const };
-    return parseGitStatusPorcelainZ(result.stdout);
+    const status = parseGitStatusPorcelainZ(result.stdout);
+    if (status.kind !== 'ok') return status;
+
+    try {
+      const dependencies = await fs.lstat(path.join(realPath, 'node_modules')).catch((error: unknown) => {
+        if (isMissing(error)) return undefined;
+        throw error;
+      });
+      if (!dependencies?.isSymbolicLink()) return status;
+      const managed = await inspectWorktreeNodeModules(mainRoot, realPath, async (args, cwd) => {
+        const listed = await this.runGit(args, cwd, STATUS_MAX_BYTES, signal);
+        if (!listed) throw new Error('Cannot verify dependency link registration');
+        return listed;
+      });
+      if (managed.status !== 'linked') return { kind: 'error' as const };
+
+      // Preserve both NUL fields of any rename or copy. Filter only an exact
+      // untracked or ignored entry for the verified managed link.
+      const fields = result.stdout.split('\0');
+      const retained: string[] = [];
+      for (let index = 0; index < fields.length; index++) {
+        const field = fields[index];
+        if (/^(?:\?\?|!!) node_modules\/?$/.test(field)) continue;
+        retained.push(field);
+        if (/[RC]/.test(field.slice(0, 2))) retained.push(fields[++index]);
+      }
+      return parseGitStatusPorcelainZ(retained.join('\0'));
+    } catch (error: unknown) {
+      if (signal.aborted) throw error;
+      this.deps.logger.debug('[task-end-hook] dispose dependency link inspection failed', {
+        error: errorText(error),
+      });
+      return { kind: 'error' as const };
+    }
   }
 
   /** P7: `<archiveRoot>/<taskId>/<runId>/<slug>`, existence only. */

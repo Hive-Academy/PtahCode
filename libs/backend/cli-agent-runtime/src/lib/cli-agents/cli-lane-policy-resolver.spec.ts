@@ -273,4 +273,79 @@ describe('CLI lane policy resolver', () => {
       expect(error.message).toContain('supports no verified permission mode');
     });
   });
+
+  describe('a full-auto (yolo) parent', () => {
+    it('takes the parent level as the default over a stricter saved default', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: { codex: { permission: 'ask' } },
+        request: {}, parentLevel: 'yolo',
+      })).toMatchObject({
+        permission: 'yolo', network: 'allow', permissionSource: 'parent-plan', networkSource: 'built-in',
+      });
+    });
+
+    it('still honors an explicit non-prompting spawn request', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: {}, request: { permission: 'auto-edit' },
+        parentLevel: 'yolo',
+      })).toMatchObject({ permission: 'auto-edit', permissionSource: 'spawn' });
+    });
+
+    it('refuses an explicit spawn request for "ask"', () => {
+      const error = refusalFrom(() => resolveCliLanePolicy({
+        cli: 'ptah-cli', manifest: { ...manifest, ...PTAH_CLI_PERMISSION_CAPABILITIES },
+        saved: {}, request: { permission: 'ask' }, parentLevel: 'yolo',
+      }));
+      expect(error.refusal).toMatchObject({
+        code: 'PARENT_FULL_AUTO_REFUSES_PROMPT', field: 'permission', cli: 'ptah-cli',
+      });
+      expect(error.message).toContain('full auto');
+    });
+
+    it('refuses a resumed snapshot pinned at "ask"', () => {
+      const error = refusalFrom(() => resolveCliLanePolicy({
+        cli: 'ptah-cli', manifest: { ...manifest, ...PTAH_CLI_PERMISSION_CAPABILITIES },
+        saved: {}, request: {}, parentLevel: 'yolo',
+        resumePolicy: { permission: 'ask', network: 'allow' },
+      }));
+      expect(error.refusal.code).toBe('PARENT_FULL_AUTO_REFUSES_PROMPT');
+    });
+
+    it('still allows an explicit "plan" request (read-only work)', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: {}, request: { permission: 'plan' },
+        parentLevel: 'yolo',
+      })).toMatchObject({ permission: 'plan', permissionSource: 'spawn' });
+    });
+
+    it('falls to the next supported mode when the manifest has no yolo', () => {
+      const noYolo: CliAdapterManifest = { ...manifest,
+        permissionModes: { ...manifest.permissionModes, yolo: { ...unsupported, networkModes: [] } },
+      };
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest: noYolo, saved: {}, request: {}, parentLevel: 'yolo',
+      })).toMatchObject({ permission: 'auto-edit', permissionSource: 'parent-plan' });
+    });
+
+    it('refuses when the built-in default itself walks down to "ask" (no yolo, no auto-edit support)', () => {
+      const askOnly: CliAdapterManifest = { ...manifest,
+        permissionModes: {
+          plan: { ...supported, networkModes: ['deny'] },
+          ask: { ...supported, networkModes: ['allow'] },
+        },
+      };
+      const error = refusalFrom(() => resolveCliLanePolicy({
+        cli: 'codex', manifest: askOnly, saved: {}, request: {}, parentLevel: 'yolo',
+      }));
+      expect(error.refusal.code).toBe('PARENT_FULL_AUTO_REFUSES_PROMPT');
+    });
+
+    it('does not affect a non-yolo parent (the existing ceiling rule still applies)', () => {
+      const ptahManifest: CliAdapterManifest = { ...manifest, ...PTAH_CLI_PERMISSION_CAPABILITIES };
+      expect(resolveCliLanePolicy({
+        cli: 'ptah-cli', manifest: ptahManifest, saved: { 'ptah-cli': { permission: 'yolo' } },
+        request: {}, parentLevel: 'ask',
+      })).toMatchObject({ permission: 'ask', permissionSource: 'parent-plan' });
+    });
+  });
 });

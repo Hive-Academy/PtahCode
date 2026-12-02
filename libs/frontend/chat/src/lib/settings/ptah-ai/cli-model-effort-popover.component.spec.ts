@@ -57,6 +57,7 @@ const CATALOGUE: AgentListCliModelsResult = {
   opencode: [{ id: 'opencode/nemotron', name: 'nemotron' }],
   pi: [],
   grok: [],
+  kimi: [],
   claude: [],
 };
 

@@ -34,8 +34,6 @@ import type {
 } from '@ptah-extension/platform-core';
 import {
   CliDetectionService,
-  CopilotPermissionBridge,
-  COPILOT_EDIT_REFUSED,
   AgentProcessManager,
   AgentLaneResumeService,
   LaneAccountResumeError,
@@ -414,17 +412,6 @@ export class AgentRpcHandlers {
     this.registerE2eSeedPermission();
     this.registerAgentStop();
     this.registerResumeCliSession();
-    const copilotAutoApprove = this.getAgentCfg<boolean>(
-      'copilotAutoApprove',
-      true,
-    );
-    const copilotAdapter = this.cliDetection.getAdapter('copilot');
-    if (copilotAdapter && 'permissionBridge' in copilotAdapter) {
-      const bridge = (
-        copilotAdapter as { permissionBridge: CopilotPermissionBridge }
-      ).permissionBridge;
-      bridge.setAutoApprove(copilotAutoApprove);
-    }
 
     this.logger.debug('Agent RPC handlers registered', {
       methods: [
@@ -479,10 +466,6 @@ export class AgentRpcHandlers {
             cursorApiKeyEnvSet: cursorKey.envSet,
             codexAutoApprove: this.getAgentCfg<boolean>(
               'codexAutoApprove',
-              true,
-            ),
-            copilotAutoApprove: this.getAgentCfg<boolean>(
-              'copilotAutoApprove',
               true,
             ),
             codexReasoningEffort: this.getAgentCfg<string>(
@@ -1058,16 +1041,6 @@ export class AgentRpcHandlers {
         );
         if (failure) return { success: false, error: failure };
       }
-      if (params.copilotAutoApprove !== undefined) {
-        await this.setAgentCfg('copilotAutoApprove', params.copilotAutoApprove);
-        const copilotAdapter = this.cliDetection.getAdapter('copilot');
-        if (copilotAdapter && 'permissionBridge' in copilotAdapter) {
-          const bridge = (
-            copilotAdapter as { permissionBridge: CopilotPermissionBridge }
-          ).permissionBridge;
-          bridge.setAutoApprove(params.copilotAutoApprove);
-        }
-      }
       if (params.codexReasoningEffort !== undefined) {
         await this.setAgentCfg(
           'codexReasoningEffort',
@@ -1371,11 +1344,6 @@ export class AgentRpcHandlers {
   /**
    * agent:permissionResponse - Route user's permission decision to handlers
    *
-   * Tries both:
-   * 1. SdkPermissionHandler (Ptah CLI agent permissions) - via lazy container resolution
-   * 2. CopilotPermissionBridge (Copilot SDK permissions) - via CLI adapter
-   *
-   * Both handlers silently ignore unknown requestIds, so trying both is safe.
    */
   private registerPermissionResponse(): void {
     this.rpcHandler.registerMethod<
@@ -1410,18 +1378,6 @@ export class AgentRpcHandlers {
             response,
           );
         }
-        const copilotAdapter = this.cliDetection.getAdapter('copilot');
-        if (copilotAdapter && 'permissionBridge' in copilotAdapter) {
-          const bridge = (
-            copilotAdapter as { permissionBridge: CopilotPermissionBridge }
-          ).permissionBridge;
-          const outcome = bridge.resolveLaneResponse(params);
-          if (outcome === 'edit-refused') {
-            // The request stays pending; the card can still Allow or Deny it unedited.
-            return { success: false, error: COPILOT_EDIT_REFUSED };
-          }
-          handled = outcome === 'resolved' || handled;
-        }
 
         if (handled) {
           return { success: true };
@@ -1451,11 +1407,7 @@ export class AgentRpcHandlers {
           ? this.runtimeContainer.resolve<ISdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
               .getPendingCliAgentPermissions()
           : [];
-        const adapter = this.cliDetection.getAdapter('copilot');
-        const copilotPending = adapter && 'permissionBridge' in adapter
-          ? (adapter as { permissionBridge: CopilotPermissionBridge }).permissionBridge.pendingPermissions()
-          : [];
-        return [...sdkPending, ...copilotPending].flatMap((request) => {
+        return sdkPending.flatMap((request) => {
           const lane = this.agentProcessManager.findAgentInfo(request.agentId);
           if (!lane || lane.status !== 'running' || !lane.parentSessionId ||
             Date.parse(request.laneGeneration ?? '') !== Date.parse(lane.startedAt)) return [];
@@ -1990,7 +1942,6 @@ export class AgentRpcHandlers {
       'codexModel',
       'copilotModel',
       'codexAutoApprove',
-      'copilotAutoApprove',
       'codexReasoningEffort',
       'copilotReasoningEffort',
       'disabledClis',
