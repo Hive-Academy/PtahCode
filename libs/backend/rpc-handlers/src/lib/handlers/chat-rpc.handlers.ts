@@ -62,6 +62,8 @@ import type {
   ChatContinueResult,
   ChatAbortParams,
   ChatAbortResult,
+  ChatTabClosedParams,
+  ChatTabClosedResult,
   ChatPendingQuestionsParams,
   ChatPendingQuestionsResult,
   ChatRunningAgentsParams,
@@ -110,6 +112,7 @@ import {
   ChatResumeParamsSchema,
   ChatHistoryPageParamsSchema,
   ChatAbortParamsSchema,
+  ChatTabClosedParamsSchema,
   ChatPendingQuestionsParamsSchema,
   ChatSetStreamViewportParamsSchema,
   ChatCarryOverCheckParamsSchema,
@@ -152,6 +155,7 @@ export class ChatRpcHandlers {
     'chat:resume',
     'chat:history-page',
     'chat:abort',
+    'chat:tab-closed',
     'chat:pending-questions',
     'chat:running-agents',
     'chat:agent-sessions',
@@ -388,6 +392,14 @@ export class ChatRpcHandlers {
         return this.session.abortSession(params);
       },
     );
+    this.wire<ChatTabClosedParams, ChatTabClosedResult>(
+      'chat:tab-closed',
+      'registerChatTabClosed',
+      (params) => {
+        ChatTabClosedParamsSchema.parse(params);
+        return this.session.noteTabClosed(params);
+      },
+    );
     this.wire<ChatPendingQuestionsParams, ChatPendingQuestionsResult>(
       'chat:pending-questions',
       'registerChatPendingQuestions',
@@ -518,6 +530,7 @@ export class ChatRpcHandlers {
         'chat:resume',
         'chat:history-page',
         'chat:abort',
+        'chat:tab-closed',
         'chat:pending-questions',
         'chat:running-agents',
         'chat:agent-sessions',

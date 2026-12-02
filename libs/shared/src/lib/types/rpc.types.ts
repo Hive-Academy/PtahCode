@@ -276,6 +276,8 @@ import type {
   ChatHistoryPageResult,
   ChatAbortParams,
   ChatAbortResult,
+  ChatTabClosedParams,
+  ChatTabClosedResult,
   ChatPendingQuestionsParams,
   ChatPendingQuestionsResult,
   ChatRunningAgentsParams,
@@ -1290,6 +1292,10 @@ export interface RpcMethodRegistry
     result: ChatHistoryPageResult;
   };
   'chat:abort': { params: ChatAbortParams; result: ChatAbortResult };
+  'chat:tab-closed': {
+    params: ChatTabClosedParams;
+    result: ChatTabClosedResult;
+  };
   // Backend-owned follow-up queue (TASK_2026_884)
   'chat:queued-list': {
     params: ChatQueuedListParams;
@@ -3824,6 +3830,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'chat:carry-over': true,
   'chat:setStreamViewport': true,
   'chat:abort': true,
+  'chat:tab-closed': true,
   // Backend-owned follow-up queue (TASK_2026_884)
   'chat:queued-list': true,
   'chat:queued-withdraw': true,

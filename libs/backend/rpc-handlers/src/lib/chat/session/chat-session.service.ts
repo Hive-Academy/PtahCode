@@ -90,6 +90,8 @@ import type {
   RpcUserErrorCode,
   ChatAbortParams,
   ChatAbortResult,
+  ChatTabClosedParams,
+  ChatTabClosedResult,
   ChatRunningAgentsParams,
   ChatRunningAgentsResult,
   ChatResumeParams,
@@ -334,6 +336,7 @@ type ChatFollowUpQueue = Pick<
   | 'adoptTab'
   | 'noteTabSession'
   | 'isTabBoundToSession'
+  | 'clearTabBinding'
   | 'beginAdmission'
   | 'acceptedRetry'
   | 'endAdmission'
@@ -2888,6 +2891,30 @@ export class ChatSessionService {
         success: false,
         error: error instanceof Error ? error.message : String(error),
         ...(withdrawn.length > 0 && { withdrawn }),
+      };
+    }
+  }
+
+  /**
+   * chat:tab-closed - a tab closed while its session is still shown
+   * elsewhere (#1577), so the session is NOT aborted. Drops only this tab's
+   * binding and marks its own stream-end record stopped, so a later
+   * parent-delivery resume cannot target the closed tab.
+   */
+  async noteTabClosed(params: ChatTabClosedParams): Promise<ChatTabClosedResult> {
+    try {
+      this.followUpQueue?.clearTabBinding(params.tabId, params.sessionId);
+      this.streamBroadcaster?.noteTabClosed?.(params.tabId, params.sessionId);
+      return { success: true };
+    } catch (error) {
+      this.logger.error(
+        'RPC: chat:tab-closed failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      this.captureSentry(error, 'ChatRpcHandlers.registerChatTabClosed');
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
       };
     }
   }
