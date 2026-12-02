@@ -42,6 +42,10 @@ import {
   type SkillDraftPreviewAction,
 } from '../proposal/stack-skill-review.component';
 import { OnboardingRunPillService } from '../shell/onboarding-run-pill.service';
+import {
+  SKILL_INSTALL_RPC_TIMEOUT_MS,
+  SKILL_PREVIEW_RPC_TIMEOUT_MS,
+} from '../skill-consent-rpc-timeouts';
 import { AnalysisStepStore } from './analysis-step.store';
 
 type SetupRecoveryAction =
@@ -1200,6 +1204,7 @@ export class AnalyzeSkillsPage implements OnInit {
       const response = await this.rpc.call(
         'wizard:preview-skills-for-consent',
         { skills: [...this.state.selectedIds()] },
+        { timeout: SKILL_PREVIEW_RPC_TIMEOUT_MS },
       );
       if (version !== this.version) return;
       if (
@@ -1261,6 +1266,7 @@ export class AnalyzeSkillsPage implements OnInit {
               consentDate,
             })),
         },
+        { timeout: SKILL_INSTALL_RPC_TIMEOUT_MS },
       );
       if (this.installRunId === installRunId) this.installRunId = null;
       if (!isCurrent()) return;

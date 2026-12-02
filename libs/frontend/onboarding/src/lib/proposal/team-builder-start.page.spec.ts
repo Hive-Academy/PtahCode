@@ -551,9 +551,8 @@ describe('TeamBuilderStartPage', () => {
     page.state.setSelectedIds(new Set(['owner/skill']));
     await page.reviewSelection();
     expect(page.ownerDecisionError()).toBe(true);
-    expect(call).not.toHaveBeenCalledWith(
+    expect(call.mock.calls.map(([method]) => method)).not.toContain(
       'wizard:preview-skills-for-consent',
-      expect.anything(),
     );
     await page.launchChat();
     expect(sendOrQueueMessage).not.toHaveBeenCalled();
@@ -598,9 +597,8 @@ describe('TeamBuilderStartPage', () => {
     page.state.setIntent('Build a team');
     await page.reviewSelection();
     expect(sendOrQueueMessage).toHaveBeenCalledTimes(1);
-    expect(call).not.toHaveBeenCalledWith(
+    expect(call.mock.calls.map(([method]) => method)).not.toContain(
       'wizard:preview-skills-for-consent',
-      expect.anything(),
     );
   });
 
@@ -1097,9 +1095,11 @@ describe('TeamBuilderStartPage', () => {
     const page = fixture.componentInstance;
     expect(page.state.selectedIds()).toEqual(new Set(['owner/repo/scripted']));
     expect(page.state.ownerDecision()).toBe('raise');
-    expect(call).toHaveBeenCalledWith('wizard:preview-skills-for-consent', {
-      skills: ['owner/repo/scripted'],
-    });
+    expect(call).toHaveBeenCalledWith(
+      'wizard:preview-skills-for-consent',
+      { skills: ['owner/repo/scripted'] },
+      { timeout: 300_000 },
+    );
     expect(page.viewStage()).toBe('consent');
     expect(page.state.approvedIds().size).toBe(0);
     fixture.destroy();
@@ -1212,9 +1212,11 @@ describe('TeamBuilderStartPage', () => {
       'wizard:recommend-skills',
       expect.anything(),
     );
-    expect(call).toHaveBeenCalledWith('wizard:preview-skills-for-consent', {
-      skills: ['owner/repo/resume'],
-    });
+    expect(call).toHaveBeenCalledWith(
+      'wizard:preview-skills-for-consent',
+      { skills: ['owner/repo/resume'] },
+      { timeout: 300_000 },
+    );
     expect(fixture.componentInstance.viewStage()).toBe('consent');
     expect(fixture.componentInstance.state.approvedIds().size).toBe(0);
     fixture.destroy();

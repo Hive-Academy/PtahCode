@@ -1,0 +1,2 @@
+export const SKILL_PREVIEW_RPC_TIMEOUT_MS = 5 * 60_000;
+export const SKILL_INSTALL_RPC_TIMEOUT_MS = 15 * 60_000;

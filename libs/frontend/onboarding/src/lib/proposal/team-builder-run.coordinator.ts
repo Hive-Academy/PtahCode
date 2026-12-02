@@ -28,6 +28,7 @@ import {
   HarnessChatLauncherService,
   type LauncherAttachmentSnapshot,
 } from '../launcher/harness-chat-launcher.service';
+import { SKILL_INSTALL_RPC_TIMEOUT_MS } from '../skill-consent-rpc-timeouts';
 import { teamBuilderGuidanceBrief } from './team-builder-guidance-brief';
 
 export const TEAM_BUILDER_LAUNCH_ERROR =
@@ -805,12 +806,16 @@ export class TeamBuilderRunCoordinator {
       // Local abort stops the launch while the cancel RPC stops backend work.
       const installRunId = crypto.randomUUID();
       execution.installRunId = installRunId;
-      const installRpc = this.rpc.call('wizard:install-skills-with-consent', {
-        skills: request.previews.map((item) => item.skillName),
-        consentRecords,
-        workspacePath: execution.workspacePath,
-        installRunId,
-      });
+      const installRpc = this.rpc.call(
+        'wizard:install-skills-with-consent',
+        {
+          skills: request.previews.map((item) => item.skillName),
+          consentRecords,
+          workspacePath: execution.workspacePath,
+          installRunId,
+        },
+        { timeout: SKILL_INSTALL_RPC_TIMEOUT_MS },
+      );
       const result = await this.awaitWithAbort(
         installRpc,
         execution.controller.signal,

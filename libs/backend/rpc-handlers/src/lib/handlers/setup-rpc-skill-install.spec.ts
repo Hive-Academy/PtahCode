@@ -482,6 +482,126 @@ describe('wizard skill installation', () => {
     expect(consent.computeContentHash).toHaveBeenCalledTimes(1);
   });
 
+  it('stages the first skill alone, then up to four at a time, in deduplicated input order', async () => {
+    method();
+    const preview = methods.get('wizard:preview-skills-for-consent');
+    const stage = staged.getMockImplementation();
+    if (!stage) throw new Error('The stage mock has no implementation.');
+    const skills = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map(
+      (slug) => `owner/repo/${slug}`,
+    );
+    let active = 0;
+    let peak = 0;
+    let firstDone = false;
+    const startedBeforeFirstDone: string[] = [];
+    let releaseGroup!: () => void;
+    const groupStarted = new Promise<void>((resolve) => (releaseGroup = resolve));
+    // Release blocked mocks if a regression serializes staging; the test
+    // then fails on `watchdogFired`.
+    let watchdogFired = false;
+    const watchdog = setTimeout(() => {
+      watchdogFired = true;
+      releaseGroup();
+    }, 2_000);
+    staged.mockImplementation(async (request, root) => {
+      if (!firstDone) startedBeforeFirstDone.push(request.skillId ?? '');
+      active++;
+      peak = Math.max(peak, active);
+      if (active === 4) releaseGroup();
+      try {
+        // The first skill warms the npx cache and must not wait for peers.
+        if (request.skillId !== 'first') await groupStarted;
+        return await stage(request, root);
+      } finally {
+        active--;
+        if (request.skillId === 'first') firstDone = true;
+      }
+    });
+
+    try {
+      await expect(
+        preview?.({ skills: [...skills, skills[0]] }),
+      ).resolves.toEqual({
+        skills: skills.map((skillName) => expect.objectContaining({ skillName })),
+      });
+      expect(watchdogFired).toBe(false);
+      expect(startedBeforeFirstDone).toEqual(['first']);
+      expect(staged).toHaveBeenCalledTimes(skills.length);
+      expect(peak).toBe(4);
+    } finally {
+      clearTimeout(watchdog);
+    }
+  });
+
+  it('waits for staging cleanup and rethrows the first failure in input order', async () => {
+    method();
+    const preview = methods.get('wizard:preview-skills-for-consent');
+    const stage = staged.getMockImplementation();
+    if (!stage) throw new Error('The stage mock has no implementation.');
+    const firstError = new Error('Could not hash the second skill');
+    const laterError = new Error('Could not stage the third skill');
+    let releasePeers!: () => void;
+    const laterFailed = new Promise<void>((resolve) => (releasePeers = resolve));
+    let watchdogFired = false;
+    const watchdog = setTimeout(() => {
+      watchdogFired = true;
+      releasePeers();
+    }, 2_000);
+    // `warm` runs alone first; the next three run in parallel, and
+    // `second` and `fourth` only finish after `third` has failed.
+    staged.mockImplementation(async (request, root) => {
+      if (request.skillId === 'third') {
+        releasePeers();
+        throw laterError;
+      }
+      if (request.skillId !== 'warm') await laterFailed;
+      return stage(request, root);
+    });
+    consent.computeContentHash.mockImplementation((packagePath: string) => {
+      if (path.basename(packagePath) === 'second') throw firstError;
+      return 'a'.repeat(64);
+    });
+
+    try {
+      await expect(
+        preview?.({
+          skills: [
+            'owner/repo/warm',
+            'owner/repo/second',
+            'owner/repo/third',
+            'owner/repo/fourth',
+          ],
+        }),
+      ).rejects.toBe(firstError);
+      expect(watchdogFired).toBe(false);
+      expect(staged).toHaveBeenCalledTimes(4);
+      for (const [, root] of staged.mock.calls) {
+        await expect(fs.stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    } finally {
+      clearTimeout(watchdog);
+    }
+  });
+
+  it('stops before any other skill starts when the first preview fails', async () => {
+    method();
+    const preview = methods.get('wizard:preview-skills-for-consent');
+    const firstError = new Error('Could not hash the first skill');
+    consent.computeContentHash.mockImplementation((packagePath: string) => {
+      if (path.basename(packagePath) === 'first') throw firstError;
+      return 'a'.repeat(64);
+    });
+
+    await expect(
+      preview?.({
+        skills: ['owner/repo/first', 'owner/repo/second', 'owner/repo/third'],
+      }),
+    ).rejects.toBe(firstError);
+    expect(staged).toHaveBeenCalledTimes(1);
+    const [[, root]] = staged.mock.calls;
+    await expect(fs.stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('does not run the final propagation after a failed install', async () => {
     consent.hasScripts.mockReturnValue(false);
     install.mockResolvedValue({ success: false });

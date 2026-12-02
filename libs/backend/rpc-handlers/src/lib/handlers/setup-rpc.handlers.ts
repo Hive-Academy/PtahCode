@@ -126,6 +126,7 @@ import type { ProjectGuidanceService } from '../skills-sh/services/project-guida
 
 const RECOMMEND_PRE_SEARCH_MS = 6_000;
 const SETUP_RESOLUTION_MS = 15_000;
+const SKILL_PREVIEW_CONCURRENCY = 4;
 let setupCommitSeq = 0;
 
 const SetupModelParamsSchema = z.strictObject({
@@ -1371,8 +1372,8 @@ export class SetupRpcHandlers {
         SKILL_CONSENT_SERVICE,
         'SkillConsentService',
       );
-      const previews = [];
-      for (const skillName of [...new Set(skills)]) {
+      type SkillPreview = WizardPreviewSkillsForConsentResponse['skills'][number];
+      const previewSkill = async (skillName: string): Promise<SkillPreview> => {
         const { packagePath, stagingDir } =
           await this.stageConsentSkill(skillName);
         try {
@@ -1380,18 +1381,54 @@ export class SetupRpcHandlers {
           const scriptFiles = files.filter((file) =>
             /\.(sh|ps1|bat|cmd|js|mjs|cjs|ts|py|rb)$/i.test(file),
           );
-          previews.push({
+          return {
             skillName,
             files,
             scriptFiles,
             hasScripts: consent.hasScripts(packagePath),
             contentHash: consent.computeContentHash(packagePath),
-          });
+          };
         } finally {
           await fs.rm(stagingDir, { recursive: true, force: true });
         }
+      };
+
+      const skillNames = [...new Set(skills)];
+      const results: PromiseSettledResult<SkillPreview>[] = [];
+      let nextIndex = 0;
+      const previewAt = async (index: number): Promise<void> => {
+        try {
+          const value = await previewSkill(skillNames[index]);
+          results[index] = { status: 'fulfilled', value };
+        } catch (reason) {
+          results[index] = { status: 'rejected', reason };
+        }
+      };
+      const previewSkills = async (): Promise<void> => {
+        while (nextIndex < skillNames.length) await previewAt(nextIndex++);
+      };
+      // The first `npx skills` run can install the CLI into the shared npx
+      // cache. Run it alone so parallel runs do not race on a cold cache.
+      // If it fails, the cache may still be cold and index 0 already decides
+      // the result, so stop before any peer starts.
+      if (skillNames.length > 0) {
+        await previewAt(nextIndex++);
+        const first = results[0];
+        if (first.status === 'rejected') throw first.reason;
       }
-      return { skills: previews };
+      // Let all workers finish cleanup before checking failures in input order.
+      await Promise.all(
+        Array.from(
+          { length: Math.min(SKILL_PREVIEW_CONCURRENCY, skillNames.length) },
+          previewSkills,
+        ),
+      );
+      return {
+        skills: results.map((result) => {
+          if (result.status === 'rejected') throw result.reason;
+          return result.value;
+        }),
+      };
     });
   }
 
