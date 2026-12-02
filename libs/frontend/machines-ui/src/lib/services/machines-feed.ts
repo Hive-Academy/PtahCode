@@ -4,6 +4,7 @@ import {
   MACHINE_CONNECTION_STATES,
   MACHINE_STATE_REASONS,
   MESSAGE_TYPES,
+  MachinesSecurityStatePayloadSchema,
   type MachineConnectionState,
   type MachineStateReason,
   type MachineVersionInfo,
@@ -150,6 +151,10 @@ export function parseMachinesState(
 ): MachinesStatePayload | null {
   const raw = asRecord(payload);
   if (raw === null) return null;
+  if (Object.hasOwn(raw, 'security')) {
+    const parsed = MachinesSecurityStatePayloadSchema.safeParse(raw);
+    return parsed.success ? parsed.data : null;
+  }
   const { machineId, state, nextRetryAt, lastSeenAt, versions, reason } = raw;
   if (
     !isNonEmptyString(machineId) ||

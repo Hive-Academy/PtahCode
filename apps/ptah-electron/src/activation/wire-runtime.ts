@@ -297,6 +297,55 @@ export interface WireRuntimePreWindowResult {
   postWindow: () => Promise<void>;
 }
 
+export async function reconnectRemoteMachines(
+  container: DependencyContainer,
+  coordinator: BootCoordinator,
+  logger: Pick<Logger, 'warn'>,
+): Promise<void> {
+  const { abortSignal, refs } = coordinator;
+  if (abortSignal.aborted) return;
+
+  let machines: MachinesService;
+  try {
+    machines = container.resolve(MachinesService);
+    refs.remoteMachines = machines;
+  } catch {
+    // degradation-audit: reported - The boot logger warns that remote machines failed to initialize.
+    logger.warn('[Ptah Electron] Remote machines initialization failed');
+    return;
+  }
+
+  try {
+    const { machines: registered } = await machines.list();
+    if (abortSignal.aborted) return;
+
+    // Retry also reloads credentials for legacy rows without a worker ID.
+    // Retained cleanup belongs to recovery, not the reconnect path.
+    await Promise.all(
+      registered.map(async ({ machineId, security }) => {
+        if (
+          security?.tunnel === 'cleanup-pending' ||
+          security?.pairing === 're-pair-required'
+        )
+          return;
+        try {
+          await machines.retry(machineId);
+        } catch {
+          if (!abortSignal.aborted) {
+            logger.warn('[Ptah Electron] Remote machine connection failed', {
+              machineId,
+            });
+          }
+        }
+      }),
+    );
+  } catch {
+    if (!abortSignal.aborted) {
+      logger.warn('[Ptah Electron] Remote machines startup failed');
+    }
+  }
+}
+
 /**
  * The pre-window half of Electron activation (TASK_2026_331 B1.T3).
  *
@@ -342,35 +391,7 @@ export async function wireRuntimePreWindow(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
   );
-  try {
-    const machines = container.resolve(MachinesService);
-    refs.remoteMachines = machines;
-    void machines
-      .list()
-      .then(({ machines: registered }) =>
-        Promise.all(
-          registered.map((machine) =>
-            machines.retry(machine.machineId).catch((error: unknown) => {
-              rpcLogger.warn(
-                '[Ptah Electron] Remote machine connection failed',
-                error instanceof Error ? error : new Error(String(error)),
-              );
-            }),
-          ),
-        ),
-      )
-      .catch((error: unknown) => {
-        rpcLogger.warn(
-          '[Ptah Electron] Remote machines startup failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-      });
-  } catch (error: unknown) {
-    rpcLogger.warn(
-      '[Ptah Electron] Remote machines initialization failed',
-      error instanceof Error ? error : new Error(String(error)),
-    );
-  }
+  void reconnectRemoteMachines(container, coordinator, rpcLogger);
   bootStep('RPC surface registered');
 
   console.log(

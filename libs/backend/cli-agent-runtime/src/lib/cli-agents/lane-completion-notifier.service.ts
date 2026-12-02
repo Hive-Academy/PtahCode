@@ -263,6 +263,12 @@ function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
  * deliverable checks are passed in, so a held completion is rendered exactly
  * as it would have been delivered.
  */
+/** `settle` with the cause that is authoritative now (TASK_2026_2378 D16). */
+function withLatestCause(settle: SessionChildSettle): SessionChildSettle {
+  const latest = settle.latestCause?.();
+  return latest && latest !== settle.cause ? { ...settle, cause: latest } : settle;
+}
+
 export function buildSessionChildCompletionEnvelope(
   subject: SessionChildCompletionSubject,
   settle: SessionChildSettle,
@@ -311,6 +317,12 @@ export function buildSessionChildCompletionEnvelope(
       );
     }
   }
+  if (settle.cause) lines.push(`Cause: ${settle.cause}.`);
+  if (settle.correction) {
+    lines.push(
+      `Correction: this replaces the earlier signal for settled turn ${settle.turn}.`,
+    );
+  }
   if (subject.taskFolder) lines.push(`Task folder: ${subject.taskFolder}`);
   if (deliverables.length === 0) {
     lines.push('Deliverables: none were declared, so nothing was checked.');
@@ -332,6 +344,7 @@ export function buildSessionChildCompletionEnvelope(
     turn: settle.turn,
     verdict,
     text,
+    ...(settle.cause ? { cause: settle.cause } : {}),
     completion: buildSessionCompletionResult({
       executorId: 'session',
       phaseKind: subject.phaseKind ?? null,
@@ -763,7 +776,11 @@ export class LaneCompletionNotifier {
           },
         },
       );
-    } catch (_error: unknown) {
+    } catch (error: unknown) {
+      this.logger.warn(
+        '[LaneCompletionNotifier] Completion signal send to parent failed',
+        { agentId: signal.agentId, parentSessionId, error: String(error) },
+      );
       queueReviewCapture();
       return {
         ...this.refuse('delivery-failed', signal, {
@@ -1063,7 +1080,10 @@ export class LaneCompletionNotifier {
    *
    * One signal per `{childSessionId}:turn:{n}` — the spawner may observe the
    * same settle twice (turn-ended and session-end paths) and the second call
-   * is `already-signalled`. Deliverables are checked against the child's
+   * is `already-signalled`. A `settle.correction` re-signal of a turn whose
+   * outcome changed after it was signalled (TASK_2026_2378 D10) has its own
+   * `{childSessionId}:turn:{n}:correction` key, so it is delivered once.
+   * Deliverables are checked against the child's
    * `startedAt`, which is fixed for the child's life: a file written in an
    * earlier turn is still this run's work.
    *
@@ -1075,7 +1095,9 @@ export class LaneCompletionNotifier {
     subject: SessionChildCompletionSubject,
     settle: SessionChildSettle,
   ): Promise<SessionChildCompletionDelivery> {
-    const key = `${subject.childSessionId}:turn:${settle.turn}`;
+    const key =
+      `${subject.childSessionId}:turn:${settle.turn}` +
+      (settle.correction ? ':correction' : '');
     if (this.signalledKeys.includes(key)) {
       return { delivered: false, reason: 'already-signalled' };
     }
@@ -1111,9 +1133,9 @@ export class LaneCompletionNotifier {
         writtenAfterSpawn: false,
       }));
     }
-    const envelope = buildSessionChildCompletionEnvelope(
+    let envelope = buildSessionChildCompletionEnvelope(
       subject,
-      settle,
+      withLatestCause(settle),
       checks,
     );
 
@@ -1144,13 +1166,23 @@ export class LaneCompletionNotifier {
       });
     }
 
+    // Called here and again by the adapter at its enqueue (D16, D18), so the
+    // envelope returned below is the one the parent queue accepted.
+    const admitText = (): string => {
+      const latest = withLatestCause(settle);
+      if (latest.cause !== envelope.cause) {
+        envelope = buildSessionChildCompletionEnvelope(subject, latest, checks);
+      }
+      return envelope.text;
+    };
     try {
-      await adapter.sendMessageToSession(parentSessionId, envelope.text, {
+      await adapter.sendMessageToSession(parentSessionId, admitText(), {
         origin: {
           kind: 'peer',
           from: `ptah-session:${subject.childSessionId}`,
           name: `session · ${subject.label}`,
         },
+        resolveContent: admitText,
       });
     } catch (error: unknown) {
       return this.refuseSessionChild('delivery-failed', envelope, {

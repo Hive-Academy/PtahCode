@@ -22,41 +22,45 @@ import { PtahBadgeDirective, SetupActionDirective } from '@ptah-extension/ui';
   imports: [LucideAngularModule, PtahBadgeDirective, SetupActionDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <header class="flex flex-wrap items-center gap-3">
-      <div class="mr-auto min-w-0">
-        <h1 class="text-lg font-semibold tracking-tight text-base-content">
+    <header
+      class="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2"
+    >
+      <div class="min-w-0">
+        <h1 class="text-xl font-semibold tracking-tight text-base-content">
           Machines
         </h1>
         <p class="text-xs text-base-content-muted">
           Remote workspaces and sessions
         </p>
       </div>
-      @if (pendingApprovals() > 0) {
-        <span
-          ptahBadge
-          tone="warn"
-          appearance="outline"
-          size="sm"
-          class="gap-2"
-          data-testid="machines-approvals-badge"
-        >
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        @if (pendingApprovals() > 0) {
           <span
-            class="inline-block h-2 w-2 shrink-0 rounded-full bg-current"
-            aria-hidden="true"
-          ></span>
-          {{ approvalsText() }}
-        </span>
-      }
-      <button
-        type="button"
-        [ptahSetupAction]="'primaryCompact'"
-        class="gap-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-        data-testid="machines-add"
-        (click)="add.emit()"
-      >
-        <lucide-angular [img]="PlusIcon" class="h-4 w-4" aria-hidden="true" />
-        Add machine
-      </button>
+            ptahBadge
+            tone="warn"
+            appearance="outline"
+            size="sm"
+            class="gap-2"
+            data-testid="machines-approvals-badge"
+          >
+            <span
+              class="inline-block h-2 w-2 shrink-0 rounded-full bg-current"
+              aria-hidden="true"
+            ></span>
+            {{ approvalsText() }}
+          </span>
+        }
+        <button
+          type="button"
+          [ptahSetupAction]="'primaryCompact'"
+          class="gap-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+          data-testid="machines-add"
+          (click)="add.emit()"
+        >
+          <lucide-angular [img]="PlusIcon" class="h-4 w-4" aria-hidden="true" />
+          Add machine
+        </button>
+      </div>
     </header>
   `,
 })

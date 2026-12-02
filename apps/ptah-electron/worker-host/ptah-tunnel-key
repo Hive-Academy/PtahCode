@@ -1,0 +1,7 @@
+#!/bin/sh
+
+umask 077
+cd / || exit 1
+exec /usr/bin/env -i LANG=C LC_ALL=C ELECTRON_RUN_AS_NODE=1 \
+  PTAH_OPERATOR_UID="${SUDO_UID:-0}" \
+  /opt/Ptah/ptah-desktop /opt/Ptah/resources/bin/tunnel-key-core.cjs "$@"

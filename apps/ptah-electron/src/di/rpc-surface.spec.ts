@@ -1,4 +1,25 @@
 import 'reflect-metadata';
+import { app, ipcMain, safeStorage } from 'electron';
+import { resolve } from 'node:path';
+import { container as rootContainer } from 'tsyringe';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
+import { registerOutputStyleServices } from '@ptah-extension/output-styles';
+import {
+  PLATFORM_TOKENS,
+  type IOutputChannel,
+} from '@ptah-extension/platform-core';
+import {
+  MachineSecurityStore,
+  MachinesRpcHandlers,
+  MachinesService,
+  SshHostTrust,
+  SshTunnelKeyProvisioner,
+} from '@ptah-extension/remote-machines';
+import { MACHINES_RPC_METHOD_NAMES } from '@ptah-extension/shared';
+import { TOKENS } from '@ptah-extension/vscode-core';
+import { registerPhase0Platform } from './phase-0-platform';
+import { registerPhase4Handlers } from './phase-4-handlers';
 import {
   ELECTRON_CODEX_BOUND_TOKENS,
   ELECTRON_NATIVE_CHAT_CORE_TOKENS,
@@ -14,6 +35,7 @@ import {
 
 import {
   deriveRpcSurface,
+  resolveRpcHandlerPlan,
   RPC_HANDLER_MANIFEST,
 } from '@ptah-extension/rpc-handlers';
 
@@ -119,6 +141,109 @@ describe('Electron RPC surface', () => {
       manifestMethods.length,
     );
   });
+
+  it.each([false, true])(
+    'registers the Machines handler and reporter through Electron DI (packaged=%s)',
+    (isPackaged) => {
+      const scoped = rootContainer.createChildContainer();
+      const resourcesPath = '/opt/Ptah resources/resources';
+      const originalResourcesPath = Object.getOwnPropertyDescriptor(
+        process,
+        'resourcesPath',
+      );
+      const packaged = jest.replaceProperty(app, 'isPackaged', isPackaged);
+      Object.defineProperty(process, 'resourcesPath', {
+        configurable: true,
+        value: resourcesPath,
+      });
+      const on = jest.spyOn(ipcMain, 'on');
+      const handle = jest.spyOn(ipcMain, 'handle');
+      try {
+        const { logger: runtimeLogger } = registerPhase0Platform(scoped, {
+          appPath: app.getAppPath(),
+          userDataPath: app.getPath('userData'),
+          logsPath: app.getPath('logs'),
+          safeStorage,
+          dialog: {
+            showMessageBox: jest.fn(),
+            showOpenDialog: jest.fn(),
+          },
+          getWindow: () => null,
+        });
+        registerOutputStyleServices(scoped, runtimeLogger);
+        for (const token of [
+          LANE_ROUTING_TOKENS.HOST_ROUTING_SETTING,
+          LANE_ROUTING_TOKENS.SCOPE_CHECK_SERVICE,
+          LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE,
+          LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG,
+          SDK_TOKENS.SDK_NEXT_TURN_REMINDER_QUEUE,
+          TOKENS.PTAH_API_BUILDER,
+        ]) {
+          scoped.register(token, { useValue: {} });
+        }
+        const registerMethod = jest.fn();
+        scoped.register(TOKENS.RPC_HANDLER, { useValue: { registerMethod } });
+        scoped.register(TOKENS.WEBVIEW_MANAGER, {
+          useValue: { broadcastMessage: jest.fn() },
+        });
+        registerPhase4Handlers(scoped, runtimeLogger);
+        const profile = createElectronRpcHostProfile(scoped, runtimeLogger);
+        const step = resolveRpcHandlerPlan(profile).find(
+          ({ key }) => key === 'host.remoteMachines',
+        );
+        expect(step?.ctor).toBe(MachinesRpcHandlers);
+        expect(scoped.isRegistered(MachinesRpcHandlers)).toBe(true);
+        if (!step) throw new Error('Missing Machines handler');
+        scoped.resolve(step.ctor).register();
+
+        const methods = [...MACHINES_RPC_METHOD_NAMES].sort();
+        expect(
+          registerMethod.mock.calls.map(([method]) => method).sort(),
+        ).toEqual(methods);
+        expect(
+          surface.registered.filter((method) => method.startsWith('machines:')),
+        ).toEqual(methods);
+        expect(scoped.resolve(MachinesService)).toBe(
+          scoped.resolve(MachinesService),
+        );
+        expect(scoped.resolve(MachineSecurityStore)).toBeInstanceOf(
+          MachineSecurityStore,
+        );
+        expect(scoped.resolve(SshTunnelKeyProvisioner)).toBeInstanceOf(
+          SshTunnelKeyProvisioner,
+        );
+        expect(scoped.resolve(PLATFORM_TOKENS.SECRET_STORAGE)).toEqual(
+          expect.objectContaining({ get: expect.any(Function) }),
+        );
+        expect(scoped.resolve(SshHostTrust)).toHaveProperty('reporter', {
+          executable: process.execPath,
+          script: isPackaged
+            ? resolve(resourcesPath, 'ssh-host-key-candidate.cjs')
+            : resolve(
+                'apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs',
+              ),
+        });
+        expect(on).not.toHaveBeenCalled();
+        expect(handle).not.toHaveBeenCalled();
+      } finally {
+        if (scoped.isRegistered(PLATFORM_TOKENS.OUTPUT_CHANNEL)) {
+          scoped
+            .resolve<IOutputChannel>(PLATFORM_TOKENS.OUTPUT_CHANNEL)
+            .dispose();
+        }
+        on.mockRestore();
+        handle.mockRestore();
+        packaged.restore();
+        Reflect.deleteProperty(process, 'resourcesPath');
+        if (originalResourcesPath)
+          Object.defineProperty(
+            process,
+            'resourcesPath',
+            originalResourcesPath,
+          );
+      }
+    },
+  );
 
   it('serves all sixteen review methods', () => {
     const methods =
