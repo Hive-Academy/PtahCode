@@ -241,6 +241,29 @@ function readFailureReason(
   return isRootRefusal(error) ? 'root-unavailable' : 'error';
 }
 
+/**
+ * One root's in-flight `git:info` reads. Kept only while `pending > 0`.
+ */
+interface RootReads {
+  /** How many reads of the root have not settled yet. */
+  pending: number;
+  /** Generation of the newest read of the root; only it may apply. */
+  latest: number;
+  /**
+   * Order stamp of the newest accepted healthy observation (a read outcome
+   * or a watcher push). A failure from a read that started before it is
+   * dropped. Healthy outcomes are always accepted: renderer arrival order is
+   * not host read order, so a healthy read is not dropped for a failure push
+   * that merely arrived after it was dispatched.
+   */
+  healthySeq: number;
+  /**
+   * Order stamp of the newest accepted failure observation. An older failure
+   * must not replace it, nor set or clear the timeout backoff behind it.
+   */
+  failureSeq: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class GitStatusService implements MessageHandler {
   private readonly vscodeService = inject(VSCodeService);
@@ -329,13 +352,13 @@ export class GitStatusService implements MessageHandler {
   /** Root (normalized) to when its last `git:info` read timed out; read only by {@link switchWorkspace}. */
   private readonly lastTimeoutAt = new Map<string, number>();
   /**
-   * Per root, the order stamp of its newest accepted healthy observation (a
-   * read outcome or a watcher push). A failure from a read that started
-   * before it must not override it. Healthy outcomes are always accepted:
-   * renderer arrival order is not host read order, so a healthy read is not
-   * dropped for a failure push that merely arrived after it was dispatched.
+   * Per root, the bookkeeping of its in-flight `git:info` reads; an entry
+   * exists only while at least one read of the root is pending, and
+   * {@link removeWorkspaceState} deletes it, so a removed root keeps no
+   * ordering state and a read whose record is gone was started before the
+   * removal and is dropped. See {@link RootReads}.
    */
-  private readonly lastHealthySeq = new Map<string, number>();
+  private readonly rootReads = new Map<string, RootReads>();
   private observationSeq = 0;
   /**
    * Per root, the identity of its current outage: kept while the reason
@@ -494,7 +517,7 @@ export class GitStatusService implements MessageHandler {
     this._workspaceGitState.delete(normalizeWorkspaceRoot(workspacePath));
     this.unavailableRoots.delete(normalizeWorkspaceRoot(workspacePath));
     this.lastTimeoutAt.delete(normalizeWorkspaceRoot(workspacePath));
-    this.lastHealthySeq.delete(normalizeWorkspaceRoot(workspacePath));
+    this.rootReads.delete(normalizeWorkspaceRoot(workspacePath));
     this.outages.delete(normalizeWorkspaceRoot(workspacePath));
     if (this.isActive(workspacePath)) {
       this._activeWorkspacePath.set(null);
@@ -693,14 +716,27 @@ export class GitStatusService implements MessageHandler {
     if (!workspaceAtFetchTime) return;
     if ((this.unavailableRoots.get(normalizeWorkspaceRoot(workspaceAtFetchTime)) ?? 0) > Date.now()) return;
 
+    const rootKey = normalizeWorkspaceRoot(workspaceAtFetchTime);
     const generation = ++this.fetchGeneration;
     const readStartedSeq = ++this.observationSeq;
-    // A response may only publish while it is BOTH the newest fetch and for
-    // the active workspace: two same-workspace refreshes can resolve out of
-    // order, and the older one would otherwise overwrite newer data.
-    const isCurrent = (): boolean =>
-      this._activeWorkspacePath() === workspaceAtFetchTime &&
-      generation === this.fetchGeneration;
+    let record = this.rootReads.get(rootKey);
+    if (!record) {
+      record = { pending: 0, latest: 0, healthySeq: 0, failureSeq: 0 };
+      this.rootReads.set(rootKey, record);
+    }
+    record.pending++;
+    record.latest = generation;
+    const reads = record;
+    // The root's state was removed after this read started (see
+    // `removeWorkspaceState`): its outcome belongs to that earlier opening.
+    // A newer read of the same root supersedes this one: it must not touch
+    // the cache, the backoff or the live signals, whether or not the root is
+    // still active, because the two reads may settle in either order.
+    const isOwner = (): boolean =>
+      this.rootReads.get(rootKey) === reads && reads.latest === generation;
+    // Only the newest read of the active root publishes to the live signals.
+    // Switching away and back without a new read keeps it current.
+    const isCurrent = (): boolean => this.isActive(workspaceAtFetchTime);
 
     this._isLoading.set(true);
     try {
@@ -710,6 +746,7 @@ export class GitStatusService implements MessageHandler {
         { workspaceRoot: workspaceAtFetchTime },
         75_000,
       );
+      if (!isOwner()) return;
 
       // Explicit null checks, not truthiness: the payload shape is what gates
       // the update, never the value of a field inside it.
@@ -737,9 +774,11 @@ export class GitStatusService implements MessageHandler {
       if (!isCurrent()) {
         // The user switched away: a healthy read still updates its own
         // root's cache and ends its outage, or a later same-reason failure
-        // there would inherit the outage this read recovered from. The live
-        // signals stay guarded by `isCurrent`.
-        if (hasUsableData && !this.isActive(workspaceAtFetchTime)) {
+        // there would inherit the outage this read recovered from. A
+        // structured failure does not: a newer watcher observation may
+        // already hold that cache entry. The live signals stay guarded by
+        // `isCurrent`.
+        if (hasUsableData && reason === null && !this.isActive(workspaceAtFetchTime)) {
           this.applyGitInfo(
             result.data as GitInfoResult,
             workspaceAtFetchTime,
@@ -774,9 +813,14 @@ export class GitStatusService implements MessageHandler {
       // through `staleReason` when last good data exists; without it the
       // service stays in its "no data" state rather than inventing a repo.
       // Tracked for the root regardless of `isCurrent()`, same as above.
+      if (!isOwner()) return;
       const accepted = this.noteTimeout(workspaceAtFetchTime, 'error', readStartedSeq);
       if (accepted && isCurrent()) this.markReadFailed('error');
     } finally {
+      reads.pending--;
+      if (reads.pending === 0 && this.rootReads.get(rootKey) === reads) {
+        this.rootReads.delete(rootKey);
+      }
       if (generation === this.fetchGeneration) {
         this._isLoading.set(false);
       }
@@ -792,8 +836,10 @@ export class GitStatusService implements MessageHandler {
    *
    * @param observedSeq Order stamp of the observation: for a `git:info` read
    *   the stamp taken when it started, for a watcher push a new stamp. A
-   *   failure older than the root's newest accepted healthy observation is
-   *   dropped; see {@link lastHealthySeq}.
+   *   failure older than the root's newest accepted observation, healthy or
+   *   failed, is dropped while the root has a read in flight; see
+   *   {@link RootReads}. With no read in flight there is nothing older
+   *   left to fence, so no order stamp is kept.
    * @returns Whether the outcome was accepted.
    */
   private noteTimeout(
@@ -802,13 +848,16 @@ export class GitStatusService implements MessageHandler {
     observedSeq: number,
   ): boolean {
     const key = normalizeWorkspaceRoot(workspacePath);
-    if (reason) {
-      if ((this.lastHealthySeq.get(key) ?? 0) > observedSeq) return false;
-    } else {
-      this.lastHealthySeq.set(
-        key,
-        Math.max(this.lastHealthySeq.get(key) ?? 0, observedSeq),
-      );
+    const reads = this.rootReads.get(key);
+    if (reads) {
+      if (reason) {
+        if (reads.healthySeq > observedSeq || reads.failureSeq > observedSeq) {
+          return false;
+        }
+        reads.failureSeq = observedSeq;
+      } else {
+        reads.healthySeq = Math.max(reads.healthySeq, observedSeq);
+      }
     }
     if (reason === 'timeout') {
       this.lastTimeoutAt.set(key, Date.now());
