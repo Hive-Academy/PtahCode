@@ -102,16 +102,10 @@ export function resolveMachineSecurityProfile(
     (field) => overrides[field] !== undefined,
   );
 
-  function applyOverride<Field extends MachineSecurityField>(
-    field: Field,
-  ): void {
-    const value = explicit[field];
-    if (value !== undefined) {
-      effective[field] = value;
-    }
+  // Object.assign avoids a generic indexed write, which non-strict consumers reject.
+  for (const field of overriddenFields) {
+    Object.assign(effective, { [field]: explicit[field] });
   }
-
-  overriddenFields.forEach(applyOverride);
   // Each enum is ordered from the least to the most protective value.
   const weakerFields = overriddenFields.filter((field) => {
     const order: readonly string[] =

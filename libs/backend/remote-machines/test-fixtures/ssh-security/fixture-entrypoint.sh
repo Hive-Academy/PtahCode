@@ -13,16 +13,21 @@ for account in operator unrelated; do
     install -d -m 0700 -o "$account" -g "$account" "/home/$account/.ssh"
 done
 
+# install_key <account> <public-key-name>
+install_key() {
+    install -m 0600 -o "$1" -g "$1" "$root/$2.pub" "/home/$1/.ssh/authorized_keys"
+}
+
 case "$role" in
     target)
-        install -m 0600 -o operator -g operator "$root/operator.pub" /home/operator/.ssh/authorized_keys
-        install -m 0600 -o unrelated -g unrelated "$root/unrelated.pub" /home/unrelated/.ssh/authorized_keys
+        install_key operator operator
+        install_key unrelated unrelated
         printf '%s\n' 'operator ALL=(root) NOPASSWD: /opt/Ptah/resources/bin/ptah-tunnel-key install, /opt/Ptah/resources/bin/ptah-tunnel-key remove' >/etc/sudoers.d/ptah-fixture
         chmod 0440 /etc/sudoers.d/ptah-fixture
         ssh-keygen -q -t ed25519 -N '' -f /run/changed_host_key
         ;;
     bastion)
-        install -m 0600 -o operator -g operator "$root/bastion.pub" /home/operator/.ssh/authorized_keys
+        install_key operator bastion
         ;;
     *) exit 64 ;;
 esac

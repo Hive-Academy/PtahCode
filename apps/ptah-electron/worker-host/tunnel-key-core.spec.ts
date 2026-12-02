@@ -137,8 +137,10 @@ function fixture() {
   };
   const accountLine = (id = uid, home = paths.home, login = shell) =>
     `${account}:x:${id}:${uid}::${home}:${login}\n`;
-  const operator = 'operator:x:1000:1000::/home/operator:/bin/sh\n';
-  const unrelated = 'unrelated:x:1001:1001::/home/unrelated:/bin/sh\n';
+  const passwdLine = (name: string, id: number) =>
+    `${name}:x:${id}:${id}::/home/${name}:/bin/sh\n`;
+  const operator = passwdLine('operator', 1000);
+  const unrelated = passwdLine('unrelated', 1001);
   const run: HarnessOptions['run'] = (command, args, fd) => {
     calls.push([command, ...args].join(' '));
     const override = state.beforeRun?.(command, args, fd);

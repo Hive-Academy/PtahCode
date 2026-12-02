@@ -205,7 +205,11 @@ function pinnedTransport(alias: string, verified?: VerifiedMachineTransport) {
     command: string,
     args: readonly string[],
     options: Parameters<typeof spawn>[2],
-  ) => spawn(command, [...invocation.args, ...args], options)) as typeof spawn;
+  ) =>
+    spawn(command, [...invocation.args, ...args], {
+      ...options,
+      windowsHide: true,
+    })) as typeof spawn;
   return createSshStdioTransport(alias, WORKER_PORT, start);
 }
 
