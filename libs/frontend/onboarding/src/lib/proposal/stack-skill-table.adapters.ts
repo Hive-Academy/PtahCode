@@ -74,6 +74,9 @@ export function safeSkillUrl(value: string | null | undefined): string | null {
     const url = new URL(value ?? '');
     return url.protocol === 'https:' ? url.href : null;
   } catch {
+    // degradation-audit: optional-capability - a missing or malformed URL is
+    // the normal state for a skill with no source link; null just means the
+    // UI renders no link.
     return null;
   }
 }
