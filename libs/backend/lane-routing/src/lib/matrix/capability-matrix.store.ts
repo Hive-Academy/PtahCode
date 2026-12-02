@@ -33,7 +33,7 @@ import {
 } from './outcome-figures';
 import { isStale } from './seed-source';
 import { isMissingFile, readSeed } from './seed-layer';
-import { matchSeedToCatalog, type SeedCatalogLane } from './seed-catalog-match';
+import { formatUnmatchedSeedCatalog, type SeedCatalogLane } from './seed-catalog-match';
 
 /**
  * Capability matrix store (part A §3, Requirements 6.4-6.8).
@@ -56,7 +56,12 @@ import { matchSeedToCatalog, type SeedCatalogLane } from './seed-catalog-match';
 
 export const MATRIX_INVALID_PREFIX = 'matrix-invalid:';
 
-/** Reader missing, or a read that breaks the SC-2 "never rejects" contract. */
+export const MATRIX_TIMEOUT_REASON = 'matrix-timeout';
+export const OUTCOMES_TIMEOUT_REASON = 'outcomes-timeout';
+export const MATRIX_LOAD_FAILED_REASON = 'matrix-load-failed';
+export const OUTCOMES_READER_ABSENT_REASON = 'outcomes-reader-absent';
+
+/** Reader failure, including a read that breaks the SC-2 "never rejects" contract. */
 export const OUTCOMES_UNAVAILABLE_REASON = 'outcomes-unavailable';
 
 /** `LaneOutcomeReader.isPersistent()` is false (SC-2, Requirement 4.5). */
@@ -94,7 +99,13 @@ export interface MatrixOutcomeQuery {
   readonly subagent: boolean;
 }
 
+interface SettledMatrixOutcomes {
+  readonly outcomeFigures: OutcomeFigureLookup;
+  readonly reasons: readonly string[];
+}
+
 export interface MatrixLoadInput {
+  readonly onOutcomesSettled?: (outcomes: SettledMatrixOutcomes) => void;
   readonly catalogLanes?: readonly SeedCatalogLane[];
   readonly nowMs: number;
   readonly outcomeQueries: readonly MatrixOutcomeQuery[];
@@ -126,6 +137,10 @@ export interface ResolvedMatrixCell {
 }
 
 export interface CapabilityMatrixSnapshot {
+  readonly diagnoseCatalog?: (
+    lanes: readonly SeedCatalogLane[],
+    incompleteFamilies?: ReadonlySet<string>,
+  ) => string | undefined;
   /** `matrix-invalid:` entries, then an outcome-reader reason when one applies. */
   readonly reasons: readonly string[];
   readonly outcomeFigures: OutcomeFigureLookup;
@@ -243,31 +258,36 @@ export class CapabilityMatrixStore {
     if (!Number.isFinite(nowMs)) {
       throw new Error('nowMs must be a finite epoch millisecond');
     }
-    const userLoad = await this.readUserMatrix();
-    const { summaries, reasons } = await this.readLaneOutcomes(nowMs, outcomeQueries);
-    const seed = await this.loadSeed(nowMs);
-    // R17: report each seeded profile that no installed lane offers. A
-    // diagnostic only: it goes to the debug log, never into the gate result.
-    if (input.catalogLanes !== undefined) {
-      const unmatched = matchSeedToCatalog(seed.matrix, input.catalogLanes, nowMs).unmatchedProfiles;
-      if (unmatched.length > 0) {
-        this.deps.logger?.debug('[lane-routing] seed profiles with no installed lane', {
-          unmatched: unmatched.map(({ family, model, effort }) =>
-            `${family}/${model}${effort === undefined ? '' : `/${effort}`}`),
-        });
-      }
-    }
+    const outcomes = this.readLaneOutcomes(nowMs, outcomeQueries).then(({ summaries, reasons }) => {
+      const outcomeFigures = summaries === undefined
+        ? EMPTY_OUTCOME_FIGURES
+        : outcomeFiguresFrom(summaries, { byModelEffort: choice });
+      input.onOutcomesSettled?.({ outcomeFigures, reasons });
+      return { summaries, reasons, outcomeFigures };
+    });
+    const [userLoad, seed, { summaries, reasons, outcomeFigures }] = await Promise.all([
+      this.readUserMatrix(),
+      this.loadSeed(nowMs),
+      outcomes,
+    ]);
+    const diagnoseCatalog: NonNullable<CapabilityMatrixSnapshot['diagnoseCatalog']> = (lanes, incompleteFamilies) => {
+      const diagnostic = formatUnmatchedSeedCatalog(seed.matrix, lanes, nowMs, incompleteFamilies);
+      if (diagnostic === undefined) return undefined;
+      this.deps.logger?.debug('[lane-routing] seed profiles with no installed lane', {
+        unmatched: diagnostic.identifiers,
+      });
+      return diagnostic.reason;
+    };
+    const catalogReason = input.catalogLanes === undefined ? undefined : diagnoseCatalog(input.catalogLanes);
     const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, seed.matrix.profiles);
-    const outcomeFigures = summaries === undefined
-      ? EMPTY_OUTCOME_FIGURES
-      : outcomeFiguresFrom(summaries, { byModelEffort: choice });
     const layers = [
       indexMatrix(userLoad.matrix),
       indexMatrix(local),
       indexMatrix(seed.matrix),
     ] as const;
     const snapshot: CapabilityMatrixSnapshot = {
-      reasons: [...userLoad.reasons, ...seed.reasons, ...reasons],
+      reasons: [...userLoad.reasons, ...seed.reasons, ...reasons, ...(catalogReason === undefined ? [] : [catalogReason])],
+      diagnoseCatalog,
       outcomeFigures,
       resolve: (family, model, taskKind) =>
         resolveIndexed(layers, family, model, taskKind, nowMs),
@@ -356,7 +376,7 @@ export class CapabilityMatrixStore {
   ): Promise<OutcomeLoad> {
     const reader = this.deps.outcomeReader;
     if (reader === undefined) {
-      return { reasons: [OUTCOMES_UNAVAILABLE_REASON] };
+      return { reasons: [OUTCOMES_READER_ABSENT_REASON] };
     }
     const persistent = this.readPersistent(reader);
     if (persistent === 'unavailable') {

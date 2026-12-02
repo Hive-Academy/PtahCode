@@ -24,7 +24,6 @@ import type { AgentNamespace } from '../types';
 import type { SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
 import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
-import type { CliDetectionResult as CandidateRow } from '@ptah-extension/shared';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
 
 /** F9. The skill treats this sentence as "tool not listed". */
@@ -95,9 +94,8 @@ export function buildRouteCandidateSource(
   childSession?: { canStart(): SessionChildEligibility },
   now: () => number = Date.now,
 ): RouteCandidateSource {
-  const rowsById = new Map<string, CandidateRow>();
-  const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows) => {
-    const listed = await agent.limits?.(rows, { allowCliFallback: true });
+  const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows, options) => {
+    const listed = await agent.limits?.(rows, { ...options, allowCliFallback: true });
     if (listed === undefined) return null;
     const map = new Map<string, LimitEvidence>();
     const checkedAt = now();
@@ -114,14 +112,13 @@ export function buildRouteCandidateSource(
   return {
     childSessionEligible: () => childSession?.canStart().ok === true,
     rows: async () => {
-      const rows = await agent.list();
-      rowsById.clear();
-      for (const row of rows) rowsById.set(limitKey(row), row);
-      return rows;
+      const rows = [...await agent.list()];
+      const rowsById = new Map(rows.map(row => [limitKey(row), row]));
+      return Object.defineProperty(rows, 'rowsById', { value: rowsById });
     },
 
-    limits: async (rows) => {
-      const evidence = await limitEvidence(rows);
+    limits: async (rows, options) => {
+      const evidence = await limitEvidence(rows, options);
       if (evidence === null) return null;
       const states = new Map<string, LaneLimitState>();
       for (const [id, entry] of evidence) states.set(id, entry.state);
@@ -133,13 +130,13 @@ export function buildRouteCandidateSource(
     // and still offers built-in roles. Swallowing it as [] would hide that.
     roles: () => agent.listRoles(),
 
-    tools: async (candidate, phase) => {
+    tools: async (candidate, phase, rowsById) => {
       const capability = candidate.kind === 'lane'
         ? laneMcpTokenCapability(candidate.cli)
         : 'privileged';
       if (capability === null) return [];
       if (candidate.kind === 'lane') {
-        const row = rowsById.get(candidate.id);
+        const row = rowsById?.get(candidate.id);
         if (row?.manifest?.mcp.state === 'unsupported') return [];
         if (row?.manifest?.mcp.state !== 'supported') return null;
       }

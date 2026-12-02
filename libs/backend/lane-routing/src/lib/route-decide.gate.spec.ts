@@ -41,6 +41,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
+import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import type { RouteMatrix } from './pipeline/gather';
 import { systemOneClientOptions } from './pipeline/model-refine';
 import {
@@ -51,6 +52,7 @@ import type { RouteCandidateSource } from './route-candidate-source.port';
 import {
   RouteDecideService,
   type RouteDecideSeams,
+  type RouteDecideDependencies,
 } from './route-decide.service';
 import {
   DECISION_REQUEST_TIMEOUT_MS,
@@ -226,6 +228,8 @@ function harness(options: {
   readonly rotation?: ReturnType<typeof memoryRotation>;
   readonly rotate?: boolean;
   readonly matrix?: RouteMatrix;
+  readonly catalog?: RouteDecideDependencies['catalog'];
+  readonly performanceRouting?: RouteDecideDependencies['performanceRouting'];
   readonly logger?: LaneRoutingLogger;
   readonly tools?: RouteCandidateSource['tools'];
   readonly phaseDefinitionReader?: PhaseDefinitionReader;
@@ -257,6 +261,8 @@ function harness(options: {
       options.structured,
     ),
     matrix: options.matrix ?? neutralMatrix(),
+    catalog: options.catalog,
+    performanceRouting: options.performanceRouting,
     rotation,
     logger: options.logger ?? testLogger(),
     ...(options.phaseDefinitionReader !== undefined ? { phaseDefinitionReader: options.phaseDefinitionReader } : {}),
@@ -435,6 +441,32 @@ describe('gate route budget', () => {
     expect(result).toMatchObject({
       roster: [{ status: 'unavailable', fallbackCause: null, reason: expect.stringContaining('route deadline reached') }],
     });
+  });
+
+  it('uses ready priors, outcomes and limits when a lane catalog expires', async () => {
+    jest.useFakeTimers();
+    try {
+      const { source, dependencies, seedReady } = rankingMatrixFixture();
+      await seedReady;
+      const { service } = harness({ ...dependencies, selection: { kind: 'unset' } });
+      const pending = service.decide(implement(), source);
+      await jest.advanceTimersByTimeAsync(GATHER_BUDGET_MS);
+      const result = await pending;
+      if (result.stage !== 'gate-0.1') throw new Error('expected gate');
+      expect(result.reasons).toContain('models unknown for opencode (timeout)');
+      expect(result.reasons.some(reason => reason.startsWith('seed-catalog-unmatched:'))).toBe(false);
+      const candidates = result.roster[0]?.candidates ?? [];
+      expect(candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ candidate: 'codex', parts: expect.objectContaining({ prior: expect.any(Number), sampleCount: 5 }),
+          limitEvidence: expect.objectContaining({ state: 'confirmed-room', lookup: 'ok' }) }),
+        expect.objectContaining({ candidate: 'grok', parts: expect.objectContaining({ prior: expect.any(Number), sampleCount: 5 }),
+          limitEvidence: expect.objectContaining({ state: 'near-limit', lookup: 'ok' }) }),
+      ]));
+      expect(candidates.find(row => row.candidate === 'codex')?.parts?.prior).toBeGreaterThan(50);
+      expect(candidates.find(row => row.candidate === 'grok')?.parts?.prior).toBeGreaterThan(50);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('attributes a gather rows timeout only to the unavailable pin inside the eight-second gate', async () => {
@@ -2003,6 +2035,8 @@ describe('performance-backed gate routing', () => {
         },
       ),
       matrix: options.matrix ?? neutralMatrix(),
+    catalog: options.catalog,
+    performanceRouting: options.performanceRouting,
       rotation: memoryRotation(),
       logger: testLogger(),
       listing:

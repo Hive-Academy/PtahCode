@@ -7,7 +7,9 @@ import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
 import { emptyRotationState } from './ranking/rotation.store';
 import type { RouteCandidateSource } from './route-candidate-source.port';
-import { RouteDecideService } from './route-decide.service';
+import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
+import { GATHER_BUDGET_MS } from './routing-constants';
+import { RouteDecideService, type RouteDecideDependencies } from './route-decide.service';
 import { RouteRecordRegistry } from './route/route-record.registry';
 import { HostRoutingSetting } from './scope/host-routing-setting';
 import { PreflightReuseCache } from './scope/preflight-reuse-cache';
@@ -16,7 +18,7 @@ const calibration: RouteCalibration = {
   taskType: null, depth: null, proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
 };
 
-function fixture(atLimit: string[] = [], disabled?: string) {
+function fixture(atLimit: string[] = [], disabled?: string, dependencies?: Partial<RouteDecideDependencies>) {
   const logger = { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const workspace = createMockWorkspaceProvider();
   const config = new DecisionModelConfig(workspace, createMockSecretStorage(), createMockStateStorage(), logger);
@@ -33,6 +35,7 @@ function fixture(atLimit: string[] = [], disabled?: string) {
         family, model, profileModel: FAMILY_PROFILE_MODEL, taskKind, cell: { kind: 'unknown' }, score: 50, noProfile: true,
       }),
     }) },
+    ...dependencies,
   });
   const rows: CliDetectionResult[] = ['a', 'b', 'c', 'd'].map((id, index) => ({
     cli: 'ptah-cli', installed: true, disabled: id === disabled, messagingMode: 'none', ptahCliId: id, preferredRank: index + 1,
@@ -67,6 +70,31 @@ describe('rankForSpawn', () => {
     expect(open).not.toHaveBeenCalled();
     expect(systemOne).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it('retains ranking evidence through the same slow catalog at spawn', async () => {
+    jest.useFakeTimers();
+    try {
+      const { dependencies, source, seedReady } = rankingMatrixFixture();
+      await seedReady;
+      const { service } = fixture([], undefined, dependencies);
+      const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
+      const pending = service.rankForSpawn({ task: 'Implement routing' }, source);
+      await jest.advanceTimersByTimeAsync(GATHER_BUDGET_MS);
+      expect(await pending).toMatchObject({ kind: 'chosen' });
+      const row = store.mock.calls[0]?.[1][0];
+      if (!row || !('candidates' in row)) throw new Error('missing spawn trace');
+      expect(row.candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ candidate: 'opencode', modelListStatus: 'timeout' }),
+        expect.objectContaining({ candidate: 'codex', parts: expect.objectContaining({ sampleCount: 5 }),
+          limitEvidence: expect.objectContaining({ lookup: 'ok', state: 'confirmed-room' }) }),
+        expect.objectContaining({ candidate: 'grok', parts: expect.objectContaining({ sampleCount: 5 }),
+          limitEvidence: expect.objectContaining({ lookup: 'ok', state: 'near-limit' }) }),
+      ]));
+      expect(row.candidates?.find(candidate => candidate.candidate === 'codex')?.parts?.prior).toBeGreaterThan(50);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('keeps an at-limit pin and records the same lane with the best eligible alternative', async () => {

@@ -272,6 +272,28 @@ describe('buildRouteNamespace', () => {
     expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], { allowCliFallback: true });
   });
 
+  it('forwards the singleton limit budget and signal through both port methods', async () => {
+    const limits = jest.fn().mockResolvedValue([]);
+    const source = buildRouteCandidateSource(agent({ limits }));
+    const row = cliRow('codex');
+    const options = { deadlineMs: 75, signal: new AbortController().signal };
+    await source.limitEvidence?.([row], options);
+    await source.limits([row], options);
+    expect(limits.mock.calls).toEqual([
+      [[row], { ...options, allowCliFallback: true }],
+      [[row], { ...options, allowCliFallback: true }],
+    ]);
+  });
+
+  it('gives each row read its own identity map', async () => {
+    const list = jest.fn().mockResolvedValueOnce([cliRow('codex')]).mockResolvedValueOnce([cliRow('grok')]);
+    const source = buildRouteCandidateSource(agent({ list }));
+    const first = await source.rows();
+    const second = await source.rows();
+    expect(first.rowsById).toEqual(new Map([['codex', first[0]]]));
+    expect(second.rowsById).toEqual(new Map([['grok', second[0]]]));
+  });
+
   it('projects only state, lookup status, snapshot status and readAt into limit evidence', async () => {
     const codex = cliRow('codex');
     const glm = cliRow('ptah-cli', 'glm');

@@ -29,6 +29,7 @@ import {
   GREP_TOOL_NAME,
 } from './nav/grep.limits';
 import { INSPECT_TOOL_NAME } from './nav/inspect.limits';
+import { INSPECT_GIT_BASE_PATTERN_SOURCE } from './nav/inspect-base-pattern';
 import {
   TASK_CHECK_ENTRY_CAP,
   TASK_LIST_DEFAULT_LIMIT,
@@ -648,7 +649,7 @@ export function buildInspectTool(): MCPToolDefinition {
               op: { type: 'string', enum: ['read', 'grep', 'list', 'git'] },
               file: { type: 'string' }, name: { type: 'string' }, startLine: { type: 'integer', minimum: 1 }, endLine: { type: 'integer', minimum: 1 }, maxLines: { type: 'integer', minimum: 1 },
               pattern: { type: 'string' }, path: { type: 'string' }, glob: { type: 'string' }, maxMatches: { type: 'integer', minimum: 1 }, includeIgnored: { type: 'boolean' }, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, context: { type: 'integer', minimum: 0, maximum: 5 }, limit: { type: 'integer', minimum: 1 },
-              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: '^(?!-)[A-Za-z0-9._/-]{1,200}$' },
+              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: INSPECT_GIT_BASE_PATTERN_SOURCE },
             }, required: ['op'], additionalProperties: true,
           },
         },

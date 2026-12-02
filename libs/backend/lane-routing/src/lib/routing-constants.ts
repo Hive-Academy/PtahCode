@@ -184,6 +184,8 @@ export const ROUTE_RECORD_CAP = 200;
 
 /** Gather budget inside the overall call budget. Separate from listing. */
 export const GATHER_BUDGET_MS = 2000;
+/** Give limit adapters time to settle before the outer gather cutoff. */
+export const LIMIT_SETTLEMENT_MARGIN_MS = 25;
 
 export const MAX_DECISION_REQUESTS = 2;
 

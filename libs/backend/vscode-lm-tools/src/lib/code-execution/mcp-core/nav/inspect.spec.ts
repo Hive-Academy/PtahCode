@@ -87,6 +87,27 @@ describe('handleInspect', () => {
     expect(runGit).toHaveBeenCalledWith(['--no-optional-locks', '-c', 'status.relativePaths=true', 'status', '--short', '--branch', '--', '.'], expect.any(String));
   });
 
+  // The Zod parser and the advertised schema share one RE2-portable source.
+  it.each([
+    ['a single character', 'm', true],
+    ['200 characters', 'a'.repeat(200), true],
+    ['201 characters', 'a'.repeat(201), false],
+    ['a leading hyphen', '-main', false],
+    ['an interior hyphen', 'release-1.2', true],
+    ['a space', 'main branch', false],
+    ['a slash-containing ref', 'origin/feature/x', true],
+    ['an empty string', '', false],
+  ])('checks a git base with %s at the parser boundary',async (_label, base, accepted) => {
+    const runGit = jest.fn(async (args: readonly string[]) => args.join(' '));
+    const reply = await handleInspect({ ops: [{ op: 'git', action: 'diff_stat', base }] }, { ...deps, runGit });
+    expect(reply.isError).toBe(!accepted);
+    if (accepted) {
+      expect(runGit).toHaveBeenCalledWith(['diff', '--stat', '--relative', `${base}...HEAD`, '--', '.'], expect.any(String));
+    } else {
+      expect(runGit).not.toHaveBeenCalled();
+    }
+  });
+
   it('accepts existing read and grep aliases and contains operation paths', async () => {
     const alias = await handleInspect({ ops: [
       { op: 'read', file_path: 'src/note.txt', offset: 2, limit: 1 },

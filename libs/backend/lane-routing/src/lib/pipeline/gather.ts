@@ -27,7 +27,9 @@ import type {
 import {
   MATRIX_INVALID_PREFIX,
   NO_OUTCOME_HISTORY_REASON,
-  OUTCOMES_UNAVAILABLE_REASON,
+  MATRIX_LOAD_FAILED_REASON,
+  MATRIX_TIMEOUT_REASON,
+  OUTCOMES_TIMEOUT_REASON,
   type CapabilityMatrixSnapshot,
   type MatrixLoadInput,
   type MatrixOutcomeQuery,
@@ -49,7 +51,7 @@ import {
 import type { FallbackModel, ListedModel } from '../ranking/score';
 import { MISSING_INPUTS, type MissingInput } from '../reasons/compile-reasons';
 import type { RouteCandidateSource } from '../route-candidate-source.port';
-import { GATHER_BUDGET_MS, NEUTRAL_SCORE } from '../routing-constants';
+import { GATHER_BUDGET_MS, LIMIT_SETTLEMENT_MARGIN_MS, NEUTRAL_SCORE } from '../routing-constants';
 import {
   readCandidateToolsIncremental,
   sanitizeGatherReason,
@@ -129,7 +131,7 @@ export async function gatherRouteCall(input: {
   readonly phaseDefinitionReader?: PhaseDefinitionReader;
 }): Promise<GatheredCall> {
   const gatherDeadline =
-    input.deadline === undefined
+    input.deadline === undefined || input.deadline.remainingMs() === Infinity
       ? undefined
       : capRouteDeadline(
           input.deadline,
@@ -166,12 +168,15 @@ export async function gatherRouteCall(input: {
   // Build provisional lane identities from rows so tool proofs start as soon as
   // candidate identities and phase requirements are known, independent of
   // limits, model lists, matrix, and (for non-custom-role candidates) roles.
-  const provisionalLanesPromise = rowsPromise.then((rowsResult) =>
-    rowsResult.rows.map((row) => toLaneCandidate(row, null, null)),
-  );
+  let rowsById: Awaited<ReturnType<RouteCandidateSource['rows']>>['rowsById'];
+  const provisionalLanesPromise = rowsPromise.then(({ rows }) => {
+    rowsById = rows.rowsById;
+    return rows.map((row) => toLaneCandidate(row, null, null));
+  });
   const provisionalRolesPromise = rolesPromise.then(
     (rolesResult) => rolesResult.roles,
   );
+  const sourceTools = input.source.tools?.bind(input.source);
   const toolResultPromise =
     phaseDefs === undefined
       ? Promise.resolve(undefined)
@@ -182,7 +187,13 @@ export async function gatherRouteCall(input: {
             roles: provisionalRolesPromise,
             childSessionEligible,
           },
-          input.source,
+          {
+            ...input.source,
+            tools: sourceTools === undefined ? undefined : (candidate, phase) =>
+              rowsById === undefined
+                ? sourceTools(candidate, phase)
+                : sourceTools(candidate, phase, rowsById),
+          },
           input.logger,
           gatherDeadline,
         );
@@ -210,6 +221,15 @@ export async function gatherRouteCall(input: {
     await flushReadyToolProofTurns();
   }
 
+  const matrixPromise = loadMatrix(
+    input.matrix,
+    rowSnapshot,
+    input.nowMs,
+    input.logger,
+    input.choice,
+    gatherDeadline,
+  );
+  const limitsPromise = readLimits(input.source, rowSnapshot, input.logger, gatherDeadline);
   const listedPromise = input.choice === true && input.catalog !== undefined
     ? readCatalogModels(
         input.catalog,
@@ -231,24 +251,16 @@ export async function gatherRouteCall(input: {
     limits,
     roles,
     listed,
-    matrix,
+    loadedMatrix,
     resolvedPhases,
     phaseDefReasons,
     timedOutPhaseDefinitions,
     toolResult,
   ] = await Promise.all([
-    readLimits(input.source, rowSnapshot, input.logger, gatherDeadline),
+    limitsPromise,
     rolesPromise,
     listedPromise,
-    loadMatrix(
-      input.matrix,
-      rowSnapshot,
-      listedPromise,
-      input.nowMs,
-      input.logger,
-      input.choice,
-      gatherDeadline,
-    ),
+    matrixPromise,
     phaseDefs === undefined
       ? Promise.resolve(undefined)
       : Promise.all(phaseDefs.phasePromises),
@@ -263,6 +275,10 @@ export async function gatherRouteCall(input: {
     toLaneCandidate(row, limits.map, limits.evidence),
   );
 
+  const catalogReason = diagnoseCatalog(loadedMatrix, lanes, listed.byLaneId);
+  const matrix = catalogReason === undefined
+    ? loadedMatrix
+    : { ...loadedMatrix, reasons: [...loadedMatrix.reasons, catalogReason] };
   const matrixNotes = classifyMatrixReasons(matrix.reasons);
   const missing = orderedMissing([
     ...(rows.failed ? (['agent-list'] as const) : []),
@@ -312,7 +328,7 @@ async function readRows(
   logger: LaneRoutingLogger,
   deadline?: RouteDeadline,
 ): Promise<{
-  readonly rows: readonly CliDetectionResult[];
+  readonly rows: Awaited<ReturnType<RouteCandidateSource['rows']>>;
   readonly failed: boolean;
   readonly timedOut?: true;
 }> {
@@ -354,73 +370,55 @@ async function readLimits(
   readonly evidence: ReadonlyMap<string, LimitEvidence> | null;
   readonly failed: boolean;
 }> {
+  const map = new Map<string, LaneLimitState>();
+  const evidence = new Map<string, LimitEvidence>();
+  const remaining = deadline?.remainingMs() ?? Infinity;
+  const deadlineMs = Number.isFinite(remaining) ? remaining - LIMIT_SETTLEMENT_MARGIN_MS : undefined;
   const readEvidence = source.limitEvidence;
-  if (readEvidence !== undefined) {
+  const settled = await Promise.all(rows.map(async (row) => {
+    const id = laneCandidateId(row);
+    const read = async (signal?: AbortSignal) => {
+      const options = deadlineMs === undefined ? undefined : { deadlineMs, signal };
+      if (readEvidence !== undefined) {
+        const result = await readEvidence.call(source, [row], options);
+        return { failed: result === null, entry: result?.get(id) };
+      }
+      const result = await source.limits([row], options);
+      return { failed: result === null, state: result?.get(id) };
+    };
+    if (deadlineMs !== undefined && deadlineMs <= 0) {
+      return { id, result: { kind: 'deadline' } as const };
+    }
     if (deadline !== undefined) {
-      const raced = await withinBudget(
-        deadline,
-        () => readEvidence(rows),
-        (error) => {
-          logger.warn(
-            '[lane-routing] lane limit evidence rejected after deadline',
-            logFacts(error),
-          );
-        },
-      );
-      if (raced.kind === 'ok') {
-        const evidence = raced.value === null ? null : new Map(raced.value);
-        return { map: null, evidence, failed: evidence === null };
-      }
-      if (raced.kind === 'deadline') {
-        logger.warn('[lane-routing] lane limit evidence timed out');
-        return { map: null, evidence: null, failed: true };
-      }
-      logger.warn(
-        '[lane-routing] lane limit evidence failed',
-        logFacts(raced.error),
-      );
-      return { map: null, evidence: null, failed: true };
+      const result = await withinBudget(deadline, read, (error) => {
+        logger.warn('[lane-routing] lane limits rejected after deadline', logFacts(error));
+      });
+      return { id, result };
     }
     try {
-      const raw = await readEvidence(rows);
-      const evidence = raw === null ? null : new Map(raw);
-      return { map: null, evidence, failed: evidence === null };
+      return { id, result: { kind: 'ok', value: await read() } as const };
     } catch (error: unknown) {
-      logger.warn('[lane-routing] lane limit evidence failed', logFacts(error));
-      return { map: null, evidence: null, failed: true };
+      return { id, result: { kind: 'error', error } as const };
     }
-  }
+  }));
 
-  if (deadline !== undefined) {
-    const raced = await withinBudget(
-      deadline,
-      () => source.limits(rows),
-      (error) => {
-        logger.warn(
-          '[lane-routing] lane limits rejected after deadline',
-          logFacts(error),
-        );
-      },
-    );
-    if (raced.kind === 'ok') {
-      const map = raced.value === null ? null : new Map(raced.value);
-      return { map, evidence: null, failed: map === null };
+  let failed = false;
+  for (const { id, result } of settled) {
+    if (result.kind === 'deadline') {
+      evidence.set(id, { state: 'unknown', lookup: 'timeout', status: null, readAt: null });
+      logger.warn('[lane-routing] lane limits timed out', { lane: id });
+      failed = true;
+    } else if (result.kind === 'error') {
+      logger.warn('[lane-routing] lane limits failed', logFacts(result.error));
+      failed = true;
+    } else {
+      const { entry, state } = result.value;
+      if (entry !== undefined) evidence.set(id, entry);
+      if (state !== undefined) map.set(id, state);
+      failed ||= result.value.failed;
     }
-    if (raced.kind === 'deadline') {
-      logger.warn('[lane-routing] lane limits timed out');
-      return { map: null, evidence: null, failed: true };
-    }
-    logger.warn('[lane-routing] lane limits failed', logFacts(raced.error));
-    return { map: null, evidence: null, failed: true };
   }
-  try {
-    const raw = await source.limits(rows);
-    const map = raw === null ? null : new Map(raw);
-    return { map, evidence: null, failed: map === null };
-  } catch (error: unknown) {
-    logger.warn('[lane-routing] lane limits failed', logFacts(error));
-    return { map: null, evidence: null, failed: true };
-  }
+  return { map, evidence, failed };
 }
 
 async function readRoles(
@@ -646,10 +644,33 @@ function factsFrom(entries: readonly LaneModelEntry[]): LaneModelFacts {
     : { models, configuredModel: configured };
 }
 
+function diagnoseCatalog(
+  matrix: CapabilityMatrixSnapshot,
+  lanes: readonly LaneCandidate[],
+  byLaneId: ReadonlyMap<string, LaneModelFacts>,
+): string | undefined {
+  if (matrix.diagnoseCatalog === undefined) return undefined;
+  const incompleteFamilies = new Set<string>();
+  const catalogLanes = lanes.filter(lane => lane.installed).map(lane => {
+    const facts = byLaneId.get(lane.id);
+    // Only a settled `ok` listing proves which models a family has; any other status
+    // (timeout, error, empty, unregistered) must not be reported as an unmatched catalog.
+    if (facts?.status !== 'ok') incompleteFamilies.add(lane.family);
+    const models = facts?.models ?? [];
+    return {
+      family: lane.family,
+      modelIds: models.map(model => model.id),
+      effortsByModel: new Map(models.flatMap(({ id, efforts }) =>
+        efforts && efforts.provenance !== 'unknown' ? [[id, efforts.supported] as const] : [],
+      )),
+    };
+  });
+  return matrix.diagnoseCatalog(catalogLanes, incompleteFamilies);
+}
+
 async function loadMatrix(
   matrix: RouteMatrix,
   rows: readonly CliDetectionResult[],
-  listing: ReturnType<typeof listModels>,
   nowMs: number,
   logger: LaneRoutingLogger,
   choice?: boolean,
@@ -660,25 +681,17 @@ async function loadMatrix(
     subagent: false,
   }));
   outcomeQueries.push({ laneId: SUBAGENT_LANE_ID, subagent: true });
-  const load = async () => {
-    const { byLaneId } = await listing;
-    const loadInput: MatrixLoadInput = {
-      catalogLanes: rows.map(row => toLaneCandidate(row, null, null)).filter(lane => lane.installed).map(lane => {
-        const models = byLaneId.get(lane.id)?.models ?? [];
-        return {
-          family: lane.family,
-          modelIds: models.map(model => model.id),
-          effortsByModel: new Map(models.flatMap(({ id, efforts }) =>
-            efforts && efforts.provenance !== 'unknown' ? [[id, efforts.supported] as const] : [],
-          )),
-        };
-      }),
-      nowMs,
-      outcomeQueries,
-      ...(choice === true ? { choice: true } : {}),
-    };
-    return matrix.load(loadInput);
-  };
+  let settledOutcomes: Parameters<NonNullable<MatrixLoadInput['onOutcomesSettled']>>[0] | undefined;
+  const load = (signal?: AbortSignal) => matrix.load({
+    nowMs,
+    outcomeQueries,
+    ...(choice === true ? { choice: true } : {}),
+    onOutcomesSettled: (outcomes) => {
+      if (!signal?.aborted && (deadline === undefined || deadline.remainingMs() > 0)) {
+        settledOutcomes = outcomes;
+      }
+    },
+  });
   if (deadline !== undefined) {
     const raced = await withinBudget(
       deadline,
@@ -693,13 +706,16 @@ async function loadMatrix(
     if (raced.kind === 'ok') return raced.value;
     if (raced.kind === 'deadline') {
       logger.warn('[lane-routing] capability matrix load timed out');
-      return neutralSnapshot('timeout');
+      return neutralSnapshot(
+        [MATRIX_TIMEOUT_REASON, ...(settledOutcomes?.reasons ?? [OUTCOMES_TIMEOUT_REASON])],
+        settledOutcomes?.outcomeFigures,
+      );
     }
     logger.warn(
       '[lane-routing] capability matrix could not be loaded',
       logFacts(raced.error),
     );
-    return neutralSnapshot('unreadable');
+    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
   }
   try {
     return await load();
@@ -708,17 +724,17 @@ async function loadMatrix(
       '[lane-routing] capability matrix could not be loaded',
       logFacts(error),
     );
-    return neutralSnapshot('unreadable');
+    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
   }
 }
 
-function neutralSnapshot(cause: 'unreadable' | 'timeout'): CapabilityMatrixSnapshot {
+function neutralSnapshot(
+  reasons: readonly string[],
+  outcomeFigures = EMPTY_OUTCOME_FIGURES,
+): CapabilityMatrixSnapshot {
   return {
-    outcomeFigures: EMPTY_OUTCOME_FIGURES,
-    reasons: [
-      `${MATRIX_INVALID_PREFIX} capability-matrix.json (${cause})`,
-      OUTCOMES_UNAVAILABLE_REASON,
-    ],
+    outcomeFigures,
+    reasons,
     resolve: (family, model, taskKind) => ({
       family,
       model,
