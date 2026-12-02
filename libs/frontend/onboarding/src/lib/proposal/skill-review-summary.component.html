@@ -1,0 +1,103 @@
+<dl class="summary-stats m-0">
+  @for (stat of stats(); track stat.label) {
+    <div class="min-w-0">
+      <dt
+        class="text-[length:var(--ptah-text-caption-size)] text-base-content-muted"
+      >
+        {{ stat.label }}
+      </dt>
+      <dd
+        class="m-0 text-[length:var(--ptah-text-section-title-size)] font-semibold tabular-nums"
+      >
+        {{ stat.value }}
+      </dd>
+    </div>
+  }
+</dl>
+
+<div
+  class="mt-[var(--ptah-gap-heading)] flex flex-wrap items-center gap-x-[var(--ptah-gap-controls)] border-t border-[var(--ptah-card-border-faint)] pt-[var(--ptah-gap-label)]"
+>
+  <p
+    class="m-0 min-w-0 flex-1 text-[length:var(--ptah-text-hint-size)] text-base-content-muted"
+  >
+    {{ summary() }}
+  </p>
+  @if (stageDetails().length) {
+    <button
+      type="button"
+      ptahButton
+      variant="ghost"
+      size="xs"
+      [attr.aria-expanded]="detailsExpanded()"
+      [attr.aria-controls]="detailsId"
+      (click)="toggleDetails()"
+    >
+      {{ detailsExpanded() ? 'Hide details' : 'Details' }}
+    </button>
+  }
+</div>
+
+@if (stageDetails().length) {
+  <div
+    [id]="detailsId"
+    [hidden]="!detailsExpanded()"
+    class="mt-[var(--ptah-gap-label)]"
+  >
+    @if (detailsExpanded()) {
+      <ptah-table
+        #table
+        size="xs"
+        density="compact"
+        label="Review stages"
+        [columns]="stageColumns"
+        [collapseBelow]="640"
+        class="text-[length:var(--ptah-text-hint-size)]"
+      >
+        <thead>
+          <tr>
+            <th scope="col" ptahColumn="stage">Stage</th>
+            <th scope="col" ptahColumn="status">Status</th>
+            <th scope="col" ptahColumn="model">Provider and model</th>
+            <th scope="col" ptahColumn="items" ptahNumeric>Items</th>
+            <th scope="col" ptahColumn="detail">Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (stage of stageDetails(); track stage.id) {
+            <tr>
+              <th scope="row" ptahColumn="stage" class="text-start font-medium">
+                {{ stage.label }}
+              </th>
+              <td ptahColumn="status">
+                <span
+                  ptahBadge
+                  appearance="outline"
+                  size="xs"
+                  [tone]="stage.statusTone"
+                >
+                  {{ stage.status }}
+                </span>
+              </td>
+              <td ptahColumn="model" class="stage-detail">
+                {{ stage.pairText ?? '–' }}
+              </td>
+              <td ptahColumn="items" ptahNumeric>{{ stage.items }}</td>
+              <td ptahColumn="detail" class="stage-detail">
+                @if (stage.category) {
+                  <span class="block">{{ stage.category }}</span>
+                }
+                @if (stage.detail) {
+                  <span class="block">{{ stage.detail }}</span>
+                }
+                @if (table.isColumnHidden('model') && stage.pairText) {
+                  <span class="block">Model: {{ stage.pairText }}</span>
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </ptah-table>
+    }
+  </div>
+}

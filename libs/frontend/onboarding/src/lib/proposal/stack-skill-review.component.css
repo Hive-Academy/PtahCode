@@ -1,5 +1,6 @@
 :host {
   display: block;
+  --ptah-focus-ring-color: var(--ptah-link);
 }
 .skills-container {
   container: skills / inline-size;
@@ -12,22 +13,11 @@
   padding: var(--ptah-surface-pad);
   max-width: 1040px;
 }
-.skill-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--ptah-gap-field);
-  grid-auto-rows: 1fr;
-}
 .skills-selection {
   min-width: 0;
 }
 .skills-main {
   padding-bottom: 140px;
-}
-@container skills (min-width: 720px) {
-  .skill-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 @container skills (min-width: 960px) {
   .skills-layout {
@@ -57,9 +47,6 @@
     max-width: 1440px;
     padding: var(--ptah-space-6);
     grid-template-columns: minmax(0, 1fr) 320px;
-  }
-  .skill-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -99,28 +86,27 @@
   width: 100%;
 }
 
-.skills-layout.skills-layout--judged .skill-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
-  grid-auto-rows: auto;
-  gap: var(--ptah-space-2);
-}
-
-.build-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
-  gap: var(--ptah-space-3);
-  align-items: start;
-}
-
-.build-proposal--open {
-  grid-column: 1 / -1;
-}
-
-.skill-item-actions {
+.skills-filter,
+.skills-item-filter {
   display: flex;
-  align-items: baseline;
   flex-wrap: wrap;
-  gap: var(--ptah-space-2);
+  align-items: center;
+  gap: var(--ptah-gap-controls);
+}
+.skills-filter {
+  justify-content: space-between;
+}
+.skills-item-filter select {
+  width: min(18rem, 100%);
+  min-width: 0;
+}
+@container skills (max-width: 640px) {
+  .skills-item-filter {
+    width: 100%;
+  }
+  .skills-item-filter select {
+    flex: 1;
+  }
 }
 
 .discard-draft-dialog::backdrop {

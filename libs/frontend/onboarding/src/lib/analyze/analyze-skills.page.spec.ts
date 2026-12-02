@@ -757,6 +757,43 @@ describe('AnalyzeSkillsPage', () => {
     },
   );
 
+  it('continues without previewing the retained selection after a failed rerun', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    const selected = [...page.state.selectedIds()];
+    expect(selected).toHaveLength(1);
+
+    recommendResponse = () => Promise.reject(new Error('offline'));
+    page.retry();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.loadError()).toBe(true);
+    expect([...page.state.selectedIds()]).toEqual(selected);
+    const primary = primaryButton(fixture.nativeElement);
+    expect(primary.textContent).toContain('Continue without skills');
+    primary.click();
+    await fixture.whenStable();
+
+    expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(
+      ['/onboarding', 'analyze', 'guidance'],
+      { queryParams: { analysis: 'run-1' } },
+    );
+    expect(call.mock.calls.map(([method]) => method)).not.toContain(
+      'wizard:preview-skills-for-consent',
+    );
+    expect(call.mock.calls.map(([method]) => method)).not.toContain(
+      'wizard:install-skills-with-consent',
+    );
+  });
+
   it('reviews selected skills, installs with consent, and continues to guidance', async () => {
     recommendResponse = () =>
       Promise.resolve({
@@ -790,6 +827,11 @@ describe('AnalyzeSkillsPage', () => {
     });
     button.click();
     await fixture.whenStable();
+    expect(call).toHaveBeenCalledWith(
+      'wizard:preview-skills-for-consent',
+      { skills: ['owner/repo/angular'] },
+      { timeout: 165_000 },
+    );
     expect(fixture.componentInstance.state.stage()).toBe('consent');
     call.mockImplementationOnce((method: string, params: unknown) => {
       expect(method).toBe('wizard:install-skills-with-consent');
@@ -944,6 +986,7 @@ describe('AnalyzeSkillsPage', () => {
     expect(call).toHaveBeenCalledWith(
       'wizard:install-skills-with-consent',
       expect.objectContaining({ workspacePath: '/ws' }),
+      { timeout: 165_000 },
     );
     expect(page.state.installed()).toEqual([]);
     expect(page.skillsInstalled()).toBe(false);
@@ -1152,7 +1195,9 @@ describe('AnalyzeSkillsPage', () => {
     expect(page.state.previewing()).toBe(true);
     expect(page.state.loading()).toBe(false);
     expect(
-      element.querySelectorAll('ptah-skill-pick-card').length,
+      element.querySelectorAll(
+        '[data-testid="skill-candidate-row"], ptah-stack-skill-table td[ptahColumn="skill"] input[type="checkbox"]',
+      ).length,
     ).toBeGreaterThanOrEqual(1);
     expect(primaryButton(element).textContent).toContain(
       'Preparing install\u2026',
@@ -1204,6 +1249,12 @@ describe('AnalyzeSkillsPage', () => {
       }
       return defaultRpcImpl(method);
     });
+    element
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Details for Unmatched"]',
+      )
+      ?.click();
+    fixture.detectChanges();
     [...element.querySelectorAll('button')]
       .find((button) => button.textContent?.includes('Search for Unmatched'))
       ?.click();
@@ -2119,7 +2170,9 @@ describe('AnalyzeSkillsPage', () => {
       element.querySelector('[data-testid="setup-model-blocked"]')?.textContent,
     ).toContain('stale-race');
     expect(element.textContent).toContain('Angular Patterns');
-    expect(element.querySelector('ptah-state-panel[state="error"]')).toBeNull();
+    expect(
+      element.querySelector('ptah-stack-skill-table td:has([role="alert"])'),
+    ).toBeNull();
   });
 
   it('ANALYSIS_LOAD_FAILED and SKILLS_RECOMMEND_FAILED open loadError panel with Try again and Back', async () => {
@@ -2140,7 +2193,9 @@ describe('AnalyzeSkillsPage', () => {
       const element = fixture.nativeElement as HTMLElement;
       expect(fixture.componentInstance.loadError()).toBe(true);
       expect(fixture.componentInstance.backOnLoadError()).toBe(true);
-      const panel = element.querySelector('ptah-state-panel[state="error"]');
+      const panel = element.querySelector(
+        'ptah-stack-skill-table td:has([role="alert"])',
+      );
       expect(panel).not.toBeNull();
       expect(panel?.textContent).toContain(expectedMessage);
       expect(panel?.textContent).not.toContain(
@@ -2182,7 +2237,7 @@ describe('AnalyzeSkillsPage', () => {
     fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
     expect(
-      element.querySelector('ptah-state-panel[state="error"]'),
+      element.querySelector('ptah-stack-skill-table td:has([role="alert"])'),
     ).not.toBeNull();
     expect(element.textContent).toContain('Try again');
     expect(element.textContent).toContain('Back');
@@ -2239,10 +2294,39 @@ describe('AnalyzeSkillsPage', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.state.selectedIds().size).toBe(0);
     expect(element.textContent).toContain('Search failed for 1 stack item');
-    expect(element.textContent).toContain('AI review is unavailable');
+    element
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Details for Angular"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    expect(element.textContent).toContain(
+      'AI review is unavailable. Showing registry order (1 not judged).',
+    );
     expect(element.textContent).toContain('Search for Angular');
     expect(element.textContent).toContain('Write a skill by hand');
     expect(element.textContent).toContain('Back');
+  });
+
+  it('uses neutral registry-order copy when the Analyze stack is available without a judge', async () => {
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    expect(page.summary()?.detectedItems).toHaveLength(1);
+    page.state.reset();
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    const summary = root.querySelector('[data-testid="skill-review-summary"]');
+    expect(summary?.querySelector('p')?.textContent?.trim()).toBe(
+      'Showing registry order.',
+    );
+    expect(
+      [...(summary?.querySelectorAll('dt') ?? [])].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Stack items', 'Covered', 'Skills found']);
   });
 
   it('asks for dirty-draft confirmation before advancing version or clearing state on Re-run and discards only after confirm', async () => {

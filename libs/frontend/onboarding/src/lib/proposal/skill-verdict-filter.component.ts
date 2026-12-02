@@ -9,11 +9,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
 
 /** Verdict filter values owned by the skills step store (plan line 177). */
 export type SkillVerdictFilterValue =
-  | 'all'
-  | 'install'
-  | 'build'
-  | 'no-skill'
-  | 'not-judged';
+  'all' | 'install' | 'build' | 'no-skill' | 'not-judged';
 
 /** One filter option with its item count (design-spec 3.6: the counting unit is the item). */
 export interface SkillVerdictFilterOption {
@@ -32,7 +28,7 @@ const FILTER_LABELS: Record<SkillVerdictFilterValue, string> = {
 interface FilterButtonView {
   readonly value: SkillVerdictFilterValue;
   readonly label: string;
-  readonly countText: string;
+  readonly count: number;
 }
 
 /**
@@ -61,27 +57,31 @@ interface FilterButtonView {
           [selected]="active() === option.value"
           (click)="select(option.value)"
         >
-          {{ option.label }} {{ option.countText }}
+          {{ option.label }}
+          <span class="text-base-content-muted">{{ option.count }}</span>
         </button>
       }
     </div>
     @if (hiddenCountText(); as hiddenText) {
-      <button
-        type="button"
-        ptahButton
-        variant="link"
-        size="xs"
-        class="mt-[var(--ptah-gap-label)]"
-        (click)="showAllRequested.emit()"
-      >
-        {{ hiddenText }} - Show all
-      </button>
+      <p class="text-sm text-base-content-muted">
+        {{ hiddenText }} hidden by the filter.
+        <button
+          type="button"
+          ptahButton
+          variant="link"
+          size="xs"
+          (click)="showAllRequested.emit()"
+        >
+          Show all
+        </button>
+      </p>
     }
   `,
 })
 export class SkillVerdictFilterComponent {
   public readonly active = input.required<SkillVerdictFilterValue>();
-  public readonly options = input.required<readonly SkillVerdictFilterOption[]>();
+  public readonly options =
+    input.required<readonly SkillVerdictFilterOption[]>();
   /** Distinct hidden pool candidates under the active filter (F28), given by the parent. */
   public readonly hiddenCandidateCount = input(0);
 
@@ -92,8 +92,7 @@ export class SkillVerdictFilterComponent {
     this.options().map((option) => ({
       value: option.value,
       label: FILTER_LABELS[option.value],
-      countText:
-        option.count === 1 ? '(1 item)' : `(${option.count} items)`,
+      count: option.count,
     })),
   );
 
@@ -103,7 +102,7 @@ export class SkillVerdictFilterComponent {
       return null;
     }
     const count = this.hiddenCandidateCount();
-    return count === 1 ? '1 more candidate' : `${count} more candidates`;
+    return count === 1 ? '1 more candidate is' : `${count} more candidates are`;
   });
 
   protected select(value: SkillVerdictFilterValue): void {

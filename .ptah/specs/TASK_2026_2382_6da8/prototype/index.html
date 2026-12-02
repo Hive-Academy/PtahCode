@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Prototype: Choose skills for your stack (compact tables), revision 1</title>
+<style>
+/* Token values copied from apps/ptah-extension-webview/tailwind.config.js (anubis, anubis-light),
+   apps/ptah-extension-webview/src/styles.css (surface-*, --ptah-gold / --ptah-link) and
+   libs/frontend/ui/src/lib/tokens/ptah-tokens.css (type scale, control heights, focus width/offset).
+   surface-1 and borders are sRGB approximations of the color-mix() expressions.
+   --focus = --ptah-link: design-spec section 6 sets --ptah-focus-ring-color: var(--ptah-link)
+   on the review host (light 6.28:1 on surface-0, dark 8.81:1). */
+[data-theme-mode='dark'] {
+  --b1:#131317; --b2:#1a1a20; --b3:#242430; --s1:#19191f; --bc:#e8e6e1; --bcm:#989291;
+  --border: color-mix(in oklch, var(--bc) 14%, transparent);
+  --border-faint: color-mix(in oklch, var(--bc) 10%, transparent);
+  --edge: color-mix(in oklch, var(--bc) 55%, var(--b1));
+  --ok:#16a34a; --warn:#f97316; --err:#ef4444; --info:#3b82f6;
+  --link:#d4af37; --p:#2563eb; --pc:#f8f7f4; --focus: var(--link);
+  --r-box:.75rem; --r-btn:.375rem; --r-badge:.25rem;
+}
+[data-theme-mode='light'] {
+  --b1:#faf7f5; --b2:#efeae6; --b3:#e7e2df; --s1:#f0ece8; --bc:#291334; --bcm:#745665;
+  --border: color-mix(in oklch, var(--bc) 14%, transparent);
+  --border-faint: color-mix(in oklch, var(--bc) 10%, transparent);
+  --edge: color-mix(in oklch, var(--bc) 55%, var(--b1));
+  --ok:#13713a; --warn:#8f5200; --err:#b4232a; --info:#2a56c6;
+  --link:#874e00; --p:#44ebd3; --pc:#004a45; --focus: var(--link);
+  --r-box:1rem; --r-btn:2rem; --r-badge:1rem;
+}
+:root {
+  --sp1:.25rem; --sp2:.5rem; --sp3:.75rem; --sp4:1rem; --sp6:1.5rem;
+  --t-title:1.25rem; --t-section:1rem; --t-body:.875rem; --t-hint:.75rem; --t-caption:.6875rem; --t-code:.8125rem;
+  --h-xs:1.5rem; --h-sm:2rem; --h-md:2.5rem;
+  --row-h:2.75rem; /* ptah-table density=compact, table.component.ts:111-114 */
+  --bar-h: 40px;
+}
+* { box-sizing: border-box; }
+[hidden] { display:none !important; }
+html, body { margin:0; }
+body { font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: var(--t-body); background:#0b0c0e; color:#ddd; overflow-x:hidden; }
+
+/* ---------- prototype chrome (not part of the design) ---------- */
+.proto-bar { display:flex; flex-wrap:wrap; gap:.375rem .75rem; align-items:center; padding:.375rem .5rem; background:#222; color:#eee; font-size:11px; position:sticky; top:0; z-index:50; max-width:100vw; }
+.proto-bar fieldset { border:0; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:.25rem; align-items:center; min-width:0; }
+.proto-bar legend { float:left; margin-right:.25rem; opacity:.7; }
+.proto-bar button { font:inherit; background:#333; color:#eee; border:1px solid #555; border-radius:4px; padding:1px 6px; cursor:pointer; }
+.proto-bar button[aria-pressed='true'] { background:#eee; color:#111; }
+.stage { display:flex; justify-content:center; padding:12px; }
+body[data-frame='fill'] .stage { padding:0; }
+
+/* ---------- app frame ---------- */
+.app { background:var(--b1); color:var(--bc); width:1180px; max-width:100%; height:calc(100vh - var(--bar-h) - 24px); overflow:auto; border:1px solid var(--border); border-radius:6px; container-type:inline-size; container-name:app; position:relative; scroll-padding-block-end: var(--rail-h, 6rem); }
+.app[data-width='sidebar'] { width:600px; }
+.app[data-width='narrow'] { width:400px; }
+.app[data-width='fill'] { width:100%; height:calc(100vh - var(--bar-h)); border:0; border-radius:0; }
+.page { padding: var(--sp4) var(--sp4) 0; display:flex; flex-direction:column; gap: var(--sp3); }
+@container app (max-width: 519.98px) { .page, .rail { padding-inline: var(--sp3) !important; } }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+.muted { color: var(--bcm); }
+.hint { font-size: var(--t-hint); line-height:1rem; color: var(--bcm); margin:0; }
+.num { text-align:right; font-variant-numeric: tabular-nums; white-space:nowrap; }
+.trunc { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+a { color: var(--link); }
+code { font-size: var(--t-caption); word-break: break-all; }
+
+/* buttons (ptahButton primary / outline / ghost; sizes xs, sm) */
+.btn { font:inherit; font-size: var(--t-hint); font-weight:500; display:inline-flex; align-items:center; gap:var(--sp1); height:var(--h-sm); padding:0 var(--sp3); border-radius:var(--r-btn); border:1px solid transparent; background:transparent; color:var(--bc); cursor:pointer; white-space:nowrap; }
+.btn.xs { height:var(--h-xs); padding:0 var(--sp2); }
+.btn.outline { border-color: var(--edge); }
+.btn.ghost:hover, .btn.outline:hover { background: var(--s1); }
+.btn.primary { background:var(--p); color:var(--pc); }
+.btn[aria-pressed='true'] { background: var(--b3); border-color: color-mix(in oklch, var(--bc) 68%, var(--b1)); }
+.btn[disabled], select[disabled], input[disabled] { opacity:.55; cursor:not-allowed; }
+.icon-btn { width:var(--h-xs); height:var(--h-xs); display:inline-grid; place-items:center; border-radius:var(--r-btn); border:0; background:transparent; color:var(--bc); cursor:pointer; }
+.icon-btn:hover { background: var(--b3); }
+.icon-btn svg { transition: transform .15s; }
+.icon-btn[aria-expanded='true'] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .icon-btn svg, .disclosure-btn svg { transition:none; } .skel { animation:none !important; } }
+
+/* badges (ptahBadge appearance=outline size=xs) */
+.badge { display:inline-flex; align-items:center; height:1rem; padding:0 var(--sp1); border:1px solid color-mix(in oklch, var(--ink, var(--bc)) 45%, transparent); border-radius: var(--r-badge); color: var(--ink, var(--bc)); font-size: var(--t-caption); font-weight:500; line-height:1rem; white-space:nowrap; }
+.badge.ok { --ink: var(--ok); } .badge.warn { --ink: var(--warn); } .badge.err { --ink: var(--err); } .badge.info { --ink: var(--info); } .badge.neutral { --ink: var(--bcm); }
+.badges { display:flex; flex-wrap:wrap; gap:2px; }
+
+input[type=checkbox] { width:16px; height:16px; margin:0; accent-color: var(--p); flex:none; }
+.input, select.input { font:inherit; font-size: var(--t-hint); height:var(--h-sm); padding:0 var(--sp2); border-radius: var(--r-btn); border:1px solid var(--edge); background: var(--b1); color: var(--bc); min-width:0; }
+
+/* header */
+.head { display:flex; gap:var(--sp3); align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }
+.head h1 { font-size: var(--t-title); line-height:1.75rem; font-weight:600; margin:0; }
+.head p { margin: 2px 0 0; }
+
+/* alerts */
+.alert { display:flex; gap:var(--sp2); align-items:center; flex-wrap:wrap; padding: var(--sp2) var(--sp3); border-radius: var(--r-btn); border:1px solid color-mix(in oklch, var(--ink) 45%, transparent); background: color-mix(in oklch, var(--ink) 10%, var(--b1)); font-size: var(--t-hint); }
+.alert.err { --ink: var(--err); } .alert.warn { --ink: var(--warn); } .alert.info { --ink: var(--info); }
+.alert .grow { flex:1; min-width: 12rem; }
+
+/* summary */
+.summary { border:1px solid var(--border); border-radius: var(--r-box); background: var(--s1); padding: var(--sp2) var(--sp3); display:flex; flex-direction:column; gap: var(--sp2); }
+.stats { display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 0 var(--sp3); margin:0; }
+.stats div { min-width:0; }
+.stats dt { font-size: var(--t-caption); color: var(--bcm); font-weight:500; }
+.stats dd { margin:0; font-size: var(--t-section); font-weight:600; font-variant-numeric: tabular-nums; }
+.method { display:flex; flex-wrap:wrap; align-items:center; gap: var(--sp1) var(--sp2); font-size: var(--t-hint); border-top:1px solid var(--border-faint); padding-top: var(--sp2); }
+.method .grow { flex:1; min-width: 10rem; }
+@container app (max-width: 519.98px) { .stats { grid-template-columns: repeat(3, minmax(0,1fr)); row-gap: var(--sp2); } }
+
+/* toolbar */
+.toolbar { display:flex; flex-wrap:wrap; align-items:center; gap: var(--sp2); justify-content:space-between; }
+.seg { display:flex; flex-wrap:wrap; gap: var(--sp1); }
+.seg .count { font-variant-numeric: tabular-nums; color: var(--bcm); }
+.seg .btn[aria-pressed='true'] .count { color: inherit; }
+.filter { display:flex; flex-wrap:wrap; gap: var(--sp2); align-items:center; }
+.filter select { width: 14rem; }
+.toolbar-status { width:100%; display:flex; flex-wrap:wrap; gap: var(--sp1) var(--sp3); align-items:center; }
+@container app (max-width: 519.98px) { .filter { width:100%; } .filter select { flex:1; width:auto; } }
+
+/* tables */
+.section-title { font-size: var(--t-section); font-weight:600; margin:0; display:flex; align-items:center; gap: var(--sp2); }
+.frame { border:1px solid var(--border); border-radius: var(--r-box); overflow:hidden; }
+/* .ptah-table-scrollport = the primitive's existing inner wrapper (design-spec section 3, sticky header) */
+.scrollport { max-block-size: min(60vh, 40rem); overflow:auto; scrollbar-gutter: stable; scroll-padding-block-start: 2.25rem; }
+table.tbl { width:100%; border-collapse:separate; border-spacing:0; table-layout:fixed; font-size: var(--t-hint); }
+.tbl thead th { background: var(--s1); height:2rem; text-align:left; font-weight:500; color: var(--bcm); font-size: var(--t-caption); padding:0 var(--sp2); border-bottom:1px solid var(--border-faint); white-space:nowrap; }
+.sticky-head > .tbl > thead > tr > th { position:sticky; top:0; z-index:2; }
+.tbl thead th.num { text-align:right; }
+.tbl tbody th, .tbl tbody td { height: var(--row-h); padding: 0 var(--sp2); border-bottom:1px solid var(--border-faint); text-align:left; vertical-align:middle; font-weight:400; }
+.tbl tbody tr.row:hover > * { background: var(--s1); }
+.tbl tbody tr.row[data-open='true'] > * { background: var(--s1); }
+.tbl .item-name { font-weight:500; }
+.tbl .sub { font-size: var(--t-caption); color: var(--bcm); }
+.skill-cell { display:flex; align-items:center; gap: var(--sp2); min-width:0; }
+.skill-cell label { display:flex; align-items:center; gap: var(--sp2); min-width:0; cursor:pointer; }
+.more { font-size: var(--t-caption); color: var(--bcm); white-space:nowrap; }
+col.c-item { width: 22%; } col.c-verdict { width: 7.5rem; } col.c-skill { width:auto; } col.c-source { width: 17%; } col.c-installs { width: 5rem; } col.c-cov { width: 6.5rem; } col.c-exp { width: 2.5rem; }
+col.u-item { width: 34%; } col.u-cov { width: 7rem; } col.u-skills { width:auto; } col.u-exp { width: 2.5rem; }
+.tbl td.exp { text-align:center; padding:0; }
+/* columns mode: optional columns hide below collapseBelow=640 (strict less-than) */
+@container app (max-width: 639.98px) {
+  .col-opt { display:none; }
+  col.c-item { width: 36%; } col.c-verdict { width: 5.25rem; } col.c-exp { width: 2.25rem; }
+  .skill-cell .badge, .skill-cell .more { display:none; } /* Installed badge and +N more stays in the detail candidate table */
+}
+
+/* detail row */
+tr.detail > td { padding: var(--sp3) var(--sp3) var(--sp4); background: var(--b2); border-bottom:1px solid var(--border); height:auto; }
+.detail-grid { display:flex; flex-direction:column; gap: var(--sp3); min-width:0; }
+.facts { display:grid; grid-template-columns: max-content minmax(0,1fr); gap: var(--sp1) var(--sp3); margin:0; font-size: var(--t-hint); }
+.facts dt { color: var(--bcm); } .facts dd { margin:0; min-width:0; }
+.narrow-fact { display:none; }
+@container app (max-width: 639.98px) { .narrow-fact { display:block; } }
+.why { font-size: var(--t-hint); line-height:1.1rem; margin:0; max-width: 72ch; }
+.why b { font-weight:600; }
+.nested { border:1px solid var(--border); border-radius: var(--r-btn); overflow:auto; background: var(--b1); }
+.nested .tbl tbody td, .nested .tbl tbody th { height:auto; padding-block: .375rem; vertical-align:top; }
+.nested .tbl tbody td.sel { padding-top:.5rem; }
+col.n-sel { width: 2rem; } col.n-skill { width: 30%; } col.n-src { width: 16%; } col.n-inst { width: 4.5rem; } col.n-out { width: 5.5rem; } col.n-reason { width:auto; } col.n-covers { width: 22%; } col.n-link { width: 2.5rem; } col.n-rm { width: 4.5rem; }
+.reason { white-space: normal; line-height:1rem; }
+.cand-name { font-weight:500; display:block; }
+.cand-desc { display:block; white-space:normal; color: var(--bcm); font-size: var(--t-caption); line-height:.95rem; margin-top:1px; }
+.cand-meta { font-size: var(--t-caption); color: var(--bcm); line-height:.95rem; white-space:normal; }
+.cand-meta.wide-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+@container app (max-width: 639.98px) {
+  .nested .n-opt { display:none; } col.n-skill { width:auto; } col.n-out { width: 5rem; }
+  .cand-meta.wide-sr { position:static; width:auto; height:auto; overflow:visible; clip:auto; white-space:normal; display:block; margin-top:2px; }
+}
+.detail-actions { display:flex; flex-wrap:wrap; gap: var(--sp2); }
+.sub-title { font-size: var(--t-hint); font-weight:600; margin:0; }
+
+/* draft panel (stands in for SkillDraftPreviewComponent) */
+.draft { border:1px solid var(--border); border-radius: var(--r-btn); background: var(--b1); padding: var(--sp3); display:flex; flex-direction:column; gap: var(--sp2); }
+.draft h4 { margin:0; font-size: var(--t-hint); font-weight:600; }
+.draft textarea { font: var(--t-code)/1.3 ui-monospace, monospace; width:100%; min-height:5.5rem; border:1px solid var(--edge); border-radius: var(--r-btn); background: var(--b1); color: var(--bc); padding: var(--sp2); resize:vertical; }
+
+/* skeleton + message cells */
+.msg-cell { text-align:center; padding: var(--sp4) !important; height:auto !important; }
+.msg-cell .stack { display:inline-flex; flex-direction:column; align-items:center; gap: var(--sp2); }
+.msg-cell .stack .row-actions { display:flex; gap: var(--sp2); flex-wrap:wrap; justify-content:center; }
+.skel { display:block; height:.625rem; border-radius:4px; background: var(--b3); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity:.45; } }
+
+.disclosure-btn { display:inline-flex; align-items:center; gap: var(--sp1); }
+.disclosure-btn svg { transition: transform .15s; }
+.disclosure-btn[aria-expanded='true'] svg { transform: rotate(90deg); }
+.search { display:flex; flex-wrap:wrap; gap: var(--sp2); align-items:center; }
+.search .input { flex:1; min-width: 10rem; }
+.host-box { border:1px dashed var(--border); border-radius: var(--r-box); padding: var(--sp3); font-size: var(--t-hint); color: var(--bcm); }
+
+/* sticky selection footer (skill-selection-rail) */
+.rail { position:sticky; bottom:0; z-index:5; margin-top: var(--sp4); background: var(--b2); border-top:1px solid var(--border); padding: var(--sp2) var(--sp4); display:flex; flex-direction:column; gap: var(--sp1); }
+.rail-main { display:flex; flex-wrap:wrap; align-items:center; gap: var(--sp2) var(--sp4); }
+.rail-stats { display:flex; flex-wrap:wrap; align-items:center; gap: var(--sp1) var(--sp3); flex:1; min-width: 12rem; font-size: var(--t-hint); }
+.rail-count { font-weight:600; font-variant-numeric: tabular-nums; }
+.meter { display:inline-flex; align-items:center; gap: var(--sp2); }
+.meter-track { display:block; width: 6rem; height: .375rem; border-radius: 99px; background: color-mix(in oklch, var(--bc) 22%, transparent); overflow:hidden; }
+.meter-fill { display:block; height:100%; background: var(--ok); }
+.rail-actions { display:flex; gap: var(--sp2); flex-wrap:wrap; }
+.selected-panel { max-block-size: min(14rem, 30vh); overflow:auto; border:1px solid var(--border); border-radius: var(--r-btn); background: var(--b1); }
+@container app (max-width: 519.98px) { .selected-panel { max-block-size: min(10rem, 22vh); } .meter-track { width:3.5rem; } .rail-actions { width:100%; } .rail-actions .primary { flex:1; justify-content:center; } }
+
+dialog { border:1px solid var(--border); border-radius: var(--r-box); background: var(--b2); color: var(--bc); width: min(26rem, calc(100% - 2rem)); padding: var(--sp4); }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog h2 { margin:0 0 var(--sp2); font-size: var(--t-section); }
+.dialog-actions { display:flex; justify-content:flex-end; gap: var(--sp2); margin-top: var(--sp3); }
+dialog.consent { width: min(40rem, calc(100% - 2rem)); }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="toolbar" aria-label="Prototype controls" id="proto-bar">
+  <strong>Prototype</strong>
+  <fieldset><legend>Theme</legend>
+    <button type="button" data-theme="dark">Dark</button>
+    <button type="button" data-theme="light">Light</button>
+  </fieldset>
+  <fieldset><legend>Width</legend>
+    <button type="button" data-width="wide">1180</button>
+    <button type="button" data-width="sidebar">600</button>
+    <button type="button" data-width="narrow">400 frame</button>
+    <button type="button" data-width="fill">Viewport</button>
+  </fieldset>
+  <fieldset><legend>State</legend>
+    <button type="button" data-state="populated">Populated</button>
+    <button type="button" data-state="loading">Loading</button>
+    <button type="button" data-state="empty">Empty</button>
+    <button type="button" data-state="error">Load error</button>
+    <button type="button" data-state="preview-error">Preview error</button>
+    <button type="button" data-state="preparing">Preparing</button>
+    <button type="button" data-state="consent">Consent</button>
+    <button type="button" data-state="unjudged">Analyze fallback</button>
+    <button type="button" data-state="team-builder">Team Builder</button>
+  </fieldset>
+</div>
+
+<div class="stage">
+<div class="app" id="app" data-theme-mode="dark" data-width="wide">
+  <div class="page">
+    <header class="head">
+      <div>
+        <button type="button" class="btn ghost xs" id="back">&larr; Back</button>
+        <h1 id="skill-review-title" tabindex="-1">Choose skills for your stack</h1>
+        <p class="hint">Skills are optional. Select the skills to install, then continue.</p>
+      </div>
+      <div><button type="button" class="btn outline" id="rerun">Re-run skill search</button></div>
+    </header>
+
+    <div id="alerts" style="display:flex;flex-direction:column;gap:6px"></div>
+
+    <section class="summary" aria-label="Review summary" id="summary">
+      <dl class="stats" id="stats"></dl>
+      <div class="method">
+        <span class="grow" id="method-line"></span>
+        <button type="button" class="btn ghost xs disclosure-btn" aria-expanded="false" aria-controls="method-details" id="method-toggle">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>Details
+        </button>
+      </div>
+      <div id="method-details" hidden>
+        <div class="nested">
+          <table class="tbl" aria-label="Judge stages">
+            <colgroup><col style="width:5.5rem"/><col style="width:5rem"/><col class="col-opt"/><col style="width:3.5rem"/><col/></colgroup>
+            <thead><tr><th scope="col">Stage</th><th scope="col">Status</th><th scope="col" class="col-opt">Provider and model</th><th scope="col" class="num">Items</th><th scope="col">Detail</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Decision</th><td><span class="badge ok">Used</span></td><td class="col-opt reason">Claude, claude-opus-5-5 (configured, used)</td><td class="num">8</td><td class="reason muted">Configured model</td></tr>
+              <tr><th scope="row">Normal</th><td><span class="badge ok">Used</span></td><td class="col-opt reason">Claude, claude-sonnet-5 (attempted, used)</td><td class="num">10</td><td class="reason muted">Attempted model</td></tr>
+              <tr><th scope="row">Normal</th><td><span class="badge warn">Failed</span></td><td class="col-opt reason">Claude, claude-sonnet-5</td><td class="num">1</td><td class="reason muted">Timed out after 60 s. <span class="narrow-fact">Model: Claude, claude-sonnet-5.</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <div class="toolbar" id="toolbar">
+      <div class="seg" role="group" aria-label="Filter stack items by verdict" id="seg"></div>
+      <div class="filter">
+        <label class="hint" for="item-select">Stack item</label>
+        <select class="input" id="item-select"></select>
+      </div>
+      <div class="toolbar-status">
+        <span class="hint" id="showing" aria-live="polite"></span>
+        <span class="hint" id="hidden-cands"></span>
+      </div>
+    </div>
+
+    <section aria-labelledby="stack-title" id="stack-section">
+      <h2 class="sr-only" id="stack-title">Stack items</h2>
+      <p class="hint" id="legend" style="margin-bottom:4px"></p>
+      <div class="frame"><div class="scrollport sticky-head" id="stack-scroll" tabindex="-1">
+        <table class="tbl" id="stack-table" aria-describedby="legend"></table>
+      </div></div>
+    </section>
+
+    <section aria-labelledby="build-title" id="build-section">
+      <h2 class="section-title" id="build-title">Project skills to build <span class="badge neutral" id="build-count"></span></h2>
+      <p class="hint" style="margin:2px 0 6px">No registry skill fits these items. Preview a draft, then create it in your plugins folder.</p>
+      <div class="frame"><table class="tbl" aria-label="Project skills to build" id="build-table"></table></div>
+    </section>
+
+    <section aria-labelledby="other-title" id="other-section">
+      <h2 class="section-title" id="other-title">
+        <button type="button" class="btn ghost xs disclosure-btn" aria-expanded="false" aria-controls="other-panel" id="other-toggle">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          Other candidates <span class="muted" id="other-count"></span>
+        </button>
+      </h2>
+      <div id="other-panel" hidden>
+        <p class="hint" style="margin:4px 0 6px">Skills the search found that the AI did not pick for any item. You can still select them.</p>
+        <div class="nested sticky-head" style="max-block-size:16rem" id="other-wrap"></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="recs-title" id="recs-section" hidden>
+      <h2 class="section-title" id="recs-title">Recommended for this workspace <span class="badge neutral" id="recs-count"></span></h2>
+      <p class="hint" style="margin:2px 0 6px">Sorted by registry installs. The AI did not judge these skills.</p>
+      <div class="nested sticky-head" style="max-block-size:min(60vh, 40rem)" id="recs-wrap"></div>
+    </section>
+
+    <section aria-labelledby="search-title" id="search-section">
+      <h2 class="section-title" id="search-title">Find more skills</h2>
+      <form class="search" id="search-form" style="margin-top:6px">
+        <label class="sr-only" for="search-input">Search the skill registry</label>
+        <input class="input" id="search-input" type="search" placeholder="Search the skill registry" />
+        <button class="btn outline" type="submit" id="search-submit">Search</button>
+        <button class="btn ghost" type="button" id="blank-skill" data-fk="blank-opener">Write a skill by hand</button>
+      </form>
+      <p class="hint" id="search-status" role="status" style="margin-top:6px"></p>
+      <div id="search-results" hidden style="margin-top:6px">
+        <h3 class="sub-title" id="search-results-title" tabindex="-1" style="margin-bottom:4px"></h3>
+        <div class="nested sticky-head" style="max-block-size:16rem" id="search-wrap"></div>
+      </div>
+      <div id="blank-draft-mount" style="margin-top:8px"></div>
+    </section>
+
+    <section id="tb-host" class="host-box" hidden>Project guidance, owner decision (match / raise) and the Team Builder install recovery stay as today. They render below the tables in the Team Builder host.</section>
+  </div>
+
+  <footer class="rail" aria-label="Selection" id="rail">
+    <div id="selected-panel" class="selected-panel" hidden></div>
+    <div class="rail-main">
+      <div class="rail-stats">
+        <span class="rail-count" id="rail-count" aria-live="polite"></span>
+        <span class="meter" id="meter"><span class="meter-track" aria-hidden="true"><span class="meter-fill" id="meter-fill"></span></span><span id="meter-label"></span></span>
+        <button type="button" class="btn ghost xs disclosure-btn" aria-expanded="false" aria-controls="selected-panel" id="show-selected" data-fk="show-selected">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>Show selected
+        </button>
+      </div>
+      <div class="rail-actions">
+        <button type="button" class="btn outline" id="skip">Skip skills</button>
+        <button type="button" class="btn primary" id="primary" aria-describedby="rail-helper"></button>
+      </div>
+    </div>
+    <p class="hint" id="rail-helper"></p>
+  </footer>
+</div>
+</div>
+
+<dialog id="discard-dialog" aria-labelledby="discard-title">
+  <h2 id="discard-title">Discard your draft edits?</h2>
+  <p class="hint">Your edits to the open skill draft are not saved.</p>
+  <div class="dialog-actions"><button type="button" class="btn ghost" id="discard-keep">Keep editing</button><button type="button" class="btn outline" id="discard-ok">Discard edits</button></div>
+</dialog>
+<dialog id="consent-dialog" class="consent" aria-labelledby="consent-title">
+  <h2 id="consent-title">Approve skills with scripts</h2>
+  <p class="hint">Existing StackSkillConsentComponent, unchanged in this pass. Shown for context only.</p>
+  <div class="dialog-actions"><button type="button" class="btn ghost" id="consent-back">Back</button><button type="button" class="btn primary" id="consent-ok">Approve and install</button></div>
+</dialog>
+
+<script>
+const D = {
+  ts:'Generics, conditional and mapped types, strict mode and TypeScript 6 module rules.',
+  tsp:'General TypeScript coding guide with lint presets.', tse:'TypeScript 5 tips and compiler options.', tsr:'Review checklist for TypeScript pull requests.',
+  ng:'Standalone components, signals, control flow and router patterns.', ngs:'Signal inputs, resource() and linkedSignal() APIs.', ngl:'NgModule based structure and lazy modules.',
+};
+let SEQ = 0;
+const C = (name, repo, installs, outcome, reason, o = {}) => ({ name, repo, installs, outcome, reason, desc: o.desc ?? (name + ' guide for agents.'), stage: o.stage ?? null, covers: o.covers ?? null, installed: !!o.installed, url: o.url === undefined ? 'https://skills.sh/' + repo + '/' + slug(name) : o.url, scripts: !!o.scripts, raw: o.raw ?? null });
+const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+const cid = c => (c.repo + '/' + slug(c.name)).toLowerCase();   /* canonical candidate id */
+const selKey = c => c.repo + '/' + slug(c.name);                 /* consent-boundary selection key */
+
+const ITEMS = [
+  { id:'ts', name:'TypeScript', ver:'6.0.3', kind:'Language', path:'', verdicts:['install'], model:'Decision model', why:'Typescript Advanced Types covers generics, conditional types and strict mode for TypeScript 6.', cands:[
+    C('Typescript Advanced Types','wshobson/agents',103700,'chosen','Covers generics and strict mode for TypeScript 6.',{desc:D.ts, stage:'Decision model', scripts:true}),
+    C('Typescript Pro','jeffallan/claude-skills',12400,'rejected','Overlaps with the advanced types skill.',{desc:D.tsp, stage:'Decision model'}),
+    C('typescript-expert','sickn33/antigravity-skills',8100,'rejected','Targets TypeScript 5. Does not cover 6.0 changes.',{desc:D.tse, stage:'Decision model'}),
+    C('TypeScript Review','vercel-labs/agent-skills',2300,'rejected','Code review checklist only. Not a language guide.',{desc:D.tsr, stage:'Normal model', url:null}) ] },
+  { id:'ts-docs', name:'TypeScript', ver:'5.9', kind:'Language', path:'apps/docs', verdicts:['install'], model:'Normal model', why:'The docs app pins TypeScript 5.9. The same advanced types skill covers it.', cands:[
+    C('Typescript Advanced Types','wshobson/agents',103700,'chosen','Also covers TypeScript 5.9 in apps/docs.',{desc:D.ts, stage:'Normal model'}) ] },
+  { id:'ng', name:'Angular', ver:'22.2', kind:'Framework', path:'', verdicts:['install'], model:'Decision model', why:'Angular Developer covers standalone components and signals. Angular Signals adds the new resource APIs.', cands:[
+    C('Angular Developer','angular/skills',41200,'chosen','Covers standalone components and signals.',{desc:D.ng, stage:'Decision model', covers:['Angular','RxJS'], installed:true}),
+    C('Angular Signals','angular/skills',17800,'chosen','Adds resource() and linkedSignal().',{desc:D.ngs, stage:'Decision model'}),
+    C('angular-legacy-modules','ngx-community/skills',3900,'rejected','Uses NgModule patterns. Your app uses standalone components.',{desc:D.ngl, stage:'Normal model'}) ] },
+  { id:'el', name:'Electron', ver:'44', kind:'Framework', path:'', verdicts:['install','build'], model:'Normal model', why:'Electron Best Practices covers IPC and packaging. Your typed IPC contracts need a project skill as well.', proposal:'electron-ipc-contracts', cands:[
+    C('Electron Best Practices','electron/skills',6300,'chosen','Covers IPC, context isolation and packaging.',{stage:'Normal model', scripts:true}),
+    C('electron-builder','skillsmith/desktop',1200,'rejected','Packaging only. Covered by the chosen skill.',{stage:'Normal model'}) ] },
+  { id:'nx', name:'Nx', ver:'24.0.6', kind:'Build tool', path:'', verdicts:['install'], model:'Decision model', why:'Covers project graph, tags and affected commands.', cands:[
+    C('Nx Workspace','nrwl/nx-ai-agents',18900,'chosen','Covers project graph, tags and affected.',{stage:'Decision model'}) ] },
+  { id:'astro', name:'Astro + Starlight', ver:'5.4', kind:'Docs site', path:'apps/docs', verdicts:['build'], model:'Normal model', why:'No registry skill covers Starlight docs. Build a project skill.', proposal:'astro-starlight-docs', cands:[
+    C('Astro','withastro/skills',22100,'rejected','Covers Astro sites, not Starlight docs content.',{stage:'Normal model'}) ] },
+  { id:'tsy', name:'tsyringe', ver:'4.10', kind:'Library', path:'', verdicts:['build'], model:'Normal model', why:'No registry skill found. Your DI tokens and lifetimes are project specific.', proposal:'tsyringe-di-patterns', cands:[] },
+  { id:'drz', name:'Drizzle ORM', ver:'0.44', kind:'Library', path:'', verdicts:['build'], model:'Decision model', why:'The registry search failed for this item, so the AI proposed a project skill.', proposal:'drizzle-schema-rules', searchFailed:'Registry search timed out after 30 s.', cands:[] },
+  { id:'rx', name:'RxJS', ver:'7.8.2', kind:'Library', path:'', verdicts:['install'], model:'Normal model', why:'Covers operators and interop with Angular signals.', cands:[
+    C('RxJS Patterns','reactivex/skills',9800,'chosen','Covers operators and signal interop.',{stage:'Normal model'}),
+    C('Angular Developer','angular/skills',41200,'rejected','Also listed for RxJS, but the RxJS skill is more specific here.',{desc:D.ng, stage:'Normal model', covers:['Angular','RxJS'], installed:true}) ] },
+  { id:'zod', name:'Zod', ver:'4.6.7', kind:'Library', path:'', verdicts:['install'], model:'Normal model', why:'Covers Zod 4 schema and error APIs.', cands:[
+    C('Zod Schema Validation','colinhacks/skills',7200,'chosen','Covers the Zod 4 API.',{stage:'Normal model'}),
+    C('zod-v3','schema-skills/zod',4400,'rejected','Covers the Zod 3 API. You use Zod 4.',{stage:'Normal model'}) ] },
+  { id:'sdk', name:'Claude Agent SDK', ver:'0.9', kind:'Library', path:'', verdicts:['install'], model:'Decision model', why:'Official guide for sessions, tools and hooks.', cands:[
+    C('Claude Agent SDK','anthropics/skills',52100,'chosen','Official guide.',{stage:'Decision model'}) ] },
+  { id:'tw', name:'Tailwind CSS', ver:'3.4', kind:'Styling', path:'', verdicts:['install'], model:'Decision model', why:'Covers Tailwind 3 utilities and config.', cands:[
+    C('Tailwind CSS 3','tailwindlabs/skills',31500,'chosen','Covers Tailwind 3.',{stage:'Decision model'}),
+    C('Tailwind v4 Migration','tailwindlabs/skills',14000,'rejected','For Tailwind 4. You use 3.4.',{stage:'Decision model'}) ] },
+  { id:'daisy', name:'DaisyUI', ver:'4.12', kind:'Styling', path:'', verdicts:['none'], model:'Normal model', why:'The Tailwind skill covers the classes. A separate skill adds little.', cands:[
+    C('daisyui-components','saadeghi/skills',3100,'rejected','Adds little over the Tailwind skill.',{stage:'Normal model'}) ] },
+  { id:'jest', name:'Jest', ver:'30.1', kind:'Testing', path:'', verdicts:['install'], model:'Normal model', why:'Covers mocks, fake timers and Angular test setup.', cands:[ C('Jest Testing','jestjs/skills',24000,'chosen','Covers mocks and timers.',{stage:'Normal model'}) ] },
+  { id:'pw', name:'Playwright', ver:'1.58', kind:'Testing', path:'', verdicts:['install'], model:'Decision model', why:'Covers locators, traces and Electron launch.', cands:[ C('Playwright E2E','microsoft/playwright-skills',38600,'chosen','Covers locators and Electron launch.',{stage:'Decision model'}) ] },
+  { id:'eslint', name:'ESLint', ver:'9.30', kind:'Tooling', path:'', verdicts:['none'], model:'Normal model', why:'Lint rules run in CI. Agents get no extra value from a skill.', cands:[] },
+  { id:'sqlite', name:'better-sqlite3', ver:'12.2', kind:'Library', path:'', verdicts:['build'], model:'Decision model', why:'Your schema and migration rules are project specific.', proposal:'sqlite-store-rules', cands:[
+    C('SQLite Basics','sqlite-skills/core',5100,'rejected','Generic SQL. Does not cover the sync API or your migrations.',{stage:'Decision model'}) ] },
+  { id:'husky', name:'Husky', ver:'9.1', kind:'Tooling', path:'', verdicts:['not-judged'], model:'', why:'The AI did not judge this item: the judge timed out. You can still select a skill.', cands:[ C('git-hooks','hooks-skills/husky',2800,'none','') ] },
+  { id:'vite', name:'Vite', ver:'7.1', kind:'Build tool', path:'', verdicts:['install'], model:'Normal model', why:'Covers config and plugin APIs.', cands:[ C('Vite Config','vitejs/skills',11300,'chosen','Covers config and plugins.',{stage:'Normal model'}) ] },
+];
+const PROPOSALS = [
+  { id:'electron-ipc-contracts', name:'electron-ipc-contracts', desc:'Typed IPC channel contracts between main and renderer.', items:['el'], intro:'Complements the Install skill.', created:null },
+  { id:'astro-starlight-docs', name:'astro-starlight-docs', desc:'Starlight content structure, sidebar config and MDX components.', items:['astro'], intro:'No registry skill fits.', created:null },
+  { id:'tsyringe-di-patterns', name:'tsyringe-di-patterns', desc:'DI tokens, lifetimes and registration order for this repo.', items:['tsy'], intro:'No registry skill fits.', created:null },
+  { id:'drizzle-schema-rules', name:'drizzle-schema-rules', desc:'Schema files and migration rules.', items:['drz'], intro:'Search failed for this item, so no registry skill was checked.', created:null },
+  { id:'sqlite-store-rules', name:'sqlite-store-rules', desc:'Sync API, WAL mode and migration order.', items:['sqlite'], intro:'No registry skill fits.', created:'.claude/skills/sqlite-store-rules/SKILL.md' },
+];
+const OTHER = [
+  C('Node.js Best Practices','goldbergyoni/skills',64500,'rejected','Generic Node guide. Not picked for an item.',{stage:'Normal model'}),
+  C('Git Workflow','obra/superpowers',47200,'none','',{covers:['Husky']}),
+  C('Monorepo Patterns','turbo/skills',12900,'rejected','Turborepo specific.',{stage:'Normal model', covers:['Nx']}),
+  C('Accessibility Audit','a11y-project/skills',8400,'none','',{url:null}),
+];
+const SEARCH_FIX = { drizzle:[ C('Drizzle ORM','drizzle-team/skills',15600,'none',''), C('drizzle-migrations','orm-skills/drizzle',2100,'none','') ] };
+const SCOPED_FIX = { tsy:[ C('DI Container Patterns','di-skills/core',1900,'none','') ], drz:[ C('Drizzle ORM','drizzle-team/skills',15600,'none','') ] };
+/* Analyze unjudged fallback: recommendations matched to stack items by NAME (splitStackEvidence) */
+const RECS = [
+  C('Typescript Advanced Types','wshobson/agents',103700,'none','',{desc:D.ts, covers:['TypeScript']}),
+  C('Angular Developer','angular/skills',41200,'none','',{desc:D.ng, covers:['Angular','RxJS'], installed:true}),
+  C('Playwright E2E','microsoft/playwright-skills',38600,'none','',{covers:['Playwright']}),
+  C('Tailwind CSS 3','tailwindlabs/skills',31500,'none','',{covers:['Tailwind CSS']}),
+  C('Nx Workspace','nrwl/nx-ai-agents',18900,'none','',{covers:['Nx']}),
+  C('Node.js Best Practices','goldbergyoni/skills',64500,'none','',{raw:'package.json engines: node >= 22'}),
+];
+const UNJ_FAILED = { tsy:'Registry search timed out after 30 s.' };
+const POOL = 207;
+const VERDICT = { install:['Install','ok'], build:['Build','info'], none:['No skill needed','neutral'], 'not-judged':['Not judged','warn'] };
+const OUTCOME = { chosen:['Chosen','ok'], rejected:['Rejected','neutral'], none:['No verdict','neutral'] };
+const FILTERS = [['all','All'],['install','Install'],['build','Build'],['none','No skill needed'],['not-judged','Not judged']];
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]));
+const fmt = n => n.toLocaleString('en-US');
+const short = n => n >= 1000 ? (n/1000).toFixed(1).replace(/\.0$/,'') + 'k' : String(n);
+const byInstalls = (a,b) => b.installs - a.installs || a.name.localeCompare(b.name);
+const linkIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
+const chev = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+const itemLabel = i => `${i.name} ${i.ver}${i.path ? ' (' + i.path + ')' : ''}`;
+const itemById = id => ITEMS.find(i => i.id === id);
+
+/* ---------------- state ---------------- */
+const params = new URLSearchParams(location.search);
+let state = params.get('state') || 'populated';
+let verdictFilter = 'all', activeItem = '', openRows = new Set([params.get('open') ?? 'ts']), openBuild = new Set();
+let selected = new Map(), scopedResults = {}, scopedFor = null, searchQuery = '', searchResults = null, searchEmpty = false;
+let draft = null; /* { key, host:'stack:<id>'|'build:<id>'|'search', title, dirty, openerFk } */
+let pendingDiscard = null;
+const seedSelection = () => { selected = new Map(); ITEMS.forEach(i => i.cands.forEach(c => { if (c.outcome === 'chosen' && !selected.has(cid(c))) selected.set(cid(c), c); })); };
+seedSelection();
+const judged = () => !['unjudged','team-builder'].includes(state);
+const settled = () => !['loading','error','empty'].includes(state);
+
+/* ---------------- focus preservation (stands in for @for track identity) ---------------- */
+function keepFocus(fn, fallback) {
+  const fk = document.activeElement?.dataset?.fk;
+  fn();
+  if (!fk) return;
+  const el = document.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+  if (el && !el.closest('[hidden]') && !el.disabled) el.focus();
+  else (typeof fallback === 'function' ? fallback() : fallback)?.focus();
+}
+
+/* ---------------- derived ---------------- */
+const matchesVerdict = i => verdictFilter === 'all' || i.verdicts.includes(verdictFilter);
+const pinnedItem = () => draft?.host.startsWith('stack:') ? draft.host.slice(6) : null;
+const visibleItems = () => ITEMS.filter(i => i.id === pinnedItem() || ((!activeItem || i.id === activeItem) && matchesVerdict(i)));
+function coverageOf(i) {
+  if (i.searchFailed && !i.cands.length) return ['Search failed','err'];
+  if (i.verdicts.includes('none')) return ['Not needed','neutral'];
+  const sel = i.cands.filter(c => selected.has(cid(c))).length + (scopedResults[i.id] || []).filter(c => selected.has(cid(c))).length;
+  if (sel) return ['Covered','ok'];
+  if (i.verdicts.includes('build')) return ['Build','info'];
+  if (i.cands.length) return ['Available','warn'];
+  return ['Unmatched','neutral'];
+}
+const chosenOf = i => i.cands.filter(c => c.outcome === 'chosen').sort(byInstalls);
+function hiddenCandidateCount() {
+  if (verdictFilter === 'all' && !activeItem) return 0;
+  const all = new Set([...ITEMS.flatMap(i => i.cands), ...OTHER].map(cid));
+  const shown = new Set(visibleItems().flatMap(i => i.cands).map(cid));
+  if (verdictFilter === 'all') OTHER.forEach(c => shown.add(cid(c)));
+  return [...all].filter(x => !shown.has(x)).length;
+}
+
+/* ---------------- candidate table (ptah-skill-candidate-table) ---------------- */
+function candTable(tid, entries, cols, label, opts = {}) {
+  const has = k => cols.includes(k);
+  const colDefs = { select:'<col class="n-sel"/>', skill:'<col class="n-skill"/>', source:'<col class="n-src n-opt"/>', installs:'<col class="n-inst n-opt"/>', outcome:'<col class="n-out"/>', reason:'<col class="n-reason n-opt"/>', covers:'<col class="n-covers n-opt"/>', link:'<col class="n-link"/>' };
+  const heads = { select:'<th scope="col"><span class="sr-only">Select</span></th>', skill:'<th scope="col">Skill</th>', source:'<th scope="col" class="n-opt">Source</th>', installs:'<th scope="col" class="num n-opt">Installs</th>', outcome:'<th scope="col">Outcome</th>', reason:'<th scope="col" class="n-opt">Reason</th>', covers:'<th scope="col" class="n-opt">Covers</th>', link:'<th scope="col"><span class="sr-only">Registry page</span></th>' };
+  const rows = entries.map(c => {
+    const id = cid(c), base = `${tid}-${id.replace(/[^a-z0-9]+/g,'-')}`;
+    const coversTxt = c.raw ? 'Evidence: ' + c.raw : c.covers ? 'Covers: ' + c.covers.map(n => n === opts.activeName ? `<b>${esc(n)}</b>` : esc(n)).join(', ') : '';
+    const reasonTxt = c.reason ? (c.stage ? `<b>${esc(c.stage)}:</b> ` : '') + esc(c.reason) : (c.outcome === 'none' ? 'No verdict.' : '');
+    const metaParts = [esc(c.repo || 'Unknown source'), c.installs ? fmt(c.installs) + ' installs' : 'Installs unknown'];
+    if (has('outcome')) metaParts.push(OUTCOME[c.outcome][0]);
+    const narrowExtra = [ (has('reason') && reasonTxt) ? reasonTxt : '', (has('covers') || has('reason')) && coversTxt ? coversTxt : '' ].filter(Boolean).join('<br>');
+    const cells = {
+      select: `<td class="sel"><input type="checkbox" data-fk="cb:${tid}:${id}" data-cid="${esc(id)}" ${selected.has(id)?'checked':''} ${opts.disabled?'disabled':''} aria-label="Select ${esc(c.name)}" aria-describedby="${base}-meta"/></td>`,
+      skill: `<th scope="row"><span class="cand-name">${esc(c.name)}</span>${c.installed ? ' <span class="badge ok">Installed</span><span class="cand-desc">Installed. Selecting it reinstalls it.</span>' : ''}<span class="cand-desc">${esc(c.desc)}</span><span class="cand-meta wide-sr" id="${base}-meta">${metaParts.join(' · ')}${narrowExtra ? '<br>' + narrowExtra : ''}</span></th>`,
+      source: `<td class="n-opt reason muted">${esc(c.repo || 'Unknown source')}</td>`,
+      installs: `<td class="num n-opt">${c.installs ? `<span aria-hidden="true">${short(c.installs)}</span><span class="sr-only">${fmt(c.installs)} installs</span>` : '<span class="muted">-</span><span class="sr-only">Installs unknown</span>'}</td>`,
+      outcome: `<td><span class="badge ${OUTCOME[c.outcome][1]}">${OUTCOME[c.outcome][0]}</span></td>`,
+      reason: `<td class="n-opt reason">${reasonTxt}${coversTxt && !has('covers') ? `<span class="cand-desc">${coversTxt}</span>` : ''}</td>`,
+      covers: `<td class="n-opt reason">${coversTxt}</td>`,
+      link: `<td class="exp">${c.url && c.url.startsWith('https://') ? `<a class="icon-btn" data-fk="ln:${tid}:${id}" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" aria-label="View ${esc(c.name)} on skills.sh">${linkIcon}</a>` : '<span class="sr-only">No registry page</span>'}</td>`,
+    };
+    return `<tr class="row">${cols.map(k => cells[k]).join('')}</tr>`;
+  }).join('');
+  return `<table class="tbl" aria-label="${esc(label)}"><colgroup>${cols.map(k => colDefs[k]).join('')}</colgroup><thead><tr>${cols.map(k => heads[k]).join('')}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+/* ---------------- draft panel (SkillDraftPreviewComponent stand-in) ---------------- */
+function draftPanel() {
+  const d = draft;
+  return `<div class="draft" data-draft><h4 id="draft-heading" tabindex="-1">Draft: ${esc(d.title)}</h4>
+    <label class="sr-only" for="draft-body">SKILL.md content</label>
+    <textarea id="draft-body" data-fk="draft-body">---\nname: ${esc(slug(d.title))}\ndescription: ...\n---\n</textarea>
+    <p class="hint">Will be created at <code>.claude/skills/${esc(slug(d.title))}/SKILL.md</code></p>
+    <div class="detail-actions"><button type="button" class="btn outline xs" data-act="draft-create" data-fk="draft-create">Create skill</button><button type="button" class="btn ghost xs" data-act="draft-close" data-fk="draft-close">Close draft</button></div></div>`;
+}
+
+/* ---------------- stack table ---------------- */
+function stackDetail(i) {
+  const [cov] = coverageOf(i);
+  const all = [...i.cands].sort((a,b) => (a.outcome==='chosen'?0:1)-(b.outcome==='chosen'?0:1) || byInstalls(a,b));
+  const selCount = all.filter(c => selected.has(cid(c))).length;
+  const primary = chosenOf(i)[0];
+  const prop = PROPOSALS.find(p => p.id === i.proposal);
+  const scoped = scopedResults[i.id];
+  const busy = state === 'preparing';
+  return `<div class="detail-grid">
+    <dl class="facts">
+      <dt class="narrow-fact">Source</dt><dd class="narrow-fact">${primary ? esc(primary.repo) : '-'}</dd>
+      <dt class="narrow-fact">Installs</dt><dd class="narrow-fact">${primary ? fmt(primary.installs) : '-'}</dd>
+      <dt>Coverage</dt><dd>${esc(cov)}: ${selCount} of ${all.length} ${all.length===1?'candidate':'candidates'} selected</dd>
+      <dt>AI verdict</dt><dd>${i.verdicts.map(v => VERDICT[v][0]).join(' and ')}${i.model ? ' (' + esc(i.model) + ')' : ''}</dd>
+      ${i.searchFailed ? `<dt>Search</dt><dd>Failed: ${esc(i.searchFailed)}</dd>` : ''}
+    </dl>
+    <p class="why">${i.model ? `<b>${esc(i.model)}:</b> ` : ''}${esc(i.why)}</p>
+    ${all.length ? `<div class="nested">${candTable(`st-${i.id}`, all, ['select','skill','source','installs','outcome','reason','link'], `Candidates for ${itemLabel(i)}`, {disabled:busy})}</div>` : '<p class="hint">No registry candidates for this item.</p>'}
+    ${prop ? `<div><button type="button" class="btn outline xs" data-act="goto-build" data-pid="${prop.id}" data-fk="go:${i.id}">Open project skill ${esc(prop.name)}</button></div>` : ''}
+    <div class="detail-actions">
+      <button type="button" class="btn outline xs" data-act="scoped-search" data-iid="${i.id}" data-fk="ss:${i.id}" ${busy?'disabled':''}>Search for ${esc(i.name)}</button>
+      <button type="button" class="btn ghost xs" data-act="manual-draft" data-iid="${i.id}" data-fk="md:${i.id}" ${busy?'disabled':''}>Write a skill by hand</button>
+    </div>
+    ${scoped ? `<div><h4 class="sub-title" id="scoped-${i.id}" tabindex="-1">Results for &ldquo;${esc(i.name)}&rdquo;</h4>${scoped.length ? `<div class="nested">${candTable(`sc-${i.id}`, scoped, ['select','skill','source','installs','link'], `Search results for ${itemLabel(i)}`)}</div>` : `<p class="hint" role="status">No skills found for &ldquo;${esc(i.name)}&rdquo;.</p>`}</div>` : ''}
+    ${draft && draft.host === 'stack:' + i.id ? draftPanel() : ''}
+  </div>`;
+}
+function skillCell(i) {
+  const chosen = chosenOf(i);
+  if (i.verdicts.includes('not-judged')) { const c = i.cands[0]; return c ? cbLabel(i, c) : '<span class="muted">None</span>'; }
+  if (chosen.length) {
+    const more = chosen.length > 1 ? `<span class="more" title="${esc(chosen.slice(1).map(c=>c.name).join(', '))}">+${chosen.length-1} more</span>` : '';
+    const build = i.verdicts.includes('build') ? '<span class="more">+ project skill</span>' : '';
+    return cbLabel(i, chosen[0]) + more + build;
+  }
+  if (i.verdicts.includes('build')) return `<span class="muted trunc">Project skill: ${esc(i.proposal)}</span>`;
+  return '<span class="muted">None</span>';
+}
+function cbLabel(i, c) {
+  const id = cid(c);
+  return `<label><input type="checkbox" data-fk="cb:main:${i.id}:${id}" data-cid="${esc(id)}" ${selected.has(id)?'checked':''} ${state==='preparing'?'disabled':''} aria-label="Select ${esc(c.name)}" aria-describedby="main-${i.id}-meta"/><span class="trunc" title="${esc(c.repo + '/' + c.name)}">${esc(c.name)}</span></label>${c.installed ? '<span class="badge ok">Installed</span>' : ''}<span class="sr-only" id="main-${i.id}-meta">${esc(c.repo)}, ${fmt(c.installs)} installs, for ${esc(itemLabel(i))}</span>`;
+}
+function renderStackJudged() {
+  const t = $('stack-table');
+  t.setAttribute('aria-label', 'Stack items and chosen skills');
+  const head = `<colgroup><col class="c-item"/><col class="c-verdict"/><col class="c-skill"/><col class="c-source col-opt"/><col class="c-installs col-opt"/><col class="c-cov col-opt"/><col class="c-exp"/></colgroup>
+    <thead><tr><th scope="col">Stack item</th><th scope="col">Verdict</th><th scope="col">Skill</th><th scope="col" class="col-opt">Source</th><th scope="col" class="num col-opt">Installs</th><th scope="col" class="col-opt">Coverage</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead>`;
+  let body = '';
+  if (state === 'loading') {
+    body = `<tr><td data-span class="msg-cell" role="status">Finding skills for your stack&hellip;</td></tr>` + Array.from({length:6}, () => `<tr aria-hidden="true"><td><span class="skel" style="width:70%"></span></td><td><span class="skel" style="width:3rem"></span></td><td><span class="skel" style="width:80%"></span></td><td class="col-opt"><span class="skel"></span></td><td class="col-opt"><span class="skel"></span></td><td class="col-opt"><span class="skel"></span></td><td></td></tr>`).join('');
+  } else if (state === 'error') {
+    body = `<tr><td data-span class="msg-cell"><div class="stack" role="alert"><span>Could not load the skill review. Check your connection, then try again.</span><span class="row-actions"><button type="button" class="btn outline xs" data-fk="err-retry">Try again</button><button type="button" class="btn ghost xs">Back</button></span></div></td></tr>`;
+  } else if (state === 'empty') {
+    body = `<tr><td data-span class="msg-cell"><div class="stack"><span>No skills found for this stack.</span><span class="row-actions"><button type="button" class="btn outline xs" data-act="focus-search">Search the registry</button></span></div></td></tr>`;
+  } else {
+    const rows = visibleItems();
+    if (!rows.length) body = `<tr><td data-span class="msg-cell"><div class="stack"><span>No items match this filter.</span><button type="button" class="btn outline xs" data-act="show-all" data-fk="nomatch-showall">Show all items</button></div></td></tr>`;
+    rows.forEach(i => {
+      const open = openRows.has(i.id);
+      const [cov, tone] = coverageOf(i); const p = chosenOf(i)[0] || (i.verdicts.includes('not-judged') ? i.cands[0] : null);
+      body += `<tr class="row" data-open="${open}" data-iid="${i.id}">
+        <th scope="row"><span class="item-name trunc" title="${esc(itemLabel(i))}">${esc(i.name)} <span class="muted">${esc(i.ver)}</span></span><span class="sub trunc">${esc(i.kind)}${i.path ? ' · ' + esc(i.path) : ''}</span></th>
+        <td><span class="badges">${i.verdicts.map(v => `<span class="badge ${VERDICT[v][1]}">${VERDICT[v][0]}</span>`).join('')}</span></td>
+        <td><div class="skill-cell">${skillCell(i)}</div></td>
+        <td class="col-opt"><span class="trunc muted" title="${esc(p?.repo ?? '')}">${p ? esc(p.repo) : '-'}</span></td>
+        <td class="num col-opt">${p ? `<span aria-hidden="true" title="${fmt(p.installs)} installs">${short(p.installs)}</span><span class="sr-only">${fmt(p.installs)} installs</span>` : '-'}</td>
+        <td class="col-opt"><span class="badge ${tone}">${cov}</span></td>
+        <td class="exp"><button type="button" class="icon-btn" data-act="toggle-row" data-iid="${i.id}" data-fk="exp:${i.id}" aria-expanded="${open}" aria-controls="stack-detail-${i.id}" aria-label="Details for ${esc(itemLabel(i))}">${chev}</button></td></tr>
+        <tr class="detail" id="stack-detail-${i.id}" data-iid="${i.id}" ${open ? '' : 'hidden'}><td data-span>${open ? stackDetail(i) : ''}</td></tr>`;
+    });
+  }
+  t.innerHTML = head + `<tbody>${body}</tbody>`;
+}
+function renderStackUnjudged() {
+  const t = $('stack-table');
+  t.setAttribute('aria-label', 'Stack items and recommendation coverage');
+  const rowsData = ITEMS.filter(i => !activeItem || i.id === activeItem);
+  let body = rowsData.map(i => {
+    const recs = RECS.filter(r => r.covers?.includes(i.name));
+    const sel = recs.filter(r => selected.has(cid(r))).length;
+    const failed = UNJ_FAILED[i.id];
+    const [cov, tone] = failed ? ['Search failed','err'] : sel ? ['Covered','ok'] : recs.length ? ['Available','warn'] : ['Unmatched','neutral'];
+    const open = openRows.has(i.id);
+    return `<tr class="row" data-open="${open}"><th scope="row"><span class="item-name trunc" title="${esc(itemLabel(i))}">${esc(i.name)} <span class="muted">${esc(i.ver)}</span></span><span class="sub trunc">${esc(i.kind)}${i.path ? ' · ' + esc(i.path) : ''}</span></th>
+      <td><span class="badge ${tone}">${cov}</span></td>
+      <td class="muted">${recs.length ? `${sel} of ${recs.length} selected` : failed ? 'Search failed' : 'No recommendation matched'}</td>
+      <td class="exp"><button type="button" class="icon-btn" data-act="toggle-row" data-iid="${i.id}" data-fk="exp:${i.id}" aria-expanded="${open}" aria-controls="stack-detail-${i.id}" aria-label="Details for ${esc(itemLabel(i))}">${chev}</button></td></tr>
+      <tr class="detail" id="stack-detail-${i.id}" ${open?'':'hidden'}><td data-span>${open ? `<div class="detail-grid">
+        ${failed ? `<p class="why">Search failed for ${esc(i.name)}: ${esc(failed)}</p>` : ''}
+        ${recs.length ? `<p class="hint">Matched to this item by name. The registry did not report exact evidence.</p><div class="nested">${candTable('un-' + i.id, recs, ['select','skill','installs','link'], 'Recommendations for ' + itemLabel(i))}</div>` : (!failed ? '<p class="why">No recommendation matched this item.</p>' : '')}
+        <div class="detail-actions"><button type="button" class="btn outline xs" data-act="general-search" data-iid="${i.id}" data-fk="gs:${i.id}">Search for ${esc(i.name)}</button></div></div>` : ''}</td></tr>`;
+  }).join('');
+  t.innerHTML = `<colgroup><col class="u-item"/><col class="u-cov"/><col class="u-skills"/><col class="u-exp"/></colgroup><thead><tr><th scope="col">Stack item</th><th scope="col">Coverage</th><th scope="col">Skills</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody>${body}</tbody>`;
+}
+
+/* ---------------- build table ---------------- */
+function renderBuild() {
+  const props = PROPOSALS.filter(p => (draft?.host === 'build:' + p.id) || ((verdictFilter === 'all' || verdictFilter === 'build') && (!activeItem || p.items.includes(activeItem))));
+  $('build-count').textContent = props.length;
+  const busy = state === 'preparing';
+  const body = props.map(p => {
+    const open = openBuild.has(p.id);
+    const items = p.items.map(itemById);
+    return `<tr class="row" data-open="${open}"><th scope="row"><span class="item-name trunc" title="${esc(p.name)}">${esc(p.name)}</span><span class="sub trunc">${esc(p.desc)}</span></th>
+      <td><span class="trunc" title="${esc(items.map(itemLabel).join(', '))}">${items.map(i => esc(i.name)).join(', ')}</span></td>
+      <td class="col-opt">${p.created ? '<span class="badge ok">Created</span>' : '<span class="badge neutral">Not created</span>'}</td>
+      <td class="exp" style="text-align:right;white-space:nowrap"><button type="button" class="btn outline xs" data-act="preview-draft" data-pid="${p.id}" data-fk="pv:${p.id}" ${busy?'disabled aria-describedby="build-busy"':''}>Preview draft</button>
+        <button type="button" class="icon-btn" data-act="toggle-build" data-pid="${p.id}" data-fk="bexp:${p.id}" aria-expanded="${open}" aria-controls="build-detail-${p.id}" aria-label="Details for ${esc(p.name)}">${chev}</button></td></tr>
+      <tr class="detail" id="build-detail-${p.id}" ${open?'':'hidden'}><td data-span>${open ? `<div class="detail-grid">
+        <p class="why">${esc(p.intro)}</p>
+        <dl class="facts">${items.map(i => `<dt>${esc(itemLabel(i))}</dt><dd>${i.model ? `<b>${esc(i.model)}:</b> ` : ''}${esc(i.why)}</dd>`).join('')}
+          <dt class="narrow-fact">Status</dt><dd class="narrow-fact">${p.created ? 'Created' : 'Not created'}</dd>
+          ${p.created ? `<dt>Created at</dt><dd><code>${esc(p.created)}</code></dd>` : ''}</dl>
+        ${draft && draft.host === 'build:' + p.id ? draftPanel() : ''}</div>` : ''}</td></tr>`;
+  }).join('');
+  $('build-table').innerHTML = `<colgroup><col style="width:34%"/><col/><col class="col-opt" style="width:7rem"/><col style="width:9rem"/></colgroup>
+    <thead><tr><th scope="col">Skill</th><th scope="col">For items</th><th scope="col" class="col-opt">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody>`
+    + (busy ? '' : '');
+  $('build-section').hidden = !judged() || !settled() || !props.length;
+}
+
+/* ---------------- render all ---------------- */
+function renderAlerts() {
+  const a = [];
+  if (state === 'preview-error') a.push(`<div class="alert err" role="alert"><span class="grow">Could not preview skills. Your selection is kept. Try again.</span><button type="button" class="btn outline xs">Try again</button></div>`);
+  if (state === 'populated' || state === 'preview-error' || state === 'preparing') a.push(`<div class="alert warn"><span class="grow">Search failed for 1 item: Drizzle ORM.</span><button type="button" class="btn ghost xs disclosure-btn" aria-expanded="false">Show reasons</button></div>`);
+  if (state === 'preparing') a.push(`<p class="hint" id="build-busy">Wait for the install preview to finish.</p>`);
+  $('alerts').innerHTML = a.join('');
+}
+function renderSummary() {
+  const s = $('summary');
+  s.hidden = state === 'team-builder' || !settled();
+  if (judged()) {
+    const n = k => ITEMS.filter(i => i.verdicts.includes(k)).length;
+    const covered = ITEMS.filter(i => coverageOf(i)[0] === 'Covered').length;
+    $('stats').innerHTML = [['Stack items', ITEMS.length], ['Covered', covered], ['To build', n('build')], ['No skill needed', n('none')], ['Skills found', POOL]].map(([l,v]) => `<div><dt>${l}</dt><dd>${v}</dd></div>`).join('');
+    $('method-line').innerHTML = '<b>Picked by AI.</b> <span class="muted">Decision model: 8 items. Normal model: 10 items. Not judged: 1 item.</span>';
+    $('method-toggle').hidden = false;
+  } else {
+    $('stats').innerHTML = [['Stack items', ITEMS.length], ['Covered', 4], ['Available', 2], ['Unmatched', ITEMS.length - 7], ['Search failed', 1]].map(([l,v]) => `<div><dt>${l}</dt><dd>${v}</dd></div>`).join('');
+    $('method-line').innerHTML = '<span class="muted">Sorted by registry installs. The AI did not judge these skills.</span>';
+    $('method-toggle').hidden = true; $('method-details').hidden = true;
+  }
+}
+function buildToolbarOnce() {
+  $('seg').innerHTML = FILTERS.map(([v,l]) => `<button type="button" class="btn outline xs" data-filter="${v}" data-fk="vf:${v}" aria-pressed="false">${l} <span class="count"></span></button>`).join('');
+  $('item-select').innerHTML = `<option value="">All items</option>` + ITEMS.map(i => `<option value="${i.id}">${esc(itemLabel(i))} · ${esc(i.kind)}</option>`).join('');
+}
+function renderToolbar() {
+  $('toolbar').hidden = state === 'team-builder' || state === 'error' || state === 'empty';
+  $('seg').hidden = !judged();
+  const loading = state === 'loading';
+  $('seg').querySelectorAll('button').forEach(b => {
+    const v = b.dataset.filter;
+    b.setAttribute('aria-pressed', String(v === verdictFilter));
+    b.disabled = loading;
+    b.querySelector('.count').textContent = loading ? '' : (v === 'all' ? ITEMS.length : ITEMS.filter(i => i.verdicts.includes(v)).length);
+  });
+  $('item-select').value = activeItem; $('item-select').disabled = loading;
+  if (!settled()) { $('showing').textContent = ''; $('hidden-cands').innerHTML = ''; $('legend').textContent = ''; return; }
+  if (judged()) {
+    const vis = visibleItems();
+    const uniq = new Set(vis.flatMap(chosenOf).map(cid));
+    $('showing').textContent = `Showing ${vis.length} of ${ITEMS.length} items. ${uniq.size} unique ${uniq.size===1?'skill':'skills'} chosen.`;
+    const h = hiddenCandidateCount();
+    $('hidden-cands').innerHTML = h ? `${h} more candidates are hidden by the filter. <button type="button" class="btn ghost xs" data-act="show-all" data-fk="hidden-showall">Show all</button>` : '';
+    $('legend').textContent = 'Verdict is what the AI decided. Coverage is what you selected from the registry.';
+  } else {
+    const vis = ITEMS.filter(i => !activeItem || i.id === activeItem);
+    $('showing').textContent = `Showing ${vis.length} of ${ITEMS.length} items.`;
+    $('hidden-cands').innerHTML = activeItem ? `<button type="button" class="btn ghost xs" data-act="show-all" data-fk="hidden-showall">Show all items</button>` : '';
+    $('legend').textContent = 'Coverage is what you selected. Matches use item names, so some may be approximate.';
+  }
+}
+function renderOther() {
+  const show = judged() && settled() && verdictFilter === 'all';
+  $('other-section').hidden = !show;
+  $('other-count').textContent = `(${OTHER.length})`;
+  if (!$('other-panel').hidden) $('other-wrap').innerHTML = candTable('oth', [...OTHER].sort(byInstalls), ['select','skill','source','installs','outcome','reason','link'], 'Other candidates', {activeName: itemById(activeItem)?.name});
+}
+function renderRecs() {
+  const show = !judged();
+  $('recs-section').hidden = !show;
+  if (!show) return;
+  $('recs-count').textContent = RECS.length;
+  $('recs-wrap').innerHTML = candTable('rec', [...RECS].sort(byInstalls), ['select','skill','source','installs','covers','link'], 'Recommended for this workspace', {activeName: itemById(activeItem)?.name});
+}
+function renderSearch() {
+  const loading = state === 'loading';
+  $('search-section').hidden = state === 'error';
+  ['search-input','search-submit','blank-skill'].forEach(id => $(id).disabled = loading || state === 'preparing');
+  $('search-results').hidden = !(searchResults && searchResults.length);
+  $('search-status').textContent = searchEmpty ? `No skills found for “${searchQuery}”.` : (searchResults?.length ? `${searchResults.length} skills found for “${searchQuery}”.` : '');
+  if (searchResults?.length) {
+    $('search-results-title').textContent = `Results for “${searchQuery}”`;
+    $('search-wrap').innerHTML = candTable('srch', searchResults, ['select','skill','source','installs','link'], `Results for ${searchQuery}`);
+  }
+  $('blank-draft-mount').innerHTML = draft && draft.host === 'search' ? draftPanel() : '';
+}
+function renderRail() {
+  const loading = state === 'loading', sel = [...selected.values()];
+  const n = sel.length;
+  $('rail-count').textContent = loading ? 'Finding skills…' : `${n} of ${judged() ? POOL : RECS.length} selected`;
+  const relevant = ITEMS.filter(i => !i.verdicts.includes('none'));
+  const cov = relevant.filter(i => coverageOf(i)[0] === 'Covered').length;
+  $('meter').hidden = loading || state === 'team-builder' || !settled();
+  $('meter-fill').style.width = (100 * cov / relevant.length) + '%';
+  $('meter-label').textContent = `Stack coverage ${cov} of ${relevant.length}`;
+  $('show-selected').hidden = loading;
+  const prep = state === 'preparing';
+  $('primary').textContent = prep ? 'Preparing install…' : (loading || !n) ? 'Continue without skills' : `Install ${n} ${n===1?'skill':'skills'} and continue`;
+  $('primary').disabled = prep || loading; $('primary').toggleAttribute('aria-busy', prep);
+  $('skip').disabled = prep;
+  const scripts = sel.filter(c => c.scripts).length;
+  const helper = (!n || loading) ? null : scripts === 0 ? null : scripts === 1 ? '1 selected skill contains scripts. You approve it before the install.' : `${scripts} selected skills contain scripts. You approve them before the install.`;
+  $('rail-helper').textContent = ['Next: project guidance.', helper].filter(Boolean).join(' ');
+  const panel = $('selected-panel');
+  if (!panel.hidden) {
+    panel.innerHTML = n ? `<table class="tbl" aria-label="Selected skills"><colgroup><col/><col class="n-src col-opt"/><col class="n-inst col-opt"/><col class="n-rm"/></colgroup><thead><tr><th scope="col">Skill</th><th scope="col" class="col-opt">Source</th><th scope="col" class="num col-opt">Installs</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead><tbody>${sel.sort(byInstalls).map(c => `<tr class="row"><th scope="row"><span class="cand-name trunc" title="${esc(c.name)}">${esc(c.name)}</span><span class="cand-meta wide-sr">${esc(c.repo)} · ${fmt(c.installs)} installs</span></th><td class="col-opt muted"><span class="trunc">${esc(c.repo)}</span></td><td class="num col-opt">${short(c.installs)}</td><td><button type="button" class="btn ghost xs" data-act="remove" data-cid="${esc(cid(c))}" data-fk="rm:${esc(cid(c))}" aria-label="Remove ${esc(c.name)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="hint" style="padding:8px">No skills selected yet.</p>';
+  }
+}
+function syncSpans() {
+  document.querySelectorAll('table.tbl').forEach(t => {
+    const ths = t.tHead ? [...t.tHead.rows[0].cells] : [];
+    const visible = ths.filter(th => getComputedStyle(th).display !== 'none').length; /* = table.visibleColumnCount() */
+    t.querySelectorAll(':scope > tbody > tr > td[data-span]').forEach(td => td.colSpan = visible || 1);
+  });
+}
+function render() {
+  document.body.dataset.frame = $('app').dataset.width === 'fill' ? 'fill' : '';
+  renderAlerts(); renderSummary(); renderToolbar();
+  $('stack-section').hidden = state === 'team-builder';
+  judged() ? renderStackJudged() : renderStackUnjudged();
+  renderBuild(); renderOther(); renderRecs(); renderSearch(); renderRail();
+  $('tb-host').hidden = state !== 'team-builder';
+  $('rerun').hidden = state === 'team-builder'; $('rerun').disabled = state === 'loading';
+  $('stack-table').closest('section').querySelector('.scrollport').setAttribute('aria-busy', String(state === 'loading'));
+  syncSpans();
+  document.querySelectorAll('.proto-bar [data-state]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.state === state)));
+}
+const rerender = (fallback) => keepFocus(render, fallback);
+
+/* ---------------- draft transitions (existing transitionDraft guard) ---------------- */
+function transition(next) {
+  if (draft && draft.dirty) { pendingDiscard = next; $('discard-dialog').showModal(); return; }
+  next();
+}
+function openDraft(d) {
+  transition(() => {
+    draft = d;
+    if (d.host.startsWith('stack:')) openRows.add(d.host.slice(6));
+    if (d.host.startsWith('build:')) openBuild.add(d.host.slice(6));
+    render(); $('draft-heading')?.focus();
+  });
+}
+function closeDraft(after) {
+  transition(() => {
+    const opener = draft?.openerFk; draft = null; render();
+    after?.();
+    (document.querySelector(`[data-fk="${CSS.escape(opener || '')}"]`) || $('skill-review-title')).focus();
+  });
+}
+$('discard-keep').onclick = () => { pendingDiscard = null; $('discard-dialog').close(); $('draft-body')?.focus(); };
+$('discard-ok').onclick = () => { const a = pendingDiscard; pendingDiscard = null; $('discard-dialog').close(); if (draft) draft.dirty = false; a?.(); };
+
+/* ---------------- events ---------------- */
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.matches('input[type=checkbox][data-cid]')) {
+    const id = t.dataset.cid;
+    const src = [...ITEMS.flatMap(i => i.cands), ...OTHER, ...RECS, ...Object.values(SEARCH_FIX).flat(), ...Object.values(SCOPED_FIX).flat()].find(c => cid(c) === id);
+    if (selected.has(id)) selected.delete(id); else selected.set(id, src);
+    rerender();
+  }
+  if (t.id === 'item-select') {
+    activeItem = t.value;
+    [...openRows].forEach(r => { if (activeItem && r !== activeItem && r !== pinnedItem()) openRows.delete(r); });
+    rerender(() => $('item-select'));
+  }
+});
+document.addEventListener('input', e => { if (e.target.id === 'draft-body' && draft) draft.dirty = true; });
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.closest('.proto-bar')) return;
+  const act = b.dataset.act;
+  if (b.dataset.filter) {
+    verdictFilter = b.dataset.filter;
+    const vis = new Set(visibleItems().map(i => i.id));
+    [...openRows].forEach(r => { if (!vis.has(r)) openRows.delete(r); });
+    rerender(() => b); return;
+  }
+  if (act === 'toggle-row') {
+    const id = b.dataset.iid;
+    if (openRows.has(id)) {
+      if (draft?.host === 'stack:' + id) { closeDraft(() => { openRows.delete(id); rerender(); }); return; }
+      openRows.delete(id);
+    } else {
+      /* single open: close other rows, except the row that hosts the open draft */
+      [...openRows].forEach(r => { if (r !== pinnedItem()) openRows.delete(r); });
+      openRows.add(id);
+    }
+    rerender(); return;
+  }
+  if (act === 'toggle-build') { const id = b.dataset.pid; openBuild.has(id) ? openBuild.delete(id) : openBuild.add(id); rerender(); return; }
+  if (act === 'show-all') { verdictFilter = 'all'; activeItem = ''; rerender(() => $('seg').querySelector('[data-filter=all]')); return; }
+  if (act === 'focus-search') { $('search-input').focus(); return; }
+  if (act === 'goto-build') { const id = b.dataset.pid; openBuild.add(id); render(); const x = document.querySelector(`[data-fk="bexp:${id}"]`); x.scrollIntoView({block:'nearest'}); x.focus(); return; }
+  if (act === 'scoped-search') { const id = b.dataset.iid; transition(() => { if (draft?.host === 'stack:' + id) draft = null; scopedResults[id] = SCOPED_FIX[id] || []; render(); $('scoped-' + id)?.focus(); }); return; }
+  if (act === 'general-search') { const i = itemById(b.dataset.iid); $('search-input').value = i.name; doSearch(i.name); return; }
+  if (act === 'manual-draft') { const i = itemById(b.dataset.iid); if (draft?.key === 'manual:' + i.id) { $('draft-heading')?.focus(); return; } openDraft({ key:'manual:' + i.id, host:'stack:' + i.id, title: slug(i.name) + '-project', dirty:false, openerFk: b.dataset.fk }); return; }
+  if (act === 'preview-draft') { const p = PROPOSALS.find(x => x.id === b.dataset.pid); if (draft?.key === 'proposal:' + p.id) { $('draft-heading')?.focus(); return; } openDraft({ key:'proposal:' + p.id, host:'build:' + p.id, title: p.name, dirty:false, openerFk: b.dataset.fk }); return; }
+  if (act === 'draft-close') { closeDraft(); return; }
+  if (act === 'draft-create') { const d = draft; d.dirty = false; if (d.host.startsWith('build:')) PROPOSALS.find(p => 'build:' + p.id === d.host).created = `.claude/skills/${slug(d.title)}/SKILL.md`; draft = null; render(); $('search-status').textContent = `Created .claude/skills/${slug(d.title)}/SKILL.md`; (document.querySelector(`[data-fk="${CSS.escape(d.openerFk)}"]`) || $('skill-review-title')).focus(); return; }
+  if (act === 'remove') {
+    const fk = b.dataset.fk, all = [...$('selected-panel').querySelectorAll('[data-act=remove]')], idx = all.indexOf(b);
+    const next = all[idx + 1] || all[idx - 1];
+    selected.delete(b.dataset.cid);
+    const nextFk = next?.dataset.fk;
+    render();
+    (nextFk && document.querySelector(`[data-fk="${CSS.escape(nextFk)}"]`) || $('show-selected')).focus();
+    return;
+  }
+  if (b.id === 'blank-skill') { if (draft?.key === 'blank') { $('draft-heading')?.focus(); return; } openDraft({ key:'blank', host:'search', title:'my-project-skill', dirty:false, openerFk:'blank-opener' }); return; }
+  if (b.id === 'method-toggle') { const o = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(o)); $('method-details').hidden = !o; syncSpans(); return; }
+  if (b.id === 'other-toggle') { const o = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(o)); $('other-panel').hidden = !o; rerender(); return; }
+  if (b.id === 'show-selected') { const o = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(o)); b.lastChild.textContent = o ? 'Hide selected' : 'Show selected'; $('selected-panel').hidden = !o; rerender(); return; }
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || $('discard-dialog').open) return;
+  const det = e.target.closest?.('tr.detail'); if (!det) return;
+  e.preventDefault();
+  const tbl = det.closest('table'), isBuild = det.id.startsWith('build-detail-');
+  const id = isBuild ? det.id.slice(13) : det.id.slice(13);
+  const draftHere = draft && (draft.host === (isBuild ? 'build:' : 'stack:') + id);
+  const finish = () => { (isBuild ? openBuild : openRows).delete(id); render(); document.querySelector(`[data-fk="${isBuild ? 'bexp' : 'exp'}:${id}"]`)?.focus(); };
+  if (draftHere) { transition(() => { draft = null; finish(); }); return; }
+  finish();
+});
+function doSearch(q) {
+  searchQuery = q; const r = SEARCH_FIX[q.toLowerCase()] || (q ? RECS.filter(x => x.name.toLowerCase().includes(q.toLowerCase())) : []);
+  searchResults = r; searchEmpty = !r.length; render();
+  (r.length ? $('search-results-title') : $('search-input')).focus();
+}
+$('search-form').addEventListener('submit', e => { e.preventDefault(); doSearch($('search-input').value.trim()); });
+
+/* ---------------- prototype chrome ---------------- */
+function setTheme(t) { $('app').dataset.themeMode = t; document.querySelectorAll('[data-theme]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.theme === t))); }
+function setWidth(w) { $('app').dataset.width = w; document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.width === w))); render(); }
+function setState(s) {
+  state = s; draft = null; scopedResults = {}; searchResults = null; searchEmpty = false; verdictFilter = 'all'; activeItem = '';
+  if (['loading','error','empty'].includes(s)) selected = new Map();
+  else if (s === 'unjudged' || s === 'team-builder') { selected = new Map(); RECS.slice(0,2).forEach(c => selected.set(cid(c), c)); openRows = new Set(s === 'unjudged' ? ['ng'] : []); }
+  else { seedSelection(); openRows = new Set(['ts']); }
+  render();
+  if (s === 'consent') $('consent-dialog').showModal(); else if ($('consent-dialog').open) $('consent-dialog').close();
+}
+document.querySelector('.proto-bar').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.theme) setTheme(b.dataset.theme);
+  if (b.dataset.width) setWidth(b.dataset.width);
+  if (b.dataset.state) setState(b.dataset.state);
+});
+$('consent-back').onclick = () => $('consent-dialog').close();
+$('consent-ok').onclick = () => $('consent-dialog').close();
+new ResizeObserver(() => { document.documentElement.style.setProperty('--bar-h', $('proto-bar').offsetHeight + 'px'); syncSpans(); }).observe(document.body);
+new ResizeObserver(() => $('app').style.setProperty('--rail-h', $('rail').offsetHeight + 'px')).observe($('rail'));
+new ResizeObserver(syncSpans).observe($('app'));
+
+buildToolbarOnce();
+setTheme(params.get('theme') || 'dark');
+$('app').dataset.width = params.get('width') || 'wide';
+document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.width === $('app').dataset.width)));
+const initOpen = params.get('open');
+setState(state);
+if (initOpen !== null) { openRows = new Set(initOpen ? initOpen.split(',') : []); }
+if (params.get('filter')) verdictFilter = params.get('filter');
+if (params.get('item')) activeItem = params.get('item');
+if (params.get('other') === '1') { $('other-toggle').setAttribute('aria-expanded','true'); $('other-panel').hidden = false; }
+if (params.get('selected') === '1') { $('show-selected').setAttribute('aria-expanded','true'); $('show-selected').lastChild.textContent = 'Hide selected'; $('selected-panel').hidden = false; }
+if (params.get('search')) { $('search-input').value = params.get('search'); searchQuery = params.get('search'); searchResults = SEARCH_FIX[searchQuery] || []; searchEmpty = !searchResults.length; }
+if (params.get('draft') === 'manual') { draft = { key:'manual:tsy', host:'stack:tsy', title:'tsyringe-project', dirty:true, openerFk:'md:tsy' }; openRows = new Set(['tsy']); }
+if (params.get('draft') === 'blank') { draft = { key:'blank', host:'search', title:'my-project-skill', dirty:false, openerFk:'blank-opener' }; }
+if (params.get('scoped')) scopedResults[params.get('scoped')] = SCOPED_FIX[params.get('scoped')] || [];
+render();
+if (params.get('focus')) document.querySelector(params.get('focus'))?.focus();
+</script>
+</body>
+</html>
