@@ -377,3 +377,19 @@ describe('review usage totals', () => {
     expect(StageRecordSchema.safeParse({ ...stage, usage: { ...total, inputTokens: 2.5 } }).success).toBe(false);
   });
 });
+
+describe('review insight fields', () => {
+  const stage = { name: 'lenses', status: 'failed', family: null, scope: null, durationMs: null, error: null, artifactPath: null };
+  const run = { repo: { owner: 'owner', name: 'repo' }, prNumber: 1, headSha: sha, attemptId: 'a', trigger: 'manual', configHash: null, status: 'failed', createdAt: '2026-12-02T18:00:00.000Z', startedAt: null, completedAt: null, deadlineAt: null, coverage: [], stages: [] };
+  const stop = { cause: 'usage-limit', resetAt: null, limitCheckSkipped: false };
+  const sync = { state: 'pending', description: '', syncedState: null, pending: true, retryAt: null, error: null, kind: null };
+  it('accepts absent, null and populated fields', () => {
+    for (const fields of [{}, { stop: null, ranModels: null }, { stop, ranModels: ['model'] }]) expect(StageRecordSchema.safeParse({ ...stage, ...fields }).success).toBe(true);
+    for (const fields of [{}, { statusSync: null }, { statusSync: sync }]) expect(ReviewRunSchema.safeParse({ ...run, ...fields }).success).toBe(true);
+  });
+  it('rejects invalid values and extra keys', () => {
+    for (const value of [{ ...stop, cause: 'unknown' }, { ...stop, extra: true }]) expect(StageRecordSchema.safeParse({ ...stage, stop: value }).success).toBe(false);
+    expect(StageRecordSchema.safeParse({ ...stage, ranModels: Array(17).fill('model') }).success).toBe(false);
+    for (const value of [{ ...sync, kind: 'unknown' }, { ...sync, extra: true }]) expect(ReviewRunSchema.safeParse({ ...run, statusSync: value }).success).toBe(false);
+  });
+});

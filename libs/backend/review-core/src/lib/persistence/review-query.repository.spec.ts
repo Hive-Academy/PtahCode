@@ -215,6 +215,35 @@ describe('ReviewQueryRepository', () => {
       await repository.saveStageLane(attemptId, stage, ordinal, lane === null ? null : use(lane), usage);
     }
 
+    it('maps stop details, distinct models, and status sync without exposing masked errors', async () => {
+      const { db, repository, query } = setup();
+      try {
+        const migration = MIGRATIONS.find((entry) => entry.version === 74);
+        if (!migration?.sql) throw new Error('Review migration missing: 74');
+        db.exec(migration.sql);
+        const id = await claimed(repository);
+        const reset = '2099-01-01T00:00:00.000Z';
+        await repository.saveStage({ ...row(id, LENS, at(2)), state: 'failed', errorSummary: `status-failed: usage-limit (resets at ${reset})` });
+        await repository.saveStage({ ...row(id, 'lens:correctness', at(3)), state: 'failed', errorSummary: 'Ran without a limit check; timeout' });
+        await repository.saveStage({ ...row(id, 'verification', at(4)), state: 'failed', errorSummary: 'lane-settings-unavailable' });
+        for (const model of ['model-a', 'model-b', 'model-a', null]) {
+          await laneRun(repository, id, LENS, 'codex', { ...run(1), model });
+        }
+        const absent = await query.getRun(id);
+        expect(absent).not.toHaveProperty('statusSync');
+        db.prepare(`INSERT INTO review_status_sync (attempt_id, machine_id, state, description, sync_pending, synced_state, updated_at)
+          VALUES (?, 'machine', 'success', 'Written', 0, 'success', ?)`).run(id, Date.UTC(2026, 0, 1));
+        const result = await query.getRun(id);
+        expect(result?.stages[0]).toMatchObject({ stop: { cause: 'usage-limit', resetAt: reset, limitCheckSkipped: false }, ranModels: ['model-a', 'model-b'] });
+        expect(result?.stages[1]).toMatchObject({ stop: { cause: 'timeout', resetAt: null, limitCheckSkipped: true } });
+        expect(result?.stages[1]).not.toHaveProperty('ranModels');
+        expect(result?.stages[2]).toMatchObject({ error: 'Review stage failed', stop: { cause: 'other' } });
+        expect(JSON.stringify(result)).not.toContain('lane-settings-unavailable');
+        expect(result?.statusSync).toEqual({ state: 'success', description: 'Written', syncedState: 'success', pending: false, retryAt: null, error: null, kind: null });
+        expect(ReviewRunSchema.parse(result)).toEqual(result);
+      } finally { db.close(); }
+    });
+
     it('shows the latest lane of a rerun stage and sums both runs into the stage and the run (A1, req 2.3, 3.1)', async () => {
       const { db, repository, query } = setup();
       try {

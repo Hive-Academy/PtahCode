@@ -27,7 +27,7 @@ const iso = (value: number | null): string | null => value === null ? null : new
 const ms = (value: string): number => { const result = Date.parse(value); if (!Number.isFinite(result)) throw new Error('Invalid review timestamp'); return result; };
 const repoId = (head: ReviewQueueHead): string => `${head.repo.owner.toLowerCase()}/${head.repo.name.toLowerCase()}`;
 const SELECT_ATTEMPT = `SELECT a.*, r.owner, r.name FROM review_attempts a JOIN review_repositories r ON r.repo_id = a.repo_id`;
-const statusRow = z.object({ attempt_id: z.string(), machine_id: z.string(), state: z.enum(['pending', 'success', 'failure', 'error']),
+export const statusRow = z.object({ attempt_id: z.string(), machine_id: z.string(), state: z.enum(['pending', 'success', 'failure', 'error']),
   description: z.string(), external_id: z.string().nullable(), sync_pending: z.number(), retry_at: z.number().nullable(), error_summary: z.string().nullable(),
   synced_state: z.string().nullable(), synced_description: z.string().nullable() });
 function mapStatus(row: unknown): ReviewStatusSyncRecord {

@@ -6,7 +6,7 @@ import {
   ReviewLaneIdSchema,
   ReviewModelIdSchema,
 } from './review-lanes.schema';
-import { ReviewUsageTotalSchema } from './review-usage.schema';
+import { REVIEW_STAGE_USAGE_RUNS_MAX, ReviewUsageTotalSchema } from './review-usage.schema';
 
 export const RepoIdentitySchema = z
   .object({
@@ -57,8 +57,21 @@ export const ReviewPollResultSchema = z
     error: z.string().max(500).nullable(),
   })
   .strict();
+export const ReviewStageStopCauseSchema = z.enum(['usage-limit', 'auth', 'timeout', 'deadline', 'no-room', 'output-missing', 'output-invalid', 'source-mutated', 'lane-failed', 'other']);
+export type ReviewStageStopCause = z.infer<typeof ReviewStageStopCauseSchema>;
+export const ReviewStageStopSchema = z.object({ cause: ReviewStageStopCauseSchema.nullable(), resetAt: z.string().datetime().nullable(), limitCheckSkipped: z.boolean() }).strict();
+export type ReviewStageStop = z.infer<typeof ReviewStageStopSchema>;
+export const ReviewStatusSyncStateSchema = z.enum(['pending', 'success', 'failure', 'error']);
+export type ReviewStatusSyncState = z.infer<typeof ReviewStatusSyncStateSchema>;
+export const ReviewStatusSyncKindSchema = z.enum(['auth', 'rate-limit', 'timeout', 'superseded', 'other']);
+export type ReviewStatusSyncKind = z.infer<typeof ReviewStatusSyncKindSchema>;
+export const ReviewStatusSyncSchema = z.object({ state: ReviewStatusSyncStateSchema, description: z.string().max(500), syncedState: ReviewStatusSyncStateSchema.nullable(), pending: z.boolean(), retryAt: z.string().datetime().nullable(), error: z.string().max(300).nullable(), kind: ReviewStatusSyncKindSchema.nullable() }).strict();
+export type ReviewStatusSync = z.infer<typeof ReviewStatusSyncSchema>;
+
 export const StageRecordSchema = z
   .object({
+    stop: ReviewStageStopSchema.nullable().optional(),
+    ranModels: z.array(ReviewModelIdSchema).max(REVIEW_STAGE_USAGE_RUNS_MAX).nullable().optional(),
     name: ReviewStageNameSchema,
     status: ReviewStateSchema,
     family: z.string().trim().min(1).max(64).nullable(),
@@ -78,6 +91,7 @@ export type StageRecord = z.infer<typeof StageRecordSchema>;
 
 export const ReviewRunSchema = z
   .object({
+    statusSync: ReviewStatusSyncSchema.nullable().optional(),
     repo: RepoIdentitySchema,
     prNumber: z.number().int().min(1).max(1_000_000_000),
     prTitle: z.string().trim().min(1).max(256).optional(),
