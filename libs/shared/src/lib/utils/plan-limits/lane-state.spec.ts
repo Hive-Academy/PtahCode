@@ -107,6 +107,16 @@ const ownerHit = (
 });
 
 describe('provider reported full lane window', () => {
+  it('scopes an unofficial full window with a future reset to its model pool', () => {
+    const owner = snapshot({ windows: [
+      opusWeekly({ modelScope: 'claude-gpt', key: 'weekly_model:claude-gpt', usedSource: 'provider-unofficial', lastResetAt: undefined, exhaustion: undefined }),
+      opusWeekly({ modelScope: 'gemini', key: 'weekly_model:gemini', used: { kind: 'percent', percent: 20 }, lastResetAt: at(4, 10), exhaustion: undefined }),
+    ] });
+    expect(classifyLaneState(applicableLimits(owner, 'claude-gpt'), laneCtx()).state).toBe('at-limit');
+    expect(classifyLaneState(applicableLimits(owner, 'gemini'), laneCtx()).state).toBe('confirmed-room');
+    expect(classifyLaneState(applicableLimits(owner, 'claude-gpt'), laneCtx({ now: at(5, 9) })).state).not.toBe('at-limit');
+  });
+
   it('names the full window in the at-limit reason', () => {
     const owner = snapshot({ windows: [weekly({ used: { kind: 'percent', percent: 100 }, exhaustion: undefined })] });
     const result = classifyLaneState(applicableLimits(owner, null), laneCtx());

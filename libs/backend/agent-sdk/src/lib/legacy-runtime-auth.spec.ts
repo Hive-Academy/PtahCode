@@ -81,7 +81,7 @@ describe('legacy runtime auth initialization', () => {
     const h = fixture(false);
     await expect(h.adapter.initialize()).resolves.toBe(false);
     expect(h.configureAuthentication).toHaveBeenCalledWith();
-    expect(h.findExecutable).not.toHaveBeenCalled();
+    expect(h.findExecutable).toHaveBeenCalledTimes(1);
     expect(h.emitInitialized).toHaveBeenCalledWith(
       expect.objectContaining({ success: false }),
     );

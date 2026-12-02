@@ -435,6 +435,9 @@ export class SdkQueryRunner {
       ...rawInput,
       cwd: this.resolveSafeCwd(rawInput.cwd),
     };
+
+    this.verifyHealth(input.auth);
+
     const cliJsPath =
       this.runtimeState.getCliJsPath() ??
       (await this.moduleLoader.getCliJsPath());
@@ -448,8 +451,6 @@ export class SdkQueryRunner {
       hasSystemPromptAppend: !!input.systemPromptAppend,
       cliJsPath: cliJsPath ?? 'NOT_RESOLVED',
     });
-
-    this.verifyHealth();
 
     const queryFn = await this.moduleLoader.getQueryFunction();
     const abortController = input.abortController ?? new AbortController();
@@ -625,8 +626,18 @@ export class SdkQueryRunner {
     return this.runtimeState.hasInitialized();
   }
 
-  private verifyHealth(): void {
+  private verifyHealth(auth: OneShotRunInput['auth']): void {
     const health = this.runtimeState.getHealth();
+    // Adapter initialization records this failure for the active chat's auth.
+    // An explicit one-shot uses its own credentials and still checks SDK launch.
+    if (
+      auth &&
+      health.status === 'error' &&
+      health.errorMessage === CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE
+    ) {
+      return;
+    }
+
     if (health.status !== 'available') {
       throw new SdkError(
         `SDK not available (status: ${health.status}). ${

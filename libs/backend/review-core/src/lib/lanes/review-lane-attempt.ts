@@ -103,7 +103,7 @@ export class ReviewLaneAttempt {
     for (const [laneId, resetAt] of this.observedStops) {
       if (resetAt <= now) this.observedStops.delete(laneId);
     }
-    const lanes = listing.lanes.map((lane) => this.observedStops.has(lane.id)
+    let lanes = listing.lanes.map((lane) => this.observedStops.has(lane.id)
       ? { ...lane, limitState: 'at-limit' as const } : lane);
     const blocked = (model: string): boolean => this.deps.source.modelBlocked(model);
     const avoidFamilies = new Set(input.usedFamilies ?? []);
@@ -113,7 +113,7 @@ export class ReviewLaneAttempt {
       const availability = reviewLaneEntryAvailability(pin, lanes, catalog, blocked);
       if (availability.available) avoidFamilies.add(availability.lane.family);
     }
-    const selection = selectReviewLane({
+    let selection = selectReviewLane({
       kind: input.kind,
       lanes,
       settings,
@@ -123,6 +123,18 @@ export class ReviewLaneAttempt {
       ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
       ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}),
     });
+    while (selection.choice && this.deps.source.resolveAvailableModel) {
+      const { lane, model } = selection.choice;
+      const available = await this.deps.source.resolveAvailableModel(lane.id, model, this.deps.signal);
+      if (available !== undefined) {
+        selection = { ...selection, choice: { lane, model: available } };
+        break;
+      }
+      lanes = lanes.map((candidate) => candidate.id === lane.id ? { ...candidate, limitState: 'at-limit' as const } : candidate);
+      selection = selectReviewLane({ kind: input.kind, lanes, settings, catalog, blocked, avoidFamilies,
+        ...(input.failoverFrom ? { failoverFrom: input.failoverFrom } : {}),
+        ...(input.authorFamilyCounts ? { authorFamilyCounts: new Map(Object.entries(input.authorFamilyCounts)) } : {}) });
+    }
     return { ...selection, maxConcurrentAgents: listing.maxConcurrentAgents };
   }
 

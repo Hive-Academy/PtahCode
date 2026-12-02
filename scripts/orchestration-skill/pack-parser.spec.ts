@@ -49,15 +49,9 @@ describe('pack parser', () => {
           'utf8',
         ),
       );
+    // Kept beside the spec: task folders under .ptah/specs are deleted when a task closes.
     const example = (stem: string) =>
-      fs.readFileSync(
-        path.join(
-          root,
-          '.ptah/specs/TASK_2026_977_0876/phase-6-examples',
-          `${stem}-task.md`,
-        ),
-        'utf8',
-      );
+      read(`fixtures/phase-6-examples/${stem}-task.md`);
     expect(pack('software').phaseFlow).toEqual([
       'plan',
       'document-review',
