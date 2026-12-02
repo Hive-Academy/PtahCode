@@ -142,14 +142,16 @@ export function activeWindowExhaustion(
   }
   if (
     ctx?.status === 'available' &&
-    window.usedSource === 'provider-api' &&
+    (window.usedSource === 'provider-api' ||
+      (window.usedSource !== undefined && window.usedSource !== 'estimated' &&
+        window.resetsAt !== undefined && window.resetsAt > now)) &&
     (usedPercent(window.used) ?? 0) >= 100 &&
     now - windowObservedAt(window) <= ctx.freshnessMs &&
     resetPassage(window, now) === undefined &&
     (window.resetsAt === undefined || window.resetsAt > now)
   ) {
     return {
-      source: 'provider-api',
+      source: window.usedSource,
       observedAt: windowObservedAt(window),
       ...(window.resetsAt !== undefined && {
         resetsAt: window.resetsAt,

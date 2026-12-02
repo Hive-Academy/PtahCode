@@ -8,6 +8,7 @@
  * - Graceful shutdown on extension deactivation
  * - Cross-platform process termination (SIGTERM/taskkill)
  */
+import { antigravityGroupPool, antigravityModelPool } from './limits/antigravity-pool';
 import { randomUUID } from 'node:crypto';
 import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
@@ -191,6 +192,7 @@ import {
 } from './lane-model-log';
 import {
   classifyLaneLimit,
+  classifyAntigravityQuotaNotice,
   laneLimitEvidence,
   laneLimitWording,
   type LaneLimitClassification,
@@ -4330,7 +4332,7 @@ export class AgentProcessManager {
       this.releaseLaneGuard(agentId);
     }
     if (tracked.info.status === 'running') {
-      const status: AgentStatus = code === 0 ? 'completed' : 'failed';
+      let status: AgentStatus = code === 0 ? 'completed' : 'failed';
       const observedAt = Date.now();
       const isCopilot = tracked.info.cli === 'copilot';
       const copilotLimit = isCopilot
@@ -4347,11 +4349,15 @@ export class AgentProcessManager {
               STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
             )
           : failureTexts;
-      const limit = this.classifyLaneFailure(
-        tracked,
-        observedAt,
-        structuredLimitTexts,
+      const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
+        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
+            .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
+            .map((segment) => segment.content).join(''), observedAt)
+        : null;
+      const limit = agyNotice ?? this.classifyLaneFailure(
+        tracked, observedAt, structuredLimitTexts,
       );
+      if (limit) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4381,11 +4387,12 @@ export class AgentProcessManager {
         stopReason === 'usage-limit' && owner
           ? this.planLimits.snapshotFor?.(owner.key)
           : undefined;
+      const resetPool = tracked.info.cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
       const registeredResets = [
         snapshot?.cooldown?.until,
-        ...(snapshot?.ownerEvidence.map((entry) => entry.resetsAt) ?? []),
+        ...(snapshot?.ownerEvidence.filter((entry) => tracked.info.cli !== 'antigravity' || !entry.modelScope || entry.modelScope === resetPool).map((entry) => entry.resetsAt) ?? []),
         ...(snapshot?.windows
-          .filter((window) => window.exhaustion)
+          .filter((window) => window.exhaustion && (tracked.info.cli !== 'antigravity' || !(window.modelScope ?? antigravityGroupPool(window.group)) || (window.modelScope ?? antigravityGroupPool(window.group)) === resetPool))
           .map((window) => window.exhaustion?.resetsAt ?? window.resetsAt) ??
           []),
       ].filter(
@@ -4427,7 +4434,7 @@ export class AgentProcessManager {
       tracked.rateLimitMatched = rateLimited;
       this.recordLaneLimits(
         tracked,
-        code === 0 && !structuredLimitTexts.length ? null : limit,
+        code === 0 && !structuredLimitTexts.length && !agyNotice ? null : limit,
         observedAt,
         copilotLimit,
       );
@@ -4697,12 +4704,25 @@ export class AgentProcessManager {
             ? (this.laneOwners.ownerForLane('opencode', 'opencode/') ??
               runOwner)
             : runOwner;
-        const evidence = laneLimitEvidence(limit, observedAt);
+        const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+        // Without a known pool, do not apply an Antigravity hit to every model.
+        if (cli === 'antigravity' && !pool) return;
+        const evidence = laneLimitEvidence(pool ? { ...limit, modelScope: pool } : limit, observedAt);
         if (evidence.kind === 'window') {
           this.planLimits.recordWindowEvidence(owner, evidence.window);
         } else {
           this.planLimits.recordOwnerEvidence(owner, evidence.evidence);
         }
+        return;
+      }
+      const reset = tracked.info.stopResetAt;
+      const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+      if (tracked.info.stopReason === 'usage-limit' && reset !== undefined &&
+          reset > observedAt && (cli !== 'antigravity' || pool !== undefined)) {
+        this.planLimits.recordOwnerEvidence(runOwner, {
+          observedAt, source: 'error-derived', resetsAt: reset, resetSource: 'error-derived',
+          ...(pool && { modelScope: pool }),
+        });
         return;
       }
       const billing = LANE_SUCCESS_BILLING[cli];
