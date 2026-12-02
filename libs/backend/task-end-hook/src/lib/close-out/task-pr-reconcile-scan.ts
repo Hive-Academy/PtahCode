@@ -1,0 +1,127 @@
+import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
+import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
+import type { TaskCloseOutRequest } from './task-close-out.service';
+import type { TaskPrReconcileResult, TaskPrReconcileTask } from './task-pr-reconciler.service';
+
+export interface ReconcileScanDeps {
+  listTasks(root: string): Promise<{
+    readonly tasks: readonly {
+      readonly id: string;
+      readonly frontmatterValid: boolean;
+      readonly status: string;
+    }[];
+  }>;
+  listTaskLinks(root: string, taskId: string): readonly {
+    readonly sessionId: string;
+    readonly worktreePath?: string;
+    readonly branch?: string;
+  }[];
+  resolveRepoId(root: string): Promise<string | null>;
+  resolveMainRoot(root: string): Promise<string | null>;
+  getCloseOutForTask(repoId: string, taskId: string): CloseOutRunRecord | null;
+  listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
+  isOptedIn(): boolean;
+  scheduleContinuation(delayMs: number): void;
+  reconcile(input: TaskPrReconcileTask): Promise<TaskPrReconcileResult>;
+  resumeStored(run: CloseOutRunRecord, request: TaskCloseOutRequest): Promise<CloseOutRunRecord>;
+  warnLearningWait(record: CloseOutRunRecord, request: TaskCloseOutRequest): void;
+  logger: { warn(message: string, meta?: unknown): void };
+}
+
+export interface ReconcileScanSummary {
+  readonly scanned: number;
+  readonly resumed: number;
+  readonly merged: number;
+  readonly skipped: Readonly<Record<string, number>>;
+  readonly failed: Readonly<Record<string, number>>;
+}
+
+const MAX_FAILURE_PAIRS = 20;
+const CONTINUATION_DELAY_MS = 5 * 60_000;
+
+function count(counts: Record<string, number>, key: string): void {
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+
+export async function reconcileScanPass(
+  deps: ReconcileScanDeps,
+  root: string,
+): Promise<ReconcileScanSummary> {
+  const skipped: Record<string, number> = {};
+  const failed: Record<string, number> = {};
+  let resumed = 0;
+  let merged = 0;
+  let lookupFailed = false;
+  const repoId = await deps.resolveRepoId(root);
+  if (!repoId) return { scanned: 0, resumed, merged, skipped, failed };
+
+  const incomplete = new Map(deps.listIncompleteRuns(repoId).map((run) => [run.taskId, run]));
+  const { tasks } = await deps.listTasks(root);
+  const carriers = new Map(tasks.map((row) => [row.id, row]));
+  const taskIds = new Set([...incomplete.keys(), ...carriers.keys()]);
+  const mainRoot = normalizeWorkspaceRoot(await deps.resolveMainRoot(root) ?? root);
+  const autoRemoveMergedWorktreeAndBranch = deps.isOptedIn();
+
+  const failure = (taskId: string, errorClass: string): void => {
+    const key = `${taskId}:${errorClass}`;
+    const pairCount = Object.keys(failed).length - Number(Object.hasOwn(failed, 'overflow'));
+    count(failed, Object.hasOwn(failed, key) || pairCount < MAX_FAILURE_PAIRS ? key : 'overflow');
+  };
+
+  for (const taskId of taskIds) {
+    try {
+      const stored = incomplete.get(taskId);
+      if (stored) {
+        const request = {
+          repoId: stored.repoId, taskId: stored.taskId, mainRoot: stored.mainRoot,
+          worktreePath: stored.worktreePath, branch: stored.branch,
+          prNumber: stored.prNumber, prUrl: stored.prUrl, merged: true,
+          sessionIds: deps.listTaskLinks(root, taskId).map((link) => link.sessionId),
+          autoRemoveMergedWorktreeAndBranch, bypassBackoff: true,
+        } satisfies TaskCloseOutRequest & { bypassBackoff: boolean };
+        const record = await deps.resumeStored(stored, request);
+        resumed++;
+        deps.warnLearningWait(record, request);
+        continue;
+      }
+
+      const row = carriers.get(taskId);
+      if (!row?.frontmatterValid) {
+        count(skipped, 'invalid-frontmatter');
+        continue;
+      }
+      const { status } = row;
+      if (status !== 'in_progress' && status !== 'in_review' && status !== 'done') {
+        count(skipped, 'ineligible-status');
+        continue;
+      }
+      if (deps.getCloseOutForTask(repoId, taskId)) {
+        count(skipped, 'close-out-complete');
+        continue;
+      }
+      const links = deps.listTaskLinks(root, taskId);
+      const candidate = links.find((link) => link.worktreePath && link.branch);
+      if (!candidate?.worktreePath || !candidate.branch) {
+        count(skipped, links.some((link) => link.worktreePath) ? 'no-branch' : 'no-session-link');
+        continue;
+      }
+      const result = await deps.reconcile({
+        repoId, taskId, mainRoot, status,
+        worktreePath: candidate.worktreePath, branch: candidate.branch,
+        sessionIds: links.map((link) => link.sessionId), autoRemoveMergedWorktreeAndBranch,
+      });
+      if (result.kind === 'merged') merged++;
+      if (result.kind === 'unknown' && result.lookupFailed) {
+        lookupFailed = true;
+        failure(taskId, 'pr-lookup-failed');
+      }
+    } catch (error: unknown) {
+      failure(taskId, error instanceof Error ? error.name : 'unknown');
+    }
+  }
+
+  if (lookupFailed) deps.scheduleContinuation(CONTINUATION_DELAY_MS);
+  const summary = { scanned: taskIds.size, resumed, merged, skipped, failed };
+  if (Object.keys(failed).length) deps.logger.warn('[task-pr-reconciler] scan failures', summary);
+  return summary;
+}

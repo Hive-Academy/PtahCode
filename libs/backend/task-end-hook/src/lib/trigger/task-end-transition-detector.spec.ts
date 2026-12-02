@@ -414,6 +414,25 @@ describe('TaskEndTransitionDetector', () => {
     return detector;
   }
 
+  it('resolves an unregistered main checkout from a linked worktree', async () => {
+    const main = makeMainCheckout();
+    const linked = makeLinkedWorktree(main, 'wt-main-root');
+    h.git.addRepo(main, linked);
+    const detector = h.detector();
+    detectors.push(detector);
+
+    await expect(detector.resolveMainRoot(linked)).resolves.toBe(normalizeWorkspaceRoot(main));
+  });
+
+  it('returns null when the repository identity is unresolved', async () => {
+    const root = makeMainCheckout();
+    h.git.dubious.add(root);
+    const detector = h.detector();
+    detectors.push(detector);
+
+    await expect(detector.resolveMainRoot(root)).resolves.toBeNull();
+  });
+
   describe('post-write boundary (AC 1.8)', () => {
     it('held writer: commits only after the write has returned', async () => {
       const root = gitRepo(h);

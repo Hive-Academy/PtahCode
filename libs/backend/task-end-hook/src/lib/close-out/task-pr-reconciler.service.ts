@@ -3,10 +3,8 @@ import { z } from 'zod';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { TASK_END_TOKENS } from '../di/tokens';
 import type { CloseOutPrStatusPort, TaskCloseOutPrStatus } from '../ports/pr-status.port';
-import { TaskEndTransitionDetector } from '../trigger/task-end-transition-detector';
-import { TASK_SPECS_TOKENS, type TaskIndexService } from '@ptah-extension/task-specs';
-import type { ITaskCloseOutStore } from '../persistence/task-end-store.interface';
-import { TaskCloseOutService } from './task-close-out.service';
+import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
+import { TaskCloseOutService, type TaskCloseOutRequest } from './task-close-out.service';
 
 const taskSchema = z.object({
   repoId: z.string().min(1),
@@ -34,30 +32,33 @@ const POLL_MS = 5 * 60_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
 const LOOKUP_TIMEOUT_MS = 15_000;
 
+type LearningWait = { readonly request: TaskCloseOutRequest; due: number; backoff: number };
+
 @injectable()
 export class TaskPrReconcilerService {
   private readonly watched = new Map<string, { task: TaskPrReconcileTask; due: number; backoff: number }>();
+  private readonly learningWaits = new Map<string, LearningWait>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
 
   constructor(
     @inject(TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT) private readonly prs: CloseOutPrStatusPort,
-    @inject(TASK_END_TOKENS.DETECTOR) _detector: TaskEndTransitionDetector,
     @inject(TASK_END_TOKENS.CLOSE_OUT_SERVICE) private readonly closeOut: TaskCloseOutService,
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
-    @inject(TASK_END_TOKENS.STORE) private readonly store: ITaskCloseOutStore,
-    @inject(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { isOptional: true }) private readonly index?: TaskIndexService,
   ) {}
 
   /** Called on startup and task-index changes; one host timer serves all review tasks. */
   async reconcile(input: TaskPrReconcileTask): Promise<TaskPrReconcileResult> {
-    const task = taskSchema.parse(input);
+    return this.reconcileTask(taskSchema.parse(input));
+  }
+
+  private async reconcileTask(task: TaskPrReconcileTask, previousBackoff?: number): Promise<TaskPrReconcileResult> {
     if (this.disposed) return { kind: 'unknown' };
     const pr = await this.lookup(task);
     if (this.disposed) return { kind: 'unknown' };
     const key = `${task.repoId}\0${task.taskId}`;
     if (pr.kind === 'unknown') {
-      if (task.status === 'in_review' || task.status === 'in_progress') this.watch(key, task, true);
+      if (task.status === 'in_review' || task.status === 'in_progress') this.watch(key, task, true, previousBackoff);
       return pr.lookupFailed ? { kind: 'unknown', lookupFailed: true } : { kind: 'unknown' };
     }
     if (pr.kind === 'closed-unmerged') {
@@ -74,22 +75,42 @@ export class TaskPrReconcilerService {
     this.watched.delete(key);
     this.arm();
     if (task.status === 'cancelled') return { kind: 'merged', number: pr.number };
-    const alreadyRecorded = Boolean(this.store.getCloseOutForTask(task.repoId, task.taskId));
-    this.store.getOrCreateCloseOut({ repoId: task.repoId, taskId: task.taskId,
-      prNumber: pr.number, prUrl: pr.url, mainRoot: task.mainRoot,
-      worktreePath: task.worktreePath, branch: task.branch });
-    if (!alreadyRecorded) this.index?.notifyStatusOverlayChanged(task.mainRoot, task.taskId);
-    // Close-out is deliberately detached from the hook callback. Its store owns retry state.
-    void this.closeOut.run({
+    const request: TaskCloseOutRequest = {
       repoId: task.repoId, taskId: task.taskId, prNumber: pr.number,
       prUrl: pr.url, mainRoot: task.mainRoot, worktreePath: task.worktreePath,
       branch: task.branch, merged: true, sessionIds: task.sessionIds,
       autoRemoveMergedWorktreeAndBranch: task.autoRemoveMergedWorktreeAndBranch,
+    };
+    // The close-out service persists the merge and owns conflict warnings.
+    void this.closeOut.run(request).then((record) => {
+      this.watchLearningWait(record, request);
     }).catch((error: unknown) => {
-      if (!(error instanceof Error && error.message === 'close-out identity conflict'))
-        this.logger.error('[task-pr-reconciler] close-out failed', error instanceof Error ? error : new Error(String(error)));
+      this.logger.error('[task-pr-reconciler] close-out failed', error instanceof Error ? error : new Error(String(error)));
     });
     return { kind: 'merged', number: pr.number };
+  }
+
+  watchLearningWait(record: CloseOutRunRecord, request: TaskCloseOutRequest): void {
+    if (this.disposed) return;
+    if (record.steps.some(({ step, state, reason }) =>
+      step === 'learning' && state === 'pending' && reason === 'awaiting-main-update',
+    )) {
+      const previous = this.learningWaits.get(record.runId);
+      this.learningWaits.set(record.runId, {
+        request: {
+          repoId: record.repoId, taskId: record.taskId, mainRoot: record.mainRoot,
+          worktreePath: record.worktreePath, branch: record.branch,
+          prNumber: record.prNumber, prUrl: record.prUrl, merged: true,
+          sessionIds: request.sessionIds,
+          autoRemoveMergedWorktreeAndBranch: request.autoRemoveMergedWorktreeAndBranch,
+        },
+        due: previous?.due ?? Date.now() + POLL_MS,
+        backoff: previous?.backoff ?? POLL_MS,
+      });
+    } else {
+      this.learningWaits.delete(record.runId);
+    }
+    this.arm();
   }
 
   dispose(): void {
@@ -97,6 +118,7 @@ export class TaskPrReconcilerService {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.watched.clear();
+    this.learningWaits.clear();
   }
 
   private async lookup(task: TaskPrReconcileTask): Promise<TaskCloseOutPrStatus | { kind: 'unknown'; lookupFailed: true }> {
@@ -121,9 +143,10 @@ export class TaskPrReconcilerService {
     }
   }
 
-  private watch(key: string, task: TaskPrReconcileTask, failed: boolean): void {
-    const previous = this.watched.get(key);
-    const backoff = failed ? Math.min((previous?.backoff ?? POLL_MS) * 2, MAX_BACKOFF_MS) : POLL_MS;
+  private watch(key: string, task: TaskPrReconcileTask, failed: boolean, previousBackoff?: number): void {
+    if (this.disposed) return;
+    const previous = this.watched.get(key)?.backoff ?? previousBackoff ?? POLL_MS;
+    const backoff = failed ? Math.min(previous * 2, MAX_BACKOFF_MS) : POLL_MS;
     this.watched.set(key, { task, due: Date.now() + backoff, backoff });
     this.arm();
   }
@@ -131,23 +154,50 @@ export class TaskPrReconcilerService {
   private arm(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (this.disposed || this.watched.size === 0) return;
-    const due = Math.min(...[...this.watched.values()].map((entry) => entry.due));
+    if (this.disposed) return;
+    let due = Infinity;
+    for (const entry of this.watched.values()) due = Math.min(due, entry.due);
+    for (const entry of this.learningWaits.values()) due = Math.min(due, entry.due);
+    if (!Number.isFinite(due)) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       const ready = [...this.watched.entries()].filter(([, entry]) => entry.due <= Date.now());
       for (const [key, entry] of ready) {
         this.watched.delete(key);
-        void this.reconcile(entry.task).then((result) => {
+        void this.reconcileTask(entry.task, entry.backoff).then((result) => {
           if (result.kind === 'unknown' && result.lookupFailed)
             this.logger.warn('[task-pr-reconciler] PR lookup failed during poll');
         }).catch((error: unknown) => {
           this.logger.error('[task-pr-reconciler] polling failed', error instanceof Error ? error : new Error(String(error)));
-          this.watch(key, entry.task, true);
+          this.watch(key, entry.task, true, entry.backoff);
         });
+      }
+      for (const [runId, entry] of this.learningWaits) {
+        if (entry.due > Date.now()) continue;
+        entry.due = Infinity;
+        void this.retryLearningWait(runId, entry.request);
       }
       this.arm();
     }, Math.max(1, due - Date.now()));
     this.timer.unref();
+  }
+  private async retryLearningWait(runId: string, request: TaskCloseOutRequest): Promise<void> {
+    try {
+      const record = await this.closeOut.run(request);
+      const entry = this.learningWaits.get(runId);
+      if (!entry) return;
+      this.deferLearningPoll(entry);
+      this.watchLearningWait(record, entry.request);
+    } catch (error: unknown) {
+      this.logger.error('[task-pr-reconciler] learning retry failed', error instanceof Error ? error : new Error(String(error)));
+      const entry = this.learningWaits.get(runId);
+      if (entry) this.deferLearningPoll(entry);
+      this.arm();
+    }
+  }
+
+  private deferLearningPoll(entry: LearningWait): void {
+    entry.backoff = Math.min(entry.backoff * 2, MAX_BACKOFF_MS);
+    entry.due = Date.now() + entry.backoff;
   }
 }
