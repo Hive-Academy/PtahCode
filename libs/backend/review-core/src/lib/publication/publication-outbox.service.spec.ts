@@ -59,14 +59,19 @@ describe('PublicationOutboxService', () => {
         expect.objectContaining({ kind: 'review', state: 'confirmed', github_id: '34',
           marker: expect.stringContaining('ptah-review:finding:reconciled') }),
       ]));
+      // Re-entry after requeue keeps the same intent; a confirmed review is reconciled by marker, never re-posted.
+      await service.publish({ ...input, overview: 'Rebuilt review',
+        candidates: [{ findingId: 'reconciled', path: 'src/a.ts', line: 1, body: 'Finding' }] });
+      expect(publish.mock.calls[2][5]?.reconcileReview).toBe(true);
+      publish.mockClear();
 
       // The desired generation moves, then the same SHA returns in a newer generation.
       db.prepare('UPDATE review_attempts SET target_generation = 2').run();
       await expect(service.publish(input)).rejects.toBeInstanceOf(ReviewPublicationStaleHeadError);
-      expect(publish).toHaveBeenCalledTimes(2);
+      expect(publish).not.toHaveBeenCalled();
       db.prepare('UPDATE review_attempts SET generation = 2').run();
       await service.publish({ ...input, target: { ...input.target, generation: 2 } });
-      expect(publish.mock.calls[2][5]?.reconcileReview).toBe(false);
+      expect(publish.mock.calls[0][5]?.reconcileReview).toBe(false);
       expect(receipts()).toHaveLength(4);
       expect(receipts()).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: 'review', state: 'confirmed', marker: expect.stringContaining('generation:attempt:1') }),

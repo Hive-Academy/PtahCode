@@ -50,6 +50,8 @@ export { ReviewGitFetchError } from './review-failure-retry';
 export function classifyReviewFailureRetry(error: unknown): ReviewFailureRetry {
   if (error instanceof GitHubReviewError) {
     if (error.code === 'rate-limit' || (error.code === 'http' && error.status === 429)) return { kind: 'transient', retryAt: error.retryAt };
+    // Request Timeout and Too Early are retryable 4xx responses.
+    if (error.status === 408 || error.status === 425) return { kind: 'transient' };
     if (error.status !== undefined && error.status >= 400 && error.status < 500) return { kind: 'permanent' };
     if ((error.code === 'timeout' && error.transport !== 'aborted') ||
       (error.code === 'http' && (error.transport === 'network' || (error.status !== undefined && error.status >= 500 && error.status < 600))))
@@ -58,6 +60,9 @@ export function classifyReviewFailureRetry(error: unknown): ReviewFailureRetry {
   if (error instanceof ReviewGitTimeoutError ||
     (error instanceof ReviewGitFetchError && error.kind === 'transport') ||
     (error instanceof ReviewGitWorktreeError && isReviewGitTransportFailure(error.message)))
+    return { kind: 'transient' };
+  // A momentarily locked database clears on its own.
+  if (error instanceof Error && 'code' in error && (error.code === 'SQLITE_BUSY' || error.code === 'SQLITE_LOCKED'))
     return { kind: 'transient' };
   return { kind: 'permanent' };
 }

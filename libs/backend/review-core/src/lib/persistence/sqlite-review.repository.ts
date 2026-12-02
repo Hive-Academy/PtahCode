@@ -218,6 +218,8 @@ export class SqliteReviewRepository implements IReviewRepository {
       target_head_sha = NULL WHERE attempt_id = ? AND state = 'queued'`)
       .run(sha, this.nextAttemptNumber(attempt.repo_id, attempt.pr_number, sha), generation, generation, attempt.attempt_id);
     // Lane accounting is historical. Applied-head stage results and reusable checkpoints are invalidated together.
+    // Old-head artifact rows reference those stages (ON DELETE RESTRICT) and describe stale output.
+    db.prepare(`DELETE FROM review_artifacts WHERE attempt_id = ? AND stage NOT LIKE 'checkpoint:lane:%'`).run(attempt.attempt_id);
     db.prepare(`DELETE FROM review_stages WHERE attempt_id = ? AND stage NOT LIKE 'checkpoint:lane:%'`).run(attempt.attempt_id);
     db.prepare(`UPDATE review_status_sync SET sync_pending = 1, retry_at = NULL WHERE attempt_id = ?
       AND generation = ? AND state = 'pending'`).run(attempt.attempt_id, attempt.generation);

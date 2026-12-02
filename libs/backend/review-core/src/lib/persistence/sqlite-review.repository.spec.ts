@@ -270,6 +270,26 @@ describe('SqliteReviewRepository', () => {
     } finally { db.close(); }
   });
 
+  it('retargets a requeued attempt whose old head already wrote a publication artifact', async () => {
+    const { db, repository } = setup();
+    try {
+      const original = await repository.enqueueDiscovered(head(1, 'a'), at(0));
+      const claim = requireClaim(await repository.claimNext('host', at(1), at(1_000)));
+      db.prepare(`INSERT OR IGNORE INTO review_stages (attempt_id, stage, ordinal, state)
+        VALUES (?, 'publication', 4, 'completed')`).run(original.attemptId);
+      db.prepare(`INSERT INTO review_artifacts
+        (artifact_id, attempt_id, stage, ordinal, path, content_hash, size_bytes, validated_at)
+        VALUES ('artifact', ?, 'publication', 4, '/tmp/review-export.json', 'hash', 1, 1)`).run(original.attemptId);
+      expect(await repository.requeue(original.attemptId, claim.lease.owner, at(2), {
+        generation: 0, failure: { stage: 'publication', code: 'github-http', message: 'Retry later' },
+      } as const)).toBe('requeued');
+      const moved = await repository.enqueueDiscovered(head(1, 'b'), at(3));
+      expect(moved).toMatchObject({ attemptId: original.attemptId, generation: 1, headSha: head(1, 'b').headSha });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM review_artifacts WHERE attempt_id = ?').get(original.attemptId))
+        .toEqual({ count: 0 });
+    } finally { db.close(); }
+  });
+
   it('stores retired status receipts independently from the applied head', async () => {
     const { db, repository } = setup();
     try {

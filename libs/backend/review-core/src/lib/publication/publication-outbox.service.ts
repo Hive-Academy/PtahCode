@@ -97,7 +97,8 @@ export class PublicationOutboxService {
           {
             attemptId,
             assertCurrent,
-            reconcileReview: review.state === 'inflight' || review.state === 'unknown',
+            // A confirmed review re-entered after requeue or lease expiry must be matched by marker, not re-posted.
+            reconcileReview: review.state !== 'planned',
             onWalkthrough: (comment) => outbox.state(walkthrough.id, 'confirmed', String(comment.id)),
           },
         );
