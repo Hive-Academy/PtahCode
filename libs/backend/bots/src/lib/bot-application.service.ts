@@ -204,25 +204,16 @@ export class BotApplicationService {
     input: unknown,
     workspaceRoot?: string,
   ): Promise<BotsWriteResult> {
-    // Only creation may supply a missing scope from the caller's authorized workspace context.
-    const envelope = z
-      .object({ definition: z.record(z.string(), z.unknown()) })
-      .passthrough()
-      .safeParse(input);
-    const candidate =
-      envelope.success &&
-      envelope.data.definition['scope'] === undefined &&
-      workspaceRoot !== undefined
-        ? {
-            ...envelope.data,
-            definition: {
-              ...envelope.data.definition,
-              scope: { kind: 'workspace', workspaceRoot },
-            },
-          }
-        : input;
-    const params = this.parse(BotsCreateParamsSchema, candidate);
-    const editable = await this.editable(params.definition);
+    const params = this.parse(BotsCreateParamsSchema, input);
+    // Only creation may supply a missing scope from the caller's authorized
+    // workspace context: default to the open root, or to a user bot when none
+    // is open.
+    const scope: BotScope =
+      params.definition.scope ??
+      (workspaceRoot !== undefined
+        ? { kind: 'workspace', workspaceRoot }
+        : { kind: 'user' });
+    const editable = await this.editable({ ...params.definition, scope });
     const diagnostics = await this.diagnostics(editable, editable.skills);
     const now = (this.deps.now ?? Date.now)();
     const record = upgradeBotDefinition({

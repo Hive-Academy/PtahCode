@@ -288,17 +288,26 @@ describe('bot retention with real SQLite snapshots', () => {
     },
   );
 
-  it('compares Windows repository roots exactly and authorizes changed-case application input', async () => {
-    const bot = threeRevisions(store.repo);
-    const changedCase: BotScope = {
-      kind: 'workspace',
-      workspaceRoot: 'c:\\project',
-    };
-    expect(store.repo.get(bot.id, changedCase)).toBeNull();
-    expect(store.repo.list(changedCase)).toEqual([]);
-    expect(store.repo.revisions(bot.id, changedCase)).toEqual([]);
-    expect(
-      (await application(store.repo).get({ id: bot.id }, 'c:\\project')).record,
-    ).toEqual(bot);
+  it('resolves a Windows repository root case-insensitively and authorizes changed-case application input', async () => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const bot = threeRevisions(store.repo);
+      const changedCase: BotScope = {
+        kind: 'workspace',
+        workspaceRoot: 'c:\\project',
+      };
+      expect(store.repo.get(bot.id, changedCase)?.definition).toEqual(bot);
+      expect(
+        store.repo.list(changedCase).map((row) => row.definition?.id),
+      ).toEqual([bot.id]);
+      expect(store.repo.revisions(bot.id, changedCase)).not.toEqual([]);
+      expect(
+        (await application(store.repo).get({ id: bot.id }, 'c:\\project'))
+          .record,
+      ).toEqual(bot);
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+    }
   });
 });

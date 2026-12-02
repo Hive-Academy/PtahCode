@@ -245,6 +245,24 @@ describe('BotsRpcHandlers', () => {
     expect(authorize).not.toHaveBeenCalled();
   });
 
+  it('defaults create to the open root when scope is omitted', async () => {
+    const { call } = setup({}, undefined, [ROOT]);
+    const definition: Record<string, unknown> = { ...create.definition };
+    delete definition['scope'];
+    await expect(
+      call('bots:create', { definition }),
+    ).resolves.toMatchObject({ record: { scope } });
+  });
+
+  it('defaults create to a user bot when scope is omitted and no folder is open', async () => {
+    const { call } = setup({}, undefined, []);
+    const definition: Record<string, unknown> = { ...create.definition };
+    delete definition['scope'];
+    await expect(
+      call('bots:create', { definition }),
+    ).resolves.toMatchObject({ record: { scope: { kind: 'user' } } });
+  });
+
   it('cannot find a workspace bot when no folders are open', async () => {
     const { call, rows } = setup({}, undefined, []);
     const record = BotsRpcSchemas['bots:create'].result.parse(

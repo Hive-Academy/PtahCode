@@ -320,6 +320,29 @@ describe('SqliteBotRepository', () => {
     expect(store.repo.readAvatar(imageId, user)?.ownerBotId).toBe(bot.id);
   });
 
+  it('finds a workspace bot by the same root under a different Windows casing', () => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const root: BotScope = {
+        kind: 'workspace',
+        workspaceRoot: 'C:\\Projects\\Foo',
+      };
+      const bot = definition({ scope: root });
+      store.repo.save(bot, null);
+      const reopened: BotScope = {
+        kind: 'workspace',
+        workspaceRoot: 'c:\\projects\\foo',
+      };
+      expect(store.repo.get(bot.id, reopened)?.definition?.id).toBe(bot.id);
+      expect(
+        store.repo.list(reopened).map((row) => row.definition?.id),
+      ).toEqual([bot.id]);
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original);
+    }
+  });
+
   it('enforces scope/root and existing owner denial without changing records', () => {
     const imageId = randomUUID();
     store.repo.stageAvatar(
@@ -537,6 +560,10 @@ describe('SqliteBotRepository', () => {
     });
     expect(() => store.repo.save(definition(), null)).toThrow(original);
     spy.mockRestore();
+    // The connection is still mid-transaction; refuse every further use of
+    // this handle rather than risk a read seeing the failed write.
+    expect(() => store.repo.get(auto.id, user)).toThrow('unusable');
+    expect(() => store.repo.save(definition(), null)).toThrow('unusable');
     store.raw.exec('ROLLBACK');
   });
 

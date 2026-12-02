@@ -205,6 +205,7 @@ export const BotsGetResultSchema = BotAvailabilitySchema.extend({
   diagnostics: DiagnosticsSchema,
 });
 const CreateEditableSchema = BotEditableSchema.extend({
+  scope: BotScopeSchema.optional(),
   description: z.string().default(''),
   skills: z.array(BotSkillRefSchema).default([]),
   runtime: BotRuntimeSchema.default({ kind: 'default' }),

@@ -14,7 +14,10 @@ import {
   type BotRetention,
   type BotAvatarMediaType,
 } from '@ptah-extension/shared';
-import { SqliteConnectionService } from '../sqlite-connection.service';
+import {
+  SqliteConnectionService,
+  type SqliteDatabase,
+} from '../sqlite-connection.service';
 import { PERSISTENCE_TOKENS } from '../di/tokens';
 import {
   BotRepositoryError,
@@ -62,8 +65,17 @@ const revisionSchema = z.object({
 });
 const DAY = 24 * 60 * 60 * 1000;
 const QUOTA = 20 * 1024 * 1024;
+/**
+ * Storage/lookup key for a workspace scope. Case-folded on win32 so the same
+ * folder reopened under a different path spelling still resolves to the same
+ * row; callers reconstruct the externally visible `scope.workspaceRoot` from
+ * their own authorized (correctly cased) root, never from this key.
+ */
 function root(scope: BotScope): string | null {
-  return scope.kind === 'workspace' ? scope.workspaceRoot : null;
+  if (scope.kind !== 'workspace') return null;
+  return process.platform === 'win32'
+    ? scope.workspaceRoot.toLowerCase()
+    : scope.workspaceRoot;
 }
 function content(definition: BotDefinition): unknown {
   const { revision, updatedAt, ...rest } = definition;
@@ -75,6 +87,8 @@ function content(definition: BotDefinition): unknown {
 @injectable()
 export class SqliteBotRepository implements BotRepository {
   private now: () => number = Date.now;
+  /** Set once a rollback itself fails, leaving the shared connection mid-transaction. */
+  private unusable = false;
   constructor(
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
     private readonly connection: Pick<SqliteConnectionService, 'db'>,
@@ -86,9 +100,23 @@ export class SqliteBotRepository implements BotRepository {
     this.now = options.now;
   }
 
+  /**
+   * Every read and write goes through this getter so a connection left
+   * mid-transaction by a failed rollback (see `atomic()`) cannot be read
+   * from or written to again; the caller gets a clear failure instead of a
+   * partial write that was reported as failed.
+   */
+  private get db(): SqliteDatabase {
+    if (this.unusable)
+      throw new Error(
+        'Bot repository: connection is unusable after a failed rollback.',
+      );
+    return this.connection.db;
+  }
+
   list(scope: BotScope): StoredBot[] {
     this.parse(BotScopeSchema, scope);
-    return this.connection.db
+    return this.db
       .prepare(
         'SELECT * FROM bots WHERE scope_kind = ? AND workspace_root IS ? AND deleted_at IS NULL ORDER BY name, id',
       )
@@ -99,7 +127,7 @@ export class SqliteBotRepository implements BotRepository {
   get(id: string, scope: BotScope): StoredBot | null {
     this.parse(BotIdSchema, id);
     this.parse(BotScopeSchema, scope);
-    const raw = this.connection.db
+    const raw = this.db
       .prepare(
         'SELECT * FROM bots WHERE id = ? AND scope_kind = ? AND workspace_root IS ? AND deleted_at IS NULL',
       )
@@ -109,7 +137,7 @@ export class SqliteBotRepository implements BotRepository {
 
   revisions(id: string, scope: BotScope): (BotRevision | InvalidBotRevision)[] {
     if (!this.get(id, scope)) return [];
-    return this.connection.db
+    return this.db
       .prepare('SELECT * FROM bot_revisions WHERE bot_id = ? ORDER BY revision')
       .all(id)
       .map((raw) => {
@@ -130,13 +158,13 @@ export class SqliteBotRepository implements BotRepository {
     const definition = this.parse(BotDefinitionSchema, input);
     if (expectedRevision !== null) this.parse(RevisionSchema, expectedRevision);
     return this.atomic(() => {
-      const raw = this.connection.db
+      const raw = this.db
         .prepare('SELECT * FROM bots WHERE id = ?')
         .get(definition.id);
       if (raw === undefined) {
         if (expectedRevision !== null || definition.revision !== 1)
           this.fail('conflict');
-        this.connection.db
+        this.db
           .prepare(
             `INSERT INTO bots
           (id, schema_version, revision, definition_json, scope_kind, workspace_root, name, enabled,
@@ -177,7 +205,7 @@ export class SqliteBotRepository implements BotRepository {
         if (isDeepStrictEqual(content(stored.definition), content(definition)))
           return { changed: false, definition: stored.definition };
         if (definition.revision !== current.revision + 1) this.fail('conflict');
-        const changed = this.connection.db
+        const changed = this.db
           .prepare(
             `UPDATE bots SET schema_version = ?, revision = ?, definition_json = ?,
           name = ?, enabled = ?, updated_at = ?, archived_at = ? WHERE id = ? AND revision = ? AND deleted_at IS NULL`,
@@ -201,7 +229,7 @@ export class SqliteBotRepository implements BotRepository {
       ) {
         this.claim(definition.avatar.imageId, definition.id, definition.scope);
       }
-      this.connection.db
+      this.db
         .prepare(
           `INSERT INTO bot_revisions
         (bot_id, revision, schema_version, definition_json, created_at) VALUES (?, ?, ?, ?, ?)`,
@@ -236,15 +264,15 @@ export class SqliteBotRepository implements BotRepository {
       let revisionsRemoved = 0;
       let imagesRemoved = 0;
       if (retention.history === 'purge') {
-        revisionsRemoved = this.connection.db
+        revisionsRemoved = this.db
           .prepare('DELETE FROM bot_revisions WHERE bot_id = ?')
           .run(id).changes;
-        imagesRemoved = this.connection.db
+        imagesRemoved = this.db
           .prepare('DELETE FROM bot_avatar_images WHERE owner_bot_id = ?')
           .run(id).changes;
       }
       const now = this.now();
-      const changed = this.connection.db
+      const changed = this.db
         .prepare(
           `UPDATE bots SET definition_json = NULL, enabled = 0, deleted_at = ?, updated_at = ?,
         revision = revision + 1, retain_memory = ?, retain_history = ?, name = ? WHERE id = ? AND revision = ?`,
@@ -280,13 +308,13 @@ export class SqliteBotRepository implements BotRepository {
       this.fail('invalid');
     return this.atomic(() => {
       const now = this.now();
-      this.connection.db
+      this.db
         .prepare(
           'DELETE FROM bot_avatar_images WHERE owner_bot_id IS NULL AND expires_at <= ?',
         )
         .run(now);
       const total = z.object({ total: integer }).parse(
-        this.connection.db
+        this.db
           .prepare(
             `SELECT COALESCE(SUM(length(bytes)), 0) AS total
         FROM bot_avatar_images WHERE owner_bot_id IS NULL AND scope_kind = ? AND workspace_root IS ?`,
@@ -294,7 +322,7 @@ export class SqliteBotRepository implements BotRepository {
           .get(scope.kind, root(scope)),
       ).total;
       if (total + bytes.length > QUOTA) this.fail('quota');
-      this.connection.db
+      this.db
         .prepare(
           `INSERT INTO bot_avatar_images
         (image_id, media_type, bytes, scope_kind, workspace_root, owner_bot_id, created_at, expires_at)
@@ -322,7 +350,7 @@ export class SqliteBotRepository implements BotRepository {
   readAvatar(imageId: string, scope: BotScope): BotAvatarImage | null {
     this.parse(BotIdSchema, imageId);
     this.parse(BotScopeSchema, scope);
-    const raw = this.connection.db
+    const raw = this.db
       .prepare(
         `SELECT * FROM bot_avatar_images WHERE image_id = ? AND scope_kind = ?
       AND workspace_root IS ? AND (owner_bot_id IS NOT NULL OR expires_at > ?)`,
@@ -342,7 +370,7 @@ export class SqliteBotRepository implements BotRepository {
   private claim(imageId: string, botId: string, scope: BotScope): void {
     const image = this.readAvatar(imageId, scope);
     if (!image) {
-      const raw = this.connection.db
+      const raw = this.db
         .prepare(
           'SELECT scope_kind, workspace_root FROM bot_avatar_images WHERE image_id = ?',
         )
@@ -365,7 +393,7 @@ export class SqliteBotRepository implements BotRepository {
     }
     if (image.ownerBotId !== null && image.ownerBotId !== botId)
       this.fail('scope-denied');
-    this.connection.db
+    this.db
       .prepare(
         'UPDATE bot_avatar_images SET owner_bot_id = ?, expires_at = NULL WHERE image_id = ?',
       )
@@ -422,7 +450,7 @@ export class SqliteBotRepository implements BotRepository {
   }
 
   private atomic<T>(work: () => T): T {
-    const db = this.connection.db;
+    const db = this.db;
     // Acquire the writer reservation before reading CAS/quota state. No retries.
     if (db.inTransaction)
       throw new BotRepositoryError('invalid', 'Nested bot transaction');
@@ -444,6 +472,11 @@ export class SqliteBotRepository implements BotRepository {
                 rollbackError instanceof Error ? rollbackError.name : 'unknown',
             },
           );
+          // The connection is still mid-transaction: a later read on this
+          // handle would see this operation's uncommitted writes even
+          // though it is being reported as failed. Refuse every further
+          // use of it rather than risk a phantom read.
+          if (db.inTransaction) this.unusable = true;
         }
       }
       throw this.normalize(error);
