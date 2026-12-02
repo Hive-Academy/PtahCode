@@ -381,7 +381,7 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
       agentId: 'a1',
     });
   });
-  it('forwards valid taskKind and routingSource through the system CLI branch', async () => {
+  it('forwards taskKind and discards client routingSource through the system CLI branch', async () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
     await buildAgentNamespace(deps).spawn({
@@ -391,11 +391,9 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
       routingSource: 'model',
     });
     expect(mocks.processManager.spawn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        taskKind: 'implement',
-        routingSource: 'model',
-      }),
+      expect.objectContaining({ taskKind: 'implement' }),
     );
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routingSource');
   });
 
   it('delegates to agentProcessManager.spawn and enriches with session/guidance', async () => {
@@ -610,7 +608,7 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
     );
   });
 
-  it('forwards taskKind and routingSource to the SDK handle spawn', async () => {
+  it('forwards taskKind and discards client routingSource for the SDK handle spawn', async () => {
     const { deps, mocks } = makeDeps();
     mocks.registry?.spawnAgent.mockResolvedValue({
       handle: { id: 'h' } as unknown as SdkHandle,
@@ -630,11 +628,9 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
 
     expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({
-        taskKind: 'implement',
-        routingSource: 'model',
-      }),
+      expect.objectContaining({ taskKind: 'implement' }),
     );
+    expect(mocks.processManager.spawnFromSdkHandle.mock.calls[0][1]?.routingSource).toBeUndefined();
   });
 
   it('throws if ptahCliId is set but no registry is wired', async () => {
@@ -898,7 +894,7 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
   it('reads route facts at execution and stamps them on a matching system lane', async () => {
     const { deps, mocks } = makeDeps();
     const spawnFacts = jest.fn().mockReturnValue(facts);
-    deps.getRouteRecordReader = () => ({ spawnFacts });
+    deps.getRouteRecordReader = () => ({ spawnFacts, spawnContext: () => null });
     mocks.processManager.executeSpawn.mockResolvedValue({ agentId: 'a' });
     const admission = { agentId: 'a' };
     mocks.processManager.beginSpawn.mockReturnValue(admission);
@@ -922,7 +918,7 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     ['other lane', { ...facts, laneId: 'claude' }],
   ])('spawns without facts for %s and logs only IDs', async (_name, lookup) => {
     const { deps, mocks } = makeDeps();
-    deps.getRouteRecordReader = () => ({ spawnFacts: () => lookup });
+    deps.getRouteRecordReader = () => ({ spawnFacts: () => lookup, spawnContext: () => null });
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
 
     await buildAgentNamespace(deps).spawn({ task: 't', cli: 'codex', route });
@@ -939,20 +935,23 @@ describe('buildAgentNamespace — spawn (route facts)', () => {
     const { deps, mocks } = makeDeps();
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
     const namespace = buildAgentNamespace(deps);
-    const request = { task: 't', cli: 'codex', routeFacts: facts } satisfies SpawnAgentRequest;
+    const request = { task: 't', cli: 'codex', routingSource: 'model',
+      routeFacts: { ...facts, pinOverride: true } } as const;
 
     namespace.beginSpawn(request);
     expect(await namespace.spawn(request)).not.toHaveProperty('routing');
 
     expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
     expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routingSource');
+    expect(mocks.processManager.beginSpawn.mock.calls[0][0]).not.toHaveProperty('routingSource');
     expect(mocks.warn).not.toHaveBeenCalled();
   });
 
   it('uses the configured Ptah CLI ID to match route facts', async () => {
     const { deps, mocks } = makeDeps();
     const ptahCliFacts = { ...facts, laneId: 'agent-a' };
-    deps.getRouteRecordReader = () => ({ spawnFacts: () => ptahCliFacts });
+    deps.getRouteRecordReader = () => ({ spawnFacts: () => ptahCliFacts, spawnContext: () => null });
     mockPtahCliSpawn(mocks);
     mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'a' });
 
@@ -2534,4 +2533,46 @@ describe('buildAgentNamespace — spawn timing', () => {
     expect(timing.roleMs).toBeNull();
     expect(timing.namespaceResolutionMs).not.toBeNull();
   });
+});
+
+it('ignores mismatched trusted context even when it carries a pin override', async () => {
+  const { deps, mocks } = makeDeps();
+  const resolveModel = jest.fn().mockReturnValue('runtime-default');
+  deps.resolveModel = resolveModel;
+  mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
+  const namespace = buildAgentNamespace(deps);
+  const route = { routeId: 'original', phaseId: 'review' };
+  const request = { task: 't', cli: 'codex', route } satisfies SpawnAgentRequest;
+  await spawnRouteContext.run({
+    facts: { ...route, laneId: 'claude', model: 'wrong', effort: 'high', source: 'pin',
+      decisionModel: null, proposalConfidence: null, pinOverride: true },
+    alternative: null,
+  }, async () => {
+    expect(namespace.spawnLimitModel?.(request)).toBe('runtime-default');
+    await namespace.spawn(request);
+  });
+  expect(resolveModel).toHaveBeenCalledWith('codex', undefined, undefined, undefined);
+  expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('routeFacts');
+});
+
+it('keeps trusted override facts separate from the caller model and effort for preview and execution', async () => {
+  const { deps, mocks } = makeDeps();
+  const resolveModel = jest.fn().mockReturnValue('explicit-model');
+  deps.resolveModel = resolveModel;
+  mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' });
+  const namespace = buildAgentNamespace(deps);
+  const route = { routeId: 'original', phaseId: 'review' };
+  const request = { task: 't', cli: 'codex', route, model: 'explicit-model', effort: 'low' } satisfies SpawnAgentRequest;
+  const facts = {
+    ...route, laneId: 'codex', source: 'pin', model: 'routed-model', effort: 'high', routedEffort: 'high',
+    decisionModel: null, proposalConfidence: null, pinOverride: true, spawnRoutingPolicy: 'enforce',
+  } as const;
+  await spawnRouteContext.run({ facts, alternative: null }, async () => {
+    expect(namespace.spawnLimitModel?.(request)).toBe('explicit-model');
+    await namespace.spawn(request);
+  });
+  expect(resolveModel).toHaveBeenCalledWith('codex', 'explicit-model', undefined, facts);
+  expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'explicit-model', effort: 'low', routeFacts: facts, routingSource: 'pin',
+  }));
 });

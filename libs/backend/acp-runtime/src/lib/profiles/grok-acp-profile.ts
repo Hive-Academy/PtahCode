@@ -129,6 +129,8 @@ function describeModelSource(source: AcpModelSource | undefined): string {
   switch (source) {
     case 'request':
       return 'the spawn request';
+    case 'route':
+      return 'the spawn route';
     case 'setting':
       return 'the `agentOrchestration.grokModel` setting';
     case 'ptah-default':

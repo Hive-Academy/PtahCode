@@ -26,11 +26,16 @@
  * Logs carry the tab id, the stage and an error class, never text.
  */
 import { inject, injectable } from 'tsyringe';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
   type NextTurnReminderQueue,
+  type PlanApprovedCallbackRegistry,
+  type PostToolUseCallbackRegistry,
+  type ReminderTicket,
   type SdkAdapterEvents,
   type SdkAdapterTurnEndedEvent,
   type SessionEndCallbackRegistry,
@@ -48,16 +53,32 @@ import {
   type PreflightReuseCache,
   type RouteCandidateSource,
   type RouteDecideService,
+  type RouteDecideArgs,
   type ScopeAssessment,
   type ScopeCheckService,
   type ScopeConversation,
 } from '@ptah-extension/lane-routing';
 import { buildRouteCandidateSource, IDE_CAPABILITIES_TOKEN } from '@ptah-extension/vscode-lm-tools';
-import { loggableErrorName } from '@ptah-extension/shared';
+import {
+  BATCHES_FILE,
+  CARRIER_FILE,
+  IMPLEMENTATION_PLAN_FILE,
+  LEGACY_BATCHES_FILE,
+  SPEC_ROOT_SEGMENTS,
+  loggableErrorName,
+} from '@ptah-extension/shared';
+import { SESSION_ORGANIZATION_TOKENS, type SessionOrganizationService } from '@ptah-extension/session-organization';
+import { TASK_SPECS_TOKENS, parseTaskFile, type TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
+import { Gate01Runner } from './gate01.runner';
+import {
+  extractPhases, normalizePlan, planHash, resolveSpecFile, sameCanonicalRoot, specFileParts,
+} from './gate01-plan';
 import {
   ROUTING_NUDGE_TEXT,
   formatRoutingReminder,
+  formatGateReminder,
   reminderLabels,
+  type ReminderLabels,
 } from './routing-reminder.format';
 
 const MAX_TABS = 200;
@@ -68,6 +89,19 @@ const ASSISTANT_REPLY_CAP = 1500;
 const ROUTED_SCOPE_CAP = 1200;
 /** Owner tag of this coordinator's entries in the next-turn reminder queue. */
 const REMINDER_OWNER = 'host-routing';
+const GATE_OWNER = 'host-routing-gate';
+const YIELD_TO_GATE = { yieldTo: [GATE_OWNER] };
+
+type GateResultHandle = Awaited<ReturnType<RouteDecideService['decideHostGate']>>;
+type GateJob = {
+  readonly args: Extract<RouteDecideArgs, { stage: 'gate-0.1' }>;
+  readonly taskId: string | null;
+  readonly scopeRevision: number;
+};
+type GateTrigger =
+  | { kind: 'approval'; plan: string }
+  | { kind: 'task'; taskId: string; root: string; triggerFile?: string };
+type ActiveGateRoute = Pick<GateJob, 'taskId' | 'scopeRevision'> & { routeId: string };
 
 export interface AdmitUserTurnInput {
   readonly tabId: string;
@@ -80,6 +114,7 @@ type HostRoutingStage =
   | 'admit'
   | 'scope'
   | 'pre-flight'
+  | 'gate-0.1'
   | 'candidates'
   | 'turn-ended'
   | 'session-alias'
@@ -106,18 +141,27 @@ interface TabRoutingState {
   previousUserTurn: string | null;
   lastAssistantReply: string | null;
   latestSessionKey: string;
+  workspaceRoot?: string;
+  gate?: Gate01Runner<GateJob, GateResultHandle>;
+  gateTicket?: ReminderTicket;
+  gateRoute?: ActiveGateRoute;
+  gateSequence?: number;
+  lastLabels?: ReminderLabels;
 }
 
 type ScopeCheck = Pick<ScopeCheckService, 'assess'>;
-type RouteDecide = Pick<RouteDecideService, 'decide' | 'rankReminderRoster' | 'clearRouteRecords'>;
+type RouteDecide = Pick<RouteDecideService, 'decide' | 'rankReminderRoster' | 'clearRouteRecords'> &
+  Partial<Pick<RouteDecideService, 'decideHostGate' | 'clearRoute'>>;
 type ReuseCache = Pick<
   PreflightReuseCache,
   'beginTurn' | 'confirmRevision' | 'markUnknown' | 'put' | 'clear'
 >;
 type ReminderQueue = Pick<
   NextTurnReminderQueue,
-  'put' | 'discard' | 'discardOwned' | 'gateOwner'
->;
+  'discard' | 'discardOwned' | 'gateOwner'
+> & Partial<Pick<NextTurnReminderQueue, 'discardTicket' | 'onRemoved'>> & {
+  put(...args: Parameters<NextTurnReminderQueue['put']>): ReminderTicket | null | void;
+};
 type TurnEvents = Pick<SdkAdapterEvents, 'onTurnEnded'>;
 type SessionIdRegistry = Pick<SessionIdResolvedCallbackRegistry, 'register'>;
 /** The slice of `PtahAPIBuilder` the candidate source reads. */
@@ -128,6 +172,8 @@ export interface CandidateApiBuilder {
 @injectable()
 export class HostRoutingCoordinator {
   private readonly tabs = new Map<string, TabRoutingState>();
+  // Physical dispatches survive revision changes, resets and tab eviction.
+  private readonly outstandingPreflights = new Map<string, Set<Promise<void>>>();
   /** SDK session id → tab id. */
   private readonly aliases = new Map<string, string>();
   private readonly releases: Array<() => void> = [];
@@ -164,6 +210,14 @@ export class HostRoutingCoordinator {
     private readonly ideCapabilities?: object,
     @inject(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY, { isOptional: true })
     sessionEnds?: Pick<SessionEndCallbackRegistry, 'register'>,
+    @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, { isOptional: true })
+    planApprovals?: Pick<PlanApprovedCallbackRegistry, 'register'>,
+    @inject(SDK_TOKENS.SDK_POST_TOOL_USE_CALLBACK_REGISTRY, { isOptional: true })
+    postTool?: Pick<PostToolUseCallbackRegistry, 'register'>,
+    @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, { isOptional: true })
+    taskTransitions?: Pick<TaskStatusTransitionRegistry, 'register'>,
+    @inject(SESSION_ORGANIZATION_TOKENS.SERVICE, { isOptional: true })
+    private readonly organization?: Pick<SessionOrganizationService, 'queryWorkspace'>,
   ) {
     this.lastConfigGeneration = setting.getConfigurationGeneration();
     const settingChanges = setting.onDidChange(() => this.onSettingChanged());
@@ -182,6 +236,38 @@ export class HostRoutingCoordinator {
         events.onTurnEnded((event) => this.onTurnEnded(event)),
       );
     }
+    if (queue.onRemoved && queue.discardTicket && routeDecide.decideHostGate) {
+      this.releases.push(queue.gateOwner(GATE_OWNER, (generation) =>
+        setting.isEnabled() && generation === setting.getConfigurationGeneration(),
+      ));
+      this.releases.push(queue.onRemoved(GATE_OWNER, ({ ticket, reason }) => {
+        for (const state of this.tabs.values()) {
+          if (state.gateTicket !== ticket) continue;
+          state.gateTicket = undefined;
+          if (reason !== 'drained') this.clearGateRoute(state);
+          break;
+        }
+      }));
+      if (planApprovals) this.releases.push(planApprovals.register(({ sessionId, tabId, plan }) =>
+        this.admitGate(sessionId, { kind: 'approval', plan }, tabId),
+      ));
+      if (taskTransitions) this.releases.push(taskTransitions.register(({ sessionId, workspaceRoot, taskId }) =>
+        this.admitGate(sessionId, { kind: 'task', taskId, root: workspaceRoot }),
+      ));
+      if (postTool) this.releases.push(postTool.register((event) => {
+        const tab = this.tabs.get(this.aliases.get(event.sessionId) ?? event.sessionId);
+        if (!tab) return;
+        tab.workspaceRoot ??= event.workspaceRoot;
+        if (!event.success || (event.toolName !== 'Write' && event.toolName !== 'Edit')) return;
+        const input = event.toolInput;
+        if (!input || typeof input !== 'object' || !('file_path' in input) || typeof input.file_path !== 'string') return;
+        const parts = specFileParts(event.workspaceRoot, input.file_path);
+        if (parts?.[1] !== BATCHES_FILE && parts?.[1] !== LEGACY_BATCHES_FILE) return;
+        this.admitGate(event.sessionId, {
+          kind: 'task', root: event.workspaceRoot, taskId: parts[0], triggerFile: input.file_path,
+        });
+      }));
+    }
     if (sessionEnds) {
       this.releases.push(sessionEnds.register(({ sessionId }) => {
         const tabId = this.aliases.get(sessionId) ?? sessionId;
@@ -191,13 +277,16 @@ export class HostRoutingCoordinator {
           this.aliases.delete(sessionId);
           return;
         }
-        this.routeDecide.clearRouteRecords(tabId);
+        state.gate?.endSession();
+        this.clearGateReminder(state);
+        const routeKeys = new Set([tabId, sessionId]);
         for (const [alias, owner] of this.aliases) {
           if (owner !== tabId) continue;
-          if (alias !== tabId) this.routeDecide.clearRouteRecords(alias);
+          routeKeys.add(alias);
           this.queue.discard(alias, REMINDER_OWNER);
           this.aliases.delete(alias);
         }
+        for (const key of routeKeys) this.routeDecide.clearRouteRecords(key);
         this.discardQueued(tabId, state);
         this.cache?.markUnknown(tabId);
         this.tabs.delete(tabId);
@@ -208,6 +297,155 @@ export class HostRoutingCoordinator {
         sessionIds.register((payload) => this.onSessionIdResolved(payload)),
       );
     }
+  }
+
+  private admitGate(sessionId: string, trigger: GateTrigger, tabHint?: string): void {
+    const tabId = this.aliases.get(sessionId) ?? tabHint ?? sessionId;
+    try {
+      this.syncConfig();
+      const state = this.tabs.get(tabId);
+      if (!state || !this.setting.isEnabled()) return;
+      const root = state.workspaceRoot;
+      if (trigger.kind === 'task' && !root) {
+        this.discarded(tabId, 'gate-0.1', 'root-unknown');
+        return;
+      }
+      const revision = state.revision;
+      const configGeneration = this.setting.getConfigurationGeneration();
+      const runner = state.gate ??= new Gate01Runner({
+        enabled: () => this.tabs.get(tabId) === state && this.setting.isEnabled() &&
+          this.lastConfigGeneration === this.setting.getConfigurationGeneration(),
+        invoke: (job, modelBudget) => {
+          if (state.gateTicket !== undefined) this.clearGateReminder(state);
+          const decide = this.routeDecide.decideHostGate;
+          if (!decide) throw new Error('Host Gate 0.1 is unavailable');
+          return decide.call(this.routeDecide, job.args, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE, { modelBudget });
+        },
+        publish: (gate, job) => {
+          if (!gate.result.roster.length) {
+            this.reportFailure(tabId, 'gate-0.1', new Error('Empty gate roster'));
+            return;
+          }
+          const kinds = new Map(job.args.phases.map(({ id, kind }) => [id, kind]));
+          const text = formatGateReminder(gate.routeId, gate.result.roster.map((row) => ({
+            ...row, kind: kinds.get(row.phaseId) ?? 'unknown',
+          })));
+          gate.publish(state.latestSessionKey);
+          const ticket = this.queue.put(state.latestSessionKey, text, GATE_OWNER, this.setting.getConfigurationGeneration());
+          if (typeof ticket !== 'number') {
+            this.routeDecide.clearRoute?.(gate.routeId);
+            return;
+          }
+          state.gateTicket = ticket;
+          state.gateRoute = { routeId: gate.routeId, taskId: job.taskId, scopeRevision: job.scopeRevision };
+          state.gateSequence = (state.gateSequence ?? 0) + 1;
+        },
+        report: (reason, error) => {
+          if (reason === 'failed') this.reportFailure(tabId, 'gate-0.1', error);
+          else this.discarded(tabId, 'gate-0.1', reason);
+        },
+      });
+      runner.admit(async () => {
+        const taskId = trigger.kind === 'task' ? trigger.taskId : this.linkedTask(tabId, state, sessionId) ?? null;
+        const load = async (candidate: string) => {
+          if (!root) return null;
+          const resolved = await resolveSpecFile(root, candidate);
+          if ('reason' in resolved) {
+            this.discarded(tabId, 'gate-0.1', resolved.reason);
+            return null;
+          }
+          try {
+            return await readFile(resolved.path, 'utf8');
+          } catch (error) {
+            if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+              this.discarded(tabId, 'gate-0.1', 'plan-missing');
+              return null;
+            }
+            throw error;
+          }
+        };
+        const carrier = (name: string) => resolve(
+          root ?? '',
+          ...SPEC_ROOT_SEGMENTS, taskId ?? '', name,
+        );
+        // T2 contract (R2-6): containment is checked against the canonical session root, so a
+        // task status change written under another root (for example `ptah_task_update` with a
+        // `worktreePath` that is not this session's cwd) does not start Gate 0.1. It is discarded
+        // as `root-mismatch`, distinct from a rejected path.
+        if (trigger.kind === 'task' && !trigger.triggerFile && root && root !== trigger.root &&
+          !(await sameCanonicalRoot(root, trigger.root))) {
+          this.discarded(tabId, 'gate-0.1', 'root-mismatch');
+          return null;
+        }
+        if (trigger.kind === 'task' && trigger.triggerFile && root) {
+          const resolved = await resolveSpecFile(root, resolve(trigger.root, trigger.triggerFile));
+          if ('reason' in resolved) {
+            this.discarded(tabId, 'gate-0.1', resolved.reason);
+            return null;
+          }
+        }
+        const text = trigger.kind === 'approval' ? trigger.plan : await load(carrier(IMPLEMENTATION_PLAN_FILE));
+        if (text === null) return null;
+        const normalized = normalizePlan(text);
+        if (!normalized.trim()) {
+          this.discarded(tabId, 'gate-0.1', 'plan-missing');
+          return null;
+        }
+        const labels = state.lastLabels;
+        let taskType = labels?.taskType.value;
+        if (taskId) {
+          const task = await load(carrier(CARRIER_FILE));
+          const parsed = task === null ? null : parseTaskFile(taskId, task);
+          taskType = parsed?.kind === 'task' ? parsed.task.type ?? undefined : undefined;
+        }
+        if (!taskType || !labels) {
+          this.discarded(tabId, 'gate-0.1', 'labels-missing');
+          return null;
+        }
+        if (configGeneration !== this.setting.getConfigurationGeneration()) return null;
+        const { phases } = extractPhases(normalized, () => this.discarded(tabId, 'gate-0.1', 'duplicate-phase-id'));
+        return {
+          hash: planHash(normalized),
+          job: { args: { stage: 'gate-0.1', request: normalized.slice(0, 8000), taskType, depth: labels.depth.value, phases }, taskId, scopeRevision: revision },
+        };
+      }, this.outstandingPreflights.has(tabId));
+    } catch (error) {
+      this.reportFailure(tabId, 'gate-0.1', error);
+    }
+  }
+
+  private linkedTask(tabId: string, state: TabRoutingState, sessionId = state.latestSessionKey): string | null | undefined {
+    if (!state.workspaceRoot || !this.organization) return undefined;
+    try {
+      const tasks = this.organization.queryWorkspace(state.workspaceRoot).get(sessionId)?.tasks;
+      if (!tasks) return undefined;
+      return tasks.find(({ role }) => role === 'primary')?.taskId ?? tasks[0]?.taskId ?? null;
+    } catch {
+      // degradation-audit: reported - Routing records the failed task lookup as a discarded gate event.
+      this.discarded(tabId, 'gate-0.1', 'task-lookup-failed');
+      return undefined;
+    }
+  }
+
+  private gateSuppresses(tabId: string, state: TabRoutingState): boolean {
+    const route = state.gateRoute;
+    if (!route) return false;
+    const task = route.taskId === null ? undefined : this.linkedTask(tabId, state);
+    if (task === undefined ? state.revision === route.scopeRevision : task === route.taskId) return true;
+    state.gateRoute = undefined;
+    return false;
+  }
+
+  private clearGateRoute(state: TabRoutingState): void {
+    if (!state.gateRoute) return;
+    this.routeDecide.clearRoute?.(state.gateRoute.routeId);
+    state.gateRoute = undefined;
+  }
+
+  private clearGateReminder(state: TabRoutingState): void {
+    if (state.gateTicket !== undefined) this.queue.discardTicket?.(state.gateTicket);
+    state.gateTicket = undefined;
+    this.clearGateRoute(state);
   }
 
   /**
@@ -267,10 +505,11 @@ export class HostRoutingCoordinator {
   /** Keeps the assistant's last reply for the next scope check. */
   onTurnEnded(event: SdkAdapterTurnEndedEvent): void {
     try {
-      if (event.lastAssistantMessage === null) return;
-      const tabId = this.aliases.get(event.sessionId);
-      const state = tabId === undefined ? undefined : this.tabs.get(tabId);
+      const tabId = this.aliases.get(event.sessionId) ?? event.sessionId;
+      const state = this.tabs.get(tabId);
       if (!state) return;
+      state.workspaceRoot = event.cwd;
+      if (event.lastAssistantMessage === null) return;
       state.lastAssistantReply = event.lastAssistantMessage.slice(
         0,
         ASSISTANT_REPLY_CAP,
@@ -281,6 +520,10 @@ export class HostRoutingCoordinator {
   }
 
   dispose(): void {
+    for (const state of this.tabs.values()) {
+      state.gate?.endSession();
+      this.clearGateReminder(state);
+    }
     for (const release of this.releases.splice(0)) release();
     this.tabs.clear();
     this.aliases.clear();
@@ -388,12 +631,7 @@ export class HostRoutingCoordinator {
       return;
     }
     if (state.nudgedRevision === revision) return;
-    this.queue.put(
-      state.latestSessionKey,
-      ROUTING_NUDGE_TEXT,
-      REMINDER_OWNER,
-      configGeneration,
-    );
+    this.putPreflightReminder(state.latestSessionKey, ROUTING_NUDGE_TEXT, configGeneration);
     state.nudgedRevision = revision;
   }
 
@@ -405,12 +643,14 @@ export class HostRoutingCoordinator {
     revision: number,
     conversation: ScopeConversation,
   ): void {
+    if (state.gate?.blocksPreflight || state.gateTicket !== undefined) return;
     if (state.inFlight?.revision === revision) return;
     if (state.attemptedRevision === revision) return;
     state.attemptedRevision = revision;
 
     const request = buildPreflightScopeSummary(conversation);
     const fingerprint = JSON.stringify(this.decisionConfig.getSelection());
+    const gateSequence = state.gateSequence ?? 0;
     const source = this.routeCandidateSource();
     const settle = (outcome: PreflightOutcome, own: Promise<void>): Promise<void> =>
       this.settlePreflight(
@@ -424,12 +664,19 @@ export class HostRoutingCoordinator {
           ...outcome,
           request,
           fingerprint,
+          gateSequence,
         },
       );
+    const outstanding = this.outstandingPreflights.get(tabId) ?? new Set<Promise<void>>();
+    this.outstandingPreflights.set(tabId, outstanding);
     const promise: Promise<void> = this.requestPreflight(request, source).then(
       (result) => settle({ result }, promise),
       (error: unknown) => settle({ error }, promise),
-    );
+    ).finally(() => {
+      outstanding.delete(promise);
+      if (outstanding.size === 0) this.outstandingPreflights.delete(tabId);
+    });
+    outstanding.add(promise);
     state.inFlight = { revision, promise };
   }
 
@@ -486,7 +733,7 @@ export class HostRoutingCoordinator {
         });
         return;
       }
-      const delivered = await this.queueReminder(tabId, state, epoch, configGeneration, outcome.request, outcome.result);
+      const delivered = await this.queueReminder(tabId, state, epoch, configGeneration, outcome.request, outcome.result, outcome.gateSequence);
       if (this.tabs.get(tabId) !== state || state.epoch !== epoch || state.revision !== revision) return;
       if (!delivered) {
         state.attemptedRevision = null;
@@ -511,12 +758,15 @@ export class HostRoutingCoordinator {
     configGeneration: number,
     request: string,
     result: PreflightResult | null,
+    gateSequence = state.gateSequence ?? 0,
   ): Promise<boolean> {
     const generation = state.generation;
     if (state.reminderGeneration === generation) return false;
     const labels = reminderLabels(result, classifyByRules(request));
     if (!labels) return false;
+    state.lastLabels = labels;
     state.reminderGeneration = generation;
+    if (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0)) return true;
     const confidences = [result?.taskType.modelProposal?.confidence, result?.depth.modelProposal?.confidence]
       .filter((value): value is number => typeof value === 'number');
     const rank = (sessionId: string): Promise<RouteRef | null> => this.routeDecide.rankReminderRoster({
@@ -542,19 +792,34 @@ export class HostRoutingCoordinator {
           this.reportFailure(tabId, 'candidates', error);
         }
         const displaced = state.latestSessionKey !== sessionId;
-        if (displaced) this.routeDecide.clearRouteRecords(sessionId);
+        if (displaced) {
+          if (route && this.routeDecide.clearRoute) this.routeDecide.clearRoute(route.routeId);
+          else if (!this.routeDecide.clearRoute) this.routeDecide.clearRouteRecords(sessionId);
+        }
         this.syncConfig();
         if (this.tabs.get(tabId) !== state || state.epoch !== epoch ||
             state.generation !== generation || !this.setting.isEnabled() ||
             this.setting.getConfigurationGeneration() !== configGeneration) return false;
         if (displaced) continue;
-        this.queue.put(sessionId, formatRoutingReminder(labels, route), REMINDER_OWNER, configGeneration);
+        if (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0)) {
+          if (route) this.routeDecide.clearRoute?.(route.routeId);
+          return true;
+        }
+        this.putPreflightReminder(sessionId, formatRoutingReminder(labels, route), configGeneration);
         return true;
       }
     } catch (error: unknown) {
       this.reportFailure(tabId, 'pre-flight', error);
     }
     return false;
+  }
+
+  private putPreflightReminder(sessionKey: string, text: string, generation: number): void {
+    if (this.queue.onRemoved) {
+      this.queue.put(sessionKey, text, REMINDER_OWNER, generation, YIELD_TO_GATE);
+    } else {
+      this.queue.put(sessionKey, text, REMINDER_OWNER, generation);
+    }
   }
 
   /** Built once; a failed build is not kept, so the next pre-flight retries. */
@@ -582,6 +847,8 @@ export class HostRoutingCoordinator {
     state.epoch += 1;
     this.cache?.markUnknown(tabId);
     this.discardQueued(tabId, state);
+    state.gate?.reset();
+    this.clearGateReminder(state);
     state.inFlight = null;
     state.attemptedRevision = null;
     state.routedRevision = null;
@@ -698,6 +965,7 @@ type PreflightOutcome =
 type SettledPreflight = PreflightOutcome & {
   readonly request: string;
   readonly fingerprint: string;
+  readonly gateSequence: number;
 };
 
 /** Used only if the API cannot be built; pre-flight never reads candidates. */

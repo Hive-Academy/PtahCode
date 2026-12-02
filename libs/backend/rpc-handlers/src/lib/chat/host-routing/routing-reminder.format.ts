@@ -1,6 +1,7 @@
 import { routeSurfaceRequest } from '@ptah-extension/agent-sdk';
 import {
   REMINDER_PHASES,
+  type ChosenEntry,
   type PreflightResult,
   type RankReminderInput,
   type RouteRef,
@@ -8,6 +9,38 @@ import {
 } from '@ptah-extension/lane-routing';
 
 export const ROUTING_REMINDER_MAX_LENGTH = 600;
+
+type GateReminderRow = {
+  readonly phaseId: string;
+  readonly kind: string;
+} & (
+  | { readonly status: 'unavailable' }
+  | { readonly status: 'chosen'; readonly executor: Pick<ChosenEntry['executor'], 'kind' | 'id' | 'role' | 'phaseKind'> }
+);
+
+export function formatGateReminder(routeId: string, rows: readonly GateReminderRow[]): string {
+  const heading = `Routing: Gate 0.1 route for the approved plan. Pass route {routeId:"${routeId}", phaseId} to ptah_agent_spawn.`;
+  const kept: string[] = [];
+  let reminder = rows.length ? `${heading} +${rows.length} more` : heading;
+  for (const [index, row] of rows.entries()) {
+    let label = 'unavailable';
+    if (row.status === 'chosen') {
+      const executor = row.executor;
+      switch (executor.kind) {
+        case 'lane': label = executor.id.slice(0, 32); break;
+        case 'subagent': label = `subagent:${executor.role ?? executor.phaseKind}`; break;
+        case 'child-session': label = 'child-session'; break;
+      }
+    }
+    kept.push(`${row.phaseId} ${row.kind}=${label}`);
+    const remaining = rows.length - index - 1;
+    const tail = remaining ? ` +${remaining} more` : '';
+    const candidate = `${heading} Roster: ${kept.join('; ')}${tail}`;
+    if (candidate.length > ROUTING_REMINDER_MAX_LENGTH) break;
+    reminder = candidate;
+  }
+  return reminder;
+}
 export const ROUTING_NUDGE_TEXT =
   'Routing: the engineering scope does not look settled yet. Confirm the goal and boundaries with the user before planning.';
 

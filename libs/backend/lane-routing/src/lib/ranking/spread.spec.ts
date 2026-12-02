@@ -9,6 +9,7 @@ import {
   type RotationState,
 } from './rotation.store';
 import {
+  orderCappedOptions,
   spread,
   type RankedCandidate,
   type SpreadInput,
@@ -65,6 +66,38 @@ function pickId(result: SpreadResult): string {
 function ids(result: SpreadResult): string[] {
   return result.ranking.map((entry) => entry.candidate.id);
 }
+
+it('scores legacy room and no-usage-source equally and excludes at-limit', () => {
+  const unknown = lane('unknown', 'unknown');
+  const noSource: LaneCandidate = {
+    ...unknown,
+    id: 'no-source',
+    limitEvidence: { lookup: 'ok', state: 'unknown', status: 'no-usage-source', readAt: null },
+  };
+  const result = decide([
+    ranked('room', 50),
+    { candidate: noSource, score: 50 },
+    { candidate: unknown, score: 50 },
+    ranked('blocked', 50, 'at-limit'),
+  ]);
+  expect(result.rankingByTotal.map(({ candidate, total }) => [candidate.id, total]))
+    .toEqual([['room', 50], ['no-source', 50], ['unknown', 45]]);
+});
+
+it('rotates six equal primaries through a cap of four and protects strictly higher totals', () => {
+  const peers = ['f', 'e', 'd', 'c', 'b', 'a'].map((laneId) => ({ laneId, score: 80 }));
+  let last: string | null = null;
+  const offered = new Set<string>();
+  for (let round = 0; round < peers.length; round++) {
+    const cut: ReturnType<typeof orderCappedOptions<(typeof peers)[number]>> = orderCappedOptions(peers, 4, last);
+    expect(cut.options).toHaveLength(4);
+    for (const row of cut.options) offered.add(row.laneId);
+    last = cut.firstBoundaryId ?? null;
+  }
+  expect(offered.size).toBe(6);
+  expect(orderCappedOptions([{ laneId: 'low', score: 79 }, ...peers], 2, 'c').options)
+    .toEqual([{ laneId: 'd', score: 80 }, { laneId: 'e', score: 80 }]);
+});
 
 describe('spread requirement 7.1', () => {
   it('keeps the first tie-break pick and cursor when rotation is disabled', () => {

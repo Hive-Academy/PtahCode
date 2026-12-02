@@ -89,7 +89,7 @@ export type SkillDraftMode = 'preview' | 'edit';
           </label>
           <label class="block text-sm">
             Skill content
-            <textarea ptahTextarea class="min-h-40 w-full" [readOnly]="busy()" [ngModel]="draft().body"
+            <textarea ptahTextarea rows="10" class="w-full" [readOnly]="busy()" [ngModel]="draft().body"
               (ngModelChange)="updateDraft('body', $event)"></textarea>
           </label>
         } @else {

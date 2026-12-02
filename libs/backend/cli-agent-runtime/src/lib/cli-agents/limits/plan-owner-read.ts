@@ -61,6 +61,11 @@ export const NO_OPEN_SESSION: {
   unavailableReason: 'no-open-session',
 };
 
+export const NO_USAGE_SOURCE = {
+  kind: 'known',
+  status: 'no-usage-source',
+} as const satisfies PlanOwnerReadPlan;
+
 /** The immutable launch binding a session record carries; no directory. */
 export interface PlanOwnerSourceBinding {
   readonly provider: string;

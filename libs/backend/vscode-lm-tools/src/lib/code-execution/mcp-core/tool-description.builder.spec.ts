@@ -43,6 +43,16 @@ import {
   type LanguageCapability,
 } from '@ptah-extension/workspace-intelligence';
 import type { MCPToolDefinition } from '../types';
+import type { McpCallerBinding } from '@ptah-extension/platform-core';
+import {
+  buildToolDefinitions,
+  composeEffectiveToolList,
+} from './effective-tool-list';
+import { buildMcpMvpTools } from '../mcp-stdio/tool-builders';
+import {
+  INSPECT_GIT_BASE_PATTERN,
+  INSPECT_GIT_BASE_PATTERN_SOURCE,
+} from './nav/inspect-base-pattern';
 
 describe('task create request identity', () => {
   it('advertises an optional request ID for retry reconciliation', () => {
@@ -959,4 +969,128 @@ describe('harness install tools — workspace scope is the default', () => {
       (tool.inputSchema as { required: string[] }).required,
     ).toEqual(['serverName', 'config']);
   });
+});
+
+describe('advertised tool schemas are RE2-portable', () => {
+  /** Lookaround and Unicode property classes that Go RE2 rejects. */
+  const NON_PORTABLE = ['(?=', '(?!', '(?<=', '(?<!', '\\p{'] as const;
+
+  /** Every `pattern` string in a schema, with its JSON path. */
+  function collectPatterns(
+    node: unknown,
+    at: string,
+    found: Array<{ path: string; pattern: string }>,
+  ): void {
+    if (Array.isArray(node)) {
+      node.forEach((child, index) => collectPatterns(child, `${at}[${index}]`, found));
+      return;
+    }
+    if (node === null || typeof node !== 'object') return;
+    for (const [key, child] of Object.entries(node)) {
+      if (key === 'pattern' && typeof child === 'string') {
+        found.push({ path: `${at}.pattern`, pattern: child });
+      } else {
+        // Covers properties, items, anyOf/oneOf/allOf, patternProperties,
+        // additionalProperties, $defs and any other nested schema.
+        collectPatterns(child, `${at}.${key}`, found);
+      }
+    }
+  }
+
+  function nonPortablePatterns(tools: readonly MCPToolDefinition[]): string[] {
+    const offenders: string[] = [];
+    for (const tool of tools) {
+      const found: Array<{ path: string; pattern: string }> = [];
+      collectPatterns(tool.inputSchema, 'inputSchema', found);
+      for (const { path, pattern } of found) {
+        if (NON_PORTABLE.some((token) => pattern.includes(token))) {
+          offenders.push(`${tool.name} ${path}: ${pattern}`);
+        }
+      }
+    }
+    return offenders;
+  }
+
+  const laneBinding: McpCallerBinding = {
+    kind: 'agent',
+    agentId: 'lane-1',
+    capability: 'privileged',
+    toolProfile: 'coding',
+  };
+
+  const toolSets: ReadonlyArray<[string, () => readonly MCPToolDefinition[]]> = [
+    ['every host tool (apps profile, IDE capabilities)', () => buildToolDefinitions({ hasIDECapabilities: true })],
+    ['the stdio tools/list catalog', () => buildMcpMvpTools()],
+    ['the provider-lane coding toolbox', () =>
+      composeEffectiveToolList({ kind: 'agent' }, 'coding', 'privileged', laneBinding, { hasIDECapabilities: false })],
+    ['the lane-report toolbox', () =>
+      composeEffectiveToolList({ kind: 'agent' }, 'coding', 'lane-report', { ...laneBinding, capability: 'lane-report' }, {})],
+  ];
+
+  it.each(toolSets)('%s advertises no lookaround or \\p{} pattern', (_label, build) => {
+    const tools = build();
+    expect(tools.length).toBeGreaterThan(0);
+    expect(nonPortablePatterns(tools)).toEqual([]);
+  });
+
+  it('the walker reports nested offenders with tool name and schema path', () => {
+    const offenders = nonPortablePatterns([
+      {
+        name: 'probe',
+        description: 'probe',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            list: { type: 'array', items: { anyOf: [{ type: 'string', pattern: '^(?!x)a$' }] } },
+            word: { type: 'string', pattern: '^\\p{L}+$' },
+          },
+        },
+      } as MCPToolDefinition,
+    ]);
+    expect(offenders).toEqual([
+      'probe inputSchema.properties.list.items.anyOf[0].pattern: ^(?!x)a$',
+      'probe inputSchema.properties.word.pattern: ^\\p{L}+$',
+    ]);
+  });
+
+  describe('ptah_inspect git base pattern', () => {
+    function advertisedBasePattern(): RegExp {
+      const found: Array<{ path: string; pattern: string }> = [];
+      collectPatterns(buildInspectTool().inputSchema, 'inputSchema', found);
+      const base = found.find((entry) => entry.path.endsWith('.base.pattern'));
+      if (base === undefined) throw new Error('ptah_inspect advertises no base pattern');
+      return new RegExp(base.pattern);
+    }
+
+    it('advertises the shared pattern source', () => {
+      expect(advertisedBasePattern().source).toBe(new RegExp(INSPECT_GIT_BASE_PATTERN_SOURCE).source);
+      expect(INSPECT_GIT_BASE_PATTERN_SOURCE).toBe('^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$');
+    });
+
+    it.each([
+      ['a single character', 'm', true],
+      ['200 characters', 'a'.repeat(200), true],
+      ['201 characters', 'a'.repeat(201), false],
+      ['a leading hyphen', '-main', false],
+      ['an interior hyphen', 'release-1.2', true],
+      ['a space', 'main branch', false],
+      ['a slash-containing ref', 'origin/feature/x', true],
+      ['an empty string', '', false],
+    ])('checks a base with %s', (_label, base, accepted) => {
+      expect(advertisedBasePattern().test(base)).toBe(accepted);
+      expect(INSPECT_GIT_BASE_PATTERN.test(base)).toBe(accepted);
+    });
+  });
+});
+
+it('advertises identical pinReason guidance on HTTP and stdio', () => {
+  const property = (transport: 'http' | 'stdio') =>
+    buildAgentSpawnTool({ transport }).inputSchema.properties?.['pinReason'];
+  expect(property('http')).toEqual({
+    type: 'string',
+    minLength: 1,
+    maxLength: 500,
+    description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
+  });
+  expect(property('stdio')).toEqual(property('http'));
 });

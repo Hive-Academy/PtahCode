@@ -313,6 +313,16 @@ export class ChatFollowUpQueueService {
     return this.tabSessions.get(tabId) === sessionId;
   }
 
+  /**
+   * Drop `tabId`'s binding (#1577: the tab closed while its session is still
+   * shown elsewhere, so the session itself is not retired). Only clears it
+   * when it still points at `sessionId` — a tab id already rebound to a
+   * newer session before this notification lands keeps that newer binding.
+   */
+  clearTabBinding(tabId: string, sessionId: string): void {
+    if (this.tabSessions.get(tabId) === sessionId) this.tabSessions.delete(tabId);
+  }
+
   /** Capture the actual registration object so replacement under the same id is visible. */
   liveIdentity(sessionId: string): object | undefined {
     const record = this.registrations?.find(sessionId);

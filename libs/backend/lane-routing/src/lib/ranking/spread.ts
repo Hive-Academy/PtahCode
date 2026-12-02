@@ -17,7 +17,7 @@ import {
   withPick,
   type RotationState,
 } from './rotation.store';
-import { preferenceBoost } from './score';
+import { limitAdjustment, preferenceBoost } from './score';
 
 export interface RankedCandidate {
   readonly candidate: RoutingCandidate;
@@ -132,7 +132,7 @@ function rankCandidates(
       const target = entry.totalOverride.target;
       const preOverrideBase = entry.total === undefined
         ? parts === undefined
-          ? entry.score + legacyLimitAdjustment(entry.candidate)
+          ? entry.score + limitAdjustment(entry.candidate)
           : parts.prior + parts.learned + parts.limit
         : entry.total - (parts?.preference ?? 0) - (parts?.override ?? 0);
       if (!Number.isFinite(preOverrideBase)) {
@@ -157,7 +157,7 @@ function rankCandidates(
     }
     const base = entry.total === undefined
       ? parts === undefined
-        ? entry.score + legacyLimitAdjustment(entry.candidate)
+        ? entry.score + limitAdjustment(entry.candidate)
         : parts.prior + parts.learned + parts.limit + (parts.override ?? 0)
       : entry.total - (parts?.preference ?? 0);
     if (!Number.isFinite(base)) {
@@ -170,11 +170,6 @@ function rankCandidates(
       ...(preferenceRank === undefined ? {} : { preferenceRank }),
     };
   }).sort(compare);
-}
-
-function legacyLimitAdjustment(candidate: RoutingCandidate): number {
-  const state = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
-  return state === EXCLUDED_LIMIT_STATE ? 0 : LIMIT_ADJUST[state];
 }
 
 function select(ranking: readonly RankedTotal[], lastId: string | null): RankedTotal | null {
@@ -192,6 +187,32 @@ function select(ranking: readonly RankedTotal[], lastId: string | null): RankedT
   // The rotation store retains only the id once a candidate is ineligible or absent.
   const byId = band.sort((left, right) => compareOrdinal(left.candidate.id, right.candidate.id));
   return byId.find((entry) => entry.candidate.id > lastId) ?? first;
+}
+
+/** Rank capped primaries by final total and rotate only peers spanning the cut. */
+export function orderCappedOptions<T extends { readonly laneId: string; readonly score: number }>(
+  primaries: readonly T[],
+  width: number,
+  lastId: string | null,
+): { readonly options: readonly T[]; readonly firstBoundaryId?: string } {
+  if (width <= 0) return { options: [] };
+  if (primaries.length <= width) return { options: primaries };
+
+  const sorted = [...primaries].sort((left, right) =>
+    right.score - left.score || compareOrdinal(left.laneId, right.laneId),
+  );
+  const cutScore = sorted[width - 1].score;
+  if (cutScore !== sorted[width].score) return { options: sorted.slice(0, width) };
+
+  const start = sorted.findIndex((entry) => entry.score === cutScore);
+  const peers = sorted.filter((entry) => entry.score === cutScore);
+  const next = peers.findIndex((entry) => lastId === null || entry.laneId > lastId);
+  const offset = next < 0 ? 0 : next;
+  const boundary = [...peers.slice(offset), ...peers.slice(0, offset)];
+  return {
+    options: [...sorted.slice(0, start), ...boundary.slice(0, width - start)],
+    firstBoundaryId: boundary[0].laneId,
+  };
 }
 
 function compare(left: RankedTotal, right: RankedTotal): number {

@@ -55,15 +55,25 @@ function setup() {
       };
     }),
   };
-  const todos = new SessionTodoProgressService(service, store, registry, output);
+  const todos = new SessionTodoProgressService(
+    service,
+    store,
+    registry,
+    output,
+  );
   todos.start();
   const fire = (overrides: Partial<PostToolUsePayload>): void =>
     callback?.({
+      toolUseId: 'toolu-test',
       toolName: 'TodoWrite',
       toolInput: {
         todos: [
           { content: 'Plan', status: 'completed', activeForm: 'Planning' },
-          { content: 'Build', status: 'in_progress', activeForm: 'Building it' },
+          {
+            content: 'Build',
+            status: 'in_progress',
+            activeForm: 'Building it',
+          },
           { content: 'Ship', status: 'pending' },
         ],
       },
@@ -75,7 +85,15 @@ function setup() {
       timestamp: 42,
       ...overrides,
     });
-  return { store, todos, registry, fire, changes, lines, isSubscribed: () => callback !== null };
+  return {
+    store,
+    todos,
+    registry,
+    fire,
+    changes,
+    lines,
+    isSubscribed: () => callback !== null,
+  };
 }
 
 async function flush(): Promise<void> {

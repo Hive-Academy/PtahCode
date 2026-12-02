@@ -22,7 +22,7 @@ import type {
 import {
   findAgentLimit,
   formatAlternatives,
-  formatLimitColumn,
+  formatLimitStatusLines,
   formatPlanLimitsSection,
   formatSpawnLimitBlock,
   type AgentLimit,
@@ -1806,16 +1806,12 @@ export function formatAgentList(
       ]);
     } else {
       const headers = ['Agent', 'Type', 'Family', 'Status', 'Capabilities'];
-      const rows = agents.map((agent) => {
+      const rows = agents.flatMap((agent) => {
         const row = agentListRow(agent);
-        if (limits === undefined) return row;
+        if (limits === undefined) return [row];
         const limit = findAgentLimit(limits, agent);
-        return {
-          ...row,
-          'Limit state': limit
-            ? formatLimitColumn(limit)
-            : 'unknown (limit lookup failed)',
-        };
+        const states = limit ? formatLimitStatusLines(limit) : ['unknown (limit lookup failed)'];
+        return states.map((state) => ({ ...row, 'Limit state': state }));
       });
       listed = json2md([
         { h2: 'Available Agents' },

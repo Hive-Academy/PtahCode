@@ -22,10 +22,14 @@ import type { SessionId } from '@ptah-extension/shared';
  *     overwrite the first one's persisted resume state, so it is skipped.
  *   - A session still shown by another tab (any workspace partition, canvas
  *     tiles included) or by a non-tab surface bound to the same conversation
- *     (setup-wizard / harness via `TabSessionBinding.bindSurface`) is kept.
+ *     (setup-wizard / harness via `TabSessionBinding.bindSurface`) is kept
+ *     alive, but the host still needs to know THIS tab closed (#1577): it
+ *     gets `chat:tab-closed` instead, so it drops only this tab's binding
+ *     and stream-end record rather than stranding them for a later
+ *     offline-parent-delivery resume to target.
  *
- * Root singleton, instantiated eagerly by the shells. The RPC is
- * fire-and-forget: `closeTab` never waits for it and a failure is logged,
+ * Root singleton, instantiated eagerly by the shells. Both RPCs are
+ * fire-and-forget: `closeTab` never waits for them and a failure is logged,
  * never thrown out of the effect.
  */
 @Injectable({ providedIn: 'root' })
@@ -52,7 +56,10 @@ export class ClosedTabSessionEnderService {
     if (typeof closed.sessionId !== 'string' || closed.sessionId.length === 0)
       return;
     const sessionId = closed.sessionId as SessionId;
-    if (this.isStillDisplayed(sessionId, closed.tabId)) return;
+    if (this.isStillDisplayed(sessionId, closed.tabId)) {
+      this.notifyTabClosed(closed.tabId, sessionId);
+      return;
+    }
 
     const params = { sessionId, source: 'tab-close' as const };
     try {
@@ -61,6 +68,21 @@ export class ClosedTabSessionEnderService {
       });
     } catch (error) {
       this.warn(closed.tabId, sessionId, error);
+    }
+  }
+
+  /**
+   * Tell the host this tab closed without aborting `sessionId`, which another
+   * tab or surface still shows (#1577). Fire-and-forget, same as `chat:abort`.
+   */
+  private notifyTabClosed(tabId: string, sessionId: SessionId): void {
+    const params = { tabId, sessionId };
+    try {
+      this.claudeRpcService.call('chat:tab-closed', params).catch((error) => {
+        this.warn(tabId, sessionId, error);
+      });
+    } catch (error) {
+      this.warn(tabId, sessionId, error);
     }
   }
 
@@ -82,7 +104,7 @@ export class ClosedTabSessionEnderService {
   }
 
   private warn(tabId: string, sessionId: string, error: unknown): void {
-    console.warn('[ClosedTabSessionEnder] chat:abort failed on tab close', {
+    console.warn('[ClosedTabSessionEnder] RPC failed on tab close', {
       tabId,
       sessionId,
       error,

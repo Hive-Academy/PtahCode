@@ -43,6 +43,7 @@ export {
   type TaskWritesSettledEvent,
 } from './lib/task-writer.service';
 export { TaskSweepService } from './lib/task-sweep.service';
+export { TaskStatusTransitionRegistry, type TaskStatusTransition } from './lib/task-status-transition.registry';
 export {
   TaskDoctorService,
   type AdoptAction,

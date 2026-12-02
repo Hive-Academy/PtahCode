@@ -21,6 +21,7 @@ const makePayload = (
   overrides: Partial<PostToolUsePayload> = {},
 ): PostToolUsePayload => ({
   toolName: 'Bash',
+  toolUseId: 'tool-1',
   toolInput: { command: 'git status' },
   toolOutput: { exit_code: 0, stdout: '' },
   exitCode: 0,

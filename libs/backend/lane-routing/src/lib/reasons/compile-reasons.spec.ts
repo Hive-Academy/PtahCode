@@ -1301,6 +1301,22 @@ describe('B08 one-sentence explanations and per-lane reason deduplication', () =
     expect(aggregateChars).toBeLessThanOrEqual(4000);
   });
 
+  it('keeps both timeout tokens once when aggregate diagnostics are full and nothing is chosen', () => {
+    const extra = Array.from({ length: 200 }, (_, idx) => `diagnostic ${idx} ${'x'.repeat(200)}`);
+    const gate = compileGateReasons({
+      chosen: [],
+      unavailable: [{
+        phaseId: 'build', exclusionReason: 'pin-unavailable',
+        excludedBy: [{ candidate: 'codex', rule: 'at-limit' }],
+        pinRule: 'at-limit', needsDisclosedFallback: false, source: 'pin',
+      }],
+      excluded: [], missingInputs: [], inputRowIds: ['codex'],
+      extraReasons: [...extra, 'matrix-timeout', 'outcomes-timeout', 'matrix-timeout'],
+    });
+    expect(gate.reasons.filter(reason => reason.endsWith('-timeout'))).toEqual(['matrix-timeout', 'outcomes-timeout']);
+    expect(gate.reasons.join(' ')).not.toMatch(/matrix-invalid:|outcomes-unavailable|matrix file unreadable/);
+  });
+
   it('reports pin or rotation on preference loss regardless of negative deficit', () => {
     const base = {
       candidateId: 'grok',

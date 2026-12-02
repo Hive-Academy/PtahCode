@@ -33,6 +33,7 @@ export function evidenceLane(
 export const evidence: AgentGetRoutingEvidenceResult = {
   windowDays: 30, performanceRouting: true,
   laneFunnels: ['alpha', 'beta'].map((laneId) => ({ laneId, family: laneId, funnel })),
+  bypass: null,
   decisionModels: [{ decisionModel: 'planner', proposals: 10, accepted: 4, meanConfidence: 0.8, funnel }],
   lanes: [
     evidenceLane('alpha', [

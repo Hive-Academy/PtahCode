@@ -326,6 +326,64 @@ describe('offline parent delivery activation', () => {
     expect(h.adapter.resumeSession).not.toHaveBeenCalled();
   });
 
+  it('declines when a concurrent chat:resume of another session starts before this SDK resume settles (#1580)', async () => {
+    await h.endInitial();
+    const resumed = deferred<void>();
+    const release = deferred<void>();
+    const resume = h.adapter.resumeSession.getMockImplementation();
+    if (!resume) throw new Error('Missing fake resume');
+    h.adapter.resumeSession.mockImplementation(async () => {
+      resumed.resolve();
+      await release.promise;
+      return resume();
+    });
+    const activation = h.activate();
+    await resumed.promise; // S1's SDK resume is in flight (past both cancelled() checkpoints).
+
+    const other = 'dddddddd-2222-4333-8444-555555555555' as SessionId;
+    const reading = deferred<{ events: never[]; resolvedWorkspacePath: string }>();
+    h.historyRead.readForResume.mockImplementationOnce(() => reading.promise);
+    // chat:resume(other, tabId) starts and registers its user intent for
+    // `tabId` synchronously; its (slow) history read has not resolved yet.
+    const otherResume = h.resumeHistory(other);
+
+    release.resolve(); // S1's SDK resume finishes before `other`'s history read does.
+    await expect(activation).resolves.toEqual({ activated: false, reason: 'user-active' });
+
+    reading.resolve({ events: [], resolvedWorkspacePath: '/work/tree' });
+    await expect(otherResume).resolves.toMatchObject({ success: true });
+    expect(h.followUpQueue.isTabBoundToSession(other, tabId)).toBe(true);
+  });
+
+  it('does not end its own just-resumed stream for a concurrent same-session history load (#1580)', async () => {
+    await h.endInitial();
+    const resumed = deferred<void>();
+    const release = deferred<void>();
+    const resume = h.adapter.resumeSession.getMockImplementation();
+    if (!resume) throw new Error('Missing fake resume');
+    h.adapter.resumeSession.mockImplementation(async () => {
+      resumed.resolve();
+      await release.promise;
+      return resume();
+    });
+    const activation = h.activate();
+    await resumed.promise; // S1's SDK resume is in flight.
+
+    const reading = deferred<{ events: never[]; resolvedWorkspacePath: string }>();
+    h.historyRead.readForResume.mockImplementationOnce(() => reading.promise);
+    // chat:resume(sessionId, tabId) for the *same* session (e.g. the webview
+    // re-reading its own transcript) starts and registers its own user
+    // intent — this must not be mistaken for a different, competing session.
+    const ownResume = h.resumeHistory(sessionId);
+
+    release.resolve(); // S1's SDK resume finishes before this history read does.
+    await expect(activation).resolves.toEqual({ activated: true });
+
+    reading.resolve({ events: [], resolvedWorkspacePath: '/work/tree' });
+    await expect(ownResume).resolves.toMatchObject({ success: true });
+    expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+  });
+
   it('declines after tab-reset even after the follow-up stop receipt expires', async () => {
     await h.endInitial();
     await h.stop(sessionId, 'tab-reset');

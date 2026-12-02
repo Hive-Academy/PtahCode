@@ -594,3 +594,18 @@ describe('AgentSpawnArgsSchema — route', () => {
     ).toBe(false);
   });
 });
+
+describe('pinReason', () => {
+  it('trims the reason and accepts 1–500 characters', () => {
+    expect(AgentSpawnArgsSchema.parse({ task: 'work', pinReason: '  x  ' }).pinReason).toBe('x');
+    expect(AgentSpawnArgsSchema.safeParse({ task: 'work', pinReason: 'x'.repeat(500) }).success).toBe(true);
+  });
+
+  it.each(['', '   ', 'x'.repeat(501)])('rejects a reason outside the trimmed bounds', (pinReason) => {
+    expect(AgentSpawnArgsSchema.safeParse({ task: 'work', pinReason }).success).toBe(false);
+  });
+
+  it.each(['routeFacts', 'pinOverride'])('rejects the host-only %s field', (key) => {
+    expect(AgentSpawnArgsSchema.safeParse({ task: 'work', [key]: true }).success).toBe(false);
+  });
+});

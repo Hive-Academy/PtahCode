@@ -111,7 +111,10 @@ import { sql as sql0079LaneOutcomeCalibration } from './0079_lane_outcome_calibr
 import { sql as sql0081CronRunTerminalDetail } from './0081_cron_run_terminal_detail';
 import { sql as sql0082CronJobBudget } from './0082_cron_job_budget';
 import { sql as sql0083ReviewQueueResteer } from './0083_review_queue_resteer';
-import { sql as sql0084TaskCloseOutLearning } from './0084_task_close_out_learning';
+import { sql as sql0084Bots } from './0084_bots';
+import { sql as sql0085LaneOutcomeRouteIdentity } from './0085_lane_outcome_route_identity';
+import { sql as sql0086RoutingBypassEvents } from './0086_routing_bypass_events';
+import { sql as sql0087TaskCloseOutLearning } from './0087_task_close_out_learning';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -552,9 +555,20 @@ export const MIGRATIONS: readonly Migration[] = [
     sql: sql0082CronJobBudget,
   },
   { version: 83, name: '0083_review_queue_resteer', sql: sql0083ReviewQueueResteer },
+  { version: 84, name: '0084_bots', sql: sql0084Bots },
   {
-    version: 84,
-    name: '0084_task_close_out_learning',
-    sql: sql0084TaskCloseOutLearning,
+    version: 85,
+    name: '0085_lane_outcome_route_identity',
+    sql: sql0085LaneOutcomeRouteIdentity,
+  },
+  {
+    version: 86,
+    name: '0086_routing_bypass_events',
+    sql: sql0086RoutingBypassEvents,
+  },
+  {
+    version: 87,
+    name: '0087_task_close_out_learning',
+    sql: sql0087TaskCloseOutLearning,
   },
 ];

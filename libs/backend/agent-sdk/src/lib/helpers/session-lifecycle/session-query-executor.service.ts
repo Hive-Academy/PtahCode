@@ -44,6 +44,8 @@ import type {
 } from '../../types/sdk-types/claude-sdk.types';
 import type { SessionMetadata } from '../../session-metadata-store';
 import type { NamedAccountQueryHandle } from '../sdk-query-runner.service';
+import type { SubagentToolStartCallbackRegistry } from '../subagent-tool-start-callback-registry';
+import { SubagentStartTap } from './subagent-start-tap';
 import {
   buildNamedAccountBootstrapOptions,
   namedActualLaunch,
@@ -1433,6 +1435,7 @@ export class SessionQueryExecutor {
     private readonly idle: IdleCompactionSignals | null = null,
     /** Carries the overdue notice to the host UI (TASK_2026_2310). Informs only. */
     private readonly agentNotices: Pick<AgentNoticeCallbackRegistry, 'notifyAll'> | null = null,
+    private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
   ) {
     this.namedSettlements = new NamedAdmissionSettlements(logger);
   }
@@ -1669,9 +1672,13 @@ export class SessionQueryExecutor {
       this.idle,
       rec.capacityRoute?.kind === 'native',
     );
+    let subagentStartTap: SubagentStartTap | null = null;
     abortController.signal.addEventListener(
       'abort',
-      () => compactionTap.release('abort'),
+      () => {
+        subagentStartTap?.clear();
+        compactionTap.release('abort');
+      },
       { once: true },
     );
     // The guard waits longer than the SDK's own first-byte wait, so the SDK
@@ -1897,6 +1904,15 @@ export class SessionQueryExecutor {
         `[SessionLifecycle] Query started for session: ${sessionId}`,
       );
 
+      const startRegistry = this.subagentStarts;
+      subagentStartTap = startRegistry && new SubagentStartTap(
+        queryOptions.options.cwd,
+        (payload) => startRegistry.notifyAll(payload),
+      );
+      const releaseStreamTaps = (): void => {
+        subagentStartTap?.clear();
+        compactionTap.release('stream-end');
+      };
       return {
         sdkQuery,
         ...(queryOptions.toolProfileApplied ? { toolProfileApplied: true as const } : {}),
@@ -1907,6 +1923,7 @@ export class SessionQueryExecutor {
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
+          if (!abortController.signal.aborted) subagentStartTap?.observe(message);
           const lateInterruptResult = message.type === 'result' &&
             rec.interruptAwaitingResultYieldSequence !== (rec.yieldSequence ?? 0) &&
             classifyInterruptedResult(rec, message as typeof message & ResultUserMessageIdentity).isInterruptedResult;
@@ -1931,8 +1948,8 @@ export class SessionQueryExecutor {
             ),
           ]).then(() => undefined);
         },
-        beforeLiveStatsDispose: () => compactionTap.release('stream-end'),
-        onStreamEnd: () => compactionTap.release('stream-end'),
+        beforeLiveStatsDispose: releaseStreamTaps,
+        onStreamEnd: releaseStreamTaps,
         sessionToken: rec.token,
         usageCostSource: rec.usageCostSource,
         accountingAuthEnv: rec.accountingAuthEnv,

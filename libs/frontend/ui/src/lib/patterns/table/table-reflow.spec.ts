@@ -113,7 +113,7 @@ describe('table reflow', () => {
     fixture.componentInstance.columns.set([]);
     fixture.componentInstance.collapseBelow.set(800);
     fixture.detectChanges();
-    expect(element('ptah-table > div').className).toBe('overflow-x-auto');
+    expect(element('ptah-table > div').className).toBe('ptah-table-scrollport overflow-x-auto');
     expect(element('ptah-table').hasAttribute('data-reflow')).toBe(false);
     expect(table.columnsMode()).toBe(false);
     expect(element('ptah-table-row-expander').hidden).toBe(true);
@@ -131,7 +131,7 @@ describe('table reflow', () => {
     expect(element('[ptahCollapsible]').hidden).toBe(false);
     expect(element('ptah-table-row-expander').hidden).toBe(true);
     expect(element('#runner-detail').hidden).toBe(true);
-    expect(element('ptah-table > div').className).toBe('overflow-x-auto');
+    expect(element('ptah-table > div').className).toBe('ptah-table-scrollport overflow-x-auto');
     expect(element('ptah-table').hasAttribute('data-reflow')).toBe(false);
   });
 

@@ -112,10 +112,8 @@ export const AgentSpawnArgsSchema = z
     // tracked process info and from there onto the lane's outcome record;
     // absent when the spawn did not name one.
     taskKind: z.enum(OUTCOME_TASK_KINDS).optional(),
-    // What routed this lane (SC-6): 'model' (a model was pinned), 'ranking'
-    // (the router chose it) or 'pin' (the lane itself was pinned). The
-    // 'not-routed' default is recorded at write time, so the spawn never
-    // takes it. Never forwarded to the CLI.
+    // Accepted for compatibility and ignored. Routing attribution comes
+    // only from host-verified routes.
     routingSource: z.enum(['model', 'ranking', 'pin']).optional(),
     // Route identity returned by `ptah_route_decide`, forwarded so the host
     // can stamp `routeFacts` on the lane record (FA5). Callers never set
@@ -129,6 +127,7 @@ export const AgentSpawnArgsSchema = z
       .optional(),
     // Bypasses duplicate and memory gates; the fixed concurrent cap still applies.
     force: z.boolean().optional(),
+    pinReason: z.string().trim().min(1).max(500).optional(),
     idempotencyKey: z.string().min(1).max(128).optional(),
     // Optional account route for a `claude` lane: ID or sentinel only, never
     // a path, env, token or owner (strict shared schema).

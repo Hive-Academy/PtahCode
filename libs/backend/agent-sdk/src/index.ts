@@ -345,6 +345,8 @@ export {
   PostToolUseCallbackRegistry,
   type PostToolUseCallback,
   type PostToolUsePayload,
+  SubagentToolStartCallbackRegistry,
+  type SubagentToolStartPayload,
   PostToolUseHookHandler,
   SessionIdResolvedCallbackRegistry,
   AgentNoticeCallbackRegistry,
@@ -436,7 +438,8 @@ export {
   type SubagentResumeAdviceInput,
 } from './lib/helpers';
 export { SdkModuleLoader, SubagentHookHandler } from './lib/helpers';
-export { NextTurnReminderQueue } from './lib/helpers/next-turn-reminder.queue';
+export { NextTurnReminderQueue, type ReminderTicket } from './lib/helpers/next-turn-reminder.queue';
+export { PlanApprovedCallbackRegistry, type PlanApprovedPayload } from './lib/helpers/plan-approved-callback-registry';
 export {
   SdkAdapterEvents,
   type SdkAdapterInitializedEvent,

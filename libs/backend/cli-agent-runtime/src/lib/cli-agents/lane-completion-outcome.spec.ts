@@ -21,13 +21,13 @@ describe('enqueueLaneCompletionOutcome', () => {
   };
   const routeFacts: NonNullable<AgentProcessInfo['routeFacts']> = {
     routeId: 'route-1', phaseId: 'phase-1', laneId: 'claude', model: 'routed-model',
-    effort: 'max', source: 'model', decisionModel: `claude:${'a'.repeat(128)}`, proposalConfidence: 0.75,
+    effort: 'display-only', routedEffort: 'max', source: 'model', decisionModel: `claude:${'a'.repeat(128)}`, proposalConfidence: 0.75,
     calibration: {
       taskType: 'FEATURE', depth: 'Full', proposalTaskType: 'BUG', proposalDepth: 'Partial', proposalConfidence: 0.5,
     },
   };
 
-  async function writeOutcome(overrides: Partial<AgentProcessInfo>) {
+  async function writeOutcome(overrides: Partial<Parameters<typeof enqueueLaneCompletionOutcome>[2]>) {
     const logger = Object.create(Logger.prototype) as Logger;
     jest.spyOn(logger, 'warn').mockImplementation();
     jest.spyOn(logger, 'error').mockImplementation();
@@ -63,6 +63,23 @@ describe('enqueueLaneCompletionOutcome', () => {
     const [contribution] = recordUsage.mock.calls[0];
     expect(contribution.sessionId).toBe(String(info.agentId));
     expect(contribution.phaseKind ?? null).toBe(expected);
+  });
+
+  it.each([
+    ['verified override', { ...routeFacts, source: 'pin', pinOverride: true }, 'route-1', 'phase-1'],
+    ['synthetic pin', { ...routeFacts, source: 'pin' }, null, null],
+    ['policy off', { ...routeFacts, source: 'pin', pinOverride: true, spawnRoutingPolicy: 'off' }, null, null],
+  ] as const)('attributes the %s and records only verified override identity', async (_name, facts, routeId, phaseId) => {
+    expect(await writeOutcome({ routeFacts: facts })).toMatchObject({
+      routingSource: 'pin', routeId, phaseId,
+    });
+  });
+
+  it('leaves the routed values null when routing supplies only display defaults', async () => {
+    expect(await writeOutcome({
+      routeFacts: { ...routeFacts, model: 'lane-default', routedEffort: undefined },
+      modelSource: 'setting',
+    })).toMatchObject({ modelSource: 'setting', routedModel: null, routedEffort: null });
   });
 
   it('persists all routing and native facts, including a truncated decision model', async () => {
@@ -135,7 +152,7 @@ describe('enqueueLaneCompletionOutcome', () => {
         requested: 'r'.repeat(33), sent: 's'.repeat(34), source: 'request',
         provenance: 'native', disposition: 'native-match',
       },
-      routeFacts: { ...routeFacts, model: 'n'.repeat(201), effort: 't'.repeat(33) },
+      routeFacts: { ...routeFacts, model: 'n'.repeat(201), routedEffort: 't'.repeat(33) },
     })).toMatchObject({
       resolvedModel: 'm'.repeat(200),
       resolvedModelProvenance: 'native',

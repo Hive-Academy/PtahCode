@@ -342,6 +342,10 @@ export interface AgentNamespace {
     request: SpawnAgentRequest,
     force?: boolean,
   ) => Promise<SpawnAgentResult>;
+  /** Check a configured provider selector against the registry used for spawn. */
+  hasConfiguredSpawnLane?: (ptahCliId: string, signal: AbortSignal) => Promise<boolean | undefined>;
+  /** Preview the effective limit model under the same trusted context as execution. */
+  spawnLimitModel?: (request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId' | 'model' | 'modelTier'>) => string | undefined;
   beginSpawn: (request: SpawnAgentRequest) => SpawnAdmission;
   executeSpawn: (
     ticket: SpawnAdmission,

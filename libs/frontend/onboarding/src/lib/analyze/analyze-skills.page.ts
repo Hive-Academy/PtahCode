@@ -42,6 +42,10 @@ import {
   type SkillDraftPreviewAction,
 } from '../proposal/stack-skill-review.component';
 import { OnboardingRunPillService } from '../shell/onboarding-run-pill.service';
+import {
+  skillInstallRpcTimeoutMs,
+  skillPreviewRpcTimeoutMs,
+} from '../skill-consent-rpc-timeouts';
 import { AnalysisStepStore } from './analysis-step.store';
 
 type SetupRecoveryAction =
@@ -1188,7 +1192,7 @@ export class AnalyzeSkillsPage implements OnInit {
     }
     if (this.selectionBusy() || this.leaving() || this.state.draftOpen())
       return;
-    if (!this.state.selectedIds().size) {
+    if (this.loadError() || !this.state.selectedIds().size) {
       await this.continueToGuidance();
       return;
     }
@@ -1200,6 +1204,7 @@ export class AnalyzeSkillsPage implements OnInit {
       const response = await this.rpc.call(
         'wizard:preview-skills-for-consent',
         { skills: [...this.state.selectedIds()] },
+        { timeout: skillPreviewRpcTimeoutMs(this.state.selectedIds().size) },
       );
       if (version !== this.version) return;
       if (
@@ -1261,6 +1266,7 @@ export class AnalyzeSkillsPage implements OnInit {
               consentDate,
             })),
         },
+        { timeout: skillInstallRpcTimeoutMs(previews.length) },
       );
       if (this.installRunId === installRunId) this.installRunId = null;
       if (!isCurrent()) return;
@@ -1375,7 +1381,6 @@ export class AnalyzeSkillsPage implements OnInit {
       if (!navigated) throw new Error('Navigation cancelled');
     } catch {
       if (!this.destroyRef.destroyed && identity === this.guidanceIdentity()) {
-        this.loadErrorState.set(false);
         this.state.setError(
           this.skillsInstalled()
             ? 'Skills are installed. Could not open the next step. Try again.'

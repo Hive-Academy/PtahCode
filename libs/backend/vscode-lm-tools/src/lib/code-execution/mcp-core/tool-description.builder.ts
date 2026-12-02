@@ -29,6 +29,7 @@ import {
   GREP_TOOL_NAME,
 } from './nav/grep.limits';
 import { INSPECT_TOOL_NAME } from './nav/inspect.limits';
+import { INSPECT_GIT_BASE_PATTERN_SOURCE } from './nav/inspect-base-pattern';
 import {
   TASK_CHECK_ENTRY_CAP,
   TASK_LIST_DEFAULT_LIMIT,
@@ -648,7 +649,7 @@ export function buildInspectTool(): MCPToolDefinition {
               op: { type: 'string', enum: ['read', 'grep', 'list', 'git'] },
               file: { type: 'string' }, name: { type: 'string' }, startLine: { type: 'integer', minimum: 1 }, endLine: { type: 'integer', minimum: 1 }, maxLines: { type: 'integer', minimum: 1 },
               pattern: { type: 'string' }, path: { type: 'string' }, glob: { type: 'string' }, maxMatches: { type: 'integer', minimum: 1 }, includeIgnored: { type: 'boolean' }, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, context: { type: 'integer', minimum: 0, maximum: 5 }, limit: { type: 'integer', minimum: 1 },
-              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: '^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$' },
+              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: INSPECT_GIT_BASE_PATTERN_SOURCE },
             }, required: ['op'], additionalProperties: true,
           },
         },
@@ -915,7 +916,7 @@ export function buildAgentSpawnTool({
         routingSource: {
           type: 'string',
           enum: ['model', 'ranking', 'pin'],
-          description: 'Source that selected this lane route.',
+          description: 'Accepted for compatibility and ignored. Routing attribution comes only from host-verified routes.',
         },
         route: {
           type: 'object',
@@ -940,6 +941,12 @@ export function buildAgentSpawnTool({
         force: {
           type: 'boolean',
           description: 'Override a reported limit only when known to be wrong; always starts a new lane.',
+        },
+        pinReason: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
         },
         idempotencyKey: {
           type: 'string',

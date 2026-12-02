@@ -1,19 +1,16 @@
 /**
  * Off-mode golden (TASK_2026_2328_5bd6, batch B1).
  *
- * Pins today's exact gate result of `RouteDecideService` on unchanged code.
- * The service is built with today's dependencies only: no
- * `performanceRouting` dependency exists yet, and the listing fixtures carry
- * no `efforts`. Later batches must keep these results identical when
- * performance routing is off. The fixture was generated once from unchanged
- * code; this spec never writes it.
+ * Pins gate results with performance routing off. H1 gives unknown lanes
+ * with no usage source a zero quota adjustment. H3 lifts the system CLI
+ * promotion veto in the legacy scorer. The focused score spec pins Codex
+ * promotion and this fixture retains Codex without a usable model profile.
+ * This spec reads the golden fixture without rewriting it.
  *
  * The model cases pin the decision-model path (answer `o1`, neutral matrix).
- * The ranking cases make the decision model time out so the deterministic
- * ranking path decides: a promoted listed model on a ptah-cli lane (system
- * CLI lanes are never promoted today), the configured-model fallback, and
- * local learned deltas with an exploration bonus. The guards keep a future
- * regeneration from silently producing an all-neutral fixture.
+ * The ranking cases force a decision-model timeout and pin deterministic
+ * Ptah CLI promotion, configured fallback, local learned deltas, and
+ * exploration bonuses.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -32,6 +29,7 @@ import type {
   LaneOutcomeSummary,
 } from '@ptah-extension/shared';
 
+import type { LimitEvidence } from '../contracts/route-decide-result.schema';
 import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import type {
   ChosenEntry,
@@ -238,6 +236,7 @@ function outcomeMatrix(
 
 function goldenHarness(options: {
   readonly limits?: ReadonlyMap<string, LaneLimitState> | null;
+  readonly noUsageSourceIds?: readonly string[];
   readonly matrix?: RouteMatrix;
   readonly listing?: LaneModelListing;
   readonly modelUnavailable?: boolean;
@@ -252,6 +251,16 @@ function goldenHarness(options: {
     rows,
     limits: async () =>
       options.limits === undefined ? new Map() : options.limits,
+    ...(options.noUsageSourceIds === undefined ? {} : {
+      limitEvidence: async () => new Map<string, LimitEvidence>([
+        ...(options.noUsageSourceIds ?? []).map((id): [string, LimitEvidence] => [id, {
+          lookup: 'ok', state: 'unknown', status: 'no-usage-source', readAt: null,
+        }]),
+        ...Array.from(options.limits ?? [], ([id, state]): [string, LimitEvidence] => [
+          id, { lookup: 'ok', state, status: null, readAt: null },
+        ]),
+      ]),
+    }),
     roles: async () => [],
     tools: jest.fn(async (candidate) =>
       candidate.kind === 'subagent' ? ['ptah_browser_navigate'] : [],
@@ -302,6 +311,7 @@ interface GoldenPhase {
 interface GoldenCase {
   readonly name: GoldenCaseName;
   readonly phases: readonly GoldenPhase[];
+  readonly noUsageSourceIds?: readonly string[];
   readonly limits?: ReadonlyMap<string, LaneLimitState> | null;
   readonly matrix?: RouteMatrix;
   readonly listing?: LaneModelListing;
@@ -337,14 +347,17 @@ function candidateRow(
 const GOLDEN_CASES: readonly GoldenCase[] = [
   {
     name: 'implement-gate',
+    noUsageSourceIds: ['codex', 'grok', 'openrouter-main'],
     phases: [{ id: 'impl-1', kind: 'implement' }],
   },
   {
     name: 'review-gate',
+    noUsageSourceIds: ['codex', 'grok', 'openrouter-main'],
     phases: [{ id: 'rev-1', kind: 'review' }],
   },
   {
     name: 'grok-at-limit',
+    noUsageSourceIds: ['codex', 'openrouter-main'],
     limits: new Map<string, LaneLimitState>([['grok', 'at-limit']]),
     phases: [{ id: 'impl-1', kind: 'implement' }],
   },
@@ -360,15 +373,6 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
       ],
     }),
     matrix: outcomeMatrix([
-      // Would promote on a ptah-cli lane; codex is a system CLI lane, so
-      // today it must keep `lane-default` and its baseline total.
-      ...deliveredRuns({
-        prefix: 'codex-promotable',
-        laneId: 'codex',
-        family: 'codex',
-        model: 'gpt-5.2-codex',
-        count: 5,
-      }),
       // Beats the family cell by more than CLOSENESS_BAND, so the ptah-cli
       // lane gets a promoted listed model.
       ...deliveredRuns({
@@ -407,8 +411,6 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
         total: 57,
         parts: { learned: 12, exploration: 0, sampleCount: 3 },
       });
-      // System CLI lanes are not promoted today: codex keeps the baseline
-      // total even though its listed model would clear the band (60 > 50).
       expect(candidateRow(result, 'codex')).toMatchObject({
         total: 50,
         parts: { learned: 5, exploration: 5, sampleCount: 0 },
@@ -538,6 +540,7 @@ describe('route off golden', () => {
       const fixture = await loadGoldenFixture();
       const run = goldenHarness({
         limits: goldenCase.limits,
+        noUsageSourceIds: goldenCase.noUsageSourceIds,
         matrix: goldenCase.matrix,
         listing: goldenCase.listing,
         modelUnavailable: goldenCase.modelUnavailable,
@@ -549,7 +552,24 @@ describe('route off golden', () => {
       // `routeId` arrives with performance routing; deleting it is a no-op
       // today and keeps later batches comparable against this fixture.
       delete (result as { routeId?: unknown }).routeId;
-      expect(result).toEqual(fixture[goldenCase.name]);
+      const projected = result.stage === 'gate-0.1' && goldenCase.noUsageSourceIds !== undefined
+        ? {
+            ...result,
+            roster: result.roster.map((row) => ({
+              ...row,
+              candidates: row.candidates?.map((trace) => {
+                const noUsageSource = goldenCase.noUsageSourceIds?.includes(trace.candidate);
+                const explicitLimit = goldenCase.limits?.get(trace.candidate);
+                if (!noUsageSource && explicitLimit === undefined) return trace;
+                const { limitEvidence, ...legacyTrace } = trace;
+                if (noUsageSource) expect(limitEvidence?.status).toBe('no-usage-source');
+                if (explicitLimit !== undefined) expect(limitEvidence?.state).toBe(explicitLimit);
+                return legacyTrace;
+              }),
+            })),
+          }
+        : result;
+      expect(projected).toEqual(fixture[goldenCase.name]);
       if (goldenCase.guard !== undefined && result.stage === 'gate-0.1') {
         goldenCase.guard(result);
       }

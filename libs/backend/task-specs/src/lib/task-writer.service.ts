@@ -256,7 +256,7 @@ function isAlreadyExists(error: unknown): boolean {
 }
 
 export type UpdateStatusResult =
-  | { success: true; task: TaskSpecSummary }
+  | TaskMutationSuccess
   | {
       success: false;
       error: {
@@ -295,7 +295,7 @@ export interface UpdateMetadataInput {
 }
 
 export type UpdateMetadataResult =
-  | { success: true; task: TaskSpecSummary }
+  | TaskMutationSuccess
   | {
       success: false;
       error: {
@@ -316,6 +316,15 @@ export type UpdateMetadataResult =
         message: string;
       };
     };
+
+interface TaskMutationSuccess {
+  success: true;
+  task: TaskSpecSummary;
+  previousStatus: TaskStatus;
+  committedStatus: TaskStatus;
+}
+
+const carrierMutations = new Map<string, Promise<void>>();
 
 /**
  * Writes `task.md` carriers (R1.4/R1.5/R4.6/R6.3).
@@ -949,9 +958,8 @@ export class TaskWriterService {
    *
    * Now a thin delegate over {@link updateMetadata} — status is one metadata
    * field among seven and there is no reason for it to have its own conflict
-   * domain. The exported signature and the `UpdateStatusResult` union are
-   * UNCHANGED, so the RPC handler, the MCP namespace and `apps/ptah-cli` need
-   * no edit on this path.
+   * domain. The success result includes the prior and committed carrier
+   * status for callers that need to identify a transition.
    */
   async updateStatus(
     workspaceRoot: string,
@@ -1136,7 +1144,32 @@ export class TaskWriterService {
     expectLabels: readonly string[] | undefined,
   ): Promise<UpdateMetadataResult> {
     const carrier = path.join(root, '.ptah', 'specs', taskId, CARRIER_FILE);
+    // Canonicalize existing carriers so workspace aliases share the same lock.
+    // Missing or unreadable carriers still go through the normal error path.
+    const absolute = path.resolve(await this.fs.realpath(carrier).catch(() => carrier));
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    const previous = carrierMutations.get(key) ?? Promise.resolve();
+    const operation = previous.then(() =>
+      this.patchCarrier(carrier, taskId, patch, remove, expectLabels),
+    );
+    const settled = operation.then(() => undefined, () => undefined);
+    carrierMutations.set(key, settled);
+    try {
+      const result = await operation;
+      if (result.success && !deferNotify) await this.notify(root, taskId);
+      return result;
+    } finally {
+      if (carrierMutations.get(key) === settled) carrierMutations.delete(key);
+    }
+  }
 
+  private async patchCarrier(
+    carrier: string,
+    taskId: string,
+    patch: Partial<TaskFrontmatter>,
+    remove: readonly string[],
+    expectLabels: readonly string[] | undefined,
+  ): Promise<UpdateMetadataResult> {
     let raw: string;
     try {
       if (!(await this.fs.exists(carrier))) {
@@ -1221,10 +1254,9 @@ export class TaskWriterService {
     // body edit, and the conflict-fatigue that costs is accepted, not a defect
     // to tune away.
     //
-    // This narrows the loss window; it does not close it. There is still a gap
-    // between this read and the write below, and no cross-process lock can shut
-    // it (an external `Edit` would not honour one). Closing it entirely needs a
-    // real CAS, which the port does not have.
+    // Host mutations of this carrier are serialized through the write.
+    // External edits can still land between this read and the write below.
+    // Closing that gap requires CAS support in the filesystem port.
     let current: string;
     try {
       current = await this.fs.readFile(carrier);
@@ -1265,12 +1297,14 @@ export class TaskWriterService {
       };
     }
 
-    // File mutated first (R3.5) — now let the index reparse this folder.
-    if (!deferNotify) await this.notify(root, taskId);
-
     const reparsed = parseTaskFile(taskId, nextRaw);
     const task = reparsed.kind === 'task' ? reparsed.task : parsed.task;
-    return { success: true, task };
+    return {
+      success: true,
+      task,
+      previousStatus: parsed.task.status,
+      committedStatus: task.status,
+    };
   }
 
   private async notify(root: string, folderName: string): Promise<void> {

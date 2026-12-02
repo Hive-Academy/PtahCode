@@ -469,6 +469,18 @@ describe('PtahFileSettingsManager', () => {
       expect(Object.hasOwn(FILE_BASED_SETTINGS_DEFAULTS, 'agentOrchestration.copilotAutoApprove')).toBe(false);
     });
 
+    it('persists spawn routing policy changes and advances the routing generation', async () => {
+      const key = 'agentOrchestration.spawnRoutingPolicy';
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      for (const policy of ['off', 'enforce']) {
+        const generation = writer.getRoutingConfigurationGeneration();
+        await writer.set(key, policy);
+        expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);
+        const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+        expect(reader.get(key)).toBe(policy);
+      }
+    });
+
     it('preserves boolean + null tier values', async () => {
       const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
       await writer.set('agentOrchestration.hostRouting', false);

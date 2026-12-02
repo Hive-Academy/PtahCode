@@ -1,15 +1,18 @@
-/** Stable pool names for Antigravity's grouped usage windows and model ids. */
+import {
+  modelPoolKeyForGroup,
+  modelPoolKeyForModel,
+  modelPoolKeyForScope,
+} from '@ptah-extension/shared';
+
+const PROVIDER = 'antigravity';
+const PREFIX = PROVIDER + '/';
+
+/** The short pool names are part of the review gateway API. */
 export function antigravityModelPool(model: string | null | undefined): string | undefined {
-  const id = model?.trim().toLowerCase();
-  if (!id) return undefined;
-  if (id === 'gemini' || id.startsWith('gemini-')) return 'gemini';
-  if (id === 'claude-gpt' || id.startsWith('claude-') || id.startsWith('gpt-')) return 'claude-gpt';
-  return undefined;
+  return (modelPoolKeyForScope(PROVIDER, model) ?? modelPoolKeyForModel(PROVIDER, model))
+    ?.slice(PREFIX.length);
 }
 
 export function antigravityGroupPool(group: string | undefined): string | undefined {
-  const name = group?.trim().toLowerCase();
-  if (name === 'gemini models') return 'gemini';
-  if (name === 'claude and gpt models') return 'claude-gpt';
-  return undefined;
+  return modelPoolKeyForGroup(PROVIDER, group, true)?.slice(PREFIX.length);
 }

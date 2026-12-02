@@ -354,6 +354,7 @@ export class PostToolUseHookHandler {
       }
       this.callbackRegistry.notifyAll({
         toolName: input.tool_name,
+        toolUseId: input.tool_use_id,
         toolInput: input.tool_input,
         toolOutput: input.tool_response,
         exitCode,

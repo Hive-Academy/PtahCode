@@ -7,6 +7,7 @@ import {
 } from '@ptah-extension/shared';
 import type { PermissionResult } from '../types/sdk-types/claude-sdk.types';
 import type { WebviewManagerLike } from './ask-user-question.service';
+import type { PlanApprovedCallbackRegistry } from '../helpers/plan-approved-callback-registry';
 
 export interface ExitPlanResponse {
   approved: boolean;
@@ -49,6 +50,7 @@ export class ExitPlanModeService {
     private readonly webviewManager: WebviewManagerLike,
     private readonly logger: Logger,
     private readonly requestUserPermission: RequestUserPermissionFn,
+    private readonly planApprovals?: Pick<PlanApprovedCallbackRegistry, 'notifyAll'>,
   ) {}
 
   async handleExitPlanMode(
@@ -62,7 +64,6 @@ export class ExitPlanModeService {
     if (!isExitPlanModeToolInput(input)) {
       this.logger.warn(
         '[SdkPermissionHandler] Invalid ExitPlanMode input — missing plan field',
-        { input },
       );
       return {
         behavior: 'deny' as const,
@@ -93,6 +94,13 @@ export class ExitPlanModeService {
     );
 
     if (result.behavior === 'allow') {
+      if (sessionId) {
+        try {
+          this.planApprovals?.notifyAll({ sessionId, tabId, plan: input.plan });
+        } catch {
+          this.logger.warn('[SdkPermissionHandler] Could not notify plan approval');
+        }
+      }
       this.logger.info(
         '[SdkPermissionHandler] ExitPlanMode approved — SDK will clear context and begin execution',
       );

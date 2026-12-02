@@ -12,6 +12,7 @@
  */
 export const TASK_SPECS_TOKENS = {
   TASK_STATUS_OVERLAY: Symbol.for('TaskSpecsStatusOverlay'),
+  TASK_STATUS_TRANSITION_REGISTRY: Symbol.for('TaskSpecsStatusTransitionRegistry'),
   /** TaskScannerService — folder scan → included tasks + typed exclusions. */
   TASK_SCANNER: Symbol.for('TaskSpecsScanner'),
   /** TaskWriterService — create + updateStatus (byte-preserving). */

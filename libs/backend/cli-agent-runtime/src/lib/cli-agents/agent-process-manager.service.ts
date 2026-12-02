@@ -8,7 +8,7 @@
  * - Graceful shutdown on extension deactivation
  * - Cross-platform process termination (SIGTERM/taskkill)
  */
-import { antigravityGroupPool, antigravityModelPool } from './limits/antigravity-pool';
+import { antigravityModelPool } from './limits/antigravity-pool';
 import { randomUUID } from 'node:crypto';
 import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
@@ -44,6 +44,10 @@ import {
   formatLaneToolGateUnavailable,
   isLiveAgentStatus,
   laneDeliverablesPlanRefusal,
+  modelPoolKeyForModel,
+  modelPoolKeyForScope,
+  normalizeModelPoolWindow,
+  modelPoolKeys,
   type AgentActionNotice,
 } from '@ptah-extension/shared';
 import type {
@@ -170,7 +174,7 @@ import {
   laneRecordsForSession,
   previousResumeRecord,
 } from './lane-restore';
-import { findBlockedLaneModel } from './lane-spawn-policy';
+import { findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lane-spawn-policy';
 import { copilotPromptLimit, type CopilotPromptLimit } from '@ptah-extension/acp-runtime';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 import { MCP_ATTACHMENT_TIMEOUT_MS } from './mcp-attachment-probe.port';
@@ -1343,7 +1347,7 @@ export class AgentProcessManager {
    *
    * - R9.5: a blocked model throws {@link LaneModelBlockedError}. The model is
    *   resolved first, as {@link doSpawnSdk} does: an explicit `model`, else
-   *   the lane's configured or Ptah default for this CLI. A model left to a
+   *   the verified route model, then the configured model for this CLI. A model left to a
    *   Ptah CLI agent's own provider configuration or tier is resolved inside
    *   the registry and stays unchecked.
    * - R9.1: a `resumeSessionId` goes through the same resume gate as
@@ -1357,11 +1361,13 @@ export class AgentProcessManager {
     readonly model?: string;
     readonly modelTier?: 'opus' | 'sonnet' | 'haiku';
     readonly resumeSessionId?: string;
+    readonly routeFacts?: TrustedSpawnRouteFacts;
   }): Promise<PreparedSdkHandleSpawn> {
     const laneModel = this.spawnEnvironment.resolveModel(
       input.cli,
       input.model,
       input.modelTier,
+      input.routeFacts,
     );
     this.assertLaneModelAllowed(input.cli, laneModel.model);
     if (!input.resumeSessionId) return { task: input.task };
@@ -1458,6 +1464,7 @@ export class AgentProcessManager {
       cli,
       request.model,
       request.modelTier,
+      request.routeFacts,
     );
     const resolvedModel = laneModel.model;
     // R9.5: refuse a model known to loop before anything is started — no
@@ -1465,8 +1472,12 @@ export class AgentProcessManager {
     this.assertLaneModelAllowed(cli, resolvedModel);
     const roleDefinition = request.roleDefinition;
     const phaseKind = request.phase?.kind ?? previous?.phaseKind;
+    const routeFacts: TrustedSpawnRouteFacts | undefined = request.routeFacts;
     const laneEffort = this.spawnEnvironment.resolveReasoningEffort(cli, {
       effort: request.effort,
+      routedEffort: routeFacts?.spawnRoutingPolicy === 'off'
+        ? undefined
+        : routeFacts?.routedEffort,
       roleName: roleDefinition?.name,
       phaseKind,
       nativeEfforts: this.cliDetection.nativeEfforts(cli, resolvedModel),
@@ -1477,15 +1488,13 @@ export class AgentProcessManager {
       spawnEffort: {
         requested: laneEffort.requested ?? null,
         sent: laneEffort.effort ?? null,
-        source: OUTCOME_EFFORT_SOURCES[laneEffort.step - 1] ?? 'none',
+        source: laneEffort.fromRoute
+          ? 'route'
+          : (OUTCOME_EFFORT_SOURCES[laneEffort.step - 1] ?? 'none'),
         provenance: laneEffort.provenance,
         disposition: laneEffort.disposition,
       },
-      ...(request.routeFacts && { routeFacts: {
-        ...request.routeFacts,
-        model: resolvedModel ?? request.routeFacts.model,
-        effort: laneEffort.effort ?? request.routeFacts.effort,
-      } }),
+      ...(routeFacts && { routeFacts }),
     };
     const laneBudgets =
       cli === 'codex' ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
@@ -1825,9 +1834,10 @@ export class AgentProcessManager {
        * later resume or per-turn compare reads them; absent leaves both unset.
        */
       model?: string;
+      modelSource?: AgentProcessInfo['modelSource'];
       reasoningEffort?: string;
       spawnEffort?: AgentProcessInfo['spawnEffort'];
-      routeFacts?: AgentProcessInfo['routeFacts'];
+      routeFacts?: TrustedSpawnRouteFacts;
     },
   ): Promise<SpawnAgentResult> {
     if (!meta.admission) await this.reserveSpawnSlot();
@@ -1875,13 +1885,10 @@ export class AgentProcessManager {
         ptahCliName: meta.ptahCliName,
         ptahCliId: meta.ptahCliId,
         ...(meta.model ? { model: meta.model } : {}),
+        ...(meta.modelSource ? { modelSource: meta.modelSource } : {}),
         ...(meta.reasoningEffort ? { reasoningEffort: meta.reasoningEffort } : {}),
         ...(meta.spawnEffort ? { spawnEffort: meta.spawnEffort } : {}),
-        ...(meta.routeFacts && { routeFacts: {
-          ...meta.routeFacts,
-          model: meta.model ?? meta.routeFacts.model,
-          effort: meta.spawnEffort?.sent ?? meta.reasoningEffort ?? meta.routeFacts.effort,
-        } }),
+        ...(meta.routeFacts && { routeFacts: meta.routeFacts }),
         providerId: sdkHandle.providerId,
         potentialCapabilities: meta.potentialCapabilities,
         effectivePolicy: meta.effectivePolicy,
@@ -4383,16 +4390,33 @@ export class AgentProcessManager {
             ? 'auth'
             : undefined;
       const owner = tracked.info.quotaOwner;
-      const snapshot =
-        stopReason === 'usage-limit' && owner
-          ? this.planLimits.snapshotFor?.(owner.key)
-          : undefined;
-      const resetPool = tracked.info.cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+      let snapshot: ReturnType<PlanLimitLedgerService['snapshotFor']>;
+      if (stopReason === 'usage-limit' && owner) {
+        try {
+          snapshot = this.planLimits.snapshotFor?.(owner.key);
+        } catch (error: unknown) {
+          this.logger.warn('[AgentProcessManager] Plan-limit ledger read failed', {
+            agentId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      }
+      const providerId = owner?.providerId ?? tracked.info.cli;
+      const usesPools = modelPoolKeys(providerId).length > 0;
+      const resetPool = modelPoolKeyForModel(providerId, tracked.info.model);
+      const appliesToPool = (scope: string | undefined): boolean =>
+        !usesPools || !scope || (resetPool !== undefined &&
+          (modelPoolKeyForScope(providerId, scope) ?? modelPoolKeyForModel(providerId, scope)) === resetPool);
       const registeredResets = [
         snapshot?.cooldown?.until,
-        ...(snapshot?.ownerEvidence.filter((entry) => tracked.info.cli !== 'antigravity' || !entry.modelScope || entry.modelScope === resetPool).map((entry) => entry.resetsAt) ?? []),
+        ...(snapshot?.ownerEvidence
+          .filter((entry) => appliesToPool(entry.modelScope))
+          .map((entry) => entry.resetsAt) ?? []),
         ...(snapshot?.windows
-          .filter((window) => window.exhaustion && (tracked.info.cli !== 'antigravity' || !(window.modelScope ?? antigravityGroupPool(window.group)) || (window.modelScope ?? antigravityGroupPool(window.group)) === resetPool))
+          .map((window) => normalizeModelPoolWindow(providerId, window))
+          .filter((window) => window.exhaustion &&
+            (!usesPools || !window.group || window.modelScope !== undefined) &&
+            appliesToPool(window.modelScope ?? window.exhaustion.modelScope))
           .map((window) => window.exhaustion?.resetsAt ?? window.resetsAt) ??
           []),
       ].filter(
@@ -4674,6 +4698,7 @@ export class AgentProcessManager {
       cli,
       status,
       quotaOwner: runOwner,
+      model,
       modelScope,
     } = tracked.info;
     if (!runOwner) return;
@@ -4704,10 +4729,17 @@ export class AgentProcessManager {
             ? (this.laneOwners.ownerForLane('opencode', 'opencode/') ??
               runOwner)
             : runOwner;
-        const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
-        // Without a known pool, do not apply an Antigravity hit to every model.
-        if (cli === 'antigravity' && !pool) return;
-        const evidence = laneLimitEvidence(pool ? { ...limit, modelScope: pool } : limit, observedAt);
+        const pool = modelPoolKeyForModel(owner.providerId, model);
+        if (modelPoolKeys(owner.providerId).length > 0 && pool === undefined) return;
+        const evidence = laneLimitEvidence(
+          limit,
+          observedAt,
+          owner.providerId,
+          model,
+          limit.resetsAt === undefined && pool !== undefined
+            ? this.planLimits.snapshotFor?.(owner.key)?.windows
+            : undefined,
+        );
         if (evidence.kind === 'window') {
           this.planLimits.recordWindowEvidence(owner, evidence.window);
         } else {
@@ -4716,9 +4748,10 @@ export class AgentProcessManager {
         return;
       }
       const reset = tracked.info.stopResetAt;
-      const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+      const usesPools = modelPoolKeys(runOwner.providerId).length > 0;
+      const pool = modelPoolKeyForModel(runOwner.providerId, model);
       if (tracked.info.stopReason === 'usage-limit' && reset !== undefined &&
-          reset > observedAt && (cli !== 'antigravity' || pool !== undefined)) {
+          reset > observedAt && (!usesPools || pool !== undefined)) {
         this.planLimits.recordOwnerEvidence(runOwner, {
           observedAt, source: 'error-derived', resetsAt: reset, resetSource: 'error-derived',
           ...(pool && { modelScope: pool }),
@@ -4735,15 +4768,14 @@ export class AgentProcessManager {
       ) {
         return;
       }
-      // Antigravity quota evidence is filed per pool (`claude-gpt`, `gemini`),
-      // so a success also clears its pool, besides its own model scope.
-      const successScopes = [modelScope, pool].filter(
-        (scope, index, all): scope is string =>
-          scope !== undefined && all.indexOf(scope) === index,
-      );
+      const legacyPool = cli === 'antigravity' ? antigravityModelPool(model) : undefined;
+      const successScope = usesPools && pool === undefined ? undefined : modelScope;
+      const modelScopes = [...new Set([successScope, pool, legacyPool].filter(
+        (scope): scope is string => typeof scope === 'string',
+      ))];
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
-        modelScopes: successScopes,
+        modelScopes,
         billing,
         observedAt,
       });
@@ -5084,15 +5116,9 @@ export class AgentProcessManager {
  * that happens to contain `sonnet` is another provider's model and must
  * not fold onto a Claude family window.
  *
- * A scope reaches the ledger only through `recordSuccess({modelScopes})`
- * in `recordLaneLimits`, which clears unknown-reset evidence and creates
- * no rows; the only other `recordSuccess` callers are the ptah-cli stream
- * loop itself and the proxy-success path with `modelScopes: []`, and
- * `LANE_SUCCESS_BILLING` has no ptah-cli entry. So no ledger row is keyed
- * by a lane scope and nothing is migrated (A6, re-verified by grep).
- * Session references persisted before this fix may carry a family scope
- * for a non-Claude lane; they are display-only and are replaced on the
- * lane's next run.
+ * Providers with model pools resolve their ledger scope from the actual model
+ * in `recordLaneLimits`. A legacy persisted family scope on a non-Claude lane
+ * is refreshed on the lane's next run.
  */
 function resolveModelScope(
   cli: CliType,

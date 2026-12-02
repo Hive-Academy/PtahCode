@@ -21,7 +21,10 @@ import {
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { CodeExecutionMCP } from '@ptah-extension/vscode-lm-tools';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  normalizeWorkspaceRoot,
+} from '@ptah-extension/platform-core';
 import type {
   IWorkspaceProvider,
   IFileSystemProvider,
@@ -126,6 +129,7 @@ import type { ProjectGuidanceService } from '../skills-sh/services/project-guida
 
 const RECOMMEND_PRE_SEARCH_MS = 6_000;
 const SETUP_RESOLUTION_MS = 15_000;
+const SKILL_PREVIEW_CONCURRENCY = 4;
 let setupCommitSeq = 0;
 
 const SetupModelParamsSchema = z.strictObject({
@@ -290,6 +294,14 @@ export class SetupRpcHandlers {
   ] as const satisfies readonly RpcMethodName[];
 
   private readonly skillInstallRuns = new Map<string, AbortController>();
+  /**
+   * Guards against a renderer retry (after its RPC call times out and it
+   * clears its local run state) racing a still-running install for the same
+   * workspace: a new `installRunId` would not be caught by `skillInstallRuns`.
+   * Keyed by {@link normalizeWorkspaceRoot} so the explicit-path and
+   * omitted-path branches above resolve to the same key for one workspace.
+   */
+  private readonly activeInstallWorkspaces = new Set<string>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -1371,8 +1383,8 @@ export class SetupRpcHandlers {
         SKILL_CONSENT_SERVICE,
         'SkillConsentService',
       );
-      const previews = [];
-      for (const skillName of [...new Set(skills)]) {
+      type SkillPreview = WizardPreviewSkillsForConsentResponse['skills'][number];
+      const previewSkill = async (skillName: string): Promise<SkillPreview> => {
         const { packagePath, stagingDir } =
           await this.stageConsentSkill(skillName);
         try {
@@ -1380,18 +1392,60 @@ export class SetupRpcHandlers {
           const scriptFiles = files.filter((file) =>
             /\.(sh|ps1|bat|cmd|js|mjs|cjs|ts|py|rb)$/i.test(file),
           );
-          previews.push({
+          return {
             skillName,
             files,
             scriptFiles,
             hasScripts: consent.hasScripts(packagePath),
             contentHash: consent.computeContentHash(packagePath),
-          });
+          };
         } finally {
           await fs.rm(stagingDir, { recursive: true, force: true });
         }
+      };
+
+      const skillNames = [...new Set(skills)];
+      const results: PromiseSettledResult<SkillPreview>[] = [];
+      let nextIndex = 0;
+      let failed = false;
+      const previewAt = async (index: number): Promise<void> => {
+        try {
+          const value = await previewSkill(skillNames[index]);
+          results[index] = { status: 'fulfilled', value };
+        } catch (reason) {
+          results[index] = { status: 'rejected', reason };
+          failed = true;
+        }
+      };
+      // Stop claiming new work once any skill has failed: the error is
+      // reported in input order below regardless of which worker hit it, so
+      // running the rest only burns CLI time behind it.
+      const previewSkills = async (): Promise<void> => {
+        while (nextIndex < skillNames.length && !failed)
+          await previewAt(nextIndex++);
+      };
+      // The first `npx skills` run can install the CLI into the shared npx
+      // cache. Run it alone so parallel runs do not race on a cold cache.
+      // If it fails, the cache may still be cold and index 0 already decides
+      // the result, so stop before any peer starts.
+      if (skillNames.length > 0) {
+        await previewAt(nextIndex++);
+        const first = results[0];
+        if (first.status === 'rejected') throw first.reason;
       }
-      return { skills: previews };
+      // Let all workers finish cleanup before checking failures in input order.
+      await Promise.all(
+        Array.from(
+          { length: Math.min(SKILL_PREVIEW_CONCURRENCY, skillNames.length) },
+          previewSkills,
+        ),
+      );
+      return {
+        skills: results.map((result) => {
+          if (result.status === 'rejected') throw result.reason;
+          return result.value;
+        }),
+      };
     });
   }
 
@@ -1537,9 +1591,17 @@ export class SetupRpcHandlers {
           'WORKSPACE_NOT_OPEN',
         );
       }
+      const workspaceKey = normalizeWorkspaceRoot(workspaceRoot);
+      if (this.activeInstallWorkspaces.has(workspaceKey)) {
+        throw new RpcUserError(
+          'A skill install is already running for this workspace.',
+          'INVALID_PARAMS',
+        );
+      }
 
       const controller = new AbortController();
       if (installRunId) this.skillInstallRuns.set(installRunId, controller);
+      this.activeInstallWorkspaces.add(workspaceKey);
       try {
         return await this.installConsentSkills(
           params,
@@ -1548,6 +1610,7 @@ export class SetupRpcHandlers {
         );
       } finally {
         if (installRunId) this.skillInstallRuns.delete(installRunId);
+        this.activeInstallWorkspaces.delete(workspaceKey);
       }
     });
   }

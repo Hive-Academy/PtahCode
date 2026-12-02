@@ -5,15 +5,22 @@ import type {
   TaskType,
 } from '@ptah-extension/shared';
 import type { PHASE_KINDS } from './contracts/route-decide-args.schema';
+import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 
 export interface RankForSpawnInput {
   readonly task: string;
+  /** Real phase id when re-ranking a host-verified route. */
+  readonly phaseId?: string;
   readonly phaseKind?: (typeof PHASE_KINDS)[number];
   readonly pin?: string;
+  /** Effective model the pinned lane would run. */
+  readonly requestModel?: string;
   readonly sourceOverride?: RouteSpawnFacts['source'];
   readonly callerSessionId?: string;
   readonly calibration?: RouteCalibration | null;
   readonly deadlineAtMs?: number;
+  /** Earlier authors from host-verified route history. */
+  readonly earlierAuthors?: readonly KnownPhaseExecutor[];
 }
 
 type SpawnPick = {
@@ -28,7 +35,11 @@ export type RankForSpawnResult =
       readonly kind: 'pin-held';
       readonly reason: 'at-limit' | 'ranked-lower' | 'ineligible';
     } & SpawnPick)
-  | { readonly kind: 'unavailable'; readonly reason: string };
+  | {
+      readonly kind: 'unavailable';
+      readonly cause: 'unknown-lane' | 'no-ranking';
+      readonly reason: string;
+    };
 
 export const REMINDER_PHASES = [
   ['p1', 'plan'],

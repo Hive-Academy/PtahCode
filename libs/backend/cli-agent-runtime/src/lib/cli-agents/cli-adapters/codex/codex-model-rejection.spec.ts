@@ -40,6 +40,11 @@ describe('codexModelRejectionMessage', () => {
     expect(message).not.toContain(secret);
   });
 
+  it('names the spawn route for a routed model rejection', () => {
+    expect(codexModelRejectionMessage('model_not_found', 'gpt-6-sol', 'route', []))
+      .toContain('chosen by the spawn route');
+  });
+
   it('names Codex itself when no model was set', () => {
     expect(
       codexModelRejectionMessage('model_not_found', undefined, undefined, []),

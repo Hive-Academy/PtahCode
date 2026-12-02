@@ -24,12 +24,13 @@ import {
   INSPECT_MAX_SECTION_CHARS,
   INSPECT_TOOL_NAME,
 } from './inspect.limits';
+import { INSPECT_GIT_BASE_PATTERN } from './inspect-base-pattern';
 
 const execFile = promisify(execFileCallback);
 const readSchema = z.object({ op: z.literal('read'), file: z.string().min(1).optional(), name: z.string().optional(), startLine: z.number().int().positive().optional(), endLine: z.number().int().positive().optional(), maxLines: z.number().int().positive().optional() }).passthrough();
 const grepSchema = z.object({ op: z.literal('grep'), pattern: z.string().min(1), path: z.string().optional(), glob: z.string().optional(), maxMatches: z.number().int().positive().optional(), includeIgnored: z.boolean().optional(), regex: z.boolean().optional(), caseSensitive: z.boolean().optional(), context: z.number().int().min(0).max(5).optional() }).passthrough();
 const listSchema = z.object({ op: z.literal('list'), pattern: z.string().min(1), limit: z.number().int().positive().optional() }).strict();
-const gitSchema = z.object({ op: z.literal('git'), action: z.enum(['status', 'diff_stat', 'log', 'branch']), base: z.string().regex(/^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$/).optional(), limit: z.number().int().positive().optional() }).strict();
+const gitSchema = z.object({ op: z.literal('git'), action: z.enum(['status', 'diff_stat', 'log', 'branch']), base: z.string().regex(INSPECT_GIT_BASE_PATTERN).optional(), limit: z.number().int().positive().optional() }).strict();
 const opsSchema = z.array(z.unknown()).min(1).max(INSPECT_MAX_OPS);
 
 export interface InspectDeps extends GrepDeps, ReadSymbolDeps {

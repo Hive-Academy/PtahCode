@@ -7,6 +7,7 @@
  */
 import {
   CLAUDE_REASONING_EFFORT_VALUES,
+  LANE_DEFAULT_MODEL,
   PI_REASONING_EFFORT_VALUES,
 } from '@ptah-extension/shared';
 import type {
@@ -19,6 +20,8 @@ import type {
   LanePermissionMode,
   LaneSpawnPolicyRefusal,
   PhaseKind,
+  RouteSpawnFacts,
+  SpawnRoutingPolicy,
   ValueProvenance,
 } from '@ptah-extension/shared';
 import type { LaneModelSource } from './cli-adapters/cli-adapter.interface';
@@ -255,6 +258,20 @@ const INHERIT = 'inherit';
 /** The effort a reviewer or tester gets when its CLI's setting is empty (R2.3 step 4). */
 const REVIEWER_DEFAULT_EFFORT = 'medium';
 
+export interface TrustedSpawnRouteFacts extends RouteSpawnFacts {
+  /** Set after verifying the original route and a different, explicitly pinned lane. */
+  readonly pinOverride?: true;
+  /** The policy snapshot taken at the spawn boundary. */
+  readonly spawnRoutingPolicy?: SpawnRoutingPolicy;
+}
+
+export function concreteRoutedModel(model: string | undefined): string | undefined {
+  const choice = model?.trim();
+  return choice && choice !== LANE_DEFAULT_MODEL && choice.toLowerCase() !== 'auto'
+    ? choice
+    : undefined;
+}
+
 export interface LaneModelResolution {
   /** Passed to the adapter unchanged; `undefined` lets the CLI choose. */
   readonly model: string | undefined;
@@ -262,8 +279,8 @@ export interface LaneModelResolution {
 }
 
 /**
- * The model a lane runs on: the spawn request, then the per-CLI setting. With
- * neither, `model` is `undefined` and the CLI picks its own current default,
+ * The model a lane runs on: the spawn request, the verified route, then the
+ * per-CLI setting. With no concrete choice, `model` is `undefined` and the CLI picks its own current default,
  * so a new model works without a Ptah release. `cli` stays in the signature
  * for the callers' contract; the policy itself is CLI-independent now.
  */
@@ -271,8 +288,13 @@ export function resolveLaneModel(
   cli: CliType,
   requestModel: string | undefined,
   settingModel: string | undefined,
+  routedModel?: string,
 ): LaneModelResolution {
   if (requestModel) return { model: requestModel, source: 'request' };
+  const concreteRouteModel = concreteRoutedModel(routedModel);
+  if (concreteRouteModel) {
+    return { model: concreteRouteModel, source: 'route' };
+  }
   if (settingModel) return { model: settingModel, source: 'setting' };
   return { model: undefined, source: 'cli-default' };
 }
@@ -291,6 +313,8 @@ export interface LaneEffortInput {
   readonly cli: CliType;
   /** The `effort` argument on the spawn call (step 1). */
   readonly spawnEffort?: string;
+  /** Execution effort selected for the verified route. */
+  readonly routedEffort?: string;
   /** `agentOrchestration.<cli>ReasoningEffort`; absent for a CLI without one. */
   readonly setting?: string;
   /** The effort selected in the chat (steps 3 and 5). */
@@ -306,6 +330,7 @@ export interface LaneEffortResolution {
   /** The value for the CLI. */
   readonly effort: string | undefined;
   readonly step: LaneEffortStep;
+  readonly fromRoute?: true;
   /** Values skipped because the CLI does not accept them, for the log. */
   readonly ignored: readonly IgnoredLaneEffort[];
   /** First offered value, even when a later step supplies the sent effort. */
@@ -336,7 +361,7 @@ export function isReviewerOrTester(
 /**
  * The effective effort for a lane, the first match of R2.3:
  *
- * 1. the spawn `effort` argument;
+ * 1. the spawn `effort` argument, then the route's supported execution effort;
  * 2. the per-CLI setting, when it is a concrete level;
  * 3. the in-chat effort, when the setting is `inherit`;
  * 4. `medium`, when the setting is empty and the spawn is a reviewer or tester;
@@ -349,7 +374,7 @@ export function isReviewerOrTester(
  * no usable in-chat effort also continues to step 4; step 5 then has nothing
  * new to offer, so a non-reviewer ends at step 6.
  *
- * Without a native list or fallback mapper, only a spawn effort is checked.
+ * Without a native list or fallback mapper, resolution stops after step 1.
  */
 export function resolveLaneEffort(
   input: LaneEffortInput,
@@ -357,14 +382,24 @@ export function resolveLaneEffort(
   if (input.cli === 'copilot') {
     // The ACP session validates the exact selection against its own catalog.
     const setting = input.setting === INHERIT ? input.chatEffort : input.setting;
-    const effort = input.spawnEffort || setting || undefined;
+    const routedEffort =
+      !input.spawnEffort &&
+      input.routedEffort &&
+      input.nativeEfforts?.provenance === 'native' &&
+      input.nativeEfforts.supported.includes(input.routedEffort)
+        ? input.routedEffort
+        : undefined;
+    const effort = input.spawnEffort || routedEffort || setting || undefined;
     return {
       effort,
-      step: input.spawnEffort ? 1 : !effort ? 6 : input.setting === INHERIT ? 3 : 2,
+      step: input.spawnEffort || routedEffort
+        ? 1
+        : !effort ? 6 : input.setting === INHERIT ? 3 : 2,
+      ...(routedEffort && { fromRoute: true as const }),
       ignored: [],
       requested: effort,
-      provenance: 'unknown',
-      disposition: effort ? 'fallback-allowlist' : 'none-requested',
+      provenance: routedEffort ? 'native' : 'unknown',
+      disposition: routedEffort ? 'native-match' : effort ? 'fallback-allowlist' : 'none-requested',
     };
   }
   const ignored: IgnoredLaneEffort[] = [];
@@ -425,6 +460,8 @@ export function resolveLaneEffort(
 
   const fromSpawn = offer(1, input.spawnEffort);
   if (fromSpawn) return result(fromSpawn, 1);
+  const fromRoute = offer(1, input.routedEffort);
+  if (fromRoute) return { ...result(fromRoute, 1), fromRoute: true };
   if (!native && !mapEffort) return result(undefined, 6);
 
   const setting = input.setting ?? '';

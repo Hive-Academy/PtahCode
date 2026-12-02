@@ -12,6 +12,9 @@
  * That is what made a dead key non-inert: membership of this list is not
  * passive documentation, it is a write into a user-facing artifact.
  */
+import 'reflect-metadata';
+import { DEFAULT_SPAWN_ROUTING_POLICY } from '@ptah-extension/lane-routing';
+import { FILE_BASED_SETTINGS_DEFAULTS } from '@ptah-extension/platform-core';
 import { KNOWN_CONFIG_KEYS } from './settings-export.types';
 import { ADVANCED_SETTINGS } from '@ptah-extension/shared';
 
@@ -44,6 +47,12 @@ describe('KNOWN_CONFIG_KEYS', () => {
   });
 
   describe('list hygiene', () => {
+    it('exports the spawn routing policy key with the lane-routing default', () => {
+      const key = 'agentOrchestration.spawnRoutingPolicy';
+      expect(KNOWN_CONFIG_KEYS).toContain(key);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(DEFAULT_SPAWN_ROUTING_POLICY);
+    });
+
     it('exports every agent budget setting', () => {
       const keys = ADVANCED_SETTINGS.filter(({ key }) => key.startsWith('agentBudget.')).map(({ key }) => key);
       expect(keys).toHaveLength(4);

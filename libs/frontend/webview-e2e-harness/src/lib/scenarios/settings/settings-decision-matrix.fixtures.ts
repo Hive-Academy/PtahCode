@@ -97,6 +97,7 @@ const evidence: AgentGetRoutingEvidenceResult = {
   laneFunnels: ['codex', 'claude'].map((laneId) => ({
     laneId, family: laneId, funnel: sample('implement', '*', 0, 3).funnel,
   })),
+  bypass: null,
   decisionModels: [],
 };
 

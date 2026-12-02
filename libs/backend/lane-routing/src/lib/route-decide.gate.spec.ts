@@ -16,7 +16,7 @@ import type {
   LaneLimitState,
 } from '@ptah-extension/shared';
 
-import { GateResultSchema } from './contracts/route-decide-result.schema';
+import { GateResultSchema, type LimitEvidence } from './contracts/route-decide-result.schema';
 import { HostRoutingSetting } from './scope/host-routing-setting';
 import { PreflightReuseCache } from './scope/preflight-reuse-cache';
 import { DecisionGuard } from './decision-model/decision-guard';
@@ -41,8 +41,10 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
+import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import type { RouteMatrix } from './pipeline/gather';
 import { systemOneClientOptions } from './pipeline/model-refine';
+import { resolveLaneFamily } from './ranking/candidate.types';
 import {
   emptyRotationState,
   type RotationState,
@@ -51,6 +53,7 @@ import type { RouteCandidateSource } from './route-candidate-source.port';
 import {
   RouteDecideService,
   type RouteDecideSeams,
+  type RouteDecideDependencies,
 } from './route-decide.service';
 import {
   DECISION_REQUEST_TIMEOUT_MS,
@@ -212,6 +215,7 @@ function harness(options: {
   readonly rows?: readonly CliDetectionResult[];
   readonly roles?: readonly string[];
   readonly limits?: ReadonlyMap<string, LaneLimitState> | null;
+  readonly limitEvidence?: RouteCandidateSource['limitEvidence'];
   readonly listing?: LaneModelListing;
   readonly structured?: StructuredDecisionCompleter;
   readonly fetchImpl?: SystemOneFetch;
@@ -226,6 +230,8 @@ function harness(options: {
   readonly rotation?: ReturnType<typeof memoryRotation>;
   readonly rotate?: boolean;
   readonly matrix?: RouteMatrix;
+  readonly catalog?: RouteDecideDependencies['catalog'];
+  readonly performanceRouting?: RouteDecideDependencies['performanceRouting'];
   readonly logger?: LaneRoutingLogger;
   readonly tools?: RouteCandidateSource['tools'];
   readonly phaseDefinitionReader?: PhaseDefinitionReader;
@@ -241,6 +247,7 @@ function harness(options: {
     limits: async () =>
       options.limits === undefined ? new Map() : options.limits,
     roles: async () => options.roles ?? [],
+    ...(options.limitEvidence === undefined ? {} : { limitEvidence: options.limitEvidence }),
     tools,
   };
   const service = new RouteDecideService({
@@ -257,6 +264,8 @@ function harness(options: {
       options.structured,
     ),
     matrix: options.matrix ?? neutralMatrix(),
+    catalog: options.catalog,
+    performanceRouting: options.performanceRouting,
     rotation,
     logger: options.logger ?? testLogger(),
     ...(options.phaseDefinitionReader !== undefined ? { phaseDefinitionReader: options.phaseDefinitionReader } : {}),
@@ -300,6 +309,205 @@ function implement(id = 'build') {
     phases: [{ id, kind: 'implement' as const }],
   };
 }
+
+const SIX_LANES: readonly CliDetectionResult[] = [
+  lane('claude'), lane('codex'), lane('grok'), lane('opencode'), lane('copilot'),
+  { ...lane('ptah-cli'), ptahCliId: 'codex-secondary', family: 'codex' },
+];
+
+it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and defers route publication', async (modelBudget) => {
+  const fetchImpl = jest.fn(async () => { throw new Error('Unexpected probe'); });
+  const run = harness({ rows: SIX_LANES, fetchImpl });
+  const args = {
+    ...implement(),
+    phases: [{ id: 'build', kind: 'implement' }, { id: 'review', kind: 'review' }],
+  };
+  const gate = await run.service.decideHostGate(args, run.source, { modelBudget });
+  expect(run.calls).toHaveLength(modelBudget);
+  if (modelBudget === 0) {
+    expect(run.seen).toHaveLength(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
+  expect(gate.result.roster.map(({ phaseId }) => phaseId)).toEqual(['build', 'review']);
+  expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
+  const sessionKey = 'live-session';
+  gate.publish(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')).not.toBeNull();
+  run.service.clearRouteRecords(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
+});
+
+it('spends the host dispatch on a timeout and ranks the review pass without retrying', async () => {
+  const run = harness({
+    rows: SIX_LANES,
+    reply: () => ({ ok: false, cause: 'timeout', notFound: false, detail: 'slow' }),
+  });
+  const gate = await run.service.decideHostGate({
+    ...implement(),
+    phases: [{ id: 'build', kind: 'implement' }, { id: 'review', kind: 'review' }],
+  }, run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(gate.result.roster).toMatchObject([
+    { phaseId: 'build', status: 'chosen', source: 'ranking', fallbackCause: 'timeout' },
+    { phaseId: 'review', status: 'chosen', source: 'ranking' },
+  ]);
+});
+
+it('rotates cap-four membership over six tied lanes even with fixed picks and winner rotation disabled', async () => {
+  const run = harness({
+    rows: SIX_LANES,
+    rotate: false,
+    reply: (payload) => answersFor(payload, () => ({ choice: 'o2', confidence: 0.9 })),
+  });
+  const args = { ...implement(), phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }] };
+  const seen = new Set<string>();
+  for (const _lane of SIX_LANES) {
+    const result = GateResultSchema.parse(await run.service.decide(args, run.source));
+    const candidates = result.roster[0].candidates ?? [];
+    const capped = candidates.filter((candidate) => candidate.cause === 'option-cap');
+    const kept = candidates.filter((candidate) => candidate.disposition !== 'excluded');
+    expect(capped).toHaveLength(2);
+    expect(kept).toHaveLength(4);
+    for (const candidate of kept) seen.add(candidate.candidate);
+  }
+  expect(seen.size).toBe(6);
+  expect(run.calls).toHaveLength(6);
+});
+
+it('finalizes review proposals in roster order and ignores later authors', async () => {
+  const run = harness({ rows: [lane('claude'), ...THREE], rotate: false });
+  const result = GateResultSchema.parse(await run.service.decide({
+    ...implement(),
+    phases: [
+      { id: 'plan', kind: 'plan', role: 'custom-role' },
+      { id: 'document-check', kind: 'document-review', role: 'custom-role' },
+      { id: 'code-check', kind: 'review', role: 'custom-role' },
+      { id: 'later-build', kind: 'implement', role: 'custom-role' },
+    ],
+    pins: [{ phaseId: 'plan', executor: 'claude' }, { phaseId: 'later-build', executor: 'codex' }],
+  }, run.source));
+  expect(run.calls).toHaveLength(1);
+  expect(result.roster).toMatchObject([
+    { phaseId: 'plan', executor: { family: 'claude' } },
+    { phaseId: 'document-check', source: 'model', executor: { family: 'codex' } },
+    { phaseId: 'code-check', source: 'ranking', executor: { family: 'grok' } },
+    { phaseId: 'later-build', executor: { family: 'codex' } },
+  ]);
+  expect(result.roster[2].candidates).toEqual(expect.arrayContaining([
+    expect.objectContaining({ candidate: 'claude', rule: 'reviewer-family' }),
+    expect.objectContaining({ candidate: 'codex', rule: 'reviewer-family' }),
+  ]));
+});
+
+it('keeps a valid review proposal after the earlier review leaves one eligible candidate', async () => {
+  const run = harness({
+    rows: [lane('claude'), lane('codex'), lane('grok')],
+    rotate: false,
+    reply: (payload) => answersFor(payload, (phaseId) => ({
+      choice: phaseId === 'second' ? 'o2' : 'o1', confidence: 0.9,
+    })),
+  });
+  const result = GateResultSchema.parse(await run.service.decide({
+    ...implement(),
+    phases: [
+      { id: 'plan', kind: 'plan', role: 'custom-role' },
+      { id: 'first', kind: 'document-review', role: 'custom-role' },
+      { id: 'second', kind: 'review', role: 'custom-role' },
+    ],
+    pins: [{ phaseId: 'plan', executor: 'claude' }],
+  }, run.source));
+  expect(run.calls).toHaveLength(1);
+  expect(result.roster[2]).toMatchObject({ source: 'model', executor: { family: 'grok' } });
+});
+
+it('revalidates a review pin after an earlier review has picked its family', async () => {
+  const run = harness({ rows: [lane('claude'), ...THREE], rotate: false });
+  const result = GateResultSchema.parse(await run.service.decide({
+    ...implement(),
+    phases: [
+      { id: 'plan', kind: 'plan', role: 'custom-role' },
+      { id: 'first', kind: 'document-review', role: 'custom-role' },
+      { id: 'second', kind: 'review', role: 'custom-role' },
+    ],
+    pins: [{ phaseId: 'plan', executor: 'claude' }, { phaseId: 'second', executor: 'codex' }],
+  }, run.source));
+  expect(run.calls).toHaveLength(1);
+  expect(result.roster[1]).toMatchObject({ executor: { family: 'codex' } });
+  expect(result.roster[2]).toMatchObject({ source: 'ranking', executor: { family: 'grok' } });
+});
+
+it('discloses the fallback when every eligible document reviewer shares the plan family', async () => {
+  const run = harness({ rows: [lane('claude')] });
+  const result = GateResultSchema.parse(await run.service.decide({
+    ...implement(),
+    phases: [
+      { id: 'plan', kind: 'plan', role: 'custom-role' },
+      { id: 'check', kind: 'document-review', role: 'custom-role' },
+    ],
+  }, run.source));
+  expect(result.roster[1]).toMatchObject({
+    status: 'unavailable', exclusionReason: 'reviewer-family', needsDisclosedFallback: true,
+  });
+});
+
+it('pins the nine-phase FEATURE golden for strict caps, independent document review and equal limit evidence', async () => {
+  const evidence = new Map<string, LimitEvidence>([
+    ['codex', { lookup: 'ok', state: 'confirmed-room', status: null, readAt: null }],
+    ['grok', { lookup: 'ok', state: 'unknown', status: 'no-usage-source', readAt: null }],
+    ...['claude', 'copilot', 'codex-secondary'].map((id): [string, LimitEvidence] =>
+      [id, { lookup: 'ok', state: 'confirmed-room', status: null, readAt: null }]),
+  ]);
+  const run = harness({
+    rows: SIX_LANES,
+    rotate: false,
+    limitEvidence: async () => evidence,
+    tools: async () => ['ptah_browser_navigate'],
+  });
+  const phases = [
+    { id: 'plan', kind: 'plan' },
+    { id: 'plan-review', kind: 'document-review' },
+    { id: 'research', kind: 'research' },
+    { id: 'design', kind: 'design' },
+    { id: 'build', kind: 'implement' },
+    { id: 'tests', kind: 'tests' },
+    { id: 'docs', kind: 'docs' },
+    { id: 'visual-review', kind: 'visual-review' },
+    { id: 'final-plan', kind: 'plan' },
+  ].map((phase) => ({ ...phase, role: 'custom-role' }));
+  const result = GateResultSchema.parse(await run.service.decide({
+    ...implement(), phases, pins: [{ phaseId: 'plan', executor: 'claude' }],
+  }, run.source));
+  expect(result.roster.map((row) => [row.phaseId, row.status])).toEqual([
+    ['plan', 'chosen'], ['plan-review', 'chosen'], ['research', 'chosen'],
+    ['design', 'chosen'], ['build', 'chosen'], ['tests', 'chosen'],
+    ['docs', 'chosen'], ['visual-review', 'chosen'], ['final-plan', 'chosen'],
+  ]);
+  expect(result.roster[0]).toMatchObject({ executor: { family: 'claude' } });
+  expect(result.roster[1]).toMatchObject({ executor: { family: 'codex' } });
+  expect(new Set(SIX_LANES.map(resolveLaneFamily))).toHaveProperty('size', 5);
+  const research = result.roster[2].candidates ?? [];
+  expect(research).toHaveLength(6);
+  expect(research.find(({ candidate }) => candidate === 'codex')).toMatchObject({
+    total: 55, parts: { limit: 0 }, limitEvidence: { state: 'confirmed-room' },
+  });
+  expect(research.find(({ candidate }) => candidate === 'grok')).toMatchObject({
+    total: 55, parts: { limit: 0 }, limitEvidence: { status: 'no-usage-source' },
+  });
+  expect(research.find(({ candidate }) => candidate === 'opencode')).toMatchObject({
+    total: 50, cause: 'option-cap',
+  });
+  let capPrunes = 0;
+  for (const row of result.roster) {
+    const candidates = row.candidates ?? [];
+    const kept = candidates.filter((candidate) => candidate.disposition === 'chosen' || candidate.disposition === 'ranked');
+    for (const candidate of candidates.filter((entry) => entry.cause === 'option-cap')) {
+      expect(candidate.total).not.toBeNull();
+      expect(candidate.total).toBeLessThanOrEqual(Math.min(...kept.map((entry) => entry.total ?? -Infinity)));
+      capPrunes++;
+    }
+  }
+  expect(capPrunes).toBeGreaterThan(0);
+});
 
 it.each([
   [0.3, 0.2, 0.2], [0.2, 0.3, 0.2], [0.9, 0.3, 0.3],
@@ -435,6 +643,32 @@ describe('gate route budget', () => {
     expect(result).toMatchObject({
       roster: [{ status: 'unavailable', fallbackCause: null, reason: expect.stringContaining('route deadline reached') }],
     });
+  });
+
+  it('uses ready priors, outcomes and limits when a lane catalog expires', async () => {
+    jest.useFakeTimers();
+    try {
+      const { source, dependencies, seedReady } = rankingMatrixFixture();
+      await seedReady;
+      const { service } = harness({ ...dependencies, selection: { kind: 'unset' } });
+      const pending = service.decide(implement(), source);
+      await jest.advanceTimersByTimeAsync(GATHER_BUDGET_MS);
+      const result = await pending;
+      if (result.stage !== 'gate-0.1') throw new Error('expected gate');
+      expect(result.reasons).toContain('models unknown for opencode (timeout)');
+      expect(result.reasons.some(reason => reason.startsWith('seed-catalog-unmatched:'))).toBe(false);
+      const candidates = result.roster[0]?.candidates ?? [];
+      expect(candidates).toEqual(expect.arrayContaining([
+        expect.objectContaining({ candidate: 'codex', parts: expect.objectContaining({ prior: expect.any(Number), sampleCount: 5 }),
+          limitEvidence: expect.objectContaining({ state: 'confirmed-room', lookup: 'ok' }) }),
+        expect.objectContaining({ candidate: 'grok', parts: expect.objectContaining({ prior: expect.any(Number), sampleCount: 5 }),
+          limitEvidence: expect.objectContaining({ state: 'near-limit', lookup: 'ok' }) }),
+      ]));
+      expect(candidates.find(row => row.candidate === 'codex')?.parts?.prior).toBeGreaterThan(50);
+      expect(candidates.find(row => row.candidate === 'grok')?.parts?.prior).toBeGreaterThan(50);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('attributes a gather rows timeout only to the unavailable pin inside the eight-second gate', async () => {
@@ -2003,6 +2237,8 @@ describe('performance-backed gate routing', () => {
         },
       ),
       matrix: options.matrix ?? neutralMatrix(),
+    catalog: options.catalog,
+    performanceRouting: options.performanceRouting,
       rotation: memoryRotation(),
       logger: testLogger(),
       listing:

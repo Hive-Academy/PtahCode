@@ -567,6 +567,35 @@ describe('ChatFollowUpQueueService', () => {
     });
   });
 
+  describe('clearTabBinding (#1577)', () => {
+    it('drops the binding when it still points at the given session', () => {
+      const h = build();
+      h.service.noteTabSession(SESSION, TAB_A);
+      expect(h.service.isTabBoundToSession(SESSION, TAB_A)).toBe(true);
+
+      h.service.clearTabBinding(TAB_A, SESSION);
+
+      expect(h.service.isTabBoundToSession(SESSION, TAB_A)).toBe(false);
+    });
+
+    it('keeps a binding already rebound to a different session', () => {
+      const h = build();
+      h.service.noteTabSession(SESSION, TAB_A);
+      const OTHER_SESSION = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+      h.service.noteTabSession(OTHER_SESSION, TAB_A);
+
+      h.service.clearTabBinding(TAB_A, SESSION);
+
+      expect(h.service.isTabBoundToSession(OTHER_SESSION, TAB_A)).toBe(true);
+    });
+
+    it('is a no-op for a tab with no binding', () => {
+      const h = build();
+      expect(() => h.service.clearTabBinding(TAB_A, SESSION)).not.toThrow();
+      expect(h.service.isTabBoundToSession(SESSION, TAB_A)).toBe(false);
+    });
+  });
+
   it('accepts an unowned session from any tab', () => {
     const h = build();
     expect(() => h.service.assertTabOwnsSession(SESSION, TAB_B)).not.toThrow();

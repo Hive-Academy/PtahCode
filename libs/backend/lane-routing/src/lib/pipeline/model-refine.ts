@@ -41,6 +41,7 @@ import {
   SYSTEM_ONE_KEEP_ALIVE,
   SYSTEM_ONE_LOAD_TIMEOUT_MS,
 } from '../decision-model/system-one.residency';
+import { orderCappedOptions } from '../ranking/spread';
 import type { FallbackCause } from '../reasons/compile-reasons';
 import type { ChoiceValidation } from './answer-validation';
 import {
@@ -67,7 +68,8 @@ export interface LaneQuestion {
   readonly taskKind: OutcomeTaskKind;
   readonly instructions: string;
   readonly primaryCount: number;
-  /** Ranked options, rotation pick first. The fit slices this list. */
+  readonly lastOptionBoundaryId?: string | null;
+  /** Ranked primaries followed by their alternates. */
   readonly options: readonly DecisionOption[];
 }
 
@@ -484,6 +486,14 @@ function offeredFigures(
   return figures;
 }
 
+export function cappedPrimaries(phase: LaneQuestion, width: number): ReturnType<typeof orderCappedOptions<DecisionOption>> {
+  return orderCappedOptions(
+    phase.options.slice(0, phase.primaryCount),
+    width,
+    phase.lastOptionBoundaryId ?? null,
+  );
+}
+
 function sliceOptions(
   phases: readonly LaneQuestion[],
   width: number,
@@ -491,10 +501,9 @@ function sliceOptions(
 ): Map<string, readonly DecisionOption[]> {
   const offered = new Map<string, readonly DecisionOption[]>();
   for (const phase of phases) {
-    const options = phase.options.slice(
-      0,
-      primariesOnly ? Math.min(width, phase.primaryCount) : width,
-    );
+    const options = width < phase.primaryCount
+      ? cappedPrimaries(phase, width).options
+      : phase.options.slice(0, primariesOnly ? phase.primaryCount : width);
     if (options.length >= MIN_OPTIONS_PER_PHASE)
       offered.set(phase.phaseId, options);
   }

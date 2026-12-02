@@ -17,6 +17,8 @@ export abstract class CallbackRegistryBase<TPayload> {
   protected constructor(
     private readonly logger: Logger,
     private readonly logScope: string,
+    private readonly formatError = (error: unknown): Error =>
+      error instanceof Error ? error : new Error(String(error)),
   ) {}
 
   register(callback: CallbackRegistryCallback<TPayload>): () => void {
@@ -27,14 +29,14 @@ export abstract class CallbackRegistryBase<TPayload> {
           result.catch((err: unknown) => {
             this.logger.error(
               `[${this.logScope}] async subscriber threw`,
-              err instanceof Error ? err : new Error(String(err)),
+              this.formatError(err),
             );
           });
         }
       } catch (err: unknown) {
         this.logger.error(
           `[${this.logScope}] subscriber threw`,
-          err instanceof Error ? err : new Error(String(err)),
+          this.formatError(err),
         );
       }
     };

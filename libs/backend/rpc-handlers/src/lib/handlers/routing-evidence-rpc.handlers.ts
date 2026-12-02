@@ -6,6 +6,7 @@ import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platfo
 import {
   CLI_AGENT_RUNTIME_TOKENS,
   type CliDetectionService,
+  type LaneLimitLookupService,
   type PtahCliRegistry,
 } from '@ptah-extension/cli-agent-runtime';
 import {
@@ -14,6 +15,9 @@ import {
 } from '@ptah-extension/lane-routing';
 import {
   loggableErrorName,
+  usedPercent,
+  type AgentRoutingEvidencePool,
+  type LanePoolState,
   type AgentGetRoutingEvidenceParams,
   type AgentGetRoutingEvidenceResult,
   type CliDetectionResult,
@@ -64,9 +68,36 @@ export class RoutingEvidenceRpcHandlers {
 
     try {
       const service = this.runtimeContainer.resolve<Pick<RoutingEvidenceService, 'read'>>(token);
-      return await service.read(await this.listLaneRows());
+      const rows = await this.listLaneRows();
+      const pools = await this.readPools(rows);
+      return await (pools ? service.read(rows, pools) : service.read(rows));
     } catch (error: unknown) {
       throw this.unavailable('routing evidence request failed', error);
+    }
+  }
+
+  private async readPools(
+    rows: readonly CliDetectionResult[],
+  ): Promise<ReadonlyMap<CliDetectionResult, readonly AgentRoutingEvidencePool[]> | undefined> {
+    const token = CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP;
+    if (!this.runtimeContainer.isRegistered(token, true)) return undefined;
+
+    try {
+      const lookup = this.runtimeContainer.resolve<Pick<LaneLimitLookupService, 'lookup'>>(token);
+      const candidates = rows.filter((row) => row.installed && !row.disabled);
+      const results = await lookup.lookup(candidates);
+      const pools = new Map<CliDetectionResult, readonly AgentRoutingEvidencePool[]>();
+      for (const { row, state, lookup: status } of results) {
+        if (status === 'ok' && state.poolAlternatives) {
+          pools.set(row, state.poolAlternatives.map(poolEvidence));
+        }
+      }
+      return pools;
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failed quota lookup is logged and only the
+      // optional per-pool field is omitted; the catalog and funnels still return.
+      this.logger.warn('Routing evidence quota lookup failed', { errorName: loggableErrorName(error) });
+      return undefined;
     }
   }
 
@@ -115,4 +146,21 @@ export class RoutingEvidenceRpcHandlers {
       'PERSISTENCE_UNAVAILABLE',
     );
   }
+}
+
+function poolEvidence(pool: LanePoolState): AgentRoutingEvidencePool {
+  const blocking = pool.reasons.find((reason) => reason.kind === 'window-limit');
+  let current: (typeof pool.windows)[number] | undefined;
+  for (const entry of pool.windows) {
+    if (entry.state !== 'ok' && entry.state !== 'near-limit' && entry.state !== 'limit-reached') continue;
+    if ((usedPercent(entry.window.used) ?? -1) > (usedPercent(current?.window.used) ?? -1)) current = entry;
+  }
+  const window = blocking?.window ?? current?.window;
+  return {
+    poolKey: pool.poolKey,
+    label: pool.label,
+    state: pool.state,
+    usedPercent: usedPercent(window?.used) ?? null,
+    resetAt: window?.resetsAt ?? blocking?.evidence.resetsAt ?? null,
+  };
 }

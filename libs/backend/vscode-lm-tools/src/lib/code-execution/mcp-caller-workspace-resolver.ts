@@ -45,7 +45,7 @@ interface SessionWorkspaceReaderLike {
 export class McpCallerWorkspaceResolver implements ICallerWorkspaceResolver {
   constructor(
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
-    private readonly workspaceProvider: IWorkspaceProvider,
+    private readonly workspaceProvider: Pick<IWorkspaceProvider, 'getWorkspaceFolders'>,
     @inject(SDK_SESSION_LIFECYCLE_MANAGER, { isOptional: true })
     private readonly sessionManager: SessionWorkspaceReaderLike | undefined,
   ) {}

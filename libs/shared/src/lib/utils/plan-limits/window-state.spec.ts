@@ -53,6 +53,43 @@ const hit = (
   ...overrides,
 });
 
+describe('unofficial model pool thresholds', () => {
+  const poolWindow = (percent: number, overrides: Partial<PlanLimitWindow> = {}) =>
+    win({
+      modelScope: 'antigravity/claude-gpt',
+      used: { kind: 'percent', percent },
+      usedSource: 'provider-unofficial',
+      resetSource: 'provider-unofficial',
+      lastResetAt: undefined,
+      ...overrides,
+    });
+
+  it.each([
+    [89.9, 'not-confirmed'],
+    [90, 'near-limit'],
+    [99.9, 'near-limit'],
+    [100, 'limit-reached'],
+    [105, 'limit-reached'],
+  ])('classifies fresh %s%% usage as %s', (percent, expected) => {
+    expect(classifyWindow(poolWindow(percent), ctx({ nearLimitPercent: 80 }))).toBe(expected);
+  });
+
+  it('keeps stale, aged, reset, unknown, estimated and unmapped readings out of the pool thresholds', () => {
+    expect(classifyWindow(poolWindow(100), ctx({ status: 'stale' }))).toBe('aged');
+    expect(classifyWindow(poolWindow(100, { observedAt: NOW - FRESHNESS_MS - 1 }), ctx())).toBe('aged');
+    expect(classifyWindow(poolWindow(100, { resetsAt: NOW }), ctx())).toBe('reset-usage-unknown');
+    expect(classifyWindow(poolWindow(100, { used: undefined }), ctx())).toBe('usage-unknown');
+    expect(classifyWindow(poolWindow(100, { usedSource: 'estimated' }), ctx())).toBe('estimate-only');
+    expect(classifyWindow(poolWindow(100, { modelScope: undefined, resetsAt: undefined }), ctx())).toBe('not-confirmed');
+  });
+
+  it('preserves authoritative exhaustion and the configured authoritative near-limit threshold', () => {
+    expect(classifyWindow(poolWindow(100, { usedSource: 'provider-api' }), ctx())).toBe('limit-reached');
+    expect(classifyWindow(poolWindow(85, { usedSource: 'provider-api', resetSource: 'provider-api' }),
+      ctx({ nearLimitPercent: 80 }))).toBe('near-limit');
+  });
+});
+
 describe('provider reported full windows', () => {
   it('uses a fresh full provider reading after estimated exhaustion', () => {
     const full = win({ used: { kind: 'percent', percent: 100 }, exhaustion: hit({ source: 'estimated' }) });

@@ -21,6 +21,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { UsageMissingReason, UsageReconciliationTrigger } from '@ptah-extension/platform-core';
 import { classifyLaneFailureClass } from './limits/lane-failure-class';
+import { concreteRoutedModel, type TrustedSpawnRouteFacts } from './lane-spawn-policy';
 import { phaseKindFromAgentInfo } from './lane-completion-result';
 
 let recorderUnavailableWarned = false;
@@ -42,7 +43,7 @@ export function enqueueLaneCompletionOutcome(
     'recordLaneCompletion'
   > | null,
   logger: Logger,
-  info: AgentProcessInfo,
+  info: AgentProcessInfo & { readonly routeFacts?: TrustedSpawnRouteFacts },
   runId: string,
   signal: LaneCompletionSignal,
   authMatched: boolean,
@@ -64,6 +65,10 @@ export function enqueueLaneCompletionOutcome(
     }
     const { reportedSession, spawnEffort, routeFacts } = info;
     const calibration = routeFacts?.calibration;
+    const pinOverride = routeFacts?.source === 'pin' &&
+      routeFacts.pinOverride && routeFacts.spawnRoutingPolicy !== 'off'
+      ? routeFacts
+      : undefined;
     const resolvedModel = normalizeOutcomeValue(
       reportedSession ? reportedSession.model : info.observedModel,
       MAX_OUTCOME_MODEL_LENGTH,
@@ -93,8 +98,10 @@ export function enqueueLaneCompletionOutcome(
       effortDisposition: spawnEffort?.disposition ?? null,
       resolvedEffort,
       resolvedEffortProvenance: resolvedEffort === null ? 'unknown' : 'native',
-      routedModel: normalizeOutcomeValue(routeFacts?.model, MAX_OUTCOME_MODEL_LENGTH),
-      routedEffort: normalizeOutcomeValue(routeFacts?.effort, MAX_OUTCOME_EFFORT_LENGTH),
+      routedModel: normalizeOutcomeValue(concreteRoutedModel(routeFacts?.model), MAX_OUTCOME_MODEL_LENGTH),
+      routedEffort: normalizeOutcomeValue(routeFacts?.routedEffort, MAX_OUTCOME_EFFORT_LENGTH),
+      routeId: pinOverride?.routeId ?? null,
+      phaseId: pinOverride?.phaseId ?? null,
       decisionModel: normalizeOutcomeValue(routeFacts?.decisionModel, 128),
       calibrationTaskType: normalizeOutcomeValue(calibration?.taskType, 128),
       calibrationDepth: normalizeOutcomeValue(calibration?.depth, 128),

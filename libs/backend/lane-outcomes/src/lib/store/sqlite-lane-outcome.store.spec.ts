@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
+import { FILE_BASED_SETTINGS_DEFAULTS, PtahFileSettingsManager } from '@ptah-extension/platform-core';
 import { MAX_OUTCOME_EFFORT_LENGTH } from '@ptah-extension/shared';
 import { LaneOutcomeRowSchema } from '../lane-outcome.schema';
 import {
@@ -41,6 +42,7 @@ function fixture(file = ':memory:', migrate = false) {
     db.exec('ALTER TABLE lane_outcome_records ADD COLUMN phase_kind TEXT;');
     applyMigration(db, 78);
     applyMigration(db, 79);
+    applyMigration(db, 85); // lane outcome route identity
   } else db.exec(`
     CREATE TABLE IF NOT EXISTS lane_outcome_records (
       run_id TEXT NOT NULL PRIMARY KEY, executor_kind TEXT NOT NULL,
@@ -57,7 +59,7 @@ function fixture(file = ':memory:', migrate = false) {
       resolved_model_provenance TEXT, requested_effort TEXT, effort TEXT,
       effort_source TEXT, effort_provenance TEXT, effort_disposition TEXT,
       resolved_effort TEXT, resolved_effort_provenance TEXT, routed_model TEXT,
-      routed_effort TEXT, decision_model TEXT, proposal_confidence REAL,
+      routed_effort TEXT, route_id TEXT, phase_id TEXT, decision_model TEXT, proposal_confidence REAL,
       calibration_task_type TEXT, calibration_depth TEXT,
       calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,
@@ -183,6 +185,51 @@ describe('SqliteLaneOutcomeStore', () => {
     }
   });
 
+  it('reopens a database migrated through 0085 and reads and writes outcomes with spawn routing off', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lane-outcome-routing-off-'));
+    const file = join(dir, 'outcomes.sqlite');
+    const logger = testLogger() as ConstructorParameters<typeof SqliteConnectionService>[1];
+    const first = new SqliteConnectionService(file, logger);
+    const reopened = new SqliteConnectionService(file, logger);
+    first.configure({ vecPathResolver: null });
+    reopened.configure({ vecPathResolver: null });
+    try {
+      await first.openAndMigrate();
+      expect(first.db.prepare('SELECT version FROM schema_migrations WHERE version = 85').get())
+        .toEqual({ version: 85 });
+      const override = { routeId: 'original-route', phaseId: 'original-phase', routingSource: 'pin' } as const;
+      const enabledStore = new SqliteLaneOutcomeStore(first, logger);
+      await enabledStore.insertIfAbsent({ ...outcomeRow('verified-override'), executorKind: 'cli', ...override });
+      await enabledStore.insertIfAbsent({ ...outcomeRow('synthetic-pin'), executorKind: 'cli', routingSource: 'pin' });
+      first.close();
+
+      const key = 'agentOrchestration.spawnRoutingPolicy';
+      await new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS, dir).set(key, 'off');
+      expect(new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS, dir).get(key)).toBe('off');
+      await reopened.openAndMigrate();
+      const store = new SqliteLaneOutcomeStore(reopened, logger);
+      await store.update('verified-override', { failureClass: 'crash' });
+      const now = Date.now();
+      const report = {
+        ...heldReport(83, now),
+        runId: 'verified-override',
+        payload: JSON.stringify({ checks: [], routingSource: 'ranking' }),
+      };
+      expect(await store.applyReportWithReceipt(report, now, reportEffectOf)).toBe('applied');
+      expect(await store.get('verified-override')).toMatchObject({ ...override, failureClass: 'crash' });
+      await store.insertIfAbsent({ ...outcomeRow('while-off'), executorKind: 'cli', routingSource: 'pin' });
+      for (const runId of ['synthetic-pin', 'while-off']) {
+        expect(await store.get(runId)).toMatchObject({
+          routingSource: 'pin', routeId: null, phaseId: null,
+        });
+      }
+    } finally {
+      first.close();
+      reopened.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('round-trips all 14 choice-key fields and decodes pre-0078 rows as null (migration 0078)', async () => {
     const db = new DatabaseConstructor(':memory:');
     try {
@@ -199,6 +246,7 @@ describe('SqliteLaneOutcomeStore', () => {
 
       applyMigration(db, 78);
       applyMigration(db, 79);
+      applyMigration(db, 85);
 
       const connection = Object.create(
         SqliteConnectionService.prototype,
@@ -223,16 +271,16 @@ describe('SqliteLaneOutcomeStore', () => {
         decisionModel: null,
         proposalConfidence: null,
       };
-      expect(await store.get('pre-0078')).toMatchObject(nullChoiceKeys);
+      expect(await store.get('pre-0078')).toMatchObject({ ...nullChoiceKeys, routeId: null, phaseId: null });
       expect(await store.get('pre-0078')).toMatchObject(nullCalibration);
 
       const choiceKeys = {
-        modelSource: 'setting' as const,
+        modelSource: 'route' as const,
         resolvedModel: 'claude-sonnet-4-6',
         resolvedModelProvenance: 'native' as const,
         requestedEffort: 'high',
         effort: 'high',
-        effortSource: 'role-default' as const,
+        effortSource: 'route' as const,
         effortProvenance: 'native' as const,
         effortDisposition: 'native-match' as const,
         resolvedEffort: 'high',
@@ -259,12 +307,12 @@ describe('SqliteLaneOutcomeStore', () => {
           )
           .get('choice-full'),
       ).toEqual({
-        model_source: 'setting',
+        model_source: 'route',
         resolved_model: 'claude-sonnet-4-6',
         resolved_model_provenance: 'native',
         requested_effort: 'high',
         effort: 'high',
-        effort_source: 'role-default',
+        effort_source: 'route',
         effort_provenance: 'native',
         effort_disposition: 'native-match',
         resolved_effort: 'high',

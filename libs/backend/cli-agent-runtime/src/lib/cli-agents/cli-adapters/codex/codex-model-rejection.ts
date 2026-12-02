@@ -65,6 +65,8 @@ function modelAdvice(
       return `Codex rejected \`${model}\`, set in \`agentOrchestration.codexModel\`. Set it to a model your account offers.`;
     case 'request':
       return `Codex rejected \`${model}\`, named by the spawn request. Spawn with a model your account offers.`;
+    case 'route':
+      return `Codex rejected \`${model}\`, chosen by the spawn route. Choose a route or spawn with a model your account offers.`;
     default:
       return `Codex rejected \`${model}\`, chosen by the \`agentOrchestration.codexModel\` setting or the spawn request. Choose a model your account offers.`;
   }

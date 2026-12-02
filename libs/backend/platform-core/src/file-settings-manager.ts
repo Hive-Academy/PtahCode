@@ -49,6 +49,7 @@ const CROSS_PROCESS_WATCH_DEBOUNCE_MS = 50;
 const STALE_TEMP_FILE_AGE_MS = 10 * 60 * 1000;
 const ROUTING_KEYS = new Set([
   'agentOrchestration.hostRouting',
+  'agentOrchestration.spawnRoutingPolicy',
   'agentOrchestration.decisionModel',
   'agentOrchestration.decisionModelPrefillTokensPerSecond',
   'agentOrchestration.laneRotation',

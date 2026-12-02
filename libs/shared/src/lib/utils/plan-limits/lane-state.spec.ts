@@ -11,6 +11,7 @@ import {
   applicableOwnerEvidence,
   applicableWindows,
   classifyLaneState,
+  classifyOwnerModelLimits,
   groupAlternatives,
   ownerRelation,
   windowModelScope,
@@ -104,6 +105,52 @@ const ownerHit = (
   observedAt: NOW - 5 * MINUTE,
   source: 'error-derived',
   ...overrides,
+});
+
+describe('model pool lane state', () => {
+  const owner = snapshot({
+    owner: ref('antigravity', 'account', 'aaaa'),
+    windows: [
+      win({ group: 'Claude and GPT models', usedSource: 'provider-unofficial',
+        used: { kind: 'percent', percent: 100 } }),
+      win({ group: 'Gemini Models', usedSource: 'provider-unofficial',
+        used: { kind: 'percent', percent: 0 } }),
+    ],
+  });
+
+  it.each([
+    ['claude-sonnet-4-6', 'at-limit'],
+    ['gpt-5.4', 'at-limit'],
+    ['gemini-3-pro', 'confirmed-room'],
+    ['unknown-model', 'at-limit'],
+    [null, 'at-limit'],
+  ])('classifies %s using its pool or the most restrictive pool', (model, state) => {
+    expect(classifyLaneState(applicableLimits(owner, model), laneCtx()).state).toBe(state);
+  });
+
+  it('intersects matching pool marks, unscoped windows, owner marks and cooldown', () => {
+    const poolMark = ownerHit({ modelScope: 'antigravity/claude-gpt' });
+    const unknownGroup = win({ group: 'Unmapped group' });
+    const scoped = { ...owner, ownerEvidence: [poolMark], windows: [...owner.windows, unknownGroup] };
+    const gemini = applicableLimits(scoped, 'gemini-3-pro');
+    expect(gemini.ownerEvidence).toEqual([]);
+    expect(gemini.windows).toContainEqual(unknownGroup);
+    expect(applicableLimits(scoped, 'claude-sonnet-4-6').ownerEvidence).toEqual([poolMark]);
+    const ownerMark = ownerHit();
+    expect(applicableLimits({ ...scoped, ownerEvidence: [ownerMark] }, 'gemini-3-pro')
+      .ownerEvidence).toEqual([ownerMark]);
+    const cooldown = { until: NOW + MINUTE, observedAt: NOW - MINUTE };
+    const limited = applicableLimits({ ...scoped, cooldown }, 'gemini-3-pro');
+    expect(classifyLaneState(limited, laneCtx()).reasons).toContainEqual({
+      kind: 'cooldown-active', cooldown,
+    });
+  });
+
+  it('uses only the expected owner snapshot', () => {
+    const other = ref('antigravity', 'account', 'bbbb');
+    expect(classifyOwnerModelLimits(other, owner, 'gpt-5.4', laneCtx()).state).toBe('unknown');
+    expect(classifyOwnerModelLimits(owner.owner, owner, 'gpt-5.4', laneCtx()).state).toBe('at-limit');
+  });
 });
 
 describe('provider reported full lane window', () => {

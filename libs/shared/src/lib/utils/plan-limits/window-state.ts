@@ -11,6 +11,7 @@ import type {
   PlanLimitUsed,
   PlanLimitWindow,
 } from '../../types/plan-limit.types';
+import { isModelPoolKey } from './model-pools';
 import type { ProviderAccountUsageStatus } from '../../types/rpc/rpc-providers.types';
 
 /**
@@ -144,7 +145,8 @@ export function activeWindowExhaustion(
     ctx?.status === 'available' &&
     (window.usedSource === 'provider-api' ||
       (window.usedSource !== undefined && window.usedSource !== 'estimated' &&
-        window.resetsAt !== undefined && window.resetsAt > now)) &&
+        (window.resetsAt !== undefined ||
+          (window.usedSource === 'provider-unofficial' && isModelPoolKey(window.modelScope))))) &&
     (usedPercent(window.used) ?? 0) >= 100 &&
     now - windowObservedAt(window) <= ctx.freshnessMs &&
     resetPassage(window, now) === undefined &&
@@ -153,6 +155,8 @@ export function activeWindowExhaustion(
     return {
       source: window.usedSource,
       observedAt: windowObservedAt(window),
+      ...(window.usedSource === 'provider-unofficial' && isModelPoolKey(window.modelScope) &&
+        { modelScope: window.modelScope }),
       ...(window.resetsAt !== undefined && {
         resetsAt: window.resetsAt,
         resetSource: window.resetSource,
@@ -160,6 +164,23 @@ export function activeWindowExhaustion(
     };
   }
   return undefined;
+}
+
+function hasUnofficialPoolNearLimit(
+  window: PlanLimitWindow,
+  ctx: PlanLimitStateContext,
+): boolean {
+  if (
+    window.usedSource !== 'provider-unofficial' ||
+    !isModelPoolKey(window.modelScope) ||
+    ctx.status !== 'available' ||
+    !(ctx.now - windowObservedAt(window) <= ctx.freshnessMs) ||
+    resetPassage(window, ctx.now) !== undefined ||
+    (window.resetsAt !== undefined && window.resetsAt <= ctx.now)
+  ) {
+    return false;
+  }
+  return (usedPercent(window.used) ?? 0) >= 90;
 }
 
 /**
@@ -217,9 +238,10 @@ export function resetPassage(
  * 4. `estimate-only` — the used value is `estimated`.
  * 5. `aged` — observed longer ago than `freshnessMs`, or the provider status
  *    is `stale`.
- * 6. `not-confirmed` — the last reset is unknown, so freshness cannot be
+ * 6. Fresh unofficial pool observations are near limit at 90%.
+ * 7. `not-confirmed` — the last reset is unknown, so freshness cannot be
  *    established.
- * 7. `near-limit` — at or above `nearLimitPercent`; otherwise `ok`.
+ * 8. `near-limit` — at or above `nearLimitPercent`; otherwise `ok`.
  */
 export function classifyWindow(
   window: PlanLimitWindow,
@@ -236,6 +258,7 @@ export function classifyWindow(
 
   const age = ctx.now - windowObservedAt(window);
   if (ctx.status === 'stale' || !(age <= ctx.freshnessMs)) return 'aged';
+  if (hasUnofficialPoolNearLimit(window, ctx)) return 'near-limit';
   // A fresh authoritative response reports the usage for its current window.
   // Some APIs (notably Claude's /usage response) expose only the *next*
   // reset, so requiring a historical reset timestamp incorrectly makes every

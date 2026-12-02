@@ -1,4 +1,16 @@
-import { resolveSpawnRoute, spawnRouteContext } from './spawn-route-resolver';
+import {
+  publicSpawnRouting,
+  resolveSpawnRoute,
+  SpawnRouteRefusal,
+  spawnRouteContext,
+} from './spawn-route-resolver';
+import {
+  auditSpawnRefusal,
+  auditSpawnStart,
+  laneAttributionSession,
+  owningSpawnWorkspace,
+} from './spawn-bypass-audit';
+import { McpCallerWorkspaceResolver } from '../mcp-caller-workspace-resolver';
 /**
  * MCP Protocol Handlers
  *
@@ -1360,7 +1372,11 @@ async function handleIndividualTool(
           pluginPathsMs: null,
         };
         try {
-          const callerSessionId = request._callerSessionId?.trim() || undefined;
+          const callerAgentId = getCallerAgentId();
+          const binding = request._callerBinding;
+          const laneSessionId = laneAttributionSession(callerAgentId, binding);
+          const callerSessionId = laneSessionId ??
+            (request._callerSessionId?.trim() || undefined);
           const parsed = AgentSpawnArgsSchema.safeParse(
             args !== null && typeof args === 'object' ? args : {},
           );
@@ -1373,6 +1389,21 @@ async function handleIndividualTool(
             );
           }
           const spawnArgs = parsed.data;
+          const auditContext = {
+            sessionId: callerSessionId,
+            workspaceRoot: () => {
+              const provider = deps.workspaceProvider;
+              if (!provider) return undefined;
+              const resolver = new McpCallerWorkspaceResolver(provider, {
+                getSessionWorkspace: (id) => deps.getSessionWorkspace?.(id),
+              });
+              return owningSpawnWorkspace(
+                resolver.resolveCallerWorkspaceRoot(),
+                provider.getWorkspaceFolders(),
+              );
+            },
+            debug: (message: string) => logger.debug(message, 'CodeExecutionMCP'),
+          };
           parsedAt = performance.now();
           const { task, ptahCliId, modelTier } = spawnArgs;
           spawnCli = spawnArgs.cli ?? (ptahCliId ? 'ptah-cli' : 'auto-detect');
@@ -1399,8 +1430,6 @@ async function handleIndividualTool(
           let result: Awaited<ReturnType<PtahAPI['agent']['spawn']>>;
           try {
             const root = knownWorkspaceFolders(deps)[0] ?? process.cwd();
-            const callerAgentId = getCallerAgentId();
-            const binding = request._callerBinding;
             const scope = httpSpawnOwnerScope(
               root,
               callerSessionId,
@@ -1418,13 +1447,18 @@ async function handleIndividualTool(
               root,
               parsed.data,
               async () => {
-                const { spawnArgs, routing } = await resolveSpawnRoute(parsed.data, {
+                const resolution = await resolveSpawnRoute(parsed.data, {
                   route: ptahAPI.route ?? {},
                   resumeRecord: ptahAPI.agent.resumeRecord,
-                  callerSessionId: callerSessionId
+                  spawnLimitModel: ptahAPI.agent.spawnLimitModel,
+                  transport: 'http',
+                  debug: (message) => logger.debug(message, 'CodeExecutionMCP'),
+                  callerSessionId: laneSessionId ?? (callerSessionId
                     ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
-                    : undefined,
+                    : undefined),
                 });
+                const { spawnArgs, routing, routingBypass, refusal, audit } = resolution;
+                if (refusal) throw new SpawnRouteRefusal(refusal, audit);
                 target = spawnRequestTarget(spawnArgs);
                 spawnCli = spawnArgs.cli ?? (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
                 const spawnRequest = {
@@ -1457,15 +1491,18 @@ async function handleIndividualTool(
                 const ticket = admitted
                   ? ptahAPI.agent.beginSpawn(spawnRequest)
                   : undefined;
-                const pipeline = async (): ReturnType<PtahAPI['agent']['spawn']> => {
+                const pipeline = (): ReturnType<PtahAPI['agent']['spawn']> => spawnRouteContext.run(routing, async () => {
                   try {
+                    const model = ptahAPI.agent.spawnLimitModel
+                      ? ptahAPI.agent.spawnLimitModel(spawnRequest)
+                      : spawnRequest.model;
                     gate = await evaluateSpawnLimitGate(
                       target,
                       spawnArgs.force,
                       (namedTarget) => {
                         const lookup = lookupAgentLimits(ptahAPI, undefined, {
                           target: namedTarget,
-                          model: spawnArgs.model,
+                          model,
                         });
                         void lookup.then(
                           () => {
@@ -1477,11 +1514,12 @@ async function handleIndividualTool(
                         );
                         return lookup;
                       },
+                       { model, alternative: routing?.alternative },
                     );
                     gatedAt = performance.now();
                     if (gate.refusal) throw new SpawnGateRefusal(gate.refusal);
                     try {
-                      const spawned = await spawnRouteContext.run(routing, () => agentSpawnTiming.run(namespaceTiming, () =>
+                      const spawned = await agentSpawnTiming.run(namespaceTiming, () =>
                         ticket
                           ? ptahAPI.agent.executeSpawn(
                               ticket,
@@ -1489,18 +1527,25 @@ async function handleIndividualTool(
                               force,
                             )
                           : ptahAPI.agent.spawn(spawnRequest, force),
-                      ));
-                      return { ...spawned, routing: routing && (spawned.routing ?? routing) };
+                      );
+                      if (spawned.status === 'running') {
+                        auditSpawnStart(ptahAPI.route, auditContext, audit, spawned.agentId, spawned.ptahCliId ?? spawned.cli);
+                      }
+                      return {
+                        ...spawned,
+                        routing: spawned.routing ?? publicSpawnRouting(routing),
+                        routingBypass: spawned.status === 'running' ? routingBypass : undefined,
+                      };
                     } finally {
                       spawnedAt = performance.now();
                     }
                   } catch (error: unknown) {
-                    if (ticket && error instanceof SpawnGateRefusal) {
+                    if (ticket && (gate === undefined || error instanceof SpawnGateRefusal)) {
                       ptahAPI.agent.failSpawn(ticket, error);
                     }
                     throw new SpawnAttemptError(error, gate);
                   }
-                };
+                });
                 if (!ticket) return pipeline();
                 return admitAndRaceSpawn(
                   () => ticket,
@@ -1510,7 +1555,8 @@ async function handleIndividualTool(
                     agentId: admission.agentId,
                     cli: spawnRequest.cli ?? 'ptah-cli',
                     ptahCliId: spawnRequest.ptahCliId,
-                    routing,
+                    routing: publicSpawnRouting(routing),
+                    routingBypass,
                     status: 'starting' as const,
                     startedAt: admission.startedAt,
                     ...(admission.waitingForMemory && {
@@ -1559,6 +1605,10 @@ async function handleIndividualTool(
               error instanceof SpawnAttemptError ? error.original : error;
             const replyGate =
               error instanceof SpawnAttemptError ? error.gate : gate;
+            if (failure instanceof SpawnRouteRefusal) {
+              auditSpawnRefusal(ptahAPI.route, auditContext, failure.audit, failure.refusal, spawnArgs);
+              return toolErrorResponse(request, 'Error: ' + failure.message);
+            }
             if (failure instanceof SpawnGateRefusal) {
               const { verdict } = failure.refusal;
               logger.info(
@@ -1657,7 +1707,7 @@ async function handleIndividualTool(
               : target
                 ? formattedSpawn
                 : appendPendingSpawnLimits(formattedSpawn, limits);
-          return await createToolSuccessResponse(
+          const response = await createToolSuccessResponse(
             request,
             replyWithLimits +
               (callerSessionId
@@ -1667,6 +1717,13 @@ async function handleIndividualTool(
                   : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'),
             deps,
           );
+          if (result.routing || result.routingBypass) {
+            attachStructuredContent(response, {
+              ...(result.routing && { routing: result.routing }),
+              ...(result.routingBypass && { routingBypass: result.routingBypass }),
+            });
+          }
+          return response;
         } finally {
           logger.info('[MCP] agent spawn timing', 'CodeExecutionMCP', {
             parseDedupeMs: Math.round((dedupedAt ?? parsedAt) - startedAt),
@@ -3198,7 +3255,10 @@ async function handleIndividualTool(
       }
 
       case 'ptah_task_update': {
-        const result = await ptahAPI.tasks.update(args);
+        const sessionId = getCallerSessionId()?.trim();
+        const result = sessionId
+          ? await ptahAPI.tasks.update(args, sessionId)
+          : await ptahAPI.tasks.update(args);
         return await createToolSuccessResponse(
           request,
           JSON.stringify(result),

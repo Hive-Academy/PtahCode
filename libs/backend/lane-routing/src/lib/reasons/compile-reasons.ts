@@ -17,6 +17,7 @@ import {
   type ScoreParts,
   type UserRuleExclusion,
 } from '../contracts/route-decide-result.schema';
+import { MATRIX_TIMEOUT_REASON, OUTCOMES_TIMEOUT_REASON } from '../matrix/capability-matrix.store';
 import type { MatrixCell, ValueMatrixCell } from '../matrix/matrix.types';
 import type { PreferenceDiagnostic } from '../ranking/preference-match';
 import {
@@ -846,6 +847,7 @@ function boundAggregateDiagnostics(
   alreadySeen: ReadonlySet<string>,
 ): readonly string[] {
   const distinct: AggregateDiagnostic[] = [];
+  const timeouts: AggregateDiagnostic[] = [];
   const seenIdentities = new Set<string>(alreadySeen);
   for (const rawEntry of rawEntries) {
     const entry = toAggregateDiagnostic(rawEntry);
@@ -853,13 +855,17 @@ function boundAggregateDiagnostics(
       continue;
     }
     seenIdentities.add(entry.identity);
-    distinct.push(entry);
+    if (entry.display === MATRIX_TIMEOUT_REASON || entry.display === OUTCOMES_TIMEOUT_REASON) {
+      timeouts.push(entry);
+    } else {
+      distinct.push(entry);
+    }
   }
 
   const uniqueDisplays: string[] = [];
   const seenDisplays = new Set<string>(alreadySeen);
   let displayCollisions = 0;
-  for (const entry of distinct) {
+  for (const entry of [...timeouts, ...distinct]) {
     if (seenDisplays.has(entry.display)) {
       displayCollisions += 1;
       continue;

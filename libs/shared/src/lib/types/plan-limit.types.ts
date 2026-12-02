@@ -74,7 +74,7 @@ export interface OwnerLimitEvidence {
   /** Absent when the reset is unknown; the evidence then clears only by rule. */
   readonly resetsAt?: number;
   readonly resetSource?: PlanLimitSource;
-  /** Model family the evidence applies to; absent when it covers every model. */
+  /** Stable model pool key or legacy model family. Absent for owner-wide evidence. */
   readonly modelScope?: string;
 }
 
@@ -85,8 +85,8 @@ export interface PlanLimitWindow {
   readonly label: string;
   /**
    * Display name of the model group the window belongs to (for example
-   * "Gemini Models"), when the provider reports its quota per group. Only a
-   * display name: never a key or an identity. `label` stays the full label.
+   * "Gemini Models"), when the provider reports its quota per group. Resolve
+   * the exact group through the provider's pool table and retain it for display.
    */
   readonly group?: string;
   /** Opaque key of a provider's limit bucket, when one has several. */
@@ -94,6 +94,7 @@ export interface PlanLimitWindow {
   /** Safe provider cause, separate from the window's used percentage. */
   readonly reachedType?: string;
   readonly spendControlReached?: boolean;
+  /** Stable model pool key or explicit legacy model scope. Absent for unscoped windows. */
   readonly modelScope?: string;
   readonly durationMins?: number;
   readonly used?: PlanLimitUsed;

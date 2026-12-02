@@ -1,6 +1,8 @@
 /**
- * ClosedTabSessionEnderService (TASK_2026_592) — closing a tab ends its
- * backend session with exactly one `chat:abort`, and nothing else does.
+ * ClosedTabSessionEnderService (TASK_2026_592, #1577) — closing an orphaned
+ * tab ends its backend session with exactly one `chat:abort`; closing a tab
+ * whose session is still shown elsewhere sends exactly one `chat:tab-closed`
+ * instead, and nothing else does.
  *
  * Signal-driven fake TabManager (mirrors transcript-retention.service.spec.ts):
  * each test sets `closedTab` and flushes effects with `TestBed.tick()`.
@@ -203,7 +205,7 @@ describe('ClosedTabSessionEnderService', () => {
     expect(h.rpcCall).not.toHaveBeenCalled();
   });
 
-  it('a session still held by another tab sends no RPC', () => {
+  it('a session still held by another tab sends chat:tab-closed, not chat:abort', () => {
     const h = makeHarness();
     h.findTabsBySessionId.mockReturnValue([
       { id: 'tile-tab', claudeSessionId: SESSION_A },
@@ -211,7 +213,11 @@ describe('ClosedTabSessionEnderService', () => {
 
     close(h, { tabId: 't1' });
 
-    expect(h.rpcCall).not.toHaveBeenCalled();
+    expect(h.rpcCall).toHaveBeenCalledTimes(1);
+    expect(h.rpcCall).toHaveBeenCalledWith('chat:tab-closed', {
+      tabId: 't1',
+      sessionId: SESSION_A,
+    });
   });
 
   it('ends the session when its listener runs before the router unbinds the closing tab', () => {
@@ -229,7 +235,7 @@ describe('ClosedTabSessionEnderService', () => {
     });
   });
 
-  it('a session still bound to a non-tab surface sends no RPC', () => {
+  it('a session still bound to a non-tab surface sends chat:tab-closed, not chat:abort', () => {
     const h = makeHarness();
     h.findContainingSession.mockReturnValue({ id: 'conv-1' });
     h.surfacesFor.mockReturnValue(['surface-wizard']);
@@ -238,7 +244,37 @@ describe('ClosedTabSessionEnderService', () => {
 
     expect(h.findContainingSession).toHaveBeenCalledWith(SESSION_A);
     expect(h.surfacesFor).toHaveBeenCalledWith('conv-1');
-    expect(h.rpcCall).not.toHaveBeenCalled();
+    expect(h.rpcCall).toHaveBeenCalledTimes(1);
+    expect(h.rpcCall).toHaveBeenCalledWith('chat:tab-closed', {
+      tabId: 't1',
+      sessionId: SESSION_A,
+    });
+  });
+
+  it('chat:tab-closed rejection is logged, never thrown, and the next close still sends', async () => {
+    const h = makeHarness();
+    h.findTabsBySessionId.mockReturnValue([
+      { id: 'tile-tab', claudeSessionId: SESSION_A },
+    ]);
+    const failure = new Error('backend down');
+    h.rpcCall.mockRejectedValueOnce(failure);
+
+    expect(() => close(h, { tabId: 't1' })).not.toThrow();
+    await flushMicrotasks();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[ClosedTabSessionEnder]'),
+      { tabId: 't1', sessionId: SESSION_A, error: failure },
+    );
+
+    h.findTabsBySessionId.mockReturnValue([]);
+    close(h, { tabId: 't2', sessionId: SESSION_B });
+
+    expect(h.rpcCall).toHaveBeenCalledTimes(2);
+    expect(h.rpcCall).toHaveBeenLastCalledWith('chat:abort', {
+      sessionId: SESSION_B,
+      source: 'tab-close',
+    });
   });
 
   it('a conversation record with no surfaces left still ends the session', () => {

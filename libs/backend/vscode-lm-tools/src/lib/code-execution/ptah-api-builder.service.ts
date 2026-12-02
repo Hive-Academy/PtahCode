@@ -125,7 +125,7 @@ import type {
 } from './namespace-builders/git-namespace.builder';
 // Imported from the builder file, not the barrel, like the git types above.
 import { buildSessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import { TASK_SPECS_TOKENS, type TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
 import { buildSessionAwareWorkspaceProvider } from './session-aware-workspace-provider';
 import { withAppsNamespaceProfile } from './mcp-core/mcp-tool-profile';
 import {
@@ -136,6 +136,7 @@ import {
 import { resolveSessionWorkspaceRoot as resolveWorkspaceRootWithPrecedence } from './workspace-root-resolver';
 import {
   AgentProcessManager,
+  AgentSpawnEnvironment,
   CLI_AGENT_RUNTIME_TOKENS,
   CliDetectionService,
   McpRegistryProvider,
@@ -151,6 +152,7 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
+import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -630,6 +632,8 @@ export class PtahAPIBuilder {
      */
     @inject(PROVIDER_SESSION_CHAT_ADAPTER, { isOptional: true })
     private readonly providerSessionChatSessions?: NativeChatSessionReader | null,
+    @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, { isOptional: true })
+    private readonly taskTransitions?: TaskStatusTransitionRegistry,
   ) {
     diagnosticsCacheInvalidator.start();
     this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
@@ -792,6 +796,7 @@ export class PtahAPIBuilder {
           agentProcessManager: this.agentProcessManager,
           cliDetectionService: this.cliDetectionService,
           getRouteRecordReader: () => resolveRouteDecideService(this.container),
+          resolveModel: (...args) => this.container?.resolve(AgentSpawnEnvironment).resolveModel(...args).model,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           resolveSessionId: (tabIdOrSessionId: string) => {
             try {
@@ -919,8 +924,19 @@ export class PtahAPIBuilder {
             'ptah.route requires ptah.agent, which was not built',
           );
         }
+        const policy = new SpawnRoutingPolicySetting({
+          getConfiguration: (...args) => {
+            try {
+              return sessionAwareWorkspaceProvider.getConfiguration(...args);
+            } catch (error) {
+              this.logger.debug('Spawn routing policy read failed. Using advise.');
+              throw error;
+            }
+          },
+        });
         return buildRouteNamespace({
           agent: builtAgent,
+          readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
               this.resolveSessionSpawner()?.canStart(
@@ -996,6 +1012,7 @@ export class PtahAPIBuilder {
       tasks: this.buildNamespaceSafe('tasks', () =>
         buildTasksNamespace({
           getWriter: () => this.taskWriter,
+          onStatusTransition: (event) => this.taskTransitions?.notify(event),
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,

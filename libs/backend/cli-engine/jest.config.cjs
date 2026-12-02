@@ -6,6 +6,7 @@ module.exports = {
     '^.+\\.[tj]sx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.spec.json' }],
   },
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'html'],
+  transformIgnorePatterns: ['node_modules/(?!marked/)'],
   coverageDirectory: '../../../coverage/libs/backend/cli-engine',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
   moduleNameMapper: {

@@ -34,6 +34,9 @@ import {
   NEAR_LIMIT_PERCENT,
   applicableLimits,
   classifyLaneState,
+  modelPoolKeyForModel,
+  modelPoolKeyForScope,
+  normalizeModelPoolWindow,
   type CliType,
   type LaneLookupFailure,
   type LaneStateResult,
@@ -43,9 +46,8 @@ import {
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
 import { laneAccountFields } from '../lane-resume-gate';
-import type { LaneOwnerResolver } from './lane-owner.resolver';
-import { planOwnerRead, snapshotWithoutRead } from './plan-owner-read';
-import { antigravityGroupPool, antigravityModelPool } from './antigravity-pool';
+import { copilotLaneOwner, type LaneOwnerResolver } from './lane-owner.resolver';
+import { NO_USAGE_SOURCE, planOwnerRead, snapshotWithoutRead } from './plan-owner-read';
 
 /**
  * The route fingerprint a lane's owner is remembered under: `undefined` for
@@ -141,7 +143,7 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi']);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
@@ -221,24 +223,39 @@ export class LaneLimitLookupService {
     allowCliFallback: boolean,
   ): Promise<LaneOutcome> {
     try {
-      // Preserve Grok session usage and ledger evidence for both CLI-store owners.
-      const cliStoreOwner =
-        row.cli === 'grok' || row.cli === 'kimi'
-          ? row.quotaOwner ?? (await this.ownerOf(row))
-          : undefined;
-      if (NO_USAGE_SOURCE_CLIS.has(row.cli) && !cliStoreOwner) {
-        const owner: QuotaOwnerRef = { key: `${row.cli}#unknown:no-usage-source`,
-          providerId: row.cli, identityKind: 'unknown', label: `${row.cli} account` };
-        return { kind: 'read', read: { owner, snapshot: { owner, status: 'no-usage-source',
-          windowSetEstablished: false, windows: [], ownerEvidence: [] } } };
+      const noUsageSource = NO_USAGE_SOURCE_CLIS.has(row.cli);
+      const owner = row.quotaOwner ?? (await this.ownerOf(row));
+      // The ambient Copilot placeholder represents no verified account.
+      const sharedCopilotOwner = row.cli === 'copilot' && owner?.key === copilotLaneOwner().key;
+      if (sharedCopilotOwner || (!owner && (noUsageSource || row.cli === 'grok'))) {
+        const synthetic: QuotaOwnerRef = {
+          key: `${row.cli}#unknown:no-usage-source`,
+          providerId: row.cli,
+          identityKind: 'unknown',
+          label: `${row.cli} account`,
+        };
+        return {
+          kind: 'read',
+          read: {
+            owner: synthetic,
+            snapshot: {
+              owner: synthetic,
+              status: NO_USAGE_SOURCE.status,
+              windowSetEstablished: false,
+              windows: [],
+              ownerEvidence: [],
+            },
+          },
+        };
       }
-      const owner = cliStoreOwner ?? row.quotaOwner ?? (await this.ownerOf(row));
       if (!owner) return { kind: 'read', read: {} };
-      const plan = planOwnerRead(owner, {
-        ptahCliId: row.ptahCliId,
-        cliSessionId: row.cliSessionId,
-        ...(row.claudeRoute && { claudeRoute: row.claudeRoute }),
-      });
+      const plan = noUsageSource
+        ? NO_USAGE_SOURCE
+        : planOwnerRead(owner, {
+            ptahCliId: row.ptahCliId,
+            cliSessionId: row.cliSessionId,
+            ...(row.claudeRoute && { claudeRoute: row.claudeRoute }),
+          });
       if (!plan) return { kind: 'read', read: { owner } };
       const snapshot =
         plan.kind === 'read'
@@ -264,28 +281,36 @@ export class LaneLimitLookupService {
    * Ptah CLI agent's stored Ollama Cloud key. Any other Ptah CLI lane (Claude
    * and the rest) learns its owner only from a run: its own `accountInfo()`
    * (`row.quotaOwner`), else the last known owner a run of that lane carried.
+   * No-meter and CLI-store lanes can also fall back to a remembered owner.
    */
   private async ownerOf(
     row: LaneLimitLookupRow,
   ): Promise<QuotaOwnerRef | undefined> {
+    let resolved: QuotaOwnerRef | undefined;
     if (row.cli !== 'ptah-cli') {
-      return this.owners.resolveOwnerForLane(row.cli, row.model);
-    }
-    if (row.providerId === 'ollama-cloud' && row.ptahCliId) {
+      resolved = await this.owners.resolveOwnerForLane(row.cli, row.model);
+      if (
+        !NO_USAGE_SOURCE_CLIS.has(row.cli) &&
+        row.cli !== 'grok' && row.cli !== 'kimi'
+      ) {
+        return resolved;
+      }
+      if (resolved && resolved.identityKind !== 'unknown') return resolved;
+    } else if (row.providerId === 'ollama-cloud' && row.ptahCliId) {
       return this.owners.ownerForPtahCliKey(row.ptahCliId, row.providerId);
     }
     // An account-bound lane reads only the owner remembered under its own
     // route; an unreadable binding reads none rather than the ambient one.
     const fingerprint =
       row.claudeRoute?.routeFingerprint ?? laneRouteFingerprint(row);
-    if (fingerprint === null) return undefined;
+    if (fingerprint === null) return resolved;
     return this.owners.lastLaneOwner({
       cli: row.cli,
-      ptahCliId: row.ptahCliId,
+      ...(row.cli === 'ptah-cli' && { ptahCliId: row.ptahCliId }),
       ...(fingerprint !== undefined && {
         accountRouteFingerprint: fingerprint,
       }),
-    });
+    }) ?? resolved;
   }
 
   private toResult<R extends LaneLimitLookupRow>(
@@ -310,15 +335,20 @@ export class LaneLimitLookupService {
       };
     }
     const { owner, snapshot } = outcome.read;
-    const scopedSnapshot = row.cli === 'antigravity' && snapshot
-      ? { ...snapshot, windows: snapshot.windows.map((window) => {
-          const modelScope = antigravityGroupPool(window.group);
-          return modelScope ? { ...window, modelScope } : window.group ? { ...window, modelScope: `unmapped:${window.group}` } : window;
-        }) }
-      : snapshot;
-    const modelScope = row.cli === 'antigravity'
-      ? antigravityModelPool(row.model ?? row.modelScope)
+    const providerId = snapshot?.owner.providerId;
+    const modelScope = providerId !== undefined &&
+      (modelPoolKeyForScope(providerId, row.model) ?? modelPoolKeyForModel(providerId, row.model))
+      ? row.model
       : row.modelScope;
+    const scopedSnapshot = snapshot && row.cli === 'antigravity'
+      ? {
+          ...snapshot,
+          windows: snapshot.windows.filter((window) =>
+            !window.group ||
+            normalizeModelPoolWindow(snapshot.owner.providerId, window).modelScope !== undefined,
+          ),
+        }
+      : snapshot;
     return {
       row,
       lookup: owner ? 'ok' : 'no-owner',

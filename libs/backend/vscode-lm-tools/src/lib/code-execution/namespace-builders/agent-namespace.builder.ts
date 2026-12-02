@@ -24,7 +24,8 @@ import {
   MAX_EFFORT_LENGTH,
   agentSpawnAccountRefusal,
 } from '../mcp-core/agent-spawn-args.schema';
-import { spawnRouteContext } from '../mcp-core/spawn-route-resolver';
+import { publicSpawnRouting, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
+import type { AgentSpawnEnvironment, TrustedSpawnRouteFacts } from '@ptah-extension/cli-agent-runtime';
 import { readProviderAccountSelectionField } from '@ptah-extension/shared/schemas';
 import { getExecutionAbortSignal } from '../mcp-core/code-execution.engine';
 import {
@@ -222,6 +223,13 @@ interface PtahCliRegistryLike {
 /**
  * Dependencies for agent namespace
  */
+function trustedContextFacts(request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId'>): TrustedSpawnRouteFacts | undefined {
+  const facts = spawnRouteContext.getStore()?.facts;
+  return facts && facts.routeId === request.route?.routeId &&
+    facts.phaseId === request.route.phaseId &&
+    facts.laneId === (request.ptahCliId ?? request.cli) ? facts : undefined;
+}
+
 export interface AgentNamespaceDependencies {
   getMessageCoordinator?: () =>
     | Pick<
@@ -245,7 +253,8 @@ export interface AgentNamespaceDependencies {
   /** Lazy resolver for PtahCliRegistry (avoids hard dependency on agent-sdk) */
   getPtahCliRegistry?: () => PtahCliRegistryLike | undefined;
   /** Lazy reader backed by the same route service that issued the route ID. */
-  getRouteRecordReader?: () => RouteRecordReader | undefined;
+  getRouteRecordReader?: () => (RouteRecordReader & Required<Pick<RouteRecordReader, 'spawnContext'>>) | undefined;
+  resolveModel?: (...args: Parameters<AgentSpawnEnvironment['resolveModel']>) => string | undefined;
   /** Returns CLI types that are disabled by the user. Called at spawn/list time to filter out disabled agents. */
   getDisabledClis?: () => string[];
   /** Returns the user's preferred agent order for sorting list() results. */
@@ -443,6 +452,7 @@ export function buildAgentNamespace(
     getPluginPaths,
     getPtahCliRegistry,
     getRouteRecordReader,
+    resolveModel,
     getDisabledClis,
     getPreferredAgentOrder,
     resolveSessionId,
@@ -529,9 +539,13 @@ export function buildAgentNamespace(
           : undefined;
         // An HTTP MCP caller (execute_code) without session identity gets an
         // ownerless lane. Say so in the result and the log; never guess one.
+        const contextFacts = trustedContextFacts(request);
+        const routing = contextFacts ? spawnRouteContext.getStore() : undefined;
         const formatSpawnResult = (result: SpawnAgentResult) => {
-          const spawned = result.routing && routing
-            ? { ...result, routing: { ...result.routing, alternative: routing.alternative } }
+          const spawned = result.routing
+            ? { ...result, routing: publicSpawnRouting({
+                ...result.routing, alternative: routing ? routing.alternative : result.routing.alternative,
+              }) }
             : result;
           if (!isMcpRequestInFlight() || activeSessionId) return spawned;
           logger.warn('[agent namespace] Lane spawned without parent session', {
@@ -566,16 +580,12 @@ export function buildAgentNamespace(
         if (timing && roleStartedAt !== null) {
           timing.roleMs = Math.round(performance.now() - roleStartedAt);
         }
-        let routeFacts: SpawnAgentRequest['routeFacts'];
-        const context = spawnRouteContext.getStore();
-        const routing = context && context.facts.routeId === route?.routeId &&
-          context.facts.phaseId === route.phaseId &&
-          context.facts.laneId === (request.ptahCliId ?? request.cli) ? context : undefined;
+        let routeFacts: TrustedSpawnRouteFacts | undefined;
         if (route) {
           const { routeId, phaseId } = route;
           const laneId = request.ptahCliId || request.cli;
-          const facts = routing?.facts ?? getRouteRecordReader?.()?.spawnFacts(routeId, phaseId);
-          if (facts && facts.laneId === laneId) {
+          const facts = contextFacts ?? getRouteRecordReader?.()?.spawnFacts(routeId, phaseId);
+          if (facts && facts.routeId === routeId && facts.phaseId === phaseId && facts.laneId === laneId) {
             routeFacts = facts;
           } else {
             logger.warn('ptah.agent.spawn: No route facts for the spawn lane.', {
@@ -586,6 +596,7 @@ export function buildAgentNamespace(
           }
         }
         if (request.ptahCliId) {
+          const model = resolveModel?.('ptah-cli', request.model, request.modelTier, routeFacts) ?? request.model;
           const registry = getPtahCliRegistry?.();
           if (!registry) {
             throw new Error(
@@ -612,7 +623,7 @@ export function buildAgentNamespace(
           const prepared = await agentProcessManager.prepareSdkHandleSpawn({
             cli: 'ptah-cli',
             task: request.task,
-            model: request.model,
+            model,
             resumeSessionId: request.resumeSessionId,
           });
 
@@ -648,7 +659,7 @@ export function buildAgentNamespace(
               ...(prepared.checkResumeOwner ? { checkResumeOwner: prepared.checkResumeOwner } : {}),
               parentSessionId: activeSessionId,
               modelTier: request.modelTier,
-              model: request.model,
+              model,
               agentId,
               laneToolGate: agentProcessManager.laneToolGateFor(agentId),
               role: roleDefinition,
@@ -675,8 +686,8 @@ export function buildAgentNamespace(
               // appended contract is plumbing rather than the task.
               task: request.task,
               taskKind: request.taskKind,
-              routingSource: routeFacts?.source ?? request.routingSource,
-              ...(request.model && { model: request.model }),
+              routingSource: routeFacts?.source,
+              ...(model && { model }),
               ...(routeFacts ? { routeFacts } : {}),
               spawnEffort: {
                 requested: request.effort ?? null,
@@ -795,6 +806,7 @@ export function buildAgentNamespace(
           accountSelection: _rawAccountSelection,
           // Only the route reader can supply facts for a spawn.
           routeFacts: _callerRouteFacts,
+          routingSource: _callerRoutingSource,
           // Host-internal ledger key: a caller must not re-key its usage rows.
           usageWorkspaceRoot: _rawUsageWorkspaceRoot,
           ...requestFields
@@ -841,6 +853,19 @@ export function buildAgentNamespace(
 
   return {
     resolveCallerParentId,
+    hasConfiguredSpawnLane: async (ptahCliId, signal) => {
+      const registry = getPtahCliRegistry?.();
+      if (!registry || signal.aborted) return undefined;
+      const configured = (await registry.listAgents()).find((agent) => agent.id === ptahCliId);
+      if (signal.aborted) return undefined;
+      return configured ? (configured.enabled && configured.hasApiKey ? true : undefined) : false;
+    },
+    spawnLimitModel: (request) => {
+      const cli = request.ptahCliId ? 'ptah-cli' : request.cli;
+      return cli && resolveModel
+        ? resolveModel(cli, request.model, request.modelTier, trustedContextFacts(request))
+        : request.model;
+    },
     resumeRecord: async (sessionId: string, cli?: SpawnAgentRequest['cli']) =>
       agentProcessManager.resumeRecord(sessionId, cli),
     spawn: (request, force?: boolean) => executeNamespaceSpawn(request, undefined, force),
@@ -849,6 +874,7 @@ export function buildAgentNamespace(
         accountSelection: _accountSelection,
         externalOwner: _rawExternalOwner,
         routeFacts: _callerRouteFacts,
+        routingSource: _callerRoutingSource,
         // Only the trusted review gateway keys a lane's spend to a workspace.
         usageWorkspaceRoot: _rawUsageWorkspaceRoot,
         ...safeRequest

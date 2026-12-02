@@ -13,6 +13,9 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ptahMcpServerUrl } from '@ptah-extension/cli-agent-runtime';
+import { normalizeWorkspaceRoot } from '@ptah-extension/shared';
+import { handleMCPRequest, type ProtocolHandlerDependencies } from '../mcp-core/protocol-dispatcher';
 import { PassThrough } from 'node:stream';
 
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -1285,6 +1288,54 @@ describe('HTTP caller authentication', () => {
     expect(status).toBe(403);
     expect(JSON.parse(body).error.code).toBe(-32003);
     expect(onMCPRequest).not.toHaveBeenCalled();
+  });
+
+  it('attributes a nested spawn from the generated authenticated lane URL only to that lane', async () => {
+    const laneId = 'nested-lane';
+    const ancestor = join(tmpdir(), 'workspace-a');
+    const parentFolder = join(tmpdir(), 'workspace-b');
+    const workspace = join(parentFolder, 'sub');
+    const worktree = join(workspace, '.claude-worktrees', 'lane');
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'agent', agentId: laneId, workspaceRoot: worktree, capability: 'privileged' },
+      laneId,
+      60_000,
+    );
+    const recordBypass = jest.fn();
+    const spawn = jest.fn(async () => ({
+      agentId: 'new-lane', cli: 'codex', status: 'running', startedAt: new Date().toISOString(),
+    }));
+    const deps: ProtocolHandlerDependencies = {
+      ptahAPI: {
+        agent: { spawn, list: async () => [] },
+        route: { readSpawnRoutingPolicy: () => 'advise', recordBypass },
+      } as unknown as ProtocolHandlerDependencies['ptahAPI'],
+      permissionPromptService: {} as ProtocolHandlerDependencies['permissionPromptService'],
+      logger,
+      workspaceProvider: { getWorkspaceFolders: () => [ancestor, parentFolder, workspace] },
+      getSessionWorkspace: () => ancestor,
+    };
+    onMCPRequest.mockImplementation(async (request) => {
+      expect(request._callerSessionId).toBeUndefined();
+      return (await handleMCPRequest(request, deps)) ?? fail('Expected a response');
+    });
+    await listen((input) => registry.authorize(input));
+    const url = new URL(ptahMcpServerUrl(port, worktree, laneId));
+    const reply = await fetchPath(port, 'POST', url.pathname, JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'ptah_agent_spawn', arguments: { task: 'nested spawn', cli: 'codex' } },
+    }), { authorization: `Bearer ${token}` });
+
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body).result?.isError).not.toBe(true);
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ parentSessionId: laneId }), undefined);
+    expect(recordBypass).toHaveBeenCalledTimes(1);
+    expect(recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: 'new-lane', sessionId: laneId, workspaceRoot: normalizeWorkspaceRoot(workspace), kind: 'pinned',
+    }));
   });
 
   it('strips /auth/{token} and stamps the session from the remaining path', async () => {

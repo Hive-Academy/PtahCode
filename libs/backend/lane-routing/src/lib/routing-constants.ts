@@ -184,6 +184,8 @@ export const ROUTE_RECORD_CAP = 200;
 
 /** Gather budget inside the overall call budget. Separate from listing. */
 export const GATHER_BUDGET_MS = 2000;
+/** Give limit adapters time to settle before the outer gather cutoff. */
+export const LIMIT_SETTLEMENT_MARGIN_MS = 25;
 
 export const MAX_DECISION_REQUESTS = 2;
 
@@ -236,6 +238,7 @@ export const BLEND_PRIOR_WEIGHT = 10;
 /** `sinceMs = now - OUTCOME_WINDOW_MS` for routing rates. */
 export const OUTCOME_WINDOW_DAYS = 90;
 export const OUTCOME_WINDOW_MS = OUTCOME_WINDOW_DAYS * MS_PER_DAY;
+export const BYPASS_READ_TIMEOUT_MS = 2_000;
 
 function assertRoutingConstantInvariants(): void {
   const strongToGood = SEED_LABEL_SCORE.strong - SEED_LABEL_SCORE.good;
