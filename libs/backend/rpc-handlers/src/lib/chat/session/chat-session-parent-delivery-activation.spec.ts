@@ -326,6 +326,34 @@ describe('offline parent delivery activation', () => {
     expect(h.adapter.resumeSession).not.toHaveBeenCalled();
   });
 
+  it('declines when a concurrent chat:resume rebinds the tab before its own history read finishes (#1580)', async () => {
+    await h.endInitial();
+    const resumed = deferred<void>();
+    const release = deferred<void>();
+    const resume = h.adapter.resumeSession.getMockImplementation();
+    if (!resume) throw new Error('Missing fake resume');
+    h.adapter.resumeSession.mockImplementation(async () => {
+      resumed.resolve();
+      await release.promise;
+      return resume();
+    });
+    const activation = h.activate();
+    await resumed.promise; // S1's SDK resume is in flight (past both cancelled() checkpoints).
+
+    const other = 'dddddddd-2222-4333-8444-555555555555' as SessionId;
+    const reading = deferred<{ events: never[]; resolvedWorkspacePath: string }>();
+    h.historyRead.readForResume.mockImplementationOnce(() => reading.promise);
+    // chat:resume(other, tabId) starts; its readForResume has not resolved yet.
+    const otherResume = h.resumeHistory(other);
+
+    release.resolve(); // S1's SDK resume finishes before `other`'s history read does.
+    await expect(activation).resolves.toEqual({ activated: false, reason: 'not-owned' });
+
+    reading.resolve({ events: [], resolvedWorkspacePath: '/work/tree' });
+    await expect(otherResume).resolves.toMatchObject({ success: true });
+    expect(h.followUpQueue.isTabBoundToSession(other, tabId)).toBe(true);
+  });
+
   it('declines after tab-reset even after the follow-up stop receipt expires', async () => {
     await h.endInitial();
     await h.stop(sessionId, 'tab-reset');

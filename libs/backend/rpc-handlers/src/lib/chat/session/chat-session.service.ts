@@ -2475,6 +2475,17 @@ export class ChatSessionService {
     params: ChatResumeParams & MainSessionAccountSelection,
   ): Promise<ChatResumeResult> {
     const intent = this.beginUserIntent([params.sessionId, params.tabId]);
+    // Bind the tab to this session synchronously, before any await, so an
+    // offline-parent activation already resuming a different session on the
+    // same tab (`activateOfflineParent`) sees the rebind on its next check
+    // instead of racing a slow `readForResume` (#1580).
+    if (params.tabId) {
+      this.streamBroadcaster.invalidateStreamEndsForTab?.(
+        params.tabId,
+        params.sessionId,
+      );
+      this.followUpQueue?.noteTabSession(params.sessionId, params.tabId);
+    }
     try {
       return await this.resumeSessionUnderIntent(params, intent);
     } finally {
@@ -2659,13 +2670,9 @@ export class ChatSessionService {
           this.subagentRegistry.getResumableBySession(sessionId).length,
         cliSessionCount: cliSessions?.length ?? 0,
       });
-      // The session may be live under an earlier tab id (its tab was closed
-      // and the user opened it again). This tab now queues its follow-ups.
-      // This tab shows the session now, so it may queue follow-ups for it.
-      if (params.tabId) {
-        this.streamBroadcaster.invalidateStreamEndsForTab?.(params.tabId, sessionId);
-        this.followUpQueue?.noteTabSession(sessionId, params.tabId);
-      }
+      // The tab-to-session binding (and any offline-parent rebind signal) is
+      // registered synchronously at the top of `resumeSession`, before this
+      // method's first await (#1580).
       if (params.adoptFollowUps === true && params.tabId) {
         this.followUpQueue?.adoptTab(sessionId, params.tabId);
       }
