@@ -211,7 +211,7 @@ function windowGroupOf(window: PlanLimitWindow): string | undefined {
 function inspectorPlanTiles(plan: SessionPlan, now: number): PlanLimitTileModel[] {
   return plan.tiles.map(tile => {
     if (!tile.window) return tile;
-    const window = plan.renderedWindows.get(tile.window.windowKey)?.window;
+    const window = plan.renderedWindows.get(tile.id)?.window;
     if (!window) return tile;
     const reset = tile.window.state === 'limit-reached'
       ? activeWindowExhaustion(window, now)?.resetsAt ?? window.resetsAt

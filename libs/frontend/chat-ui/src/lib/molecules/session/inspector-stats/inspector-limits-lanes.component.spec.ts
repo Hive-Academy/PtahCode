@@ -252,6 +252,23 @@ describe('Plan Limits provider states', () => {
     }
   });
 
+  it('keeps distinct reported pools that share a window key', () => {
+    const root = render({
+      owner: agy, status: 'available', source: 'cli-command',
+      windowSetEstablished: true, ownerEvidence: [],
+      windows: [
+        { ...hourly, group: 'Gemini Models', label: 'Gemini 5h' },
+        { ...hourly, group: 'Claude and GPT models', label: 'Claude and GPT 5h' },
+      ],
+    });
+    const session = root.querySelector('ptah-provider-lane-limit-tile');
+    const captions = [...session?.querySelectorAll('[data-testid="plan-window-group"]') ?? []];
+    const rows = [...session?.querySelectorAll('[data-testid="plan-window-row"]') ?? []];
+    expect(captions.map(node => node.textContent)).toEqual(['Gemini Models', 'Claude and GPT models']);
+    expect(rows.map(row => row.firstElementChild?.textContent)).toEqual(['Gemini 5h', 'Claude and GPT 5h']);
+    expect(new Set(rows.map(row => row.getAttribute('data-tile-id'))).size).toBe(2);
+  });
+
   it('gives the single unconfirmed-reading mark a hover and keyboard explanation', () => {
     const root = render({ owner: agy, status: 'available', windowSetEstablished: true, ownerEvidence: [],
       windows: [{ ...hourly, used: { kind: 'percent', percent: 3.4 } }] });

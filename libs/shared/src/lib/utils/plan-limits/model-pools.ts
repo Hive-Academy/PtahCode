@@ -49,7 +49,7 @@ export function modelPoolKeyForGroup(
   group: string | undefined,
   ignoreCase = false,
 ): string | undefined {
-  if (group === undefined) return undefined;
+  if (typeof group !== 'string') return undefined;
   const name = ignoreCase ? group.trim().toLowerCase() : group;
   return Object.entries(providerPools(providerId)).find(
     ([, pool]) => pool.groups.some((entry) => (ignoreCase ? entry.toLowerCase() : entry) === name),

@@ -17,6 +17,8 @@ import {
   formatSourceChips,
   formatUsed,
   isActiveLimitEvidence,
+  modelPoolKeys,
+  normalizeModelPoolWindow,
   ownerDisplayLabel,
   ownerKeySuffix,
   PLAN_LIMIT_SOURCE_LABELS,
@@ -31,7 +33,7 @@ import {
   type PlanLimitAllowance,
   type PlanLimitCooldown,
   type PlanLimitOwnerSnapshot,
-  type PlanWindowKey,
+  type PlanLimitWindow,
   type PlanWindowState,
   type QuotaOwnerRef,
 } from '@ptah-extension/shared';
@@ -54,8 +56,8 @@ export interface SessionPlan {
   readonly source?: PlanLimitOwnerSnapshot['source'];
   readonly tiles: readonly PlanLimitTileModel[];
   readonly indicator?: StatsLimitIndicator;
-  /** Windows a plan tile renders (A2), keyed by window key. */
-  readonly renderedWindows: ReadonlyMap<PlanWindowKey, ClassifiedWindow>;
+  /** Windows a plan tile renders (A2), keyed by tile ID. */
+  readonly renderedWindows: ReadonlyMap<string, ClassifiedWindow>;
   readonly renderedEvidence: ReadonlySet<OwnerLimitEvidence>;
 }
 
@@ -70,7 +72,7 @@ export function sessionPlan(
   ctx: Ctx,
 ): SessionPlan {
   const empty = {
-    renderedWindows: new Map<PlanWindowKey, ClassifiedWindow>(),
+    renderedWindows: new Map<string, ClassifiedWindow>(),
     renderedEvidence: new Set<OwnerLimitEvidence>(),
   };
   if (input.sessionOwnerKey === null) {
@@ -101,6 +103,9 @@ export function sessionPlan(
   }
   const limits = applicableLimits(snapshot, input.sessionModelScope);
   const result = classifyLaneState(limits, ctx.lane);
+  const windows = limits.poolAlternatives
+    ? displayPoolWindows(snapshot, limits.poolAlternatives, ctx)
+    : result.windows;
   // The suffixed owner label ("Claude account · a1b2") so two owners of one
   // provider are told apart in the tile captions.
   const suffix = ownerKeySuffix(snapshot.owner.key);
@@ -113,8 +118,8 @@ export function sessionPlan(
   };
   const tiles: PlanLimitTileModel[] = [
     ...(snapshot.localUsage ? [localUsageTile(snapshot, caption, ctx)] : []),
-    ...statusTiles(snapshot, result.windows.length, caption, ctx),
-    ...result.windows.map((entry) => windowTile(snapshot, entry, caption, ctx)),
+    ...statusTiles(snapshot, windows.length, caption, ctx),
+    ...windows.map((entry) => windowTile(snapshot, entry, caption, ctx)),
     ...allowanceTiles(snapshot, caption, ctx),
     ...limits.ownerEvidence.map((evidence) =>
       evidenceTile(snapshot.owner, evidence, caption, ctx),
@@ -130,10 +135,35 @@ export function sessionPlan(
     tiles,
     ...(indicator && { indicator }),
     renderedWindows: new Map(
-      result.windows.map((entry) => [entry.window.key, entry]),
+      windows.map((entry) => [planWindowId(snapshot.owner, entry.window), entry]),
     ),
     renderedEvidence: new Set(limits.ownerEvidence),
   };
+}
+
+function displayPoolWindows(
+  snapshot: PlanLimitOwnerSnapshot,
+  pools: readonly ApplicableLimits[],
+  ctx: Ctx,
+): readonly ClassifiedWindow[] {
+  // Lane classification returns the most restrictive pool. The account card
+  // shows each applicable pool in the provider's original window order.
+  const entries = new Map(pools.flatMap(pool => classifyLaneState(pool, ctx.lane).windows.map(
+    entry => [planWindowId(snapshot.owner, entry.window), entry] as const,
+  )));
+  return snapshot.windows.flatMap(window => {
+    const normalized = normalizeModelPoolWindow(snapshot.owner.providerId, window);
+    const id = planWindowId(snapshot.owner, normalized);
+    const entry = entries.get(id);
+    entries.delete(id);
+    return entry ? [entry] : [];
+  });
+}
+
+export function planWindowId(owner: QuotaOwnerRef, window: PlanLimitWindow): string {
+  const pool = window.modelScope && modelPoolKeys(owner.providerId).includes(window.modelScope)
+    ? `:${window.modelScope}` : '';
+  return `plan:${owner.key}${pool}:${window.key}`;
 }
 
 function allowanceTiles(
@@ -352,7 +382,7 @@ function windowTile(
   const resetsAt = entry.state !== 'reset-usage-unknown' && entry.state !== 'aged' &&
     resetInstant !== undefined && resetInstant > ctx.now ? resetInstant : undefined;
   return {
-    id: `plan:${snapshot.owner.key}:${entry.window.key}`,
+    id: planWindowId(snapshot.owner, entry.window),
     kind: 'window',
     label: entry.window.label,
     ...caption,

@@ -824,7 +824,8 @@ describe('CapabilityMatrixStore', () => {
     const on = await store.load({ ...input, choice: true });
 
     for (const snapshot of [off, explicitOff]) {
-      expect(Object.keys(snapshot)).toEqual(['reasons', 'diagnoseCatalog', 'outcomeFigures', 'resolve']);
+      // plan-part-GHI.md H3 carries supported pair effort in both ranking modes.
+      expect(Object.keys(snapshot)).toEqual(['reasons', 'diagnoseCatalog', 'outcomeFigures', 'resolve', 'resolvePair']);
       expect(snapshot.outcomeFigures('codex', 'implement')).toEqual({
         laneId: 'codex', taskKind: 'implement', delivered: 1, failed: 1,
       });

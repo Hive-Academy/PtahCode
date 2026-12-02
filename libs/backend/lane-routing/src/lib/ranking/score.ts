@@ -269,7 +269,7 @@ function scoreChoice(
       fallback.id === LANE_DEFAULT_MODEL &&
       concrete !== undefined) exploit = concrete;
 
-  if (!hasEvidence && exploit === baseline && !isSystemCliLane(candidate) && input.fixedModel === undefined) {
+  if (!hasEvidence && exploit === baseline && input.fixedModel === undefined) {
     // Preserve a prior-only promotion that already won in the old model ranking.
     const legacy = score({ ...input, choice: undefined }, taskKind, matrix);
     if (legacy.model !== fallback.id || legacy.provenance !== fallback.provenance) {

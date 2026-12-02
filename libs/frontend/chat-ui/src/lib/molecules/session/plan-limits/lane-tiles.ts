@@ -33,6 +33,7 @@ import {
   PLAN_EMPTY,
   planStatusSentence,
   planUnavailableCause,
+  planWindowId,
   windowChip,
   windowDetail,
   type SessionPlan,
@@ -293,8 +294,9 @@ function laneSubgroup(
   const windows: PlanWindowDetailModel[] = [];
   if (snapshot && !unsupported) {
     for (const entry of result.windows) {
+      const planTileId = planWindowId(owner, entry.window);
       const rendered = same
-        ? session.renderedWindows.get(entry.window.key)
+        ? session.renderedWindows.get(planTileId)
         : undefined;
       if (
         rendered &&
@@ -302,7 +304,7 @@ function laneSubgroup(
       ) {
         const chip = windowChip(entry.state);
         planTileChips.push({
-          planTileId: `plan:${owner.key}:${entry.window.key}`,
+          planTileId,
           chip: {
             tone: chip?.tone ?? 'success',
             glyph: chip?.glyph ?? '✓',
