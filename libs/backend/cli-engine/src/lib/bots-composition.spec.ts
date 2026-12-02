@@ -329,7 +329,17 @@ describe('CLI bots composition', () => {
         if (previousSettingsDirectory === undefined)
           delete process.env['PTAH_SETTINGS_DIR'];
         else process.env['PTAH_SETTINGS_DIR'] = previousSettingsDirectory;
-        rmSync(temporaryDirectory, { recursive: true, force: true });
+        // `container.dispose()` above already awaits every DI-tracked
+        // disposable (including the harness health reconciler), but a
+        // reconcile pass can still be mid-write to `temporaryDirectory`
+        // (userDataPath) a tick after its unsubscribe resolves. Retry with a
+        // real delay rather than failing on the first `ENOTEMPTY`.
+        rmSync(temporaryDirectory, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 100,
+        });
       }
     });
 
