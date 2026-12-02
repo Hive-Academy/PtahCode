@@ -1,4 +1,8 @@
-import { MachineRegistry } from './machine-registry';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MachineRegistry, MachineRegistrySchema } from './machine-registry';
+import { MachineSecurityStore } from './machine-security-store';
 
 it('rejects corrupt registry before writing', async () => {
   const io = {
@@ -149,4 +153,45 @@ it('rejects an oversized write before replacing the existing registry', async ()
     }),
   ).rejects.toMatchObject({ code: 'TOO_MANY_MACHINES' });
   expect(io.open).not.toHaveBeenCalled();
+});
+
+it('rewrites gatsby, horus and chappie for the old strict registry reader', async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'machine-registry-'));
+  try {
+    const registry = new MachineRegistry(join(root, 'remote-machines.json'));
+    const legacy = {
+      machines: [
+        {
+          machineId: 'gatsby',
+          alias: 'gatsby',
+          displayName: 'Gatsby',
+          workerMachineId: 'wk_31a9',
+        },
+        { machineId: 'horus', alias: 'horus' },
+        {
+          machineId: 'chappie',
+          alias: 'chappie',
+          displayName: 'Chappie',
+          workerMachineId: 'wk_5d40',
+        },
+      ],
+    };
+    await fs.writeFile(registry.path, JSON.stringify(legacy));
+    const sibling = new MachineSecurityStore(
+      join(root, 'machine-security.json'),
+    );
+    await sibling.update('gatsby', () => ({
+      profile: { preset: 'trusted-lan', overrides: {} },
+    }));
+    const loaded = await registry.read();
+    expect(loaded).toEqual(legacy);
+    await registry.write(loaded);
+    const rewritten: unknown = JSON.parse(
+      await fs.readFile(registry.path, 'utf8'),
+    );
+    expect(MachineRegistrySchema.parse(rewritten)).toEqual(legacy);
+    expect(rewritten).toEqual(legacy);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

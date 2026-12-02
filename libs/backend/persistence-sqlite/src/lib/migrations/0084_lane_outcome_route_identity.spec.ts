@@ -2,12 +2,12 @@ import 'reflect-metadata';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from './index';
 import { sql as createLaneOutcomeRecords } from './0054_lane_outcome_records';
-import { sql } from './0083_lane_outcome_route_identity';
+import { sql } from './0084_lane_outcome_route_identity';
 
-it('registers 0083 and preserves existing rows with null route identity', () => {
-  expect(MIGRATIONS.find(({ version }) => version === 83)).toEqual({
-    version: 83,
-    name: '0083_lane_outcome_route_identity',
+it('registers 0084 and preserves existing rows with null route identity', () => {
+  expect(MIGRATIONS.find(({ version }) => version === 84)).toEqual({
+    version: 84,
+    name: '0084_lane_outcome_route_identity',
     sql,
   });
   const db = new DatabaseSync(':memory:');

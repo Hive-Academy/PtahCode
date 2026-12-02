@@ -33,6 +33,7 @@ export const SESSION_END_CAUSES = [
   'provider-no-response',
   'provider-input-closed',
   'host-shutdown',
+  'max-turns',
   'unknown',
 ] as const;
 export const SessionEndCauseSchema = z.enum(SESSION_END_CAUSES);

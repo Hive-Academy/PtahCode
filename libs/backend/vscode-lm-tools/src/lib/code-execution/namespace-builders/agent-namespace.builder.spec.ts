@@ -578,6 +578,36 @@ describe('buildAgentNamespace — spawn (ptahCliId)', () => {
     );
   });
 
+  // Issue #1605: the raw request's `permission` alone cannot catch a lane
+  // whose EFFECTIVE permission resolves to `plan` through a `parentLevel`
+  // ceiling or a saved `cliLaneDefaults` entry. `PtahCliRegistry.spawnAgent`
+  // is the authoritative check for that, but only once it is given the
+  // declared deliverables — forwarded here.
+  it('forwards deliverables to the registry for its resolved-permission refusal check', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.registry?.spawnAgent.mockResolvedValue({
+      handle: { id: 'h' } as unknown as SdkHandle,
+      agentName: 'MyAgent',
+      setAgentId: jest.fn(),
+    });
+    mocks.processManager.spawnFromSdkHandle.mockResolvedValue({
+      agentId: 'spawned-1',
+    } as SpawnAgentResult);
+
+    await buildAgentNamespace(deps).spawn({
+      task: 'work',
+      ptahCliId: 'agent-a',
+      permission: 'auto-edit',
+      deliverables: ['report.md'],
+    });
+
+    expect(mocks.registry?.spawnAgent).toHaveBeenCalledWith(
+      'agent-a',
+      expect.any(String),
+      expect.objectContaining({ deliverables: ['report.md'] }),
+    );
+  });
+
   it('forwards taskKind and discards client routingSource for the SDK handle spawn', async () => {
     const { deps, mocks } = makeDeps();
     mocks.registry?.spawnAgent.mockResolvedValue({

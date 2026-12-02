@@ -1,5 +1,6 @@
 import {
   CandidateFindingSchema,
+  DEFAULT_MAX_CONCURRENT_PRS,
   IdentityVerdictSchema,
   LensOutputSchema,
   OperatorSettingsSchema,
@@ -90,6 +91,11 @@ describe('review contracts', () => {
       fallbackFamilies: [],
     };
     expect(OperatorSettingsSchema.parse(settings).laneCapPerPr).toBe(6);
+    const legacy = OperatorSettingsSchema.parse(settings);
+    expect(legacy).not.toHaveProperty('maxConcurrentPrs');
+    expect(legacy.maxConcurrentPrs ?? DEFAULT_MAX_CONCURRENT_PRS).toBe(2);
+    for (const cap of [1, 8]) expect(OperatorSettingsSchema.parse({ ...settings, maxConcurrentPrs: cap }).maxConcurrentPrs).toBe(cap);
+    for (const cap of [0, 1.5, 9]) expect(OperatorSettingsSchema.safeParse({ ...settings, maxConcurrentPrs: cap }).success).toBe(false);
     expect(
       OperatorSettingsSchema.safeParse({
         ...settings,
@@ -366,6 +372,16 @@ describe('review usage totals', () => {
     expect(ReviewRunSchema.parse(run)).toEqual(run);
   });
 
+  it('accepts additive queue state and a fixed-shape re-steer summary', () => {
+    const summary = { generation: 1, fromHeadSha: sha, toHeadSha: 'b'.repeat(40),
+      requestedAt: run.createdAt, appliedAt: null, phase: 'queued', outcome: 'requested' };
+    const queued = { ...run, firstQueuedAt: run.createdAt, queuePosition: null, targetHeadSha: summary.toHeadSha,
+      autoRetry: { count: 1, dueAt: run.createdAt }, lastResteer: summary };
+    expect(ReviewRunSchema.parse(queued)).toEqual(queued);
+    expect(ReviewRunSchema.safeParse({ ...queued, queuePosition: 0 }).success).toBe(false);
+    expect(ReviewRunSchema.safeParse({ ...queued, lastResteer: { ...summary, prompt: 'private' } }).success).toBe(false);
+  });
+
   it('parses stage and run usage, and accepts null', () => {
     const withUsage = { ...run, usage: total, stages: [{ ...stage, usage: total }] };
     expect(ReviewRunSchema.parse(withUsage)).toEqual(withUsage);
@@ -375,5 +391,21 @@ describe('review usage totals', () => {
   it('rejects a run or stage with a malformed usage total', () => {
     expect(ReviewRunSchema.safeParse({ ...run, usage: { ...total, costUsd: -1 } }).success).toBe(false);
     expect(StageRecordSchema.safeParse({ ...stage, usage: { ...total, inputTokens: 2.5 } }).success).toBe(false);
+  });
+});
+
+describe('review insight fields', () => {
+  const stage = { name: 'lenses', status: 'failed', family: null, scope: null, durationMs: null, error: null, artifactPath: null };
+  const run = { repo: { owner: 'owner', name: 'repo' }, prNumber: 1, headSha: sha, attemptId: 'a', trigger: 'manual', configHash: null, status: 'failed', createdAt: '2026-12-02T18:00:00.000Z', startedAt: null, completedAt: null, deadlineAt: null, coverage: [], stages: [] };
+  const stop = { cause: 'usage-limit', resetAt: null, limitCheckSkipped: false };
+  const sync = { state: 'pending', description: '', syncedState: null, pending: true, retryAt: null, error: null, kind: null };
+  it('accepts absent, null and populated fields', () => {
+    for (const fields of [{}, { stop: null, ranModels: null }, { stop, ranModels: ['model'] }]) expect(StageRecordSchema.safeParse({ ...stage, ...fields }).success).toBe(true);
+    for (const fields of [{}, { statusSync: null }, { statusSync: sync }]) expect(ReviewRunSchema.safeParse({ ...run, ...fields }).success).toBe(true);
+  });
+  it('rejects invalid values and extra keys', () => {
+    for (const value of [{ ...stop, cause: 'unknown' }, { ...stop, extra: true }]) expect(StageRecordSchema.safeParse({ ...stage, stop: value }).success).toBe(false);
+    expect(StageRecordSchema.safeParse({ ...stage, ranModels: Array(17).fill('model') }).success).toBe(false);
+    for (const value of [{ ...sync, kind: 'unknown' }, { ...sync, extra: true }]) expect(ReviewRunSchema.safeParse({ ...run, statusSync: value }).success).toBe(false);
   });
 });

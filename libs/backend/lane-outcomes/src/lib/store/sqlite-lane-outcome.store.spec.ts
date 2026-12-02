@@ -42,7 +42,7 @@ function fixture(file = ':memory:', migrate = false) {
     db.exec('ALTER TABLE lane_outcome_records ADD COLUMN phase_kind TEXT;');
     applyMigration(db, 78);
     applyMigration(db, 79);
-    applyMigration(db, 83);
+    applyMigration(db, 84); // lane outcome route identity
   } else db.exec(`
     CREATE TABLE IF NOT EXISTS lane_outcome_records (
       run_id TEXT NOT NULL PRIMARY KEY, executor_kind TEXT NOT NULL,
@@ -185,7 +185,7 @@ describe('SqliteLaneOutcomeStore', () => {
     }
   });
 
-  it('reopens a database migrated through 0083 and reads and writes outcomes with spawn routing off', async () => {
+  it('reopens a database migrated through 0084 and reads and writes outcomes with spawn routing off', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'lane-outcome-routing-off-'));
     const file = join(dir, 'outcomes.sqlite');
     const logger = testLogger() as ConstructorParameters<typeof SqliteConnectionService>[1];
@@ -195,8 +195,8 @@ describe('SqliteLaneOutcomeStore', () => {
     reopened.configure({ vecPathResolver: null });
     try {
       await first.openAndMigrate();
-      expect(first.db.prepare('SELECT version FROM schema_migrations WHERE version = 83').get())
-        .toEqual({ version: 83 });
+      expect(first.db.prepare('SELECT version FROM schema_migrations WHERE version = 84').get())
+        .toEqual({ version: 84 });
       const override = { routeId: 'original-route', phaseId: 'original-phase', routingSource: 'pin' } as const;
       const enabledStore = new SqliteLaneOutcomeStore(first, logger);
       await enabledStore.insertIfAbsent({ ...outcomeRow('verified-override'), executorKind: 'cli', ...override });
@@ -246,7 +246,7 @@ describe('SqliteLaneOutcomeStore', () => {
 
       applyMigration(db, 78);
       applyMigration(db, 79);
-      applyMigration(db, 83);
+      applyMigration(db, 84);
 
       const connection = Object.create(
         SqliteConnectionService.prototype,

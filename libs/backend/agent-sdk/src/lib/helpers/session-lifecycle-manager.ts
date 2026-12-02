@@ -901,6 +901,7 @@ export class SessionLifecycleManager {
       admission?: AIMessageOptions['admission'];
       clientMessageId?: string;
       queueIntent?: AIMessageOptions['queueIntent'];
+      resolveContent?: AIMessageOptions['resolveContent'];
     },
   ): Promise<void> {
     const record = this._registry.find(sessionId as string);

@@ -22,7 +22,7 @@ function open(file: string, archiveRoot: string) {
   return { raw, runner: new SqliteMigrationRunner(db, createMockLogger(), undefined, archiveRoot) };
 }
 
-it('migrates a fresh database through 0084 and ignores duplicate event IDs', async () => {
+it('migrates a fresh database through 0085 and ignores duplicate event IDs', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'routing-bypass-'));
   const { raw, runner } = open(':memory:', dir);
   try {
@@ -45,13 +45,13 @@ it('migrates a fresh database through 0084 and ignores duplicate event IDs', asy
   }
 });
 
-it('reopens a database migrated to 0084 with audit services disabled and rejects an older migration bundle', async () => {
+it('reopens a database migrated to 0085 with audit services disabled and rejects an older migration bundle', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'routing-bypass-rollback-'));
   const file = join(dir, 'audit.sqlite');
   try {
     const initial = open(file, dir);
     try {
-      const before = MIGRATIONS.filter(({ version }) => version <= 82);
+      const before = MIGRATIONS.filter(({ version }) => version <= 83);
       await initial.runner.applyAll(before, { vecExtensionLoaded: false });
       initial.raw.exec(`INSERT INTO lane_outcome_records
         (run_id, executor_kind, lane_id, agent_id, family, model, verdict, ended_at, created_at, updated_at)
@@ -63,11 +63,11 @@ it('reopens a database migrated to 0084 with audit services disabled and rejects
     const reopened = open(file, dir);
     try {
       await expect(reopened.runner.applyAll(MIGRATIONS, { vecExtensionLoaded: false })).resolves.toMatchObject({
-        finalVersion: 84, appliedVersions: [],
+        finalVersion: 85, appliedVersions: [],
       });
       expect(reopened.raw.prepare('SELECT run_id, route_id FROM lane_outcome_records').get())
         .toEqual({ run_id: 'before', route_id: null });
-      await expect(reopened.runner.applyAll(MIGRATIONS.filter(({ version }) => version < 84)))
+      await expect(reopened.runner.applyAll(MIGRATIONS.filter(({ version }) => version < 85)))
         .rejects.toThrow('Refusing to downgrade');
     } finally {
       reopened.raw.close();

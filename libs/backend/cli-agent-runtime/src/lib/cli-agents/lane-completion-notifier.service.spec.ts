@@ -21,7 +21,12 @@ import {
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
-import { AgentId, parseLaneEnvelope, type AgentProcessInfo } from '@ptah-extension/shared';
+import {
+  AgentId,
+  parseLaneEnvelope,
+  type AgentProcessInfo,
+  type SessionEndCause,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IFileSystemProvider } from '@ptah-extension/platform-core';
 import type { SessionUsageSink } from '@ptah-extension/agent-sdk';
@@ -1543,6 +1548,104 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
           from: `ptah-session:${CHILD}`,
           name: 'session · auth-fix',
         },
+        resolveContent: expect.any(Function),
+      });
+    });
+
+    it('[review-codex-7.md finding 4] sends the cause that became authoritative while the send waited', async () => {
+      const h = createHarness();
+      let releaseLineage: (() => void) | undefined;
+      const lineageGate = new Promise<void>((resolve) => {
+        releaseLineage = resolve;
+      });
+      // The parent lineage read is the await right before the send.
+      const handoffs = {
+        records: () => lineageGate.then(() => []),
+      } as never;
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession: h.sendMessageToSession,
+      } as never;
+      const notifier = new LaneCompletionNotifier(h.logger,
+        { exists: h.exists, stat: h.stat } as never, adapter, () => null,
+        null, () => null, null, handoffs);
+      let current: SessionEndCause = 'provider-error';
+
+      const pending = notifier.signalSessionChild(
+        subject(),
+        settle({
+          status: 'failed',
+          cause: 'provider-error',
+          latestCause: () => current,
+        }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.sendMessageToSession).not.toHaveBeenCalled();
+      // The turn's own result refines the cause while the send waits (D16).
+      current = 'max-turns';
+      releaseLineage?.();
+      const result = await pending;
+
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+      const sent = h.sendMessageToSession.mock.calls[0][1];
+      expect(sent).toContain('Cause: max-turns.');
+      expect(sent).not.toContain('provider-error');
+      expect(result).toMatchObject({
+        delivered: true,
+        envelope: { cause: 'max-turns' },
+      });
+    });
+
+    it('[review-codex-8.md] queues and records the cause current at the adapter enqueue', async () => {
+      const h = createHarness();
+      let releasePrepare: (() => void) | undefined;
+      const prepared = new Promise<void>((resolve) => {
+        releasePrepare = resolve;
+      });
+      const queued: string[] = [];
+      // Mirrors the SDK pump: awaits message construction, then takes the
+      // sender's current text immediately before the push (D18).
+      const sendMessageToSession = jest.fn(
+        async (
+          _id: unknown,
+          content: string,
+          options?: { resolveContent?: () => string },
+        ) => {
+          await prepared;
+          queued.push(options?.resolveContent?.() ?? content);
+        },
+      );
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession,
+      } as never;
+      const notifier = new LaneCompletionNotifier(h.logger,
+        { exists: h.exists, stat: h.stat } as never, adapter, () => null);
+      let current: SessionEndCause = 'provider-error';
+
+      const pending = notifier.signalSessionChild(
+        subject(),
+        settle({
+          status: 'failed',
+          cause: 'provider-error',
+          latestCause: () => current,
+        }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(sendMessageToSession.mock.calls[0][1]).toContain(
+        'Cause: provider-error.',
+      );
+      current = 'max-turns';
+      releasePrepare?.();
+      const result = await pending;
+
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toContain('Cause: max-turns.');
+      expect(queued[0]).not.toContain('provider-error');
+      expect(result).toMatchObject({
+        delivered: true,
+        envelope: { cause: 'max-turns', text: queued[0] },
       });
     });
 
@@ -1629,6 +1732,36 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(first.delivered).toBe(true);
       expect(repeat).toEqual({ delivered: false, reason: 'already-signalled' });
       expect(next.delivered).toBe(true);
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
+    });
+
+    it('delivers one correction for an already-signalled turn and dedupes a repeat correction', async () => {
+      const h = createHarness();
+
+      const first = await h.notifier.signalSessionChild(subject(), settle());
+      const correction = await h.notifier.signalSessionChild(
+        subject(),
+        settle({ status: 'failed', cause: 'max-turns', correction: true }),
+      );
+      const repeatCorrection = await h.notifier.signalSessionChild(
+        subject(),
+        settle({ status: 'failed', cause: 'max-turns', correction: true }),
+      );
+
+      expect(first.delivered).toBe(true);
+      expect(correction.delivered).toBe(true);
+      if (correction.delivered) {
+        expect(correction.envelope).toMatchObject({
+          turn: 1,
+          verdict: 'failed',
+          cause: 'max-turns',
+        });
+        expect(correction.envelope.text).toContain('Correction:');
+      }
+      expect(repeatCorrection).toEqual({
+        delivered: false,
+        reason: 'already-signalled',
+      });
       expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
     });
   });

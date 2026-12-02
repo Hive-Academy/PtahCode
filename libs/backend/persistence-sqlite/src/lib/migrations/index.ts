@@ -110,8 +110,9 @@ import { sql as sql0078LaneOutcomeChoiceKeys } from './0078_lane_outcome_choice_
 import { sql as sql0079LaneOutcomeCalibration } from './0079_lane_outcome_calibration';
 import { sql as sql0081CronRunTerminalDetail } from './0081_cron_run_terminal_detail';
 import { sql as sql0082CronJobBudget } from './0082_cron_job_budget';
-import { sql as sql0083LaneOutcomeRouteIdentity } from './0083_lane_outcome_route_identity';
-import { sql as sql0084RoutingBypassEvents } from './0084_routing_bypass_events';
+import { sql as sql0083ReviewQueueResteer } from './0083_review_queue_resteer';
+import { sql as sql0084LaneOutcomeRouteIdentity } from './0084_lane_outcome_route_identity';
+import { sql as sql0085RoutingBypassEvents } from './0085_routing_bypass_events';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -553,12 +554,17 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     version: 83,
-    name: '0083_lane_outcome_route_identity',
-    sql: sql0083LaneOutcomeRouteIdentity,
+    name: '0083_review_queue_resteer',
+    sql: sql0083ReviewQueueResteer,
   },
   {
     version: 84,
-    name: '0084_routing_bypass_events',
-    sql: sql0084RoutingBypassEvents,
+    name: '0084_lane_outcome_route_identity',
+    sql: sql0084LaneOutcomeRouteIdentity,
+  },
+  {
+    version: 85,
+    name: '0085_routing_bypass_events',
+    sql: sql0085RoutingBypassEvents,
   },
 ];

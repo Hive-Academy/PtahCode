@@ -1,14 +1,21 @@
 import { computed, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { SURFACE_ACTIVE } from '@ptah-extension/core';
+import { RpcResult, SURFACE_ACTIVE } from '@ptah-extension/core';
 import { provideMarkdownRendering } from '@ptah-extension/markdown';
 import { InboxLayoutComponent } from '@ptah-extension/ui';
+import type {
+  MachineDraftRef,
+  MachinesDraftCreateParams,
+  MachinesProfilePairResult,
+} from '@ptah-extension/shared';
+import { MachinesApi } from '../../services/machines-api';
 import { initialSessionEventState } from '../../services/session-event-reducer';
 import {
   MachinesStore,
   type MachinesError,
   type MachinesOutcome,
   type RemoteMachine,
+  type RemoteSessionView,
 } from '../../services/machines-store';
 import { MachinesViewComponent } from './machines-view.component';
 
@@ -31,21 +38,145 @@ const ANUBIS: RemoteMachine = {
   nextRetryAt: 1_017_000,
 };
 
+const SECURE_HORUS = {
+  ...HORUS,
+  security: {
+    revision: 4,
+    profileState: 'configured',
+    profile: { preset: 'trusted-lan', overrides: {} },
+    pairing: 'unpaired',
+    trust: 'verified',
+    tunnel: 'verified',
+    keyring: 'available',
+    credentialStorage: 'keyring',
+  },
+} as const satisfies RemoteMachine;
+const WORKSPACE = 'ws_0123456789ab';
+const rpcOk = <T>(value: T): RpcResult<T> => new RpcResult(true, value);
+
+function profileApi(machines: readonly RemoteMachine[]) {
+  let draft: MachinesDraftCreateParams | undefined;
+  return {
+    list: jest.fn().mockResolvedValue(rpcOk({ machines })),
+    sshAliases: jest.fn().mockResolvedValue(rpcOk({ aliases: ['horus'] })),
+    draftCreate: jest
+      .fn()
+      .mockImplementation(async (params: MachinesDraftCreateParams) => {
+        draft = params;
+        return rpcOk({ ...params, draftId: 'draft-1', revision: 1 });
+      }),
+    draftSave: jest
+      .fn()
+      .mockImplementation(async (ref: MachineDraftRef) =>
+        rpcOk({ status: 'saved', draft: { ...draft, ...ref, revision: 2 } }),
+      ),
+    draftCancel: jest.fn().mockResolvedValue(rpcOk({ status: 'not-needed' })),
+    tunnelCleanup: jest.fn().mockResolvedValue(rpcOk({ status: 'removed' })),
+    inventory: jest.fn().mockImplementation(async (ref: MachineDraftRef) =>
+      rpcOk({
+        ...ref,
+        status: 'available',
+        inventoryId: 'inv-1',
+        workspaces: [
+          { workspaceId: WORKSPACE, name: 'Notes', path: '/srv/notes' },
+        ],
+      }),
+    ),
+    storagePreflight: jest.fn().mockResolvedValue(
+      rpcOk({
+        decision: 'allowed',
+        keyring: 'available',
+        credentialStorage: 'keyring',
+      }),
+    ),
+    pair: jest.fn().mockResolvedValue(
+      rpcOk({
+        status: 'paired',
+        machine: {
+          ...SECURE_HORUS,
+          security: {
+            ...SECURE_HORUS.security,
+            revision: 5,
+            pairing: 'paired',
+          },
+        },
+      } satisfies MachinesProfilePairResult),
+    ),
+    workspaces: jest.fn().mockResolvedValue(rpcOk({ workspaces: [] })),
+    readiness: jest.fn().mockResolvedValue(
+      rpcOk({
+        machineId: 'm1',
+        remote: { ready: true, checks: [] },
+        local: { ready: true, checks: [] },
+      }),
+    ),
+    remove: jest.fn().mockResolvedValue(
+      rpcOk({
+        status: 'removed',
+        hadCredential: true,
+        revokedOnWorker: false,
+        revokeAttempted: false,
+        remoteRevocation: 'not-attempted',
+        tunnelCleanup: { status: 'not-needed' },
+      }),
+    ),
+  };
+}
+
 const ok = <T>(value: T): MachinesOutcome<T> => ({ ok: true, value });
 
 /** Microtask flush: works with real and fake timers alike. */
 async function flush(): Promise<void> {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 }
 
 async function setup(
   machines: readonly RemoteMachine[] = [HORUS],
   extra: Record<string, unknown> = {},
+  api?: ReturnType<typeof profileApi>,
 ) {
   TestBed.resetTestingModule();
   const list = signal<readonly RemoteMachine[]>(machines);
+  const securityFlow = signal<ReturnType<MachinesStore['securityFlow']>>(null);
   const store = {
     machines: list,
+    securityFlow,
+    openSecurityFlow: jest.fn().mockImplementation((flow: { kind: 'add' }) => {
+      securityFlow.set({
+        ...flow,
+        machineId: null,
+        generation: 1,
+        alias: '',
+        aliasLocked: false,
+        pending: [],
+        draft: null,
+        summary: null,
+        error: null,
+        pairing: null,
+        hostKey: {
+          expectedFingerprint: '',
+          observation: null,
+          confirmation: null,
+          stale: false,
+          editorMatch: 'unchecked',
+        },
+        editor: {
+          saved: null,
+          draft: null,
+          effective: null,
+          changed: false,
+          applyResult: null,
+        },
+        tunnel: { installed: null, cleanup: null, skipped: false },
+        workspaces: { inventory: null, selection: null },
+        storage: null,
+      });
+      return true;
+    }),
+    closeSecurityFlow: jest.fn().mockImplementation(async () => {
+      securityFlow.set(null);
+      return ok({ status: 'not-needed' });
+    }),
     loading: signal(false),
     error: signal<MachinesError | null>(null),
     loadMachines: jest.fn().mockResolvedValue(undefined),
@@ -62,9 +193,6 @@ async function setup(
       }),
     ),
     sshAliases: jest.fn().mockResolvedValue(ok(['horus'])),
-    add: jest.fn(),
-    pair: jest.fn().mockResolvedValue(ok(HORUS)),
-    pairViaSsh: jest.fn(),
     // Approval counts the header badge and the overview notice read (B1).
     pendingApprovalsByMachine: signal(new Map<string, number>()),
     pendingApprovalCount: signal(0),
@@ -80,7 +208,9 @@ async function setup(
   TestBed.configureTestingModule({
     imports: [MachinesViewComponent],
     providers: [
-      { provide: MachinesStore, useValue: store },
+      api
+        ? { provide: MachinesApi, useValue: api }
+        : { provide: MachinesStore, useValue: store },
       { provide: SURFACE_ACTIVE, useValue: signal(true) },
       provideMarkdownRendering({ extensions: 'basic' }),
     ],
@@ -114,6 +244,49 @@ async function click(
   fixture.detectChanges();
   await flush();
   fixture.detectChanges();
+  await flush();
+  fixture.detectChanges();
+}
+
+async function clickText(
+  fixture: ComponentFixture<MachinesViewComponent>,
+  text: string,
+): Promise<void> {
+  const control = Array.from(
+    host(fixture).querySelectorAll<HTMLButtonElement>('button'),
+  ).find((button) => button.textContent?.trim() === text);
+  if (!control) throw new Error(`Missing button: ${text}`);
+  control.click();
+  fixture.detectChanges();
+  await flush();
+  fixture.detectChanges();
+  await flush();
+  fixture.detectChanges();
+}
+
+async function enterManualPairing(
+  fixture: ComponentFixture<MachinesViewComponent>,
+): Promise<void> {
+  host(fixture)
+    .querySelector<HTMLInputElement>(
+      'ptah-machine-workspaces-step fieldset label:last-child input',
+    )
+    ?.click();
+  fixture.detectChanges();
+  await clickText(fixture, 'Continue');
+  await clickText(fixture, 'Manual code');
+}
+
+async function submitManualPairing(
+  fixture: ComponentFixture<MachinesViewComponent>,
+): Promise<void> {
+  host(fixture)
+    .querySelectorAll<HTMLInputElement>('input[aria-label^="Character "]')
+    .forEach((cell, i) => {
+      cell.value = 'K7QM4X2P'[i];
+      cell.dispatchEvent(new Event('input'));
+    });
+  await clickText(fixture, 'Pair and connect');
 }
 
 afterEach(() => {
@@ -287,6 +460,7 @@ describe('MachinesViewComponent', () => {
 
     await click(fixture, 'machines-narrow-back');
     expect(detailOpen()).toBe(false);
+    expect(document.activeElement?.getAttribute('data-machine-id')).toBe('m2');
     // Only the narrow flag cleared; the machine stays selected.
     expect(
       q(fixture, 'machine-detail')?.querySelector('h2')?.textContent,
@@ -386,9 +560,11 @@ describe('MachinesViewComponent', () => {
   ] as const)(
     'reason %s: fixed copy and a Re-pair that opens the pair flow',
     async (reason, copy) => {
-      const { fixture, store } = await setup([
-        { ...HORUS, state: 'unpaired', reason },
-      ]);
+      const rows: RemoteMachine[] = [
+        { ...SECURE_HORUS, state: 'unpaired', reason },
+      ];
+      const api = profileApi(rows);
+      const { fixture } = await setup(rows, {}, api);
       const all = banners(fixture);
       expect(all).toHaveLength(1);
       expect(all[0].textContent).toContain(copy);
@@ -399,24 +575,23 @@ describe('MachinesViewComponent', () => {
       expect(alias?.readOnly).toBe(true);
       expect(alias?.value).toBe('horus');
 
-      host(fixture)
-        .querySelectorAll<HTMLInputElement>(
-          '[data-testid="add-machine-code-cell"]',
-        )
-        .forEach((cell, i) => {
-          cell.value = 'K7QM4X2P'[i];
-          cell.dispatchEvent(new Event('input'));
-        });
-      q(fixture, 'add-machine-form')?.dispatchEvent(
-        new Event('submit', { cancelable: true }),
+      await enterManualPairing(fixture);
+      await submitManualPairing(fixture);
+      expect(api.draftCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ machineId: 'm1' }),
       );
-      await flush();
-      fixture.detectChanges();
-      await flush();
-      fixture.detectChanges();
-      expect(store.add).not.toHaveBeenCalled();
-      expect(store.pair).toHaveBeenCalledWith('m1', 'K7QM4X2P');
-      // Pairing success goes straight to the readiness check (4.2).
+      expect(api.pair).toHaveBeenCalledWith(
+        expect.objectContaining({ machineId: 'm1', code: 'K7QM4X2P' }),
+      );
+      expect(
+        host(fixture).querySelector('ptah-machine-summary-step'),
+      ).not.toBeNull();
+      await clickText(fixture, 'Open in Machines');
+      expect(q(fixture, 'machine-detail')?.textContent).toContain('Horus');
+      expect(document.activeElement).toBe(
+        q(fixture, 'machine-detail')?.querySelector('h2'),
+      );
+      await click(fixture, 'machine-readiness');
       expect(
         host(fixture).querySelector('ptah-readiness-panel'),
       ).not.toBeNull();
@@ -488,6 +663,7 @@ describe('MachinesViewComponent', () => {
     expect(q(fixture, 'add-machine-form')).not.toBeNull();
     await click(fixture, 'add-machine-cancel');
     expect(q(fixture, 'machine-detail')).not.toBeNull();
+    expect(document.activeElement).toBe(q(fixture, 'machines-add'));
   });
 });
 
@@ -508,24 +684,28 @@ describe('MachinesViewComponent remote sessions', () => {
     };
     const openSession = jest.fn().mockResolvedValue(ok(undefined));
     const closeSession = jest.fn().mockResolvedValue(ok(undefined));
+    const sendPrompt = jest.fn().mockResolvedValue(ok(undefined));
+    const stopSession = jest.fn().mockResolvedValue(ok(undefined));
+    const view = signal<RemoteSessionView>({
+      ...initialSessionEventState('s1'),
+      mode: 'log',
+      machineId: 'm1',
+      machineState: 'connected',
+      stale: false,
+      watchOnly: false,
+      lockUnavailable: false,
+      catchingUp: false,
+      error: null,
+    });
     const { fixture } = await setup([HORUS], {
       workspaces: () => signal([workspace]),
       sessionsByWorkspace: () => signal([{ workspace, sessions: [session] }]),
       machine: () => computed(() => HORUS),
-      sessionView: () =>
-        signal({
-          ...initialSessionEventState('s1'),
-          mode: 'log',
-          machineId: 'm1',
-          machineState: 'connected',
-          stale: false,
-          watchOnly: false,
-          lockUnavailable: false,
-          catchingUp: false,
-          error: null,
-        }),
+      sessionView: () => view,
       openSession,
       closeSession,
+      sendPrompt,
+      stopSession,
     });
     const element = fixture.nativeElement as HTMLElement;
     element
@@ -541,6 +721,22 @@ describe('MachinesViewComponent remote sessions', () => {
         ?.textContent?.trim(),
     ).toBe('Summarise sprint log');
 
+    const composer = q<HTMLTextAreaElement>(fixture, 'remote-composer-input');
+    if (!composer) throw new Error('Missing remote composer');
+    composer.value = 'Continue the analysis';
+    composer.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await click(fixture, 'remote-send');
+    expect(sendPrompt).toHaveBeenCalledWith(
+      'm1',
+      's1',
+      'Continue the analysis',
+    );
+    view.update((current) => ({ ...current, turnId: 't1' }));
+    fixture.detectChanges();
+    await click(fixture, 'remote-stop');
+    expect(stopSession).toHaveBeenCalledWith('m1', 's1');
+
     element
       .querySelector<HTMLButtonElement>('[data-testid="machines-session-back"]')
       ?.click();
@@ -549,5 +745,229 @@ describe('MachinesViewComponent remote sessions', () => {
     expect(
       element.querySelector('[data-testid="remote-session-list"]'),
     ).not.toBeNull();
+  });
+});
+
+describe('MachinesViewComponent security entry points', () => {
+  it('Escape closes the Remove dialog and returns focus to More machine actions', async () => {
+    const { fixture, store } = await setup();
+    await click(fixture, 'machine-remove');
+    const cancel = q(fixture, 'machine-remove-confirm-no');
+    expect(document.activeElement).toBe(cancel);
+    cancel?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(q(fixture, 'machine-remove-confirm')).toBeNull();
+    expect(document.activeElement).toBe(q(fixture, 'machine-actions'));
+    expect(store.remove).not.toHaveBeenCalled();
+  });
+
+  it('preserves the local-only outcome when the last row disappears', async () => {
+    const rows: RemoteMachine[] = [
+      {
+        ...SECURE_HORUS,
+        state: 'offline',
+        security: { ...SECURE_HORUS.security, trust: 'changed' },
+      },
+    ];
+    const api = profileApi(rows);
+    const { fixture } = await setup(rows, {}, api);
+    await click(fixture, 'machine-remove');
+    expect(
+      q<HTMLButtonElement>(fixture, 'machine-remove-confirm-yes')?.disabled,
+    ).toBe(true);
+    await click(fixture, 'machine-remove-local');
+    expect(api.remove).toHaveBeenCalledWith({
+      machineId: 'm1',
+      revision: 4,
+      mode: 'local-only',
+    });
+    expect(q(fixture, 'machines-empty')).not.toBeNull();
+    expect(q(fixture, 'machine-detail')).toBeNull();
+    const notice = q(fixture, 'machines-removal-notice');
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent).toContain('Horus was removed here.');
+    expect(notice?.textContent).toContain('The local credential was deleted.');
+    expect(notice?.textContent).toContain(
+      'Worker grant revocation was not attempted.',
+    );
+    expect(document.activeElement).toBe(q(fixture, 'machines-add'));
+  });
+
+  it('returns a failed pairing compensation to the originating row only', async () => {
+    const rows: RemoteMachine[] = [
+      { ...SECURE_HORUS, state: 'unpaired' },
+      ANUBIS,
+    ];
+    const api = profileApi(rows);
+    api.pair.mockResolvedValue(
+      rpcOk({
+        status: 'commit-failed',
+        compensation: {
+          localCleanup: 'failed',
+          remoteRevocation: { status: 'revoked' },
+        },
+      } satisfies MachinesProfilePairResult),
+    );
+    const { fixture } = await setup(rows, {}, api);
+    await click(fixture, 'machine-repair');
+    await enterManualPairing(fixture);
+    await submitManualPairing(fixture);
+    await clickText(fixture, 'Cancel');
+    expect(q(fixture, 'machine-detail')?.textContent).toContain(
+      'The worker confirmed grant revocation',
+    );
+    const list = host(fixture).querySelectorAll<HTMLButtonElement>(
+      '[data-testid="machine-row"]',
+    );
+    list[1].click();
+    fixture.detectChanges();
+    expect(q(fixture, 'machine-detail')?.textContent).not.toContain(
+      'The worker confirmed grant revocation',
+    );
+    list[0].click();
+    fixture.detectChanges();
+    expect(q(fixture, 'machine-detail')?.textContent).toContain(
+      'The worker confirmed grant revocation',
+    );
+  });
+
+  it('opens Fix and Change profile for the selected machine', async () => {
+    const rows: RemoteMachine[] = [SECURE_HORUS];
+    const { fixture } = await setup(rows, {}, profileApi(rows));
+    const store = TestBed.inject(MachinesStore);
+
+    await clickText(fixture, 'Change profile');
+    expect(store.securityFlow()).toMatchObject({
+      kind: 'editor',
+      machineId: 'm1',
+    });
+    expect(
+      host(fixture).querySelector('ptah-machine-settings-editor'),
+    ).not.toBeNull();
+    expect(document.activeElement?.textContent?.trim()).toBe('Change profile');
+    await clickText(fixture, 'Cancel');
+    expect(store.securityFlow()).toBeNull();
+
+    await clickText(fixture, 'Fix');
+    expect(store.securityFlow()).toMatchObject({
+      kind: 'fix',
+      machineId: 'm1',
+    });
+    expect(document.activeElement?.textContent?.trim()).toBe(
+      'Fix machine security',
+    );
+  });
+
+  it('routes Finish later from a disconnected duplicate to that row’s Fix panel', async () => {
+    const pending = {
+      status: 'pending',
+      operationId: 'cleanup-1',
+      reason: 'cleanup-required',
+    } as const;
+    const rows: RemoteMachine[] = [
+      ANUBIS,
+      {
+        ...SECURE_HORUS,
+        state: 'unpaired',
+        security: {
+          ...SECURE_HORUS.security,
+          tunnel: 'cleanup-pending',
+          cleanupOperationId: pending.operationId,
+        },
+      },
+    ];
+    const api = profileApi(rows);
+    api.draftCancel.mockResolvedValue(rpcOk(pending));
+    const { fixture } = await setup(rows, {}, api);
+    await click(fixture, 'machines-add');
+    const alias = q<HTMLInputElement>(fixture, 'add-machine-alias');
+    if (!alias) throw new Error('Missing alias input');
+    alias.value = 'horus';
+    alias.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await clickText(fixture, 'Continue');
+    expect(api.draftSave).not.toHaveBeenCalled();
+    await clickText(fixture, 'Finish later in Machines');
+    expect(TestBed.inject(MachinesStore).securityFlow()).toMatchObject({
+      kind: 'fix',
+      machineId: 'm1',
+    });
+    expect(q(fixture, 'machine-detail')?.textContent).toContain('Horus');
+    expect(document.activeElement?.textContent?.trim()).toBe(
+      'Fix machine security',
+    );
+  });
+
+  it('retries recorded orphan cleanup after local-only removal of the last row', async () => {
+    const pending = {
+      status: 'pending',
+      operationId: 'cleanup-1',
+      reason: 'cleanup-required',
+    } as const;
+    const rows: RemoteMachine[] = [
+      {
+        ...SECURE_HORUS,
+        state: 'offline',
+        security: { ...SECURE_HORUS.security, trust: 'changed' },
+      },
+    ];
+    const api = profileApi(rows);
+    api.remove.mockResolvedValue(
+      rpcOk({
+        status: 'removed',
+        hadCredential: false,
+        revokedOnWorker: false,
+        revokeAttempted: false,
+        remoteRevocation: 'not-attempted',
+        tunnelCleanup: pending,
+      }),
+    );
+    const { fixture } = await setup(rows, {}, api);
+    await click(fixture, 'machine-remove');
+    await click(fixture, 'machine-remove-local');
+    expect(q(fixture, 'machines-removal-notice')?.textContent).toContain(
+      'may still be authorized',
+    );
+    await clickText(fixture, 'Retry tunnel cleanup');
+    expect(api.tunnelCleanup).toHaveBeenCalledWith({
+      target: { machineId: 'm1', orphaned: true },
+      operationId: pending.operationId,
+    });
+    expect(q(fixture, 'machines-removal-notice')?.textContent).toContain(
+      'The tunnel-key line was removed.',
+    );
+  });
+
+  it('shows loading, then the list error and retries through the shell', async () => {
+    const { fixture, store } = await setup([]);
+    store.loading.set(true);
+    fixture.detectChanges();
+    expect(
+      q(fixture, 'machines-detail-loading')?.getAttribute('aria-busy'),
+    ).toBe('true');
+    expect(q(fixture, 'machine-list-loading')).not.toBeNull();
+    store.loading.set(false);
+    store.error.set({ message: 'Registry unavailable' });
+    fixture.detectChanges();
+    expect(q(fixture, 'machine-list-error')).not.toBeNull();
+    await click(fixture, 'machine-list-retry');
+    expect(store.loadMachines).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores the prior readiness panel and selection after Add is cancelled', async () => {
+    const { fixture } = await setup([HORUS, ANUBIS]);
+    host(fixture)
+      .querySelectorAll<HTMLButtonElement>('[data-testid="machine-row"]')[1]
+      .click();
+    fixture.detectChanges();
+    await click(fixture, 'machine-readiness');
+    await click(fixture, 'machines-add');
+    expect(q(fixture, 'machines-inbox')?.hasAttribute('inert')).toBe(true);
+    await click(fixture, 'add-machine-cancel');
+    expect(host(fixture).querySelector('ptah-readiness-panel')).not.toBeNull();
+    expect(q(fixture, 'machines-back')?.textContent).toContain('Anubis');
+    expect(document.activeElement).toBe(q(fixture, 'machines-add'));
   });
 });

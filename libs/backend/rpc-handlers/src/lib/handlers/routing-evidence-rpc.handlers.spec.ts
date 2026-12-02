@@ -253,7 +253,7 @@ it('returns pool evidence and saturated audit status together with sorted sessio
     lookup: async () => [{ row: ANTIGRAVITY, lookup: 'ok', state }],
   });
   const db = new DatabaseSync(':memory:');
-  db.exec(MIGRATIONS.find(({ version }) => version === 84)?.sql ?? '');
+  db.exec(MIGRATIONS.find(({ version }) => version === 85)?.sql ?? '');
   const store = new SqliteRoutingBypassStore({ db: db as unknown as SqliteDatabase });
   const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const recorder = new RoutingBypassRecorder(store, logger, 1);
