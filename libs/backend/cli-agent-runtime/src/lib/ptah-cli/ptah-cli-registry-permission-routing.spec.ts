@@ -368,6 +368,32 @@ describe('PtahCliRegistry.spawnAgent — plan+deliverables refusal', () => {
     expect(getProviderKey).not.toHaveBeenCalled();
   });
 
+  it('refuses when a resumed policy snapshot resolves the lane to plan', async () => {
+    const { registry, queryFn, getProviderKey } = buildHarness();
+
+    await expect(
+      registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+        resumePolicy: { permission: 'plan', network: 'allow' },
+        deliverables: ['report.md'],
+      }),
+    ).rejects.toThrow(
+      'permission "plan" refuses writes, so declared deliverables can never be produced.',
+    );
+    expect(queryFn).not.toHaveBeenCalled();
+    expect(getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('admits a plan-resolved lane with an empty deliverables list', async () => {
+    const { registry, queryFn } = buildHarness();
+
+    await registry.spawnAgent(BASE_CONFIG.id, 'do work', {
+      permission: 'plan',
+      deliverables: [],
+    });
+
+    expect(queryFn).toHaveBeenCalled();
+  });
+
   it('admits a plan-resolved lane with no deliverables', async () => {
     const { registry, queryFn } = buildHarness();
 
