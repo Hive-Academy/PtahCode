@@ -237,11 +237,10 @@
           <td ptahColumn="expand" class="stack-expand-cell" #expanderHost>
             <button
               #expander
-              ptahButton
-              variant="ghost"
+              ptahIconButton
+              [label]="'Details for ' + itemTitle"
               type="button"
-              class="stack-expander btn-square"
-              [attr.aria-label]="'Details for ' + itemTitle"
+              class="stack-expander"
               [attr.aria-controls]="details"
               [attr.aria-expanded]="open"
               (click)="
