@@ -14,6 +14,7 @@ import {
   type MachineSecurityProfile,
   type MachineSecurityState,
   type MachineSummary,
+  type MachinesHostKeyObserveParams,
   type MachinesReadinessResult,
   type MachinesSessionAttachResult,
   type MachinesStatePayload,
@@ -1078,6 +1079,7 @@ export class MachinesService {
     revision: number,
     profile: MachineSecurityProfile,
     observationId?: string,
+    expectedFingerprint?: string,
   ) {
     const parsed = MachineSecurityProfileSchema.parse(profile);
     return this.serialize(async () => {
@@ -1092,21 +1094,19 @@ export class MachinesService {
           reason: 'cleanup-pending',
         });
       const request = this.trustRequest(machine.entry, revision, parsed);
-      const policy = resolveMachineSecurityProfile(
+      const savedPolicy = resolveMachineSecurityProfile(
         saved?.profile ?? LEGACY_PROFILE,
       ).effective.hostKey;
+      if (!observationId && request.policy !== savedPolicy)
+        throw new SshHostTrustError('confirmation-required');
       const pin = observationId
-        ? await this.confirmHostKey(machine, request, observationId)
+        ? await this.confirmHostKey(
+            machine,
+            request,
+            observationId,
+            expectedFingerprint,
+          )
         : saved?.pin;
-      if (!observationId && request.policy !== policy) {
-        if (!pin) throw new SshHostTrustError('confirmation-required');
-        await this.options.trust.pinned(
-          machine.entry.alias,
-          request.policy,
-          pin,
-          machine.signal.signal,
-        );
-      }
       await this.options.security.update(machineId, (record) => ({
         ...record,
         profile: parsed,
@@ -1118,7 +1118,10 @@ export class MachinesService {
     });
   }
 
-  private async trustTarget(target: SecurityTarget) {
+  private async trustTarget(
+    target: SecurityTarget,
+    proposedProfile?: MachineSecurityProfile,
+  ) {
     if ('draftId' in target) {
       const state = this.draft(target);
       const { alias, profile, machineId } = state.draft;
@@ -1135,21 +1138,22 @@ export class MachinesService {
     const machine = this.machine(target.machineId);
     if (machine.revision !== target.revision)
       throw blocked('Machine security settings are stale', { reason: 'stale' });
-    const record = await this.options.security.read(target.machineId);
+    const profile =
+      proposedProfile ??
+      (await this.options.security.read(target.machineId))?.profile ??
+      LEGACY_PROFILE;
     return {
-      request: this.trustRequest(
-        machine.entry,
-        target.revision,
-        record?.profile ?? LEGACY_PROFILE,
-      ),
+      request: this.trustRequest(machine.entry, target.revision, profile),
       machine,
     };
   }
 
-  async hostKeyObserve(target: SecurityTarget) {
-    const { request } = await this.trustTarget(target);
+  async hostKeyObserve(target: MachinesHostKeyObserveParams) {
+    const proposedProfile =
+      'proposedProfile' in target ? target.proposedProfile : undefined;
+    const { request } = await this.trustTarget(target, proposedProfile);
     const observation = await this.options.trust.observe(request);
-    await this.trustTarget(target);
+    await this.trustTarget(target, proposedProfile);
     return { status: 'observed' as const, ...observation };
   }
 

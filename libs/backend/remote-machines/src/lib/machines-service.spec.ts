@@ -25,7 +25,11 @@ import {
   MachinesService,
   type MachinesServiceOptions,
 } from './machines-service';
-import { SshHostTrustError, type PinnedSshInvocation } from './ssh-host-trust';
+import {
+  SshHostTrust,
+  SshHostTrustError,
+  type PinnedSshInvocation,
+} from './ssh-host-trust';
 import {
   SshWorkerCommandError,
   type PairOptions,
@@ -166,6 +170,7 @@ async function fixture({
   autoList = true,
   protectedStorage = false,
   inspectStorage = false,
+  hostTrust,
 }: {
   entries?: MachineRegistryData['machines'];
   record?: MachineSecurityRecord;
@@ -174,6 +179,7 @@ async function fixture({
   autoList?: boolean;
   protectedStorage?: boolean;
   inspectStorage?: boolean;
+  hostTrust?: SshHostTrust;
 } = {}) {
   const registry = new MachineRegistry(join(root, 'machines.json'));
   await registry.write({ machines: entries });
@@ -316,7 +322,7 @@ async function fixture({
   const options: MachinesServiceOptions = {
     registry,
     security,
-    trust,
+    trust: hostTrust ?? trust,
     tokens,
     sshCommand,
     verifyWorkerHost,
@@ -1346,6 +1352,163 @@ describe('MachinesService parity regressions', () => {
 });
 
 describe('profile RPC service contracts', () => {
+  const target = { machineId: 'local', revision: 0 };
+  const confirmProfile = {
+    preset: 'remote-vps',
+    overrides: {},
+  } satisfies MachineSecurityProfile;
+  const pasteProfile = {
+    preset: 'strict',
+    overrides: {},
+  } satisfies MachineSecurityProfile;
+
+  async function withLanAutoPin() {
+    const trust = new SshHostTrust(root, undefined, async (executable) => ({
+      status: 'exited',
+      code: 0,
+      stdout:
+        executable === 'ssh-keyscan'
+          ? `${endpoint.host} ${tunnelKey.publicKey}\n`
+          : `hostname ${endpoint.host}\nport 22\nuser ${endpoint.user}\n`,
+      stderr: '',
+    }));
+    const request = {
+      scope: 'machine:local',
+      revision: 0,
+      alias: endpoint.alias,
+      policy: 'auto-pin',
+    } as const;
+    const { observationId } = await trust.observe(request);
+    await trust.confirm(request, observationId, { kind: 'auto-pin' });
+    const { pin: lanPin } = await trust.useApproved(
+      request,
+      observationId,
+      async () => ({ status: 'verified', value: undefined }),
+    );
+    return fixture({
+      record: { profile: lan, pin: lanPin },
+      hostTrust: trust,
+      entries: [
+        { machineId: 'local', alias: endpoint.alias },
+        { machineId: 'other', alias: 'other' },
+      ],
+    });
+  }
+
+  it('requires proposed Remote confirmation after a LAN auto-pin and refreshes connection requirements', async () => {
+    const { service, security, connection, verifyWorkerHost } =
+      await withLanAutoPin();
+    const current = connection();
+    const obsolete = current.snapshot;
+    await expect(
+      service.saveProfile('local', 0, confirmProfile),
+    ).rejects.toMatchObject({
+      reason: 'confirmation-required',
+    });
+
+    const { observationId } = await service.hostKeyObserve({
+      ...target,
+      proposedProfile: confirmProfile,
+    });
+    await expect(
+      service.saveProfile('local', 0, confirmProfile, observationId),
+    ).resolves.toMatchObject({
+      machine: { security: { profile: confirmProfile, revision: 1 } },
+    });
+    await expect(security.read('local')).resolves.toMatchObject({
+      profile: confirmProfile,
+      pin: { verifiedBy: 'confirm' },
+    });
+    expect(verifyWorkerHost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        invocation: expect.objectContaining({
+          args: expect.arrayContaining(['StrictHostKeyChecking=yes']),
+        }),
+      }),
+      '1',
+      expect.any(AbortSignal),
+    );
+    expect(current.requirementsChanged).toHaveBeenCalledTimes(1);
+    await expect(
+      obsolete.prepareTransport(new AbortController().signal),
+    ).rejects.toThrow('stale');
+  });
+
+  it('requires a fresh matching paste for a Strict change and retires a mismatch', async () => {
+    const { service, security, verifyWorkerHost } = await withLanAutoPin();
+    const proposed = { ...target, proposedProfile: pasteProfile };
+    const withoutPaste = await service.hostKeyObserve(proposed);
+    await expect(
+      service.saveProfile('local', 0, pasteProfile, withoutPaste.observationId),
+    ).rejects.toMatchObject({ reason: 'confirmation-required' });
+
+    const { observationId, fingerprint } =
+      await service.hostKeyObserve(proposed);
+    await expect(
+      service.saveProfile(
+        'local',
+        0,
+        pasteProfile,
+        observationId,
+        pin.fingerprint,
+      ),
+    ).rejects.toMatchObject({ reason: 'fingerprint-mismatch' });
+    await expect(
+      service.saveProfile('local', 0, pasteProfile, observationId, fingerprint),
+    ).rejects.toMatchObject({ reason: 'stale' });
+    await expect(security.read('local')).resolves.toMatchObject({
+      profile: lan,
+      pin: { verifiedBy: 'auto-pin' },
+    });
+    expect(verifyWorkerHost).not.toHaveBeenCalled();
+
+    const fresh = await service.hostKeyObserve(proposed);
+    await expect(
+      service.saveProfile(
+        'local',
+        0,
+        pasteProfile,
+        fresh.observationId,
+        ` ${fingerprint}\n`,
+      ),
+    ).resolves.toMatchObject({
+      machine: { security: { profile: pasteProfile, revision: 1 } },
+    });
+    await expect(security.read('local')).resolves.toMatchObject({
+      profile: pasteProfile,
+      pin: { fingerprint, verifiedBy: 'paste' },
+    });
+  });
+
+  it('rejects a saved-policy observation for a profile apply that changes the policy', async () => {
+    const { service, verifyWorkerHost } = await withLanAutoPin();
+    const { observationId } = await service.hostKeyObserve(target);
+    await expect(
+      service.saveProfile('local', 0, confirmProfile, observationId),
+    ).rejects.toMatchObject({ reason: 'stale' });
+    expect(verifyWorkerHost).not.toHaveBeenCalled();
+  });
+
+  it('retires a same-key re-read and binds the new observation to its machine revision', async () => {
+    const { service, verifyWorkerHost } = await withLanAutoPin();
+    const proposed = { ...target, proposedProfile: confirmProfile };
+    const previous = await service.hostKeyObserve(proposed);
+    const current = await service.hostKeyObserve(proposed);
+    expect(current.fingerprint).toBe(previous.fingerprint);
+    expect(current.observationId).not.toBe(previous.observationId);
+    await expect(
+      service.saveProfile('local', 0, confirmProfile, previous.observationId),
+    ).rejects.toMatchObject({ reason: 'stale' });
+    await expect(
+      service.saveProfile('other', 0, confirmProfile, current.observationId),
+    ).rejects.toMatchObject({ reason: 'stale' });
+    await service.saveProfile('local', 0, lan);
+    await expect(
+      service.saveProfile('local', 1, confirmProfile, current.observationId),
+    ).rejects.toMatchObject({ reason: 'stale' });
+    expect(verifyWorkerHost).not.toHaveBeenCalled();
+  });
+
   it('checks ownership and the revision before issuing remote cleanup', async () => {
     const h = await fixture({ record: { profile: lan, pin, tunnelKey } });
     await expect(

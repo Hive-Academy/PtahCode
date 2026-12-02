@@ -25,7 +25,10 @@
 
 import { z } from 'zod';
 import type { FlatStreamEventUnion } from '../execution';
-import { MachineSecurityProfileSchema } from './machine-security-profile';
+import {
+  MachineSecurityProfileSchema,
+  resolveMachineSecurityProfile,
+} from './machine-security-profile';
 
 // ---------------------------------------------------------------------------
 // Limits (kept equal to the worker's own bounds)
@@ -602,7 +605,12 @@ const MachineSecurityTargetSchema = z.union([
   MachineRevisionParamsSchema,
 ]);
 
-export const MachinesHostKeyObserveParamsSchema = MachineSecurityTargetSchema;
+export const MachinesHostKeyObserveParamsSchema = z.union([
+  MachineDraftRefSchema,
+  MachineRevisionParamsSchema.extend({
+    proposedProfile: MachineSecurityProfileSchema.optional(),
+  }),
+]);
 export const MachinesHostKeyConfirmParamsSchema = z.strictObject({
   target: MachineSecurityTargetSchema,
   observationId: IdSchema,
@@ -796,7 +804,17 @@ export const MachinesProfileApplyParamsSchema =
   MachineRevisionParamsSchema.extend({
     profile: MachineSecurityProfileSchema,
     observationId: IdSchema.optional(),
-  });
+    expectedFingerprint: z.string().trim().pipe(FingerprintSchema).optional(),
+  }).refine(
+    ({ profile, observationId, expectedFingerprint }) =>
+      expectedFingerprint === undefined ||
+      (observationId !== undefined &&
+        resolveMachineSecurityProfile(profile).effective.hostKey === 'paste'),
+    {
+      path: ['expectedFingerprint'],
+      message: 'Fingerprint proof requires an observation and a paste policy',
+    },
+  );
 
 export const MachinesProfileAddParamsSchema = z.strictObject({
   alias: SshAliasSchema,
@@ -892,7 +910,12 @@ export const MachinesProfileApplyResultSchema = z.discriminatedUnion('status', [
     machine: MachineProfileSummarySchema,
   }),
   z.strictObject({
-    status: z.enum(['stale', 'trust-required', 'cleanup-pending']),
+    status: z.enum([
+      'stale',
+      'trust-required',
+      'fingerprint-mismatch',
+      'cleanup-pending',
+    ]),
   }),
 ]);
 

@@ -14,9 +14,11 @@ import {
   MachinePairingSelectionSchema,
   MachinesDraftUpdateParamsSchema,
   MachinesHostKeyConfirmParamsSchema,
+  MachinesHostKeyObserveParamsSchema,
   MachinesInventoryResultSchema,
   MachinesProfileAddParamsSchema,
   MachinesProfileApplyParamsSchema,
+  MachinesProfileApplyResultSchema,
   MachinesProfilePairParamsSchema,
   MachinesProfilePairResultSchema,
   MachinesProfilePairViaSshParamsSchema,
@@ -235,6 +237,58 @@ describe('prepared machine security contracts', () => {
   const draft = { draftId: 'draft-1', revision: 0 };
   const machine = { machineId: 'm1', revision: 1 };
   const selection = { mode: 'all', inventoryId: 'inventory-1', workspaceIds };
+
+  it('accepts a proposed profile only on a saved-machine host-key observation', () => {
+    for (const params of [
+      draft,
+      machine,
+      { ...machine, proposedProfile: profile },
+    ])
+      expect(MachinesHostKeyObserveParamsSchema.parse(params)).toEqual(params);
+
+    for (const params of [
+      { ...draft, proposedProfile: profile },
+      { ...machine, ...draft, proposedProfile: profile },
+      { ...machine, proposedProfile: { ...profile, unexpected: true } },
+      { ...machine, proposedProfile: { ...profile, preset: 'unknown' } },
+    ])
+      expect(MachinesHostKeyObserveParamsSchema.safeParse(params).success).toBe(
+        false,
+      );
+  });
+
+  it('accepts canonical paste proof only for a paste policy with an observation', () => {
+    const expectedFingerprint = 'SHA256:' + 'A'.repeat(43);
+    const apply = { ...machine, profile, observationId: 'check-1' };
+    expect(
+      MachinesProfileApplyParamsSchema.parse({
+        ...apply,
+        expectedFingerprint: ' ' + expectedFingerprint + '\n',
+      }),
+    ).toEqual({ ...apply, expectedFingerprint });
+
+    for (const params of [
+      { ...machine, profile, expectedFingerprint },
+      { ...apply, expectedFingerprint: expectedFingerprint + '=' },
+      {
+        ...apply,
+        profile: { ...profile, overrides: { hostKey: 'confirm' } },
+        expectedFingerprint,
+      },
+    ])
+      expect(MachinesProfileApplyParamsSchema.safeParse(params).success).toBe(
+        false,
+      );
+
+    const mismatch = { status: 'fingerprint-mismatch' };
+    expect(MachinesProfileApplyResultSchema.parse(mismatch)).toEqual(mismatch);
+    expect(
+      MachinesProfileApplyResultSchema.safeParse({
+        ...mismatch,
+        expectedFingerprint,
+      }).success,
+    ).toBe(false);
+  });
 
   it('round-trips draft, add, pairing and profile apply requests', () => {
     const draftUpdate = { ...draft, alias: 'server', profile };

@@ -438,14 +438,20 @@ export class MachinesRpcHandlers {
           ),
         );
       case 'machines:profile.apply': {
-        const { machineId, revision, profile, observationId } =
-          MACHINES_RPC_PARAMS_SCHEMAS[method].parse(params);
+        const {
+          machineId,
+          revision,
+          profile,
+          observationId,
+          expectedFingerprint,
+        } = MACHINES_RPC_PARAMS_SCHEMAS[method].parse(params);
         try {
           const { machine } = await this.machines.saveProfile(
             machineId,
             revision,
             profile,
             observationId,
+            expectedFingerprint,
           );
           return MachinesProfileApplyResultSchema.parse({
             status: 'applied',
@@ -454,7 +460,11 @@ export class MachinesRpcHandlers {
         } catch (error) {
           if (error instanceof SshHostTrustError)
             return {
-              status: error.reason === 'stale' ? 'stale' : 'trust-required',
+              status:
+                error.reason === 'stale' ||
+                error.reason === 'fingerprint-mismatch'
+                  ? error.reason
+                  : 'trust-required',
             };
           const reason =
             error instanceof MachineServiceError && error.failure?.reason;

@@ -124,6 +124,57 @@ function register(service: object) {
 }
 
 describe('validated machine dispatch', () => {
+  it('passes the proposed observation profile and maps paste mismatch to a public outcome', async () => {
+    const proposedProfile = {
+      preset: 'strict',
+      overrides: {},
+    } satisfies MachineSecurityProfile;
+    const observed = {
+      status: 'observed',
+      observationId: 'check',
+      fingerprint,
+      host: 'host',
+      port: 22,
+    };
+    const hostKeyObserve = jest.fn(async () => observed);
+    const saveProfile = jest.fn(async () => ({ machine }));
+    const { invoke } = register({ hostKeyObserve, saveProfile });
+
+    const observe = { ...target, proposedProfile };
+    await expect(invoke('machines:hostKey.observe', observe)).resolves.toEqual(
+      observed,
+    );
+    expect(hostKeyObserve).toHaveBeenCalledWith(observe);
+
+    const apply = {
+      ...target,
+      profile: proposedProfile,
+      observationId: observed.observationId,
+      expectedFingerprint: fingerprint,
+    };
+    await expect(invoke('machines:profile.apply', apply)).resolves.toEqual({
+      status: 'applied',
+      machine,
+    });
+    expect(saveProfile).toHaveBeenCalledWith(
+      target.machineId,
+      target.revision,
+      proposedProfile,
+      observed.observationId,
+      fingerprint,
+    );
+    saveProfile.mockRejectedValueOnce(
+      new SshHostTrustError('fingerprint-mismatch'),
+    );
+    await expect(invoke('machines:profile.apply', apply)).resolves.toEqual({
+      status: 'fingerprint-mismatch',
+    });
+    await expect(
+      invoke('machines:profile.apply', { ...apply, profile }),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(saveProfile).toHaveBeenCalledTimes(2);
+  });
+
   it('dispatches every registered method and returns its public result', async () => {
     const secret = 'private-material';
     const removed = { status: 'removed' };
