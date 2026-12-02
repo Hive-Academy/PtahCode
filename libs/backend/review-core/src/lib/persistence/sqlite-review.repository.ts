@@ -48,7 +48,7 @@ const OWNED_GENERATION = `a.attempt_id = @attemptId AND a.state = 'running' AND 
   AND (@generation IS NULL OR a.generation = @generation)`;
 const AUTO_REQUEUE_DELAYS_MS = [600_000, 1_800_000];
 
-const statusRow = z.object({ attempt_id: z.string(), generation: z.number(), target_head_sha: z.string(), machine_id: z.string(), state: z.enum(['pending', 'success', 'failure', 'error']),
+export const statusRow = z.object({ attempt_id: z.string(), generation: z.number(), target_head_sha: z.string(), machine_id: z.string(), state: z.enum(['pending', 'success', 'failure', 'error']),
   description: z.string(), external_id: z.string().nullable(), sync_pending: z.number(), retry_at: z.number().nullable(), error_summary: z.string().nullable(),
   synced_state: z.string().nullable(), synced_description: z.string().nullable() });
 function mapStatus(row: unknown): ReviewStatusSyncRecord {

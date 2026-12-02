@@ -4,8 +4,10 @@ import { z } from 'zod';
 import { PERSISTENCE_TOKENS, SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { publishedFindingTitle, redactSecrets } from '../publication/publication-text';
 import {
-  RepoIdentitySchema, ReviewFindingSchema, ReviewRunSchema, ReviewRpcSchemas, type ReviewFinding, type ReviewRun, type ReviewUsageTotal,
+  RepoIdentitySchema, ReviewModelIdSchema, ReviewFindingSchema, ReviewRunSchema, ReviewRpcSchemas, type ReviewFinding, type ReviewRun, type ReviewUsageTotal,
 } from '@ptah-extension/review-contracts';
+import { classifyReviewStageStop } from '../lanes/review-stop-cause';
+import { readReviewStatusSync, redactReviewText } from './review-status-sync-read';
 import { ELIGIBLE_REVIEW_QUEUE } from './sqlite-review.repository';
 import { readStageLaneRecords } from './review-stage-lane-record';
 import { aggregateReviewUsage, type StoredLaneRun } from '../usage/review-usage-total';
@@ -41,10 +43,7 @@ const pollRowSchema = z.object({ poll_status: z.enum(['succeeded', 'failed']).nu
 /** No stored run leaves `usage` absent, so a run from before usage capture reads unchanged (req 2.4). */
 const usageOf = (runs: readonly StoredLaneRun[]): ReviewUsageTotal | undefined => aggregateReviewUsage(runs) ?? undefined;
 const iso = (value: number): string => new Date(value).toISOString();
-const redact = (value: string): string => value
-  .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,})\b/g, '[REDACTED]')
-  .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, '[REDACTED]')
-  .replace(/\b(authorization|x-api-key|api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]');
+const redact = redactReviewText;
 const SELECT = `WITH eligible AS (
   SELECT a.attempt_id, a.first_queued_at, ROW_NUMBER() OVER (
     PARTITION BY a.repo_id, a.pr_number ORDER BY a.first_queued_at, a.attempt_id
@@ -86,10 +85,12 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
       const lens = stage.stage.startsWith('lens:') ? stage.stage.slice(5) : null;
       const lane = lanes.get(`${stage.stage}#${stage.ordinal}`);
       const usage = usageOf(lane?.runs ?? []);
+      const stop = classifyReviewStageStop(stage.error_summary);
+      const ranModels = [...new Set((lane?.runs ?? []).map((run) => run.model).filter((model): model is string => model !== null && ReviewModelIdSchema.safeParse(model).success))].slice(0, 16);
       // Earlier tries belong to stage history. Keep one coverage row per lens in the RPC result.
       const name = lens === null ? stage.stage
         : latestLensOrdinals.get(stage.stage) === stage.ordinal ? 'lenses' : 'lens-attempt';
-      return { name, status, family: stage.family,
+      return { name, status, family: stage.family, ...(stop ? { stop } : {}), ...(ranModels.length ? { ranModels } : {}),
         lane: lane?.lane ?? null, model: lane?.model ?? null, fallback: lane?.fallback ?? null,
         scope: lens ?? stage.scope,
         durationMs: stage.started_at !== null && stage.ended_at !== null ? Math.max(0, stage.ended_at - stage.started_at) : null,
@@ -98,6 +99,7 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
     });
     // Every lane document of the attempt counts, in key order, not only the displayed rows.
     const usage = usageOf([...lanes.values()].flatMap((lane) => lane.runs));
+    const statusSync = readReviewStatusSync(this.sqlite.db, row.attempt_id);
     const status = row.result_status ?? (row.state === 'cancelled' ? 'superseded' : row.state);
     if (status === 'completed') throw new Error('Review result status unavailable');
     return ReviewRunSchema.parse({ repo: RepoIdentitySchema.parse({ owner: row.owner, name: row.name }),
@@ -118,7 +120,7 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
         nextEligibleAt: row.next_eligible_at == null ? null : iso(row.next_eligible_at), automaticRetriesStopped: row.failure_count >= 3 },
       completedAt: row.ended_at === null ? null : iso(row.ended_at),
       deadlineAt: row.deadline_at === null ? null : iso(row.deadline_at),
-      coverage: coverage ?? [], stages, ...(usage ? { usage } : {}) });
+      coverage: coverage ?? [], stages, ...(statusSync ? { statusSync } : {}), ...(usage ? { usage } : {}) });
   }
 
   async listRuns(raw: z.input<typeof ReviewRpcSchemas['review:listRuns']['params']>): Promise<z.output<typeof ReviewRpcSchemas['review:listRuns']['result']>> {

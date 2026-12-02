@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en" data-theme="ptah-glass">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review run detail - prototype (TASK_2026_2383_9d2e)</title>
+<style>
+/* Token values copied from apps/ptah-extension-webview/tailwind.config.js (ptah-glass, ptah-glass-light) and src/styles.css (--surface-*). Flat surfaces, no glass scene. */
+:root,[data-theme=ptah-glass]{--b1:#17191d;--b2:#202329;--b3:#2a2e35;--bc:#f2f2f1;--bcm:oklch(90.05% .0071 268.54);--run:#93bdff;--need:#ffb066;--err:#ff9696;--done:#5fe0a0;--idle:#dcdee3;--t-err:#ff6b6b;--t-warn:#ff9f45;--t-info:#6aa6ff;--t-ok:#3fd08a;--primary:#e4b94a;--primary-c:#1b1403;--scene:radial-gradient(1200px 600px at 20% 0%,#2b2f3d,transparent),#101216}
+[data-theme=ptah-glass-light]{--b1:#f7f3fd;--b2:#eee8f8;--b3:#e2daf1;--bc:#1e1936;--bcm:oklch(40% .0614 293.53);--run:#2449b0;--need:#8f5200;--err:#a31f26;--done:#0f6434;--idle:#5f5878;--t-err:#cf3a3a;--t-warn:#f59a3a;--t-info:#2a5fd0;--t-ok:#167a45;--primary:#7c5700;--primary-c:#fff8e6;--scene:radial-gradient(1200px 600px at 20% 0%,#e9defa,transparent),#ddd5ee}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--scene);color:var(--bc);min-height:100vh}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.muted{color:var(--bcm)}.muted-in{color:var(--bc)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* prototype controls (not part of the design) */
+#ctl{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;background:var(--b1);border-bottom:1px solid var(--b3);font-size:12px}
+#ctl button,#ctl select{font:inherit;color:var(--bc);background:var(--b2);border:1px solid var(--b3);border-radius:6px;padding:3px 9px;cursor:pointer}
+#ctl button[aria-pressed=true]{background:var(--primary);color:var(--primary-c);border-color:var(--primary)}
+#ctl .sep{width:1px;height:18px;background:var(--b3)}
+#wrap{overflow-x:auto}
+#frame{margin:0 auto;max-width:1920px}
+#frame.fixed{margin:0}
+/* page + panes */
+.page{padding:16px;display:flex;flex-direction:column;gap:12px}
+.page[data-pad="24"]{padding:24px}
+.ph{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.ph h1{margin:0;font-size:20px}
+.panes{display:flex;gap:16px;align-items:flex-start}
+.pane{background:color-mix(in oklch,var(--b2) 88%,var(--b1));border-radius:16px;padding:20px;min-width:0;border:1px solid color-mix(in srgb,var(--bc) 8%,transparent)}
+.pane.lead{flex:none;width:208px}.pane.list{flex:none;width:var(--list-w)}.pane.detail{flex:1}
+body:not(.full) .pane{max-height:calc(100vh - 150px);overflow-y:auto}
+.row{padding:8px 10px;border-radius:10px;display:grid;gap:2px;border:1px solid transparent}
+.row[aria-selected=true]{background:var(--b2);border-color:var(--primary)}
+.row b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sel{width:100%;margin-bottom:10px;font:inherit;color:var(--bc);background:var(--b2);border:1px solid var(--b3);border-radius:8px;padding:6px}
+/* building blocks */
+h2,h3,h4{margin:0}
+.h2{font-size:20px;font-weight:600}
+.h3{font-size:15px;font-weight:600;margin:20px 0 8px}
+.btn{font:inherit;border-radius:8px;border:1px solid var(--b3);padding:5px 12px;cursor:pointer;background:transparent;color:var(--bc)}
+.btn.primary{background:var(--primary);color:var(--primary-c);border-color:var(--primary);font-weight:600}
+.btn:focus-visible,.disc summary:focus-visible{outline:2px solid var(--run);outline-offset:2px}
+.hdr{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap}
+.hdr .t{min-width:0;flex:1 1 240px}
+.hdr .t .h2{overflow-wrap:anywhere}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
+.st i{width:9px;height:9px;flex:none;display:inline-block}
+.st[data-ink=run]{color:var(--run)}.st[data-ink=run] i{border-radius:50%;border:2px solid currentColor}
+.st[data-ink=idle]{color:var(--idle)}.st[data-ink=idle] i{border-radius:50%;border:1px dashed currentColor}
+.st[data-ink=need]{color:var(--need)}.st[data-ink=need] i{transform:rotate(45deg);background:currentColor}
+.st[data-ink=err]{color:var(--err)}.st[data-ink=err] i{background:currentColor}
+.st[data-ink=done]{color:var(--done)}.st[data-ink=done] i{border-radius:50%;background:currentColor}
+.st.pill{padding:2px 10px;border-radius:999px;border:1px solid color-mix(in srgb,currentColor 45%,transparent);background:color-mix(in srgb,currentColor 12%,transparent);font-weight:600}
+.alert{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;margin-top:12px;background:color-mix(in srgb,var(--tone) 16%,color-mix(in oklch,var(--b2) 88%,var(--b1)));border:1px solid color-mix(in srgb,var(--tone) 55%,transparent);color:var(--bc)}
+.alert[data-tone=error]{--tone:var(--t-err);--ink:var(--err)}.alert[data-tone=warning]{--tone:var(--t-warn);--ink:var(--need)}.alert[data-tone=info]{--tone:var(--t-info);--ink:var(--run)}
+.alert>svg{flex:none;color:var(--ink);margin-top:1px}
+.alert .ttl{font-weight:600;margin:0}.alert p{margin:2px 0 0}
+.alert .body{min-width:0;flex:1;overflow-wrap:anywhere}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.badge{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:5px;font-size:11px;font-weight:600;white-space:nowrap;background:color-mix(in srgb,var(--ink) 14%,transparent);color:var(--ink);border:1px solid color-mix(in srgb,var(--ink) 40%,transparent)}
+.badge[data-tone=warn]{--ink:var(--need)}.badge[data-tone=err]{--ink:var(--err)}.badge[data-tone=info]{--ink:var(--run)}.badge[data-tone=neutral]{--ink:var(--idle)}.badge[data-tone=ok]{--ink:var(--done)}
+.badge svg.i{width:12px;height:12px}
+.cause{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;align-items:start;padding:8px 0;border-top:1px solid color-mix(in srgb,var(--bc) 12%,transparent)}
+.cause:first-of-type{border-top:0}
+.cause .lanes{overflow-wrap:anywhere}
+.cause .d{grid-column:2;font-size:12px}
+.cause.n .lanes{font-size:12px}
+@media (max-width:520px){.cause{grid-template-columns:1fr}.cause .d{grid-column:1}}
+.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr));gap:6px 20px;margin-top:16px;font-size:12px}
+.meta dt{color:var(--bcm)}.meta dd{margin:0}
+.grid{display:grid;gap:12px}
+.g-tiles{grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr))}
+.g-chart{grid-template-columns:repeat(auto-fit,minmax(min(20rem,100%),1fr));margin-top:12px}
+.g-stage{grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr))}
+.g-lens{grid-template-columns:repeat(auto-fit,minmax(min(22rem,100%),1fr))}
+.tile{background:var(--b2);border-radius:12px;padding:14px 16px;min-width:0;position:relative}
+.tile .l{font-size:12px;color:var(--bcm)}
+.tile .v{font-size:24px;font-weight:600;line-height:1.2;margin-top:2px;overflow-wrap:anywhere}
+.tile .v small{font-size:12px;font-weight:400;color:var(--bcm);margin-left:4px}
+.tile .h{font-size:11px;color:var(--bcm);margin-top:2px}
+.tile .fig{position:absolute;right:12px;top:12px}
+.skel{height:26px;width:70%;border-radius:6px;background:linear-gradient(90deg,var(--b3),var(--b2),var(--b3));background-size:200% 100%;animation:sh 1.4s linear infinite;margin-top:6px}
+@keyframes sh{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.skel,.ind{animation:none}}
+.card{background:var(--b2);border-radius:12px;padding:14px 16px;min-width:0}
+.card .ct{font-size:13px;font-weight:600;margin-bottom:10px}
+.donut{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.donut svg{width:112px;height:112px;flex:none;transform:rotate(-90deg)}
+.donut .c{position:absolute;inset:0;display:grid;place-items:center;text-align:center}
+.legend{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:12px}
+.legend li{display:flex;align-items:center;gap:8px}
+.legend i{width:10px;height:10px;border-radius:3px;flex:none}
+.legend b{margin-left:auto;padding-left:12px}
+.meter{display:grid;grid-template-columns:minmax(5rem,9rem) 1fr auto;gap:10px;align-items:center;font-size:12px;margin:6px 0}
+.meter .lb{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meter .tr{height:8px;border-radius:6px;background:color-mix(in srgb,var(--bc) 14%,transparent);overflow:hidden}
+.meter .fl{height:100%;border-radius:6px;background:var(--mc)}
+.meter .ind{height:100%;width:40%;background:var(--run);animation:ind 1.4s ease-in-out infinite alternate}
+@keyframes ind{from{margin-left:0}to{margin-left:60%}}
+.ring{width:34px;height:34px;transform:rotate(-90deg)}
+.cardhd{display:flex;gap:8px;justify-content:space-between;align-items:baseline;flex-wrap:wrap}
+.sc{background:var(--b2);border-radius:12px;padding:12px 14px;min-width:0;display:grid;gap:4px;align-content:start}
+.sc .nm{font-weight:600;font-size:13px;overflow-wrap:anywhere}
+.sc.lens .nm{font-size:14px}
+.sc p{margin:0;font-size:12px;color:var(--bcm);overflow-wrap:anywhere}
+.sc p.k{color:var(--bc)}
+.fb{border-left:2px solid var(--need);padding-left:8px;color:var(--bc)!important}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.disc{margin-top:12px;font-size:12px}
+.disc summary{cursor:pointer;color:var(--bc);font-weight:600}
+.disc ul{display:flex;flex-wrap:wrap;gap:4px 14px;list-style:none;padding:6px 0 0;margin:0}
+.ph-box{background:var(--b2);border-radius:12px;padding:12px 14px;color:var(--bcm);margin-top:8px}
+.find{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:8px 0;border-top:1px solid color-mix(in srgb,var(--bc) 12%,transparent);font-size:13px}
+.empty{display:grid;place-items:center;text-align:center;padding:64px 16px;color:var(--bcm);gap:6px}
+.empty b{color:var(--bc);font-size:15px}
+.back{margin-bottom:8px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+<symbol id="key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3"/></symbol>
+<symbol id="timeroff" viewBox="0 0 24 24"><path d="M10 2h4"/><path d="M4.6 11a8 8 0 0 0 1.7 8.7 8 8 0 0 0 8.7 1.7"/><path d="M7.4 7.4a8 8 0 0 1 10.3 1 8 8 0 0 1 .9 10.2"/><path d="m2 2 20 20"/><path d="M12 12v-2"/></symbol>
+<symbol id="hourglass" viewBox="0 0 24 24"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></symbol>
+<symbol id="ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M4.929 4.929 19.07 19.071"/></symbol>
+<symbol id="filex" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8l6 6v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="m14.5 12.5-5 5"/><path d="m9.5 12.5 5 5"/></symbol>
+<symbol id="filewarn" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8l6 6v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M12 12v4"/><path d="M12 20h.01"/></symbol>
+<symbol id="shieldalert" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+<symbol id="shieldoff" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1"/><path d="m2 2 20 20"/></symbol>
+<symbol id="circlex" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+<symbol id="replace" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
+<symbol id="alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+<symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="pr" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/></symbol>
+</defs></svg>
+
+<div id="ctl" role="toolbar" aria-label="Prototype controls">
+  <strong>Prototype</strong>
+  <span class="muted">State</span><span id="states"></span>
+  <span class="sep"></span>
+  <button id="theme" aria-pressed="false">Light theme</button>
+  <span class="sep"></span>
+  <label class="muted" for="w">Window width</label>
+  <select id="w"><option value="auto">Auto (viewport)</option><option>400</option><option>768</option><option>1024</option><option>1280</option><option>1600</option><option>1920</option></select>
+  <input id="slider" type="range" min="400" max="1920" step="16" aria-label="Window width slider" style="width:140px">
+  <span id="wl" class="muted mono"></span>
+  <button id="full" aria-pressed="false">Expand panes</button>
+</div>
+<div id="wrap"><div id="frame"></div></div>
+
+<script>
+const $=s=>document.querySelector(s);
+const ico=(n,c='')=>`<svg class="i ${c}" aria-hidden="true"><use href="#${n}"/></svg>`;
+
+/* ---- presentation tables (design-spec 5.1, 5.2) ---- */
+const CAUSE={
+ 'usage-limit':{l:'Usage limit',i:'gauge',t:'warn',d:'Reached the provider usage limit.'},
+ 'auth':{l:'Lane sign-in failed',i:'key',t:'err',d:"The lane's provider rejected its credentials."},
+ 'timeout':{l:'Lane timed out',i:'timeroff',t:'err',d:'No result before the lane time limit (15 min).'},
+ 'deadline':{l:'Run deadline reached',i:'hourglass',t:'err',d:'The review deadline passed before the lane finished.'},
+ 'no-room':{l:'No lane with room',i:'ban',t:'warn',d:'Every lane was at its limit when this stage started.'},
+ 'output-missing':{l:'No output produced',i:'filex',t:'err',d:'The lane ended without writing a result.'},
+ 'output-invalid':{l:'Output was invalid',i:'filewarn',t:'err',d:'The result did not match the expected format.'},
+ 'source-mutated':{l:'Source changed during review',i:'shieldalert',t:'err',d:'The lane modified the checkout, so its result was discarded.'},
+ 'lane-failed':{l:'Lane failed',i:'circlex',t:'err',d:''},
+ 'other':{l:'Other',i:'help',t:'warn',d:''}
+};
+const NOTE={
+ 'unchecked':{l:'Ran without a limit check',i:'shieldoff',t:'warn',d:'Usage limits could not be checked for this lane.'},
+ 'substituted':{l:'Model substituted',i:'replace',t:'info'}
+};
+const CODE={'lane-unavailable':'No lane available','lane-failed':'Lane failed','lane-timeout':'Lane timed out','github-auth':'GitHub authentication failed'};
+const STAGE={lanes:'Lanes',discovery:'Discovery',context:'Context',verification:'Verification',publication:'Publication',other:'Review'};
+const STATUS={queued:['idle','Queued'],running:['run','Running'],succeeded:['done','Completed'],partial:['need','Partial coverage'],failed:['err','Failed'],interrupted:['need','Interrupted'],skipped:['idle','Skipped'],superseded:['need','Superseded']};
+const badge=(c)=>`<span class="badge" data-tone="${c.t}">${ico(c.i)}${c.l}</span>`;
+const st=(s,pill)=>`<span class="st${pill?' pill':''}" data-ink="${STATUS[s][0]}"><i aria-hidden="true"></i>${STATUS[s][1]}</span>`;
+const sec=s=>s==null?'unknown':s+'s';
+const fmtDur=s=>s==null?null:(s>=60?Math.floor(s/60)+'m '+(s%60)+'s':s+'s');
+const usage=u=>u?{tok:(u.tp?'≥ ':'')+u.tok.toLocaleString('en-US')+' tokens',cost:(u.cp?'≥ ':'')+'$'+u.cost.toFixed(u.cost>=1||u.cost===0?2:4)}:null;
+
+/* ---- scenarios ---- */
+const L=(scope,status,dur,o={})=>Object.assign({scope,status,dur,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:48200,cost:.21,runs:1},stop:null,error:null,fallback:[],notes:[]},o);
+const base={prNumber:1482,title:'Add lane pool selection to the review runner',repo:'Hive-Academy/ptah-extension',sha:'a1b2c3d4e5',trigger:'Poll',attempt:'att_8f21c0',queued:'14:02',started:'14:02',completed:'14:11',deadline:'14:32',coverage:['diff: 14 files','dependencies: lockfile unchanged','checks: lint, typecheck'],usage:{tok:412380,cost:1.842,tp:false,cp:false},failure:null,retry:null,sync:null,pipeline:[]};
+const SC={};
+SC.failed=Object.assign({},base,{status:'failed',failure:{stage:'lanes',code:'lane-unavailable',message:'No lane could run the review lenses for this head.'},retry:{at:'18:05',in:'1h 12m'},usage:{tok:96120,cost:.4125,tp:true,cp:true},duration:538,
+ sync:{kind:'pending-auth'},
+ pipeline:[{n:'Discovery',s:'succeeded',d:3},{n:'Context',s:'succeeded',d:11},{n:'Checks',s:'succeeded',d:42},{n:'Triage',s:'succeeded',d:18,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:21400,cost:.09,runs:1}},{n:'Verification',s:'skipped',d:null},{n:'Publication',s:'skipped',d:null}],
+ lenses:[L('security','failed',61,{stop:{c:'usage-limit',reset:'18:00',in:'1h 12m'},usage:{tok:30100,cost:.13,runs:1}}),
+  L('performance','failed',58,{stop:{c:'usage-limit',reset:'18:00',in:'1h 12m'}}),
+  L('correctness','failed',20,{lane:'kimi',model:'k2-thinking',family:'moonshot',stop:{c:'auth'},usage:null}),
+  L('tests','failed',900,{lane:'kimi',model:'k2-thinking',family:'moonshot',stop:{c:'timeout'}}),
+  L('docs','failed',null,{lane:null,model:null,family:'openai',usage:null,stop:{c:'no-room'},fallback:['Pin codex skipped: at limit.','No lane ran.']}),
+  L('api-compat','failed',44,{stop:{c:'output-invalid',text:'Missing field "findings[2].line".'}})]});
+SC.partial=Object.assign({},base,{status:'partial',duration:612,usage:{tok:842110,cost:3.4,tp:true,cp:false},sync:{kind:'written',desc:'Review completed with limited coverage.',state:'neutral'},
+ pipeline:[{n:'Discovery',s:'succeeded',d:3},{n:'Context',s:'succeeded',d:12},{n:'Checks',s:'succeeded',d:40},{n:'Triage',s:'succeeded',d:17,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:21400,cost:.09,runs:1}},{n:'Verification',s:'succeeded',d:66,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:52000,cost:.31,runs:2}},{n:'Publication',s:'succeeded',d:6}],
+ lenses:[L('security','succeeded',94,{usage:{tok:120400,cost:.62,runs:1}}),L('correctness','succeeded',131),L('tests','succeeded',77),L('docs','succeeded',31,{notes:[{k:'unchecked'}]}),
+  L('performance','failed',58,{stop:{c:'usage-limit',reset:'18:00',in:'1h 12m'}}),
+  L('api-compat','interrupted',420,{stop:{c:'deadline'}}),
+  L('concurrency','succeeded',102,{model:'gpt-5.4-mini',notes:[{k:'substituted',req:'gpt-5.5',ran:'gpt-5.4-mini'}],fallback:['Pool entry claude-opus skipped: at limit. Ran on gpt-5.4-mini.']})]});
+SC.running=Object.assign({},base,{status:'running',completed:null,usage:null,started:'14:02',runningFor:252,
+ pipeline:[{n:'Discovery',s:'succeeded',d:3},{n:'Context',s:'succeeded',d:12},{n:'Checks',s:'succeeded',d:40},{n:'Triage',s:'succeeded',d:17,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:21400,cost:.09,runs:1}},{n:'Verification',s:'queued',d:null},{n:'Publication',s:'queued',d:null}],
+ lenses:[L('security','succeeded',94),L('correctness','running',null,{usage:null}),L('tests','running',null,{usage:null,lane:'kimi',model:'k2-thinking',family:'moonshot'}),L('docs','succeeded',31),L('performance','queued',null,{usage:null,lane:null,model:null})]});
+SC.queued=Object.assign({},base,{status:'queued',started:null,completed:null,deadline:'14:32',usage:null,pipeline:[{n:'Discovery',s:'queued',d:null}],lenses:[]});
+SC.succeeded=Object.assign({},base,{status:'succeeded',duration:455,sync:{kind:'written',desc:'Review completed: 3 comments posted.'},
+ pipeline:[{n:'Discovery',s:'succeeded',d:3},{n:'Context',s:'succeeded',d:11},{n:'Checks',s:'succeeded',d:41},{n:'Triage',s:'succeeded',d:18,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:21400,cost:.09,runs:1}},{n:'Verification',s:'succeeded',d:55,lane:'codex',model:'gpt-5.5',family:'openai',usage:{tok:44000,cost:.27,runs:1}},{n:'Publication',s:'succeeded',d:5}],
+ lenses:[L('security','succeeded',94),L('correctness','succeeded',131),L('tests','succeeded',77),L('docs','succeeded',31),L('performance','succeeded',88)]});
+SC.legacy=Object.assign({},base,{status:'succeeded',prNumber:911,title:'',sha:'0f9e8d7c6b',usage:null,duration:300,sync:null,coverage:[],legacy:true,
+ pipeline:[{n:'Discovery',s:'succeeded',d:4},{n:'Context',s:'succeeded',d:9},{n:'Triage',s:'succeeded',d:15,family:'openai'},{n:'Verification',s:'succeeded',d:40,family:'anthropic'}],
+ lenses:[L('security','succeeded',80,{lane:null,model:null,usage:null,family:'openai'}),L('correctness','succeeded',120,{lane:null,model:null,usage:null,family:'anthropic'}),L('docs','failed',12,{lane:null,model:null,usage:null,family:'openai',error:'Review lane failed'})]});
+SC.legacy.status='partial';
+
+/* ---- blocks ---- */
+function header(r,narrow){
+ return `<header class="hdr">
+ <div class="t">${narrow?`<button class="btn back" data-act="close" aria-label="Close run details">All runs</button>`:''}
+  <h2 class="h2" id="review-detail-title" tabindex="-1"><span class="sr-only">PR </span>#${r.prNumber} ${r.title||'review'}</h2>
+  <p class="muted" style="margin:2px 0 0" title="Attempt ${r.attempt}">${r.repo} · <span class="mono">${r.sha}</span> · ${r.trigger}</p></div>
+ <div style="display:grid;gap:8px;justify-items:end"><span data-testid="review-detail-state">${st(r.status,true)}</span>
+ <div class="actions" data-testid="review-detail-rerun"><button class="btn primary" title="A dry run creates a local preview. CodeRabbit stays enabled.">Rerun dry run</button><button class="btn" title="A live rerun can publish comments. CodeRabbit stays enabled.">Rerun live</button></div></div></header>`;
+}
+const alertBox=(tone,icon,title,body,live)=>`<div class="alert" data-tone="${tone}" role="${live?'alert':'group'}">${ico(icon)}<div class="body">${title?`<h3 class="ttl">${title}</h3>`:''}${body}</div></div>`;
+function failure(r){
+ let h='';
+ if(r.failure){const f=r.failure;h+=alertBox('error','alert',`Failed in ${STAGE[f.stage]}`,`<p>${CODE[f.code]||f.code}. ${f.message} <span class="mono">(${f.code})</span></p>`,true);}
+ if(r.retry)h+=alertBox('warning','info','',`<p>Retry after ${r.retry.at} <span class="muted-in">(in ${r.retry.in})</span></p>`);
+ return h;
+}
+function groups(r){
+ const g={};const add=(who,s)=>{if(!s)return;const k=s.c+'|'+(s.reset||'');(g[k]=g[k]||{s,who:[]}).who.push(who)};
+ (r.lenses||[]).forEach(l=>add(l.scope,l.stop||(l.error?{c:'other',text:l.error}:null)));
+ (r.pipeline||[]).forEach(p=>add(p.n.toLowerCase(),p.stop));
+ const order=Object.keys(CAUSE);
+ return Object.values(g).sort((a,b)=>order.indexOf(a.s.c)-order.indexOf(b.s.c));
+}
+function causeSummary(r){
+ const gs=groups(r);const notes=[];
+ (r.lenses||[]).forEach(l=>(l.notes||[]).forEach(n=>notes.push({l:l.scope,n})));
+ if(!gs.length&&!notes.length)return '';
+ const failedLenses=(r.lenses||[]).filter(l=>l.stop||l.error).length;
+ const tone=r.status==='failed'?'error':'warning';
+ const rows=gs.map(x=>{const c=CAUSE[x.s.c];
+  let d=c.d;
+  if(x.s.c==='usage-limit')d=x.s.reset?`Resets ${x.s.reset} (in ${x.s.in}) <span class="sr-only">local time</span>`:'Reset time unknown';
+  if(x.s.text)d=(d?d+' ':'')+`<span class="mono">${x.s.text}</span>`;
+  return `<div class="cause" data-testid="review-cause-row-${x.s.c}">${badge(c)}<span class="lanes mono">${x.who.join(', ')}</span><span class="d muted-in">${d}</span></div>`}).join('');
+ const nrows=notes.map(({l,n})=>{const c=NOTE[n.k];const d=n.k==='substituted'?`Requested <span class="mono">${n.req}</span>, ran <span class="mono">${n.ran}</span>.`:c.d;
+  return `<div class="cause n">${badge(c)}<span class="lanes mono">${l}</span><span class="d">${d}</span></div>`}).join('');
+ return alertBox(tone,'alert',`Why lanes stopped <span class="badge" data-tone="neutral" style="margin-left:6px">${failedLenses} of ${(r.lenses||[]).length} lenses</span>`,`<div data-testid="review-cause-summary" style="margin-top:6px">${rows}${nrows}</div>`);
+}
+function sync(r){
+ const s=r.sync;if(!s)return '';
+ if(s.kind==='pending-auth')return alertBox('warning','pr','GitHub status not updated',`<p>Bot authentication refused. Retry at 18:05. PR checks on GitHub may be out of date.</p>`);
+ return '';
+}
+function meta(r){
+ const items=[['Queued',r.queued],['Started',r.started],['Completed',r.completed],['Deadline',r.deadline]];
+ let h=items.map(([k,v])=>`<div><dt>${k}</dt><dd>${v?`<time title="Today ${v} local">${v}</time>`:'<span aria-hidden="true">—</span><span class="sr-only">unknown</span>'}</dd></div>`).join('');
+ if(r.sync&&r.sync.kind==='written')h+=`<div><dt>GitHub status</dt><dd><span class="st" data-ink="done"><i aria-hidden="true"></i>Written</span><span class="muted"> · ${r.sync.desc}</span></dd></div>`;
+ return `<dl class="meta" aria-label="Attempt timing">${h}</dl>`;
+}
+function ring(done,total,tone,ind){const c=2*Math.PI*14;const f=ind?0.3:(total?done/total:0);
+ return `<svg class="ring" viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="14" fill="none" stroke="color-mix(in srgb,var(--bc) 16%,transparent)" stroke-width="4"/><circle cx="17" cy="17" r="14" fill="none" stroke="var(--${tone})" stroke-width="4" stroke-linecap="round" stroke-dasharray="${c*f} ${c}"/></svg>`;
+}
+function tiles(r){
+ const lenses=r.lenses||[];const done=lenses.filter(l=>l.status==='succeeded').length;
+ const live=r.status==='running'||r.status==='queued';
+ const u=usage(r.usage);
+ const unk=(sr)=>`<span aria-hidden="true">—</span><span class="sr-only">${sr}</span>`;
+ let dur;
+ if(r.status==='running')dur=`<span id="timer">4m 12s</span><span class="sr-only"> elapsed</span>`;
+ else if(r.status==='queued')dur=`<span aria-hidden="true">—</span><span class="sr-only">not started</span>`;
+ else dur=r.duration!=null?fmtDur(r.duration):unk('unknown');
+ const durHint=r.status==='queued'?'Not started':r.status==='running'?'Elapsed, still running':'Started '+r.started;
+ const tok=u?u.tok.replace(' tokens','').replace('≥ ',''):null;
+ const part=r.usage&&(r.usage.tp||r.usage.cp);
+ let cov,covHint,fig='';
+ if(!lenses.length||r.legacyCut){cov='<span class="muted" style="font-size:15px" data-testid="review-detail-lens-count-unavailable">Lens count unavailable</span>';covHint=r.status==='queued'?'Not started':'No lens records';}
+ else if(live){cov=`${done}<small>finished</small>`;covHint='Run in progress';fig=ring(0,0,'run',true);}
+ else{cov=`<span data-testid="review-detail-lens-count">${done} of ${lenses.length}</span><small>lenses completed</small>`;covHint=done===lenses.length?'All lenses completed':'Coverage incomplete';fig=ring(done,lenses.length,done===lenses.length?'done':done?'need':'err');}
+ return `<div class="grid g-tiles" data-testid="review-detail-coverage" role="group" aria-label="Run statistics">
+ <div class="tile" data-testid="review-tile-duration"><div class="l">Duration</div><div class="v">${dur}</div><div class="h">${durHint}</div></div>
+ <div class="tile" data-testid="review-tile-tokens"><div class="l">Tokens</div><div class="v" data-testid="review-detail-usage">${tok?`<span title="${part?'Some stages did not report all usage':''}">${r.usage.tp?'<span aria-hidden="true">≥ </span><span class="sr-only">At least </span>':''}${tok}</span><small>tokens</small>`:unk('Token usage unknown')}</div><div class="h">${live&&!u?'Counted as lanes finish':(r.usage&&r.usage.tp?'Some stages did not report all usage':'')}${!u&&!live?'Not reported':''}</div></div>
+ <div class="tile" data-testid="review-tile-cost"><div class="l">Cost</div><div class="v">${u?((r.usage.cp?'<span aria-hidden="true">≥ </span><span class="sr-only">At least </span>':'')+u.cost.replace('≥ ','')):unk('Cost unknown')}</div><div class="h">${live&&!u?'Counted as lanes finish':(r.usage&&r.usage.cp?'Some costs were not reported':'')}${!u&&!live?'Not reported':''}</div></div>
+ <div class="tile" data-testid="review-tile-coverage"><div class="l">Lens coverage</div><div class="v">${cov}</div><div class="h">${covHint}</div><span class="fig">${fig}</span></div></div>`;
+}
+function charts(r){
+ const ls=r.lenses||[];if(!ls.length)return '';
+ const n={ok:0,part:0,fail:0,prog:0};
+ ls.forEach(l=>{if(l.status==='succeeded')n.ok++;else if(l.status==='partial'||l.status==='interrupted')n.part++;else if(l.status==='failed')n.fail++;else n.prog++;});
+ const segs=[['Succeeded',n.ok,'--done'],['Partial or interrupted',n.part,'--need'],['Failed',n.fail,'--err'],['In progress',n.prog,'--idle']].filter(s=>s[1]>0);
+ let off=0;const total=ls.length;
+ const arcs=segs.map(([l,v,c])=>{const p=v/total*100;const a=`<circle cx="21" cy="21" r="15.9155" fill="none" stroke="var(${c})" stroke-width="6" stroke-dasharray="${Math.max(p-1,0.1)} ${100-Math.max(p-1,0.1)}" stroke-dashoffset="${-off}"/>`;off+=p;return a}).join('');
+ const alt='Lens outcomes: '+segs.map(s=>s[1]+' '+s[0].toLowerCase()).join(', ');
+ const withDur=ls.filter(l=>l.dur!=null);
+ const max=Math.max(...withDur.map(l=>l.dur),1);
+ const mt={succeeded:'--done',failed:'--err',interrupted:'--need',partial:'--need'};
+ const rows=ls.map(l=>{
+  if(l.dur==null){const run=l.status==='running';return `<div class="meter" role="meter" aria-label="${l.scope}" aria-valuetext="${run?'running':'unknown'}"><span class="lb mono">${l.scope}</span><span class="tr">${run?'<span class="ind" style="display:block"></span>':''}</span><span class="muted">${run?'running':'unknown'}</span></div>`}
+  return `<div class="meter" role="meter" aria-label="${l.scope}" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${l.dur}" aria-valuetext="${l.dur} seconds"><span class="lb mono">${l.scope}</span><span class="tr"><span class="fl" style="display:block;width:${l.dur/max*100}%;--mc:var(${mt[l.status]||'--idle'})"></span></span><span>${l.dur} s</span></div>`}).join('');
+ const slow=withDur.sort((a,b)=>b.dur-a.dur)[0];
+ return `<div class="grid g-chart">
+ <section class="card" aria-label="Lens outcomes" data-testid="review-chart-outcomes"><h3 class="ct">Lens outcomes</h3><div class="donut">
+  <div style="position:relative;width:112px;height:112px;flex:none"><svg viewBox="0 0 42 42" role="img" aria-label="${alt}" style="width:112px;height:112px;transform:rotate(-90deg)"><circle cx="21" cy="21" r="15.9155" fill="none" stroke="color-mix(in srgb,var(--bc) 12%,transparent)" stroke-width="6"/>${arcs}</svg><div class="c"><div><b style="font-size:20px">${total}</b><div class="muted" style="font-size:11px">lenses</div></div></div></div>
+  <ul class="legend">${segs.map(([l,v,c])=>`<li><i style="background:var(${c})" aria-hidden="true"></i>${l}<b>${v}</b></li>`).join('')}</ul></div></section>
+ ${withDur.length>=2||ls.length>=2?`<section class="card" aria-label="Lens duration" data-testid="review-chart-duration"><h3 class="ct">Lens duration</h3><div role="group" aria-label="Lens duration in seconds">${rows}</div>${slow?`<p class="sr-only">Slowest lens: ${slow.scope}, ${slow.dur} seconds.</p>`:''}</section>`:''}
+ </div>`;
+}
+const laneLine=(o,fam)=>o.lane?`<p data-testid="review-stage-lane"><span class="mono">${o.lane}</span> · ${o.model?`<span class="mono">${o.model}</span>`:'lane default'}${fam&&o.family?' · family '+o.family:''}</p>`:(o.family?`<p data-testid="review-stage-family">Family: ${o.family}</p>`:'');
+const useLine=u=>{if(!u)return '';const x=usage(Object.assign({tp:false,cp:false},u));return `<p data-testid="review-stage-usage">${x.tok} · ${x.cost}${u.runs>1?' · '+u.runs+' runs':''}</p>`};
+function stageCard(p){
+ const s=p.s;const stop=p.stop?CAUSE[p.stop.c]:null;
+ return `<li class="sc"><div class="cardhd"><span class="nm">${st(s)}&nbsp; ${p.n}</span><span class="muted" style="font-size:12px">${p.d!=null?sec(p.d):''}</span></div>${laneLine(p,p.n==='Triage'||p.n==='Verification')}${useLine(p.usage)}${stop?`<div class="chips">${badge(stop)}</div>`:''}</li>`;
+}
+function lensCard(l,r){
+ const stop=l.stop?CAUSE[l.stop.c]:(l.error?CAUSE.other:null);
+ const d=l.dur!=null?sec(l.dur):(l.status==='running'?'running':'unknown');
+ let cause='';
+ if(stop){let dd=stop.d;if(l.stop&&l.stop.c==='usage-limit')dd=`Resets ${l.stop.reset} (in ${l.stop.in})`;if(l.stop&&l.stop.text)dd=`<span class="mono">${l.stop.text}</span>`;if(l.error&&!l.stop)dd=`<span class="mono">${l.error}</span>`;
+  cause=`<div class="chips">${badge(stop)}</div><p class="k" role="status">${dd}</p>`;}
+ const notes=(l.notes||[]).map(n=>{const c=NOTE[n.k];return `<div class="chips">${badge(c)}</div><p class="k">${n.k==='substituted'?`Requested <span class="mono">${n.req}</span>, ran <span class="mono">${n.ran}</span>.`:c.d}</p>`}).join('');
+ const fam=r.lenses&&r.pipeline?`<p>Family: ${l.family||'Unavailable'} · Verifier family: ${(r.pipeline.find(x=>x.n==='Verification')||{}).family||'Unavailable'}</p>`:'';
+ return `<li class="sc lens"><div class="cardhd"><span class="nm mono" style="font-size:14px">${st(l.status)}&nbsp; ${l.scope}</span><span class="muted" style="font-size:12px">${d}</span></div>${l.lane?laneLine(l,false):''}${useLine(l.usage)}${fam}${cause}${notes}${l.fallback.map(f=>`<p class="fb" data-testid="review-stage-fallback">${f}</p>`).join('')}</li>`;
+}
+function findings(r){
+ if(['failed','running','queued'].includes(r.status))return `<h3 class="h3">Findings</h3><div class="ph-box">No findings yet.</div>`;
+ const cov=r.status==='partial'?`<p class="muted" style="margin:4px 0 8px">0 findings is not a clean result: partial coverage.</p>`:'';
+ return `<h3 class="h3">Findings</h3>${cov}<div class="ph-box" style="padding:4px 14px"><div class="find"><span class="badge" data-tone="warn">High</span><span>Lane pool falls back to a skipped entry without a log.</span></div><div class="find"><span class="badge" data-tone="info">Medium</span><span>Missing test for pin sentence with null model.</span></div><div class="find"><span class="badge" data-tone="neutral">Low</span><span>Rename <span class="mono">laneLine</span> parameter.</span></div></div><p class="muted" style="font-size:11px">(unchanged ptah-review-findings-panel)</p>`;
+}
+function detail(r,narrow,mode){
+ if(mode==='empty')return `<div class="empty"><b>No run selected</b><span>Select a run to see its stats, lanes and failure causes.</span></div>`;
+ if(mode==='error')return header(r,narrow)+alertBox('error','alert','',`<p>Run details are unavailable. <button class="btn" style="margin-left:8px">Retry</button></p>`,true);
+ if(mode==='loading')return header(r,narrow)+`<div role="status" style="margin-top:16px"><span class="sr-only">Loading run details…</span><div class="grid g-tiles" aria-hidden="true">${[0,1,2,3].map(()=>`<div class="tile"><div class="l">&nbsp;</div><div class="skel"></div></div>`).join('')}</div><div class="grid g-chart" aria-hidden="true"><div class="card"><div class="skel" style="height:90px;width:100%"></div></div><div class="card"><div class="skel" style="height:90px;width:100%"></div></div></div></div>`;
+ const ls=r.lenses||[];
+ const covNotes=r.coverage.length?`<details class="disc" ${r.coverage.length<=4?'open':''}><summary>Coverage notes (${r.coverage.length})</summary><ul data-testid="review-detail-coverage-notes">${r.coverage.map(c=>`<li class="mono muted" style="word-break:break-all">${c}</li>`).join('')}</ul></details>`:'';
+ const weaker=r.status==='succeeded'&&false;
+ return header(r,narrow)+failure(r)+causeSummary(r)+sync(r)+meta(r)+
+  `<h3 class="h3">Summary</h3>`+tiles(r)+charts(r)+
+  (r.status==='partial'?`<p style="margin:12px 0 0;color:var(--need)">Coverage limited. Unchecked paths are not claimed clean.</p>`:'')+covNotes+
+  `<h3 class="h3">Stages</h3>`+(r.pipeline.length?`<ol class="grid g-stage" style="list-style:none;padding:0;margin:0" data-testid="review-detail-stages">${r.pipeline.map(stageCard).join('')}</ol>`:`<p class="muted">Stage history unavailable.</p>`)+
+  `<h3 class="h3">Lenses ${r.status==='partial'||r.status==='succeeded'&&r.id==='w'?'':''}</h3>`+(ls.length?`<ul class="grid g-lens" style="list-style:none;padding:0;margin:0" data-testid="review-detail-lenses">${ls.map(l=>lensCard(l,r)).join('')}</ul>`:`<p class="muted">Lens records unavailable.</p>`)+
+  findings(r)+`<div class="ph-box">Walkthrough preview unavailable.</div><div class="ph-box">Artifact list unavailable.</div>`;
+}
+function listPane(sel,selectedKey){
+ const rows=[['#1482 Add lane pool selection','failed','Hive-Academy/ptah-extension','failed'],['#1479 Fix poll backoff','partial','Hive-Academy/ptah-extension','partial'],['#1476 Update docs','succeeded','Hive-Academy/ptah-extension','succeeded'],['#1471 Refactor store','running','Hive-Academy/other-repo','running'],['#911 Old run','partial','Hive-Academy/other-repo','legacy']];
+ return rows.map(([t,s,rp,k])=>`<div class="row" role="option" aria-selected="${k===selectedKey}" data-run="${k}"><b>${t}</b><span class="muted" style="font-size:12px">${rp}</span><span>${st(s)}</span></div>`).join('');
+}
+
+/* ---- page ---- */
+const STATES=['empty','loading','error','queued','running','failed','partial','legacy','succeeded'];
+let cur=location.hash.match(/state=(\w+)/)?.[1]||'failed';
+let theme=location.hash.match(/theme=(\w+)/)?.[1]==='light'?'ptah-glass-light':'ptah-glass';
+let wsel=location.hash.match(/w=(\w+)/)?.[1]||'auto';
+let full=/full=1/.test(location.hash);
+function render(){
+ const key=(cur==='empty'||cur==='loading'||cur==='error')?'failed':cur;
+ const r=SC[key];
+ const W=$('#frame').clientWidth;
+ const single=W<768,lead=W>=1800;
+ const pad=W>=1024?24:16;
+ const lw=W>=1280?320:W>=1024?300:280;
+ const showDetail=!single||cur!=='empty';
+ const detailHtml=detail(r,single,cur==='empty'||(!r)?'empty':cur==='loading'||cur==='error'?cur:'ready');
+ const listHtml=`${lead?'':`<label class="sr-only" for="repo">Repository</label><select class="sel" id="repo"><option>All repositories</option><option>Hive-Academy/ptah-extension</option><option>Hive-Academy/other-repo</option></select>`}<div role="listbox" aria-label="Review runs list">${listPane(null,cur==='empty'?'':key)}</div>`;
+ $('#frame').innerHTML=`<div class="page" data-pad="${pad}" style="--list-w:${single?'100%':lw+'px'}"><div class="ph"><h1>Reviews</h1><span class="muted" style="font-size:12px">tier: ${single?'single pane':lead?'leading + list + detail':'list + detail'} · list ${single?'full':lw} · detail ${'<span id=dw></span>'}</span></div><div class="panes">
+ ${lead?`<aside class="pane lead" aria-label="Repositories"><b>Repositories</b><div class="muted" style="margin-top:8px;display:grid;gap:6px;font-size:13px"><span>All (5)</span><span>ptah-extension (3)</span><span>other-repo (2)</span></div></aside>`:''}
+ ${single&&showDetail?'':`<section class="pane list" aria-label="Runs" style="${single?'width:100%':''}">${listHtml}</section>`}
+ ${showDetail?`<section class="pane detail" aria-label="Review run detail" id="detail"><aside role="region" aria-labelledby="review-detail-title">${detailHtml}</aside></section>`:''}
+ </div></div>`;
+ const d=$('#detail');if(d)$('#dw').textContent=Math.round(d.getBoundingClientRect().width)+' (inner '+Math.round(d.getBoundingClientRect().width-42)+')';
+ $('#wl').textContent=W+' px';
+ document.querySelectorAll('[data-run]').forEach(e=>e.onclick=()=>{cur=e.dataset.run;sync2()});
+ document.querySelectorAll('[data-act=close]').forEach(e=>e.onclick=()=>{cur='empty';sync2()});
+}
+function sync2(){
+ $('#states').innerHTML=STATES.map(s=>`<button data-s="${s}" aria-pressed="${s===cur}">${s}</button>`).join(' ');
+ $('#states').querySelectorAll('button').forEach(b=>b.onclick=()=>{cur=b.dataset.s;sync2()});
+ document.documentElement.dataset.theme=theme;$('#theme').setAttribute('aria-pressed',theme==='ptah-glass-light');$('#theme').textContent=theme==='ptah-glass'?'Light theme':'Dark theme';
+ document.body.classList.toggle('full',full);$('#full').setAttribute('aria-pressed',full);
+ const f=$('#frame');if(wsel==='auto'){f.style.width='';f.classList.remove('fixed')}else{f.style.width=wsel+'px';f.classList.add('fixed')}
+ $('#w').value=wsel;if(wsel!=='auto')$('#slider').value=wsel;
+ render();
+}
+$('#theme').onclick=()=>{theme=theme==='ptah-glass'?'ptah-glass-light':'ptah-glass';sync2()};
+$('#full').onclick=()=>{full=!full;sync2()};
+$('#w').onchange=e=>{wsel=e.target.value;sync2()};
+$('#slider').oninput=e=>{wsel=e.target.value;sync2()};
+new ResizeObserver(()=>{if(wsel==='auto')render()}).observe(document.body);
+setInterval(()=>{const t=$('#timer');if(t){const s=252+Math.floor((Date.now()-T0)/1000);t.textContent=Math.floor(s/60)+'m '+(s%60)+'s'}},1000);
+const T0=Date.now();
+addEventListener('keydown',e=>{if(e.key==='Escape'){cur='empty';sync2()}});
+sync2();
+</script>
+</body>
+</html>
