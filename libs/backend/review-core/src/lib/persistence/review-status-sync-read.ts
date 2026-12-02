@@ -17,15 +17,21 @@ export function classifyStatusSyncKind(summary: string | null): ReviewStatusSync
   return 'other';
 }
 
+/** An out-of-range stored retry time reads as unknown instead of throwing from toISOString(). */
+const retryIso = (value: number | null): string | null => {
+  if (value === null) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+/** Database errors propagate like the other review_status_sync reads; a malformed row reads as absent. */
 export function readReviewStatusSync(db: SqliteDatabase, attemptId: string): ReviewStatusSync | undefined {
-  try {
-    const parsed = statusRow.safeParse(db.prepare('SELECT * FROM review_status_sync WHERE attempt_id = ?').get(attemptId));
-    if (!parsed.success) return undefined;
-    const row = parsed.data;
-    const synced = ReviewStatusSyncStateSchema.safeParse(row.synced_state);
-    const error = typeof row.error_summary === 'string' ? redactReviewText(row.error_summary).slice(0, 300) : null;
-    const result = ReviewStatusSyncSchema.safeParse({ state: row.state, description: row.description, syncedState: synced.success ? synced.data : null,
-      pending: row.sync_pending === 1, retryAt: row.retry_at === null ? null : new Date(row.retry_at).toISOString(), error, kind: classifyStatusSyncKind(row.error_summary) });
-    return result.success ? result.data : undefined;
-  } catch { return undefined; }
+  const parsed = statusRow.safeParse(db.prepare('SELECT * FROM review_status_sync WHERE attempt_id = ?').get(attemptId));
+  if (!parsed.success) return undefined;
+  const row = parsed.data;
+  const synced = ReviewStatusSyncStateSchema.safeParse(row.synced_state);
+  const error = typeof row.error_summary === 'string' ? redactReviewText(row.error_summary).slice(0, 300) : null;
+  const result = ReviewStatusSyncSchema.safeParse({ state: row.state, description: row.description, syncedState: synced.success ? synced.data : null,
+    pending: row.sync_pending === 1, retryAt: retryIso(row.retry_at), error, kind: classifyStatusSyncKind(row.error_summary) });
+  return result.success ? result.data : undefined;
 }

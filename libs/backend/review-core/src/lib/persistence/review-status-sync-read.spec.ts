@@ -41,4 +41,11 @@ describe('readReviewStatusSync', () => {
     expect(result?.error).toContain('[REDACTED]');
     expect(result?.error).toHaveLength(300);
   });
+  it('reads an out-of-range retry time as unknown', () => {
+    expect(read({ ...base, retry_at: 9e15 })?.retryAt).toBeNull();
+  });
+  it('lets a database error propagate', () => {
+    const prepare = jest.fn(() => { throw new Error('no such table'); });
+    expect(() => readReviewStatusSync({ prepare } as unknown as SqliteDatabase, 'a')).toThrow('no such table');
+  });
 });
