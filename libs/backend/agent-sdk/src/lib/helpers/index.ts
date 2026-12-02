@@ -125,6 +125,7 @@ export {
   type PostToolUseCallback,
   type PostToolUsePayload,
 } from './post-tool-use-callback-registry';
+export { SubagentToolStartCallbackRegistry, type SubagentToolStartPayload } from './subagent-tool-start-callback-registry';
 export { PostToolUseHookHandler } from './post-tool-use-hook-handler';
 export {
   SessionStartCallbackRegistry,

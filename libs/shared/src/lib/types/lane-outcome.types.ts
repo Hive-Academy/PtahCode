@@ -86,10 +86,10 @@ export const SUBAGENT_LANE_ID = 'subagent';
 export const LANE_DEFAULT_MODEL = 'lane-default';
 
 /** How the requested model was chosen (cli-agent-runtime `LaneModelSource`, cli-adapter.interface.ts:142-143). */
-export const OUTCOME_MODEL_SOURCES = ['request', 'setting', 'ptah-default', 'cli-default'] as const;
+export const OUTCOME_MODEL_SOURCES = ['request', 'setting', 'ptah-default', 'cli-default', 'route'] as const;
 export type OutcomeModelSource = (typeof OUTCOME_MODEL_SOURCES)[number];
 /** Which R2.3 step produced the sent effort (lane-spawn-policy.ts:310-311). */
-export const OUTCOME_EFFORT_SOURCES = ['request', 'setting', 'chat', 'role-default', 'chat-fallback', 'none'] as const;
+export const OUTCOME_EFFORT_SOURCES = ['request', 'setting', 'chat', 'role-default', 'chat-fallback', 'none', 'route'] as const;
 export type OutcomeEffortSource = (typeof OUTCOME_EFFORT_SOURCES)[number];
 /** Same value as vscode-lm-tools MAX_EFFORT_LENGTH (agent-spawn-args.schema.ts:75). */
 export const MAX_OUTCOME_EFFORT_LENGTH = 32;

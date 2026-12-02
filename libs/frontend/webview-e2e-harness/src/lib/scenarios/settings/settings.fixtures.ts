@@ -508,6 +508,7 @@ export const ROUTING_EVIDENCE_FIXTURE: AgentGetRoutingEvidenceResult = {
   performanceRouting: true,
   lanes: [],
   laneFunnels: [],
+  bypass: null,
   decisionModels: [],
 };
 

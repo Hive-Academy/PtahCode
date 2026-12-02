@@ -30,6 +30,7 @@ import {
   MATRIX_INVALID_PREFIX,
   NO_OUTCOME_HISTORY_REASON,
   OUTCOMES_UNAVAILABLE_REASON,
+  OUTCOMES_READER_ABSENT_REASON,
   capabilityMatrixUserPath,
   capabilityMatrixViewPath,
   type CapabilityMatrixSnapshot,
@@ -823,7 +824,8 @@ describe('CapabilityMatrixStore', () => {
     const on = await store.load({ ...input, choice: true });
 
     for (const snapshot of [off, explicitOff]) {
-      expect(Object.keys(snapshot)).toEqual(['reasons', 'outcomeFigures', 'resolve']);
+      // plan-part-GHI.md H3 carries supported pair effort in both ranking modes.
+      expect(Object.keys(snapshot)).toEqual(['reasons', 'diagnoseCatalog', 'outcomeFigures', 'resolve', 'resolvePair']);
       expect(snapshot.outcomeFigures('codex', 'implement')).toEqual({
         laneId: 'codex', taskKind: 'implement', delivered: 1, failed: 1,
       });
@@ -859,10 +861,27 @@ describe('CapabilityMatrixStore', () => {
     });
   });
 
+  it('reports the unmatched seed profile in both direct catalog results and debug logs', async () => {
+    const { files } = harness();
+    const { logger } = warningsOf();
+    const debug = jest.spyOn(logger, 'debug');
+    const store = new CapabilityMatrixStore({ fileSystem: files, ptahHomeDir: HOME, logger });
+    files.files.set(SEED_PATH, JSON.stringify(seedFixture(80, 'high')));
+    const result = await store.load({
+      nowMs: NOW,
+      outcomeQueries: [],
+      catalogLanes: [{ family: 'z-ai', modelIds: ['glm-5'], effortsByModel: new Map([['glm-5', ['medium']]]) }],
+    });
+    expect(result.reasons).toContain('seed-catalog-unmatched: z-ai/glm-5/high');
+    expect(debug).toHaveBeenCalledWith('[lane-routing] seed profiles with no installed lane', {
+      unmatched: ['z-ai/glm-5/high'],
+    });
+  });
+
   it('names a missing or throwing outcome reader and still uses the seed', async () => {
     const absent = harness();
     const absentSnapshot = await load(absent.store);
-    expect(absentSnapshot.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);
+    expect(absentSnapshot.reasons).toEqual([OUTCOMES_READER_ABSENT_REASON]);
     expect(absentSnapshot.outcomeFigures('codex', 'implement')).toBeNull();
 
     const doubled = outcomeReader({
@@ -944,7 +963,7 @@ describe('CapabilityMatrixStore', () => {
     files.files.set(SEED_PATH, JSON.stringify(seedFixture(65)));
     const repaired = await load(store);
     expect(repaired.resolve('z-ai', 'glm-5', 'implement').score).toBe(65);
-    expect(repaired.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);
+    expect(repaired.reasons).toEqual([OUTCOMES_READER_ABSENT_REASON]);
   });
 
   it('uses the packaged asset on an invalid first load and clears the user seed on deletion', async () => {
@@ -967,7 +986,7 @@ describe('CapabilityMatrixStore', () => {
     expect((await store.load(input)).resolve('z-ai', 'glm-5', 'implement').score).toBe(31);
     files.files.delete(SEED_PATH);
     const missing = await store.load(input);
-    expect(missing.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);
+    expect(missing.reasons).toEqual([OUTCOMES_READER_ABSENT_REASON]);
     expect(resolvePackaged(missing)).toEqual(profile.cells[task]);
     files.files.set(SEED_PATH, '{');
     const invalid = await store.load(input);
@@ -978,7 +997,7 @@ describe('CapabilityMatrixStore', () => {
   it('keeps the seed when the user file is missing or unreadable', async () => {
     const created = harness();
     const snapshot = await load(created.store);
-    expect(snapshot.reasons).toEqual([OUTCOMES_UNAVAILABLE_REASON]);
+    expect(snapshot.reasons).toEqual([OUTCOMES_READER_ABSENT_REASON]);
     expect(snapshot.resolve('z-ai', 'glm-5', 'implement').score).toBe(
       SEED_LABEL_SCORE.strong,
     );

@@ -16,6 +16,7 @@ import {
   type LaneLimitState,
 } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
+import type { RouteLimitEvidence } from '../route-candidate-source.port';
 
 export interface LaneCandidate {
   readonly kind: 'lane';
@@ -29,6 +30,7 @@ export interface LaneCandidate {
   readonly disabled: boolean;
   readonly limitState: LaneLimitState;
   readonly limitEvidence?: LimitEvidence;
+  readonly modelLimits?: RouteLimitEvidence['modelLimits'];
   /** Copied from the row. `0` means unranked and is preserved. */
   readonly preferredRank?: number;
 }
@@ -113,10 +115,13 @@ export function limitStateForCandidate(
 export function toLaneCandidate(
   row: CliDetectionResult,
   limits: ReadonlyMap<string, LaneLimitState> | null,
-  evidence?: ReadonlyMap<string, LimitEvidence> | null,
+  evidence?: ReadonlyMap<string, RouteLimitEvidence> | null,
 ): LaneCandidate {
   const id = laneCandidateId(row);
-  const limitEvidence = evidence?.get(id);
+  const entry = evidence?.get(id);
+  const limitEvidence = entry === undefined ? undefined : {
+    state: entry.state, lookup: entry.lookup, status: entry.status, readAt: entry.readAt,
+  };
   return {
     kind: 'lane',
     id,
@@ -130,6 +135,7 @@ export function toLaneCandidate(
     disabled: row.disabled === true,
     limitState: limitEvidence?.state ?? limitStateForCandidate(id, limits),
     ...(limitEvidence === undefined ? {} : { limitEvidence }),
+    ...(entry?.modelLimits === undefined ? {} : { modelLimits: entry.modelLimits }),
     ...(typeof row.preferredRank === 'number'
       ? { preferredRank: row.preferredRank }
       : {}),

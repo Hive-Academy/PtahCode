@@ -72,7 +72,11 @@ import {
   type LaneOutcomesDisposer,
 } from '@ptah-extension/lane-outcomes';
 import { registerSkillSynthesisServices } from '@ptah-extension/skill-synthesis';
-import { registerTaskSpecsServices } from '@ptah-extension/task-specs';
+import {
+  registerTaskSpecsServices,
+  TASK_SPECS_TOKENS,
+  type TaskStatusTransitionRegistry,
+} from '@ptah-extension/task-specs';
 import {
   CLAUDE_LANE_ACCOUNT_PERSISTENCE,
   CLI_AGENT_RUNTIME_TOKENS,
@@ -92,7 +96,11 @@ import {
   registerSessionOrganizationServices,
   startSessionOrganization,
 } from '@ptah-extension/session-organization';
-import { registerVsCodeLmToolsServices } from '@ptah-extension/vscode-lm-tools';
+import {
+  AgentToolDispatcher,
+  PtahAPIBuilder,
+  registerVsCodeLmToolsServices,
+} from '@ptah-extension/vscode-lm-tools';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { PLUGIN_MARKETPLACE_TOKENS } from '@ptah-extension/plugin-marketplace';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
@@ -116,6 +124,8 @@ import {
   SKILL_SELECTION_SERVICE,
   SKILL_CONSENT_SERVICE,
   registerSharedRpcHandlers,
+  CHAT_TOKENS,
+  registerHostRouting,
 } from '@ptah-extension/rpc-handlers';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 
@@ -448,6 +458,9 @@ describe('Electron DI — shared RPC handler resolution', () => {
 
   beforeAll(() => {
     c = buildMinimalContainer();
+    if (!c.isRegistered(TOKENS.CLI_DETECTION_SERVICE)) {
+      c.registerInstance(TOKENS.CLI_DETECTION_SERVICE, { detectAll: jest.fn().mockResolvedValue([]) });
+    }
   });
 
   it.each([
@@ -1562,6 +1575,44 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     }
   }
 
+  it('composes the Electron route and policy ports for MCP lane dispatch', async () => {
+    const { c, logger } = composePhase2(false);
+    composePhase3(c, logger);
+    const workspace = c.resolve<{ getConfiguration: jest.Mock }>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+    workspace.getConfiguration.mockImplementation((section, key, fallback) =>
+      section === 'ptah' && key === 'agentOrchestration.spawnRoutingPolicy' ? 'enforce' : fallback,
+    );
+    const facts = {
+      routeId: 'electron', phaseId: 'implement', laneId: 'claude', model: 'default',
+      effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
+    };
+    const rankForSpawn = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+    c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, {
+      rankForSpawn, spawnFacts: () => facts, spawnContext: () => null,
+    });
+    const api = c.resolve<PtahAPIBuilder>(TOKENS.PTAH_API_BUILDER).build();
+    expect(api.route.readSpawnRoutingPolicy?.()).toBe('enforce');
+    const startedAt = '2026-12-02T00:00:00Z';
+    const agentId = 'child' as Awaited<ReturnType<typeof api.agent.spawn>>['agentId'];
+    const spawn = jest.spyOn(api.agent, 'executeSpawn').mockResolvedValue({
+      agentId, cli: 'codex', status: 'running', startedAt,
+    });
+    jest.spyOn(api.agent, 'beginSpawn').mockReturnValue({ agentId, startedAt });
+    jest.spyOn(api.agent, 'list').mockResolvedValue([]);
+    api.agent.spawnLimitModel = (request) => request.model;
+    const dispatcher = new AgentToolDispatcher(api, logger, 'electron-session');
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call' } as const;
+    await dispatcher.dispatch('agent_spawn', request, { task: 'named', cli: 'codex', pinReason: 'lane required' });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[1]?.[1]).toMatchObject({
+      parentSessionId: 'electron-session', cli: 'codex', routingSource: 'pin',
+      route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+  });
+
   it('the bound recorder reaches all three producers and capture subscribes to PostToolUse', () => {
     const { c, logger, output } = composePhase2(false);
     composePhase3(c, logger);
@@ -1744,6 +1795,24 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     expect(builder.taskEndRunReader).toBe(
       c.resolve(EXPECTED_TASK_END_TOKENS[2][1]),
     );
+  });
+
+  it('subscribes the Electron host coordinator to the API builder’s task transition singleton', () => {
+    const { c, logger } = composePhase2(false);
+    registerTaskSpecsServices(c, logger);
+    registerLaneRoutingServices(c, logger);
+    c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, { decideHostGate: jest.fn() });
+    composePhase3(c, logger);
+    registerHostRouting(c);
+
+    const transitions = c.resolve<TaskStatusTransitionRegistry>(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY);
+    const subscribe = jest.spyOn(transitions, 'register');
+    const builder = c.resolve<{ taskTransitions: unknown }>(TOKENS.PTAH_API_BUILDER);
+    const coordinator = c.resolve<{ dispose(): void }>(CHAT_TOKENS.HOST_ROUTING_COORDINATOR);
+    expect(builder.taskTransitions).toBe(transitions);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(c.resolve<{ size: number }>(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY).size).toBe(1);
+    coordinator.dispose();
   });
 });
 

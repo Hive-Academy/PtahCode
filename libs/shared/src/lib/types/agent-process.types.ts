@@ -518,15 +518,35 @@ export interface RouteSpawnFacts {
   readonly laneId: string;
   readonly model: string;
   readonly effort: string;
+  readonly routedEffort?: string;
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
   readonly calibration?: RouteCalibration | null;
 }
 
+export type SpawnRoutingPolicy = 'off' | 'advise' | 'enforce';
+
+export interface SpawnRoutingAlternative {
+  readonly laneId: string;
+  readonly total: number | null;
+  readonly model?: string;
+  readonly effort?: string;
+}
+
+export interface SpawnRoutingBypass {
+  readonly policy: Exclude<SpawnRoutingPolicy, 'off'>;
+  readonly pinnedLane: string;
+  readonly ranking: 'ranked' | 'unavailable';
+  readonly pinHeld: boolean;
+  readonly reason: 'at-limit' | 'ranked-lower' | 'ineligible' | null;
+  readonly pinReason: string | null;
+  readonly alternative: SpawnRoutingAlternative | null;
+}
+
 export interface SpawnRoutingSummary {
   readonly facts: RouteSpawnFacts;
-  readonly alternative: { readonly laneId: string; readonly total: number | null } | null;
+  readonly alternative: SpawnRoutingAlternative | null;
 }
 
 export interface SpawnAgentRequest {
@@ -663,6 +683,7 @@ export interface AgentOutput {
 
 export interface SpawnAgentResult {
   readonly routing?: SpawnRoutingSummary;
+  readonly routingBypass?: SpawnRoutingBypass;
   readonly waitingForMemory?: boolean;
   /** CLI is a placeholder until detection resolves. */
   readonly cliDetectionPending?: boolean;

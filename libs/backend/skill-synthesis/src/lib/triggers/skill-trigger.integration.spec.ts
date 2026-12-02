@@ -27,7 +27,9 @@ function makeHarness() {
   const fs = {} as IFileSystemProvider;
   const subagentStopRegistry = new SubagentStopCallbackRegistry(logger);
   const postToolUseRegistry = new PostToolUseCallbackRegistry(logger);
-  const userPromptExpansionRegistry = new UserPromptExpansionCallbackRegistry(logger);
+  const userPromptExpansionRegistry = new UserPromptExpansionCallbackRegistry(
+    logger,
+  );
   const stopRegistry = new StopCallbackRegistry(logger);
   const recordSkillEvent = jest.fn();
   const harvest = jest.fn().mockResolvedValue(undefined);
@@ -88,6 +90,7 @@ describe('SkillTriggerService retained hook integration', () => {
     const h = makeHarness();
     h.service.start();
     h.postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Skill',
       toolInput: { command: '/review' },
       toolOutput: '',
@@ -98,6 +101,7 @@ describe('SkillTriggerService retained hook integration', () => {
       timestamp: 1000,
     });
     h.postToolUseRegistry.notifyAll({
+      toolUseId: 'toolu-test',
       toolName: 'Task',
       toolInput: { subagent_type: 'general-purpose' },
       toolOutput: '',

@@ -5,7 +5,13 @@ import type {
   OutcomeTaskKind,
 } from '@ptah-extension/shared';
 
-export interface LaneOutcomeRow extends LaneOutcomeRecord {
+/** Original route identity for a verified route-plus-different-pin override. */
+export interface LaneOutcomeRouteIdentity {
+  readonly routeId?: string | null;
+  readonly phaseId?: string | null;
+}
+
+export interface LaneOutcomeRow extends LaneOutcomeRecord, LaneOutcomeRouteIdentity {
   readonly budgetStopped: boolean;
 }
 export interface OutcomeReceipt {
@@ -61,9 +67,9 @@ export type OutcomeEffectResolver = (
 ) => OutcomeReportEffect | null;
 
 export function applyOutcomeEffect(
-  row: LaneOutcomeRecord,
+  row: LaneOutcomeRecord & LaneOutcomeRouteIdentity,
   effect: OutcomeReportEffect,
-): LaneOutcomeRecord {
+): LaneOutcomeRecord & LaneOutcomeRouteIdentity {
   if (effect.kind === 'deliverables') {
     // Every applied declaration sets deliverablesDeclaredAt, so a host report
     // never replaces one; the stores call this inside their transaction.
@@ -91,7 +97,7 @@ export function applyOutcomeEffect(
         ? 'explicit'
         : (row.taskKindSource ?? null),
       taskId: effect.taskId ?? row.taskId,
-      routingSource: effect.routingSource ?? row.routingSource,
+      routingSource: row.routeId != null ? 'pin' : (effect.routingSource ?? row.routingSource),
     };
   }
   if (effect.verdict === 'revise')
@@ -102,10 +108,10 @@ export function applyOutcomeEffect(
 export interface LaneOutcomeStore {
   listRecent(sinceMs: number, workspaceRoot?: string | null): Promise<readonly LaneOutcomeRow[]>;
   /** True inserts a new run; false leaves its existing row intact. */
-  insertIfAbsent(row: LaneOutcomeRecord): Promise<boolean>;
+  insertIfAbsent(row: LaneOutcomeRecord & LaneOutcomeRouteIdentity): Promise<boolean>;
   /** Inserts any run row and joins that run's held reports; also returns invalid reports and budget-stop state. */
   insertStopWithHeldReports(
-    row: LaneOutcomeRecord,
+    row: LaneOutcomeRecord & LaneOutcomeRouteIdentity,
     nowMs: number,
     resolve: OutcomeEffectResolver,
   ): Promise<{

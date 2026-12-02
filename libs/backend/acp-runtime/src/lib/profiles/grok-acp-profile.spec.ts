@@ -448,6 +448,7 @@ describe('grokAcpProfile', () => {
 
     it.each([
       ['request', 'the spawn request'],
+    ['route', 'the spawn route'],
       ['ptah-default', "Ptah's lane default"],
       [
         undefined,

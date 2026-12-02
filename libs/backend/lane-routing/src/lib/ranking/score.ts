@@ -5,11 +5,9 @@
  * capability-matrix snapshot's `resolve` (Requirement 11.3): `lane-default`
  * and `auto` read the family profile.
  *
- * Per lane row the model is chosen first. A listed model is used only when
- * its own cell beats the family-level cell by more than B
- * (`total - familyTotal > CLOSENESS_BAND`). Otherwise the configured model
- * (Ptah CLI `selectedModel`, or a subagent tier the caller already chose)
- * is used. Otherwise the model is `lane-default`.
+ * Use a listed model with phase evidence when it clears the closeness band.
+ * System CLI lanes with no configured model may also use the best concrete
+ * model within the band. Fall back to the configured model or lane-default.
  */
 import {
   LANE_DEFAULT_MODEL,
@@ -21,6 +19,7 @@ import {
   MODEL_EFFORTS,
   PROVENANCE,
   type ModelEffort,
+  type ModelListStatus,
   type ScoreParts,
 } from '../contracts/route-decide-result.schema';
 import {
@@ -72,6 +71,7 @@ export interface ScoreCell {
   readonly cell: MatrixCell;
   readonly profileModel: string;
   readonly noProfile: boolean;
+  readonly pairProfile?: boolean;
 }
 
 /**
@@ -91,6 +91,10 @@ export interface ScoreInput {
   readonly configuredModel?: FallbackModel;
   readonly preferenceRank?: number;
   readonly choice?: ChoiceInput;
+  readonly modelListStatus?: ModelListStatus;
+  /** Restrict scoring to an already resolved executable model. */
+  readonly fixedModel?: ListedModel;
+  readonly canExploreModel?: (model: string) => boolean;
 }
 
 export interface CandidateScore {
@@ -100,6 +104,8 @@ export interface CandidateScore {
   readonly model: string;
   readonly provenance: ModelProvenance;
   readonly effort?: ModelEffort;
+  readonly routedEffort?: ModelEffort;
+  readonly poolSubstitution?: string;
   readonly score: number;
   readonly cell: MatrixCell;
   readonly profileModel: string;
@@ -118,6 +124,7 @@ interface ChosenModel {
   readonly model: string;
   readonly provenance: ModelProvenance;
   readonly resolved: ScoredCell;
+  readonly routedEffort?: ModelEffort;
 }
 
 export function score(
@@ -139,15 +146,38 @@ export function score(
     return resolved;
   };
   const baseline = resolve(LANE_DEFAULT_MODEL);
-  const chosen =
-    (isSystemCliLane(input.candidate)
-      ? null
-      : promotedModel(input.models ?? [], resolve, baseline.total))
-    ?? fallbackModel(input.configuredModel, resolve, baseline);
+  const resolveListed = (listed: ListedModel): ChosenModel => {
+    let best: ChosenModel = { model: listed.id, provenance: listed.provenance, resolved: resolve(listed.id) };
+    if (!isSystemCliLane(input.candidate)) return best;
+    for (const effort of MODEL_EFFORTS) {
+      if (!supportsEffort(listed, effort)) continue;
+      const cell = matrix.resolvePair?.(family, listed.id, taskKind, effort);
+      if (!cell?.pairProfile || cell.noProfile || cell.profileModel !== listed.id) continue;
+      const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank);
+      if (best.resolved.profileModel !== listed.id || best.resolved.noProfile ||
+          resolved.total > best.resolved.total ||
+          (resolved.total === best.resolved.total && best.routedEffort === undefined)) {
+        best = { model: listed.id, provenance: listed.provenance, resolved, routedEffort: effort };
+      }
+    }
+    return best;
+  };
+  const listing = usableModels(input);
+  const fallback = fallbackModel(input.configuredModel, resolve, baseline);
+  const configuredListing = listing.find((listed) => listed.id === fallback.model && isPromotable(listed));
+  const configured = configuredListing === undefined ? fallback : {
+    ...resolveListed(configuredListing), provenance: fallback.provenance,
+  };
+  const chosen = input.fixedModel !== undefined ? resolveListed(input.fixedModel) : promotedModel(
+    listing,
+    resolveListed,
+    isSystemCliLane(input.candidate) && fallback.model === LANE_DEFAULT_MODEL ? -Infinity : baseline.total,
+  ) ?? configured;
   return {
     candidate: input.candidate,
     model: chosen.model,
     provenance: chosen.provenance,
+    ...(chosen.routedEffort === undefined ? {} : { routedEffort: chosen.routedEffort }),
     score: chosen.resolved.score,
     total: chosen.resolved.total,
     parts: chosen.resolved.parts,
@@ -166,6 +196,7 @@ interface ChoiceModel {
 interface ScoredPair {
   readonly model: ChoiceModel;
   readonly effort: ModelEffort;
+  readonly pairProfile?: boolean;
   readonly resolved: ScoredCell;
 }
 
@@ -177,15 +208,15 @@ function scoreChoice(
 ): AdditiveCandidateScore {
   const { candidate, configuredModel } = input;
   const { policyEffort, evidence } = choice;
-  const listed = input.models ?? [];
+  const listed = usableModels(input);
   const defaultModel = configuredModel !== undefined && isOwnModelId(configuredModel.id)
     ? configuredModel
     : { id: LANE_DEFAULT_MODEL, provenance: 'lane-default' } as const;
-  const fallback: ChoiceModel = {
+  const fallback: ChoiceModel = input.fixedModel ?? {
     ...defaultModel,
     efforts: listed.find((model) => model.id === defaultModel.id)?.efforts,
   };
-  const models = listed.filter(isPromotable)
+  const models = (input.fixedModel ? [] : listed).filter(isPromotable)
     .map((model) => model.id === fallback.id ? fallback : model);
   if (!models.includes(fallback)) models.push(fallback);
 
@@ -207,12 +238,14 @@ function scoreChoice(
     return {
       model,
       effort,
+      pairProfile: base.pairProfile,
       resolved: { ...resolved, parts: { ...resolved.parts, effort, evidence: pair.evidence } },
     };
   };
 
   const baseline = resolve(fallback, policyEffort);
   let exploit = baseline;
+  let concrete: ScoredPair | undefined;
   let hasEvidence = baseline.resolved.parts.evidence !== 'prior';
   for (const model of models) {
     for (const effort of MODEL_EFFORTS) {
@@ -221,14 +254,22 @@ function scoreChoice(
       const pair = resolve(model, effort);
       const explicitUserOverride = pair.resolved.parts.priorSource === 'user'
         && (model === fallback || pair.resolved.profileModel === model.id);
-      if (pair.resolved.parts.evidence === 'prior' && !explicitUserOverride) continue;
-      hasEvidence ||= pair.resolved.parts.evidence !== 'prior';
+      const ownProfile = pair.resolved.profileModel === model.id && !pair.resolved.noProfile;
+      if (model !== fallback && ownProfile &&
+          (concrete === undefined || pair.resolved.total > concrete.resolved.total ||
+            (pair.resolved.total === concrete.resolved.total && pair.pairProfile && !concrete.pairProfile))) concrete = pair;
+      if (pair.resolved.parts.evidence === 'prior' && !explicitUserOverride && !pair.pairProfile) continue;
+      hasEvidence ||= pair.resolved.parts.evidence !== 'prior' || pair.pairProfile === true;
       if (pair.resolved.total - baseline.resolved.total <= CLOSENESS_BAND) continue;
       if (pair.resolved.total > exploit.resolved.total) exploit = pair;
     }
   }
 
-  if (!hasEvidence && exploit === baseline && !isSystemCliLane(candidate)) {
+  if (exploit === baseline && isSystemCliLane(candidate) && input.fixedModel === undefined &&
+      fallback.id === LANE_DEFAULT_MODEL &&
+      concrete !== undefined) exploit = concrete;
+
+  if (!hasEvidence && exploit === baseline && input.fixedModel === undefined) {
     // Preserve a prior-only promotion that already won in the old model ranking.
     const legacy = score({ ...input, choice: undefined }, taskKind, matrix);
     if (legacy.model !== fallback.id || legacy.provenance !== fallback.provenance) {
@@ -243,18 +284,20 @@ function scoreChoice(
   let selected = exploit;
   let parts = exploit.resolved.parts;
   if (
-    choice.exploreTurn
+    input.fixedModel === undefined
+    && choice.exploreTurn
     && !choice.effortFixed
     && taskKind !== 'review'
     && candidate.kind === 'lane'
     && (candidate.limitState === 'confirmed-room' || candidate.limitState === 'unknown')
+    && input.canExploreModel?.(exploit.model.id) !== false
     && (baseline.resolved.parts.sampleCount ?? 0) >= EXPLORATION_MIN_SAMPLES
     && evidence.routedRuns(candidate.id, taskKind) % EXPLORATION_PERIOD === EXPLORATION_PERIOD - 1
   ) {
     const samples = (model: ChoiceModel, effort: ChoiceKey['effort']) =>
       evidence.cell(keyFor(model, effort))?.funnel.spawned ?? 0;
     const exploration = explorationPair(models, fallback, exploit, policyEffort, samples);
-    if (exploration !== undefined) {
+    if (exploration !== undefined && input.canExploreModel?.(exploration.model.id) !== false) {
       selected = resolve(exploration.model, exploration.effort);
       parts = { ...selected.resolved.parts, sampleCount: exploration.sampleCount, explore: true };
     }
@@ -265,6 +308,9 @@ function scoreChoice(
     model: selected.model.id,
     provenance: selected.model.provenance,
     effort: selected.effort,
+    ...((selected.pairProfile || parts.evidence === 'pair') &&
+      supportsEffort(selected.model, selected.effort) && isOwnModelId(selected.model.id)
+      ? { routedEffort: selected.effort } : {}),
     score: selected.resolved.score,
     total: exploit.resolved.total,
     parts,
@@ -355,21 +401,18 @@ function explorationPair(
 
 function promotedModel(
   models: readonly ListedModel[],
-  resolve: (model: string) => ScoredCell,
+  resolve: (model: ListedModel) => ChosenModel,
   baseline: number,
 ): ChosenModel | null {
   let best: ChosenModel | null = null;
   for (const listed of models) {
     if (!isPromotable(listed)) continue;
-    const resolved = resolve(listed.id);
-    if (resolved.profileModel !== listed.id) continue;
+    const chosen = resolve(listed);
+    const { resolved } = chosen;
+    if (resolved.profileModel !== listed.id || resolved.noProfile) continue;
     if (resolved.total - baseline <= CLOSENESS_BAND) continue;
     if (best !== null && resolved.total <= best.resolved.total) continue;
-    best = {
-      model: listed.id,
-      provenance: listed.provenance,
-      resolved,
-    };
+    best = chosen;
   }
   return best;
 }
@@ -393,16 +436,22 @@ function fallbackModel(
   };
 }
 
-function isPromotable(listed: ListedModel): boolean {
+function usableModels(input: ScoreInput): readonly ListedModel[] {
+  return input.modelListStatus === undefined || input.modelListStatus === 'ok'
+    ? input.models ?? []
+    : [];
+}
+
+export function isPromotable(listed: ListedModel): boolean {
   if (listed.auto === true) return false;
   return isOwnModelId(listed.id);
 }
 
 /** A model id that can have a profile of its own. */
 function isOwnModelId(id: string): boolean {
-  return (
-    id.length > 0 && id !== LANE_DEFAULT_MODEL && id !== AUTOMATIC_MATRIX_MODEL
-  );
+  const value = id.trim().toLowerCase();
+  return value.length > 0 && value !== LANE_DEFAULT_MODEL &&
+    value !== AUTOMATIC_MATRIX_MODEL && value !== FAMILY_PROFILE_MODEL;
 }
 
 /** Apply the same additive score to a resolved baseline, model, pin or alternate. */
@@ -424,11 +473,6 @@ export function scoreResolvedCell(
   const learned = blended
     ? 0
     : Math.max(-LEARNED_DELTA_CAP, Math.min(LEARNED_DELTA_CAP, delta)) + exploration;
-  const limitState = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
-  if (limitState === 'at-limit') throw new Error('at-limit candidates must be excluded before scoring');
-  if (!Object.hasOwn(LIMIT_ADJUST, limitState)) {
-    throw new Error(`invalid limit state for candidate ${candidate.id}`);
-  }
   if (override !== undefined && !Number.isFinite(override)) {
     throw new Error('score override must be finite');
   }
@@ -439,12 +483,25 @@ export function scoreResolvedCell(
     exploration,
     sampleCount,
     preference: preferenceBoost(preferenceRank),
-    limit: LIMIT_ADJUST[limitState],
+    limit: limitAdjustment(candidate),
     ...(override === undefined ? {} : { override }),
   };
   const total = prior + learned + (blended ? exploration : 0)
     + parts.preference + parts.limit + (override ?? 0);
   return { ...cell, parts, total };
+}
+
+export function limitAdjustment(candidate: RoutingCandidate): number {
+  const state = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
+  if (state === 'at-limit') throw new Error('at-limit candidates must be excluded before scoring');
+  if (!Object.hasOwn(LIMIT_ADJUST, state)) {
+    throw new Error(`invalid limit state for candidate ${candidate.id}`);
+  }
+  if (state === 'unknown' && candidate.kind === 'lane' &&
+      candidate.limitEvidence?.status === 'no-usage-source') {
+    return 0;
+  }
+  return LIMIT_ADJUST[state];
 }
 
 function scoreLayers({ cell, layers }: ScoreCell): ScoreLayers {

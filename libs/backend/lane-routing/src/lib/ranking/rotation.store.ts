@@ -107,6 +107,11 @@ export function rotationKey(
   return `${phaseId}${ROTATION_KEY_SEPARATOR}${taskKind}`;
 }
 
+/** Separate the option boundary cursor from the ranking winner cursor. */
+export function optionRotationKey(phaseId: string, taskKind: OutcomeTaskKind): string {
+  return `${rotationKey(phaseId, taskKind)}|options`;
+}
+
 export function lastCandidateId(
   state: RotationState,
   key: string,

@@ -14,6 +14,7 @@ export {
   ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
 } from './lib/routing-constants';
+export { createRouteDeadline, withinBudget, type RouteDeadline } from './lib/pipeline/route-deadline';
 export { skillRankingText } from './lib/decision-model/skill-ranking-caller.types';
 export { SkillRankingCallerService } from './lib/decision-model/skill-ranking-caller.service';
 export type {
@@ -91,8 +92,9 @@ export type {
 } from './lib/matrix/capability-matrix.store';
 export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
 export type { RotationStateReader } from './lib/route-decide.service';
-export type { RouteRecordReader } from './lib/route/route-record.registry';
+export type { RoutePhaseContext, RouteRecordReader } from './lib/route/route-record.registry';
 export { RoutingEvidenceService } from './lib/evidence/routing-evidence.service';
+export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/evidence/routing-bypass.port';
 export {
   RouteDecideService,
   type RouteDecideDependencies,
@@ -135,8 +137,9 @@ export type {
   LaneModelEntry,
   LaneModelListing,
 } from './lib/lane-model-listing.port';
-export type { RouteCandidateSource } from './lib/route-candidate-source.port';
+export type { RouteCandidateSource, RouteLimitEvidence } from './lib/route-candidate-source.port';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
+export { DEFAULT_SPAWN_ROUTING_POLICY, SpawnRoutingPolicySetting } from './lib/scope/spawn-routing-policy-setting';
 export {
   classifyByRules,
   TYPE_RULES,

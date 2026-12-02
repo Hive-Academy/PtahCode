@@ -1,12 +1,14 @@
 import 'reflect-metadata';
 import type { CliDetectionResult, LaneLimitState } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
+import { CapabilityMatrixStore, capabilityMatrixUserPath } from '../matrix/capability-matrix.store';
+import { RANKING_NOW, RANKING_SEED_PATH, rankingMatrixFixture } from './ready-ranking-evidence.test-support';
 import type { LaneModelListing } from '../lane-model-listing.port';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { FAMILY_PROFILE_MODEL } from '../matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from '../matrix/outcome-figures';
 import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
-import { matchSeedToCatalog } from '../matrix/seed-catalog-match';
+import { matchSeedToCatalog, type SeedCatalogLane } from '../matrix/seed-catalog-match';
 import { parseSeedDocument } from '../matrix/seed-document';
 import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
 import { emptyRotationState } from '../ranking/rotation.store';
@@ -154,7 +156,9 @@ describe('gatherRouteCall', () => {
   it('retains only known effort evidence when matching effort-specific seed profiles', async () => {
     const nowMs = Date.UTC(2026, 10, 29);
     const matrix = neutralMatrix();
-    const load = jest.spyOn(matrix, 'load');
+    const diagnoseCatalog = jest.fn<string | undefined, [readonly SeedCatalogLane[], ReadonlySet<string>?]>();
+    const base = await matrix.load({ nowMs, outcomeQueries: [] });
+    jest.spyOn(matrix, 'load').mockResolvedValue({ ...base, diagnoseCatalog });
     await gatherRouteCall({
       source: { rows: async () => [lane('codex')], limits: async () => new Map(), roles: async () => [] },
       listing: { list: async () => [
@@ -164,7 +168,7 @@ describe('gatherRouteCall', () => {
       ] },
       matrix, rotation: okRotation(), logger: testLogger(), nowMs, listingBudgetMs: 1000,
     });
-    const lanes = load.mock.calls[0][0].catalogLanes ?? [];
+    const lanes = diagnoseCatalog.mock.calls[0][0];
     expect(lanes[0].effortsByModel).toEqual(new Map([['known', ['high']]]));
     const seed = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', nowMs).matrix;
     const profiles = seed.profiles.filter(p => p.model === 'gpt-6.2-astra' && p.effort === 'max');
@@ -173,8 +177,154 @@ describe('gatherRouteCall', () => {
     );
   });
 
+  it('treats a failed or empty listing as an incomplete catalog family', async () => {
+    const nowMs = Date.UTC(2026, 10, 29);
+    const matrix = neutralMatrix();
+    const diagnoseCatalog = jest.fn<string | undefined, [readonly SeedCatalogLane[], ReadonlySet<string>?]>();
+    const base = await matrix.load({ nowMs, outcomeQueries: [] });
+    jest.spyOn(matrix, 'load').mockResolvedValue({ ...base, diagnoseCatalog });
+    await gatherRouteCall({
+      source: { rows: async () => [lane('codex'), lane('grok')], limits: async () => new Map(), roles: async () => [] },
+      listing: { list: async (row) => {
+        if (row.cli === 'codex') throw new Error('listing failed');
+        return [];
+      } },
+      matrix, rotation: okRotation(), logger: testLogger(), nowMs, listingBudgetMs: 1000,
+    });
+    const incomplete = diagnoseCatalog.mock.calls[0][1];
+    // codex: listing error; grok: settled but empty. Neither proves the family's models.
+    expect(incomplete).toEqual(new Set(['codex', 'grok']));
+  });
+
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('starts the real matrix store before listing and reports the unmatched seed once', async () => {
+    const { matrix, files, seedReady, source } = rankingMatrixFixture();
+    await seedReady;
+    const pending = deferred<Awaited<ReturnType<LaneModelListing['list']>>>();
+    const started = deferred<boolean>();
+    const promise = gatherRouteCall({
+      source,
+      listing: { list: (row) => {
+        if (row.cli === 'codex') {
+          started.resolve(files.readFile.mock.calls.some(([path]) => path === RANKING_SEED_PATH));
+          return pending.promise;
+        }
+        return Promise.resolve([{ id: row.cli === 'grok' ? 'fast-grok' : 'slow-model', provenance: 'reported' }]);
+      } },
+      matrix, rotation: okRotation(), logger: testLogger(), nowMs: RANKING_NOW, listingBudgetMs: 1000,
+    });
+    expect(await started.promise).toBe(true);
+    pending.resolve([{ id: 'other-model', provenance: 'reported' }]);
+    const gathered = await promise;
+    expect(gathered.matrix.reasons.filter(reason => reason.startsWith('seed-catalog-unmatched:')))
+      .toEqual(['seed-catalog-unmatched: openai/fast-codex']);
+  });
+
+  it.each(['outcomes pending', 'outcomes ready'] as const)('reports matrix cutoff with %s', async (condition) => {
+    jest.useFakeTimers();
+    const { files, source, seedReady, outcomeReader, ptahHomeDir } = rankingMatrixFixture();
+    await seedReady;
+    const blocked = deferred<never>();
+    const outcomes = condition === 'outcomes pending'
+      ? { ...outcomeReader, recentOutcomes: () => blocked.promise }
+      : outcomeReader;
+    if (condition === 'outcomes ready') {
+      const readFile = files.readFile.getMockImplementation();
+      files.readFile.mockImplementation((path) =>
+        path === capabilityMatrixUserPath(ptahHomeDir)
+          ? blocked.promise
+          : readFile?.(path) ?? Promise.reject(new Error(path)));
+    }
+    const matrix = new CapabilityMatrixStore({ fileSystem: files, ptahHomeDir, outcomeReader: outcomes });
+    const pending = gatherRouteCall({
+      source, listing: undefined, matrix, rotation: okRotation(), logger: testLogger(), nowMs: RANKING_NOW,
+      listingBudgetMs: 100, deadline: createRouteDeadline(performance.now() + 100),
+    });
+    await jest.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    const reasons = condition === 'outcomes pending' ? ['matrix-timeout', 'outcomes-timeout'] : ['matrix-timeout'];
+    expect(result.matrix.reasons).toEqual(reasons);
+    expect(result.detailReasons).toEqual(expect.arrayContaining(reasons));
+    expect(result.missing).not.toContain('matrix-file');
+    expect(result.matrix.outcomeFigures('codex', 'implement')).toEqual(condition === 'outcomes pending'
+      ? null : { laneId: 'codex', taskKind: 'implement', delivered: 5, failed: 0 });
+  });
+
+  it('reports actual user file validation and a rejected outcome reader', async () => {
+    const { files, source, seedReady, outcomeReader, ptahHomeDir } = rankingMatrixFixture();
+    await seedReady;
+    await files.writeFile(capabilityMatrixUserPath(ptahHomeDir), '{');
+    const matrix = new CapabilityMatrixStore({
+      fileSystem: files, ptahHomeDir,
+      outcomeReader: { ...outcomeReader, recentOutcomes: async () => { throw new Error('read rejected'); } },
+    });
+    const result = await gatherRouteCall({
+      source, listing: undefined, matrix, rotation: okRotation(), logger: testLogger(), nowMs: RANKING_NOW,
+      listingBudgetMs: 100,
+    });
+    expect(result.missing).toContain('matrix-file');
+    expect(result.detailReasons).toEqual(expect.arrayContaining([
+      'matrix-invalid: capability-matrix.json (not valid JSON)', 'outcomes-unavailable',
+    ]));
+  });
+
+  it('keeps ready singleton limit reads and aborts only the pending row', async () => {
+    jest.useFakeTimers();
+    const rows = [lane('codex'), lane('opencode'), lane('grok'), lane('cursor')];
+    const limitEvidence = jest.fn<ReturnType<NonNullable<RouteCandidateSource['limitEvidence']>>,
+      Parameters<NonNullable<RouteCandidateSource['limitEvidence']>>>(async ([row], options) => {
+      if (row.cli === 'opencode') return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+      if (row.cli === 'cursor') throw new Error('failed');
+      return new Map([[row.cli, {
+        state: row.cli === 'codex' ? 'confirmed-room' : 'near-limit',
+        lookup: 'ok', status: 'available', readAt: 1,
+      }]]);
+    });
+    const pending = gatherRouteCall({
+      source: { rows: async () => rows, limits: async () => null, limitEvidence, roles: async () => [] },
+      listing: undefined, matrix: neutralMatrix(), rotation: okRotation(), logger: testLogger(), nowMs: 1,
+      listingBudgetMs: 100, deadline: createRouteDeadline(performance.now() + 100),
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(limitEvidence.mock.calls.map(([singleton, options]) => [singleton, options?.deadlineMs]))
+      .toEqual(rows.map(row => [[row], 75]));
+    expect(limitEvidence.mock.calls[1][1]?.signal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(100);
+    expect(limitEvidence.mock.calls.map(([, options]) => options?.signal?.aborted)).toEqual([false, true, false, false]);
+    const result = await pending;
+    expect(result.lanes.map(row => row.limitEvidence)).toEqual([
+      { state: 'confirmed-room', lookup: 'ok', status: 'available', readAt: 1 },
+      { state: 'unknown', lookup: 'timeout', status: null, readAt: null },
+      { state: 'near-limit', lookup: 'ok', status: 'available', readAt: 1 },
+      undefined,
+    ]);
+    expect(result.missing).toContain('limits');
+  });
+
+  it('skips legacy limit reads when only the settlement margin remains', async () => {
+    const limits = jest.fn(async () => new Map<string, LaneLimitState>());
+    const result = await gatherRouteCall({
+      source: { rows: async () => [lane('codex')], limits, roles: async () => [] },
+      listing: undefined, matrix: neutralMatrix(), rotation: okRotation(), logger: testLogger(), nowMs: 1,
+      listingBudgetMs: 100, deadline: createRouteDeadline(25, () => 0),
+    });
+    expect(limits).not.toHaveBeenCalled();
+    expect(result.lanes[0].limitEvidence).toMatchObject({ state: 'unknown', lookup: 'timeout' });
+  });
+
+  it('labels an unexpected matrix failure without attributing it to the file or reader', async () => {
+    const result = await gatherRouteCall({
+      source: { rows: async () => [lane('codex')], limits: async () => null, roles: async () => [] },
+      listing: undefined, matrix: { load: async () => { throw new Error('load failed'); } },
+      rotation: okRotation(), logger: testLogger(), nowMs: 1, listingBudgetMs: 100,
+    });
+    expect(result.matrix.reasons).toEqual(['matrix-load-failed']);
+    expect(result.missing).not.toContain('matrix-file');
   });
 
   it('records a thrown child eligibility check as ineligible with a reason', async () => {
@@ -245,7 +395,7 @@ describe('gatherRouteCall', () => {
       listingBudgetMs: 100,
     });
 
-    expect(limitEvidence).toHaveBeenCalledTimes(1);
+    expect(limitEvidence).toHaveBeenCalledTimes(2);
     expect(limits).not.toHaveBeenCalled();
     expect(gathered.lanes[0]).toMatchObject({
       id: 'codex',
@@ -421,7 +571,8 @@ describe('gatherRouteCall', () => {
       true,
     );
     expect(gathered.missing).toContain('limits');
-    expect(gathered.missing).toContain('matrix-file');
+    expect(gathered.detailReasons).toEqual(expect.arrayContaining(['matrix-timeout', 'outcomes-timeout']));
+    expect(gathered.missing).not.toContain('matrix-file');
     expect(gathered.models.get('grok')).toEqual({
       models: [],
       status: 'timeout',
@@ -630,7 +781,8 @@ describe('gatherRouteCall', () => {
     expect(gathered.detailReasons).not.toContain(
       'tool evidence unavailable for phase look (timeout)',
     );
-    expect(gathered.missing).toContain('matrix-file');
+    expect(gathered.detailReasons).toEqual(expect.arrayContaining(['matrix-timeout', 'outcomes-timeout']));
+    expect(gathered.missing).not.toContain('matrix-file');
 
     const phase = gathered.resolvedPhases?.[0];
     if (phase === undefined) {

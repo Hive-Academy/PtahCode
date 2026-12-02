@@ -89,6 +89,7 @@ interface Harness {
 function build(
   tasks: readonly TaskSpecSummary[] = [],
   endHookReader?: TaskEndRunReaderLike,
+  onStatusTransition = jest.fn(),
 ): Harness {
   const writer = {
     create: jest.fn().mockResolvedValue({
@@ -117,6 +118,7 @@ function build(
       getWriter: () => writer as unknown as TaskSpecWriterLike,
       getIndex: () => index as unknown as TaskSpecIndexLike,
       getWorkspaceRoot: () => ROOT,
+      onStatusTransition,
       ...(endHookReader ? { getEndHookReader: () => endHookReader } : {}),
     }),
   };
@@ -318,6 +320,27 @@ describe('ptah_task_create — metadata reaches the writer', () => {
 // ---------------------------------------------------------------------------
 
 describe('ptah_task_update', () => {
+  it.each([
+    ['backlog', 'sdk', true],
+    ['blocked', 'sdk', true],
+    ['in_progress', 'sdk', false],
+    ['in_review', 'sdk', false],
+    ['done', 'sdk', false],
+    ['backlog', undefined, false],
+  ] as const)('emits only committed start transitions with a caller (%s, %s)', async (from, sessionId, emits) => {
+    const notify = jest.fn();
+    const { tasks, writer, index } = build([], undefined, notify);
+    const taskId = 'TASK_2026_181';
+    writer.updateMetadata.mockResolvedValueOnce({
+      success: true, task: summary({ id: taskId, status: 'in_progress' }),
+      previousStatus: from, committedStatus: 'in_progress',
+    });
+    await expect(tasks.update({ taskId, status: 'in_progress' }, sessionId)).resolves.toMatchObject({ ok: true });
+    expect(notify).toHaveBeenCalledTimes(Number(emits));
+    if (emits) expect(notify).toHaveBeenCalledWith({ taskId, sessionId, workspaceRoot: ROOT, from, to: 'in_progress' });
+    expect(index.getDetail).not.toHaveBeenCalled();
+  });
+
   it('still accepts a status-only call and routes it through updateMetadata', async () => {
     const { tasks, writer } = build();
 
@@ -367,7 +390,8 @@ describe('ptah_task_update', () => {
   });
 
   it('surfaces TASK_CONFLICT as a retryable coded failure', async () => {
-    const { tasks, writer } = build();
+    const notify = jest.fn();
+    const { tasks, writer } = build([], undefined, notify);
     writer.updateMetadata.mockResolvedValueOnce({
       success: false,
       error: { code: 'TASK_CONFLICT', message: 'changed on disk' },
@@ -375,12 +399,13 @@ describe('ptah_task_update', () => {
 
     const result = await tasks.update({
       taskId: 'TASK_2026_181',
-      status: 'done',
-    });
+      status: 'in_progress',
+    }, 'sdk');
 
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error('expected a refusal');
     expect(result.code).toBe('TASK_CONFLICT');
+    expect(notify).not.toHaveBeenCalled();
   });
 });
 

@@ -4,6 +4,7 @@ import {
   LaneSpawnPolicyError,
   translateLaneSpawnPolicy,
   resolveLaneEffort,
+  resolveLaneModel,
   isReviewerOrTester,
 } from './lane-spawn-policy';
 
@@ -46,6 +47,47 @@ const codex: CliAdapterManifest = {
 };
 
 describe('lane spawn policy', () => {
+  it.each([
+    ['explicit', 'routed', 'saved', 'explicit', 'request'],
+    [undefined, 'routed', 'saved', 'routed', 'route'],
+    [undefined, 'lane-default', 'saved', 'saved', 'setting'],
+    [undefined, 'auto', 'saved', 'saved', 'setting'],
+    [undefined, '  ', undefined, undefined, 'cli-default'],
+  ] as const)('resolves model with request %s, route %s and setting %s', (request, route, setting, model, source) => {
+    expect(resolveLaneModel('codex', request, setting, route)).toEqual({ model, source });
+  });
+
+  it.each([
+    ['max', 'high', 'max', 1, undefined],
+    [undefined, 'high', 'high', 1, true],
+    ['unsupported', 'high', 'high', 1, true],
+    [undefined, 'unsupported', 'medium', 2, undefined],
+    [undefined, undefined, 'medium', 2, undefined],
+  ] as const)('resolves effort with request %s and routed execution effort %s', (spawnEffort, routedEffort, expected, step, fromRoute) => {
+    const result = resolveLaneEffort({
+      cli: 'codex',
+      spawnEffort,
+      routedEffort,
+      setting: 'medium',
+      nativeEfforts: { provenance: 'native', supported: ['max', 'high', 'medium'], default: null },
+    });
+    expect(result).toMatchObject({ effort: expected, step });
+    expect(result.fromRoute).toBe(fromRoute);
+  });
+
+  it('uses a Copilot route effort only when the native list supports it', () => {
+    const options = {
+      cli: 'copilot',
+      routedEffort: 'high',
+      setting: 'low',
+    } as const;
+    expect(resolveLaneEffort({
+      ...options,
+      nativeEfforts: { provenance: 'native', supported: ['high'], default: null },
+    })).toMatchObject({ effort: 'high', step: 1, fromRoute: true });
+    expect(resolveLaneEffort(options)).toMatchObject({ effort: 'low', step: 2 });
+  });
+
   it('passes the Copilot selection through for ACP validation', () => {
     expect(resolveLaneEffort({
       cli: 'copilot',

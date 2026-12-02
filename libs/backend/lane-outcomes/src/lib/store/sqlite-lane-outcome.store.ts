@@ -20,6 +20,7 @@ import type { LaneOutcomeLogger } from '../lane-outcome-logger';
 import { applyOutcomeEffect } from './lane-outcome.store';
 import type {
   HeldOutcomeReport,
+  LaneOutcomeRouteIdentity,
   LaneOutcomeRow,
   LaneOutcomeStore,
   OutcomeEffectResolver,
@@ -65,6 +66,8 @@ const columns = [
   ['resolvedEffortProvenance', 'resolved_effort_provenance'],
   ['routedModel', 'routed_model'],
   ['routedEffort', 'routed_effort'],
+  ['routeId', 'route_id'],
+  ['phaseId', 'phase_id'],
   ['decisionModel', 'decision_model'],
   ['proposalConfidence', 'proposal_confidence'],
   ['calibrationTaskType', 'calibration_task_type'],
@@ -145,7 +148,7 @@ export class SqliteLaneOutcomeStore implements LaneOutcomeStore {
     return columns.map(([key]) => values[key] ?? null);
   }
 
-  async insertIfAbsent(input: LaneOutcomeRecord): Promise<boolean> {
+  async insertIfAbsent(input: LaneOutcomeRecord & LaneOutcomeRouteIdentity): Promise<boolean> {
     const row = LaneOutcomeRowSchema.parse(input);
     const now = Date.now();
     return (

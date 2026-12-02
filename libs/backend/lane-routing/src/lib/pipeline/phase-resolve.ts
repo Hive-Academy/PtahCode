@@ -47,7 +47,10 @@ export function resolvePhase(
     return rankingResolution(pinned, 'pin', null, null);
   }
   const pick = rankingPick(plan);
-  if (!isSendable(plan)) return rankingResolution(pick, 'ranking', null, null);
+  // Review finalization can leave one eligible executor after the model saw several.
+  if (!isSendable(plan) && context.outcome?.offered.has(plan.phaseId) !== true) {
+    return rankingResolution(pick, 'ranking', null, null);
+  }
   const alternatesOnly =
     laneQuestion(plan).primaryCount < MIN_OPTIONS_PER_PHASE;
   const suppressCause = (cause: FallbackCause | null): boolean =>
@@ -95,19 +98,24 @@ export function resolvePhase(
     option === undefined
       ? undefined
       : plan.ranked.find((entry) => entry.candidate.id === option.laneId);
-  if (option === undefined || row === undefined) {
-    return fallback('bad-output');
+  if (option === undefined) return fallback('bad-output');
+  if (row === undefined) {
+    const authorConflict = plan.constraint.excluded.some(
+      (entry) => entry.candidate === option.laneId && entry.rule === 'reviewer-family',
+    );
+    return fallback(authorConflict ? null : 'bad-output');
   }
   const alternate = plan.alternates?.find(
     (entry) =>
       entry.option.laneId === option.laneId &&
       entry.option.model === option.model,
   );
+  if (option.model !== row.scored.model && alternate === undefined) return fallback('bad-output');
   const modelRefined = row.candidate.id !== pick.id || alternate !== undefined;
   return {
     kind: 'chosen',
     source: 'model',
-    candidate: row.candidate,
+    candidate: alternate?.scored.candidate ?? row.candidate,
     ...(alternate !== undefined ? { selectedScore: alternate.scored } : {}),
     cause: null,
     proposal: null,

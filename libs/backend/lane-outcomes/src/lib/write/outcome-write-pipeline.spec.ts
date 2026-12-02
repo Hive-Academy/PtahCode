@@ -82,6 +82,8 @@ const NULL_CHOICE_KEYS = {
   resolvedEffortProvenance: null,
   routedModel: null,
   routedEffort: null,
+  routeId: null,
+  phaseId: null,
   decisionModel: null,
   proposalConfidence: null,
   calibrationTaskType: null,

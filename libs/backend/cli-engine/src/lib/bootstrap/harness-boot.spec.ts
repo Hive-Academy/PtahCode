@@ -9,6 +9,9 @@
  * every reconcile was a correct no-op over nothing.
  */
 
+import 'reflect-metadata';
+import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
+import { AgentToolDispatcher, type PtahAPI } from '@ptah-extension/vscode-lm-tools';
 import * as path from 'path';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { bootHarness, createCliUserLayerRefresher } from './harness-boot';
@@ -285,3 +288,47 @@ describe('createCliUserLayerRefresher', () => {
     await expect(refresher.refresh(WORKSPACE_ROOT)).resolves.toBe('skipped');
   });
 });
+
+it.each(['off', 'advise', 'enforce'] as const)(
+  'starts named and route-plus-pin benchmark lanes from the boot workspace seam in %s',
+  async (policy) => {
+    const workspace = {
+      getWorkspaceRoot: () => WORKSPACE_ROOT,
+      getConfiguration: jest.fn().mockReturnValue(policy),
+    };
+    const logger = makeLogger();
+    const propagate = jest.fn().mockResolvedValue({ sources: 'ok', targets: [] });
+    const container = makeContainer([[WORKSPACE_PROVIDER, workspace], [PROPAGATION, { propagate }]]);
+    await bootHarness(container as never, logger);
+    expect(propagate).toHaveBeenCalledWith(WORKSPACE_ROOT, 'boot');
+    const setting = new SpawnRoutingPolicySetting(container.resolve(WORKSPACE_PROVIDER));
+    const spawn = jest.fn().mockResolvedValue({
+      agentId: 'child', cli: 'codex', status: 'running', startedAt: '2026-12-02T00:00:00Z',
+    });
+    const facts = {
+      routeId: 'benchmark', phaseId: 'implement', laneId: 'claude', model: 'default',
+      effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
+    };
+    const api = {
+      agent: { spawn },
+      route: { readSpawnRoutingPolicy: () => setting.read(), spawnFacts: () => facts },
+    } as unknown as PtahAPI;
+    const dispatcher = new AgentToolDispatcher(api, logger, 'benchmark-session', 'benchmark-agent');
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call' } as const;
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'benchmark pin', cli: 'codex', pinReason: 'benchmark controls the lane',
+    });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'benchmark override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ cli: 'codex', parentSessionId: 'benchmark-session' });
+    expect(spawn.mock.calls[1]?.[0]).toMatchObject({
+      cli: 'codex', parentSessionId: 'benchmark-session',
+      ...(policy !== 'off' && {
+        routingSource: 'pin',
+        route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      }),
+    });
+  },
+);

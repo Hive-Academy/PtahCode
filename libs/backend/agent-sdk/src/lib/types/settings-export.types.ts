@@ -88,6 +88,7 @@ export const KNOWN_CONFIG_KEYS = [
   'agentOrchestration.subagentPromptCacheTtl',
   'agentOrchestration.decisionModelPrefillTokensPerSecond',
   'agentOrchestration.hostRouting',
+  'agentOrchestration.spawnRoutingPolicy',
   'agentOrchestration.laneRotation',
   'agentOrchestration.performanceRouting',
   'agentOrchestration.routingRules',

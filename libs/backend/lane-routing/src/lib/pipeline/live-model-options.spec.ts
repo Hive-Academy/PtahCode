@@ -4,7 +4,7 @@ import { assembleGateResult } from './assemble-gate';
 import type { GatheredCall } from './gather';
 import type { ModelRequestOutcome } from './model-refine';
 import {
-  implementersOf, laneQuestion, planRoutePhases,
+  earlierAuthorsOf, laneQuestion, planRoutePhases,
   type GateArgs, type PhasePlan, type PhaseResolution,
 } from './phase-plan';
 import { resolvePhase } from './phase-resolve';
@@ -140,7 +140,7 @@ it('excludes the implementer lane from review after either model choice', () => 
     ] };
     const review = planRoutePhases(reviewArgs.phases.slice(1), reviewArgs,
       f.gathered, f.gathered.rotation, false,
-      implementersOf([f.plan], new Map([['build', implement]])),
+      earlierAuthorsOf('review', reviewArgs.phases, new Map([['build', implement]])),
       () => undefined).plans[0];
     expect(review.constraint.excluded).toContainEqual({
       candidate: 'codex', rule: 'reviewer-family',

@@ -5,7 +5,8 @@ import {
   type LaneOutcomeSummary,
 } from '@ptah-extension/shared';
 import type { LaneCatalogEntry, LaneCatalogModel } from '../catalog/lane-catalog.types';
-import { OUTCOME_WINDOW_DAYS, OUTCOME_WINDOW_MS } from '../routing-constants';
+import { BYPASS_READ_TIMEOUT_MS, OUTCOME_WINDOW_DAYS, OUTCOME_WINDOW_MS } from '../routing-constants';
+import type { RoutingBypassReaderPort } from './routing-bypass.port';
 import { RoutingEvidenceService } from './routing-evidence.service';
 
 const NOW = Date.parse('2026-10-15T00:00:00.000Z');
@@ -49,7 +50,11 @@ function outcome(runId: string, fields: Partial<LaneOutcomeSummary> = {}): LaneO
   };
 }
 
-function setup(summaries: readonly LaneOutcomeSummary[] = [], entry?: LaneCatalogEntry) {
+function setup(
+  summaries: readonly LaneOutcomeSummary[] = [],
+  entry?: LaneCatalogEntry,
+  bypassReader?: RoutingBypassReaderPort,
+) {
   const catalog = { get: jest.fn(() => entry), refreshIfDue: jest.fn() };
   const outcomeReader = {
     recentWorkspaceOutcomes: jest.fn(async () => summaries),
@@ -57,16 +62,68 @@ function setup(summaries: readonly LaneOutcomeSummary[] = [], entry?: LaneCatalo
     isPersistent: jest.fn(() => true),
   };
   const performanceRouting = { isEnabled: jest.fn(() => false) };
+  const logger = { warn: jest.fn() };
   const service = new RoutingEvidenceService({
+    bypassReader,
+    logger,
     catalog,
     outcomeReader,
     performanceRouting,
     now: () => NOW,
   });
-  return { service, catalog, outcomeReader, performanceRouting };
+  return { service, catalog, outcomeReader, performanceRouting, logger };
 }
 
 describe('RoutingEvidenceService', () => {
+  it('returns lanes and null bypass when no bypass reader is registered', async () => {
+    const { service, logger } = setup();
+    const result = await service.read([ROW]);
+    expect(result.lanes).toHaveLength(1);
+    expect(result.bypass).toBeNull();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('retains outcome evidence when the bypass reader rejects and logs only the error name', async () => {
+    const readBypass = jest.fn().mockRejectedValue(new Error('private SQLite details'));
+    const { service, logger } = setup([outcome('run')], undefined, { readBypass });
+    const result = await service.read([ROW]);
+    expect(result.bypass).toBeNull();
+    expect(result.laneFunnels).toHaveLength(1);
+    expect(readBypass).toHaveBeenCalledWith({ sinceMs: NOW - OUTCOME_WINDOW_MS });
+    expect(logger.warn).toHaveBeenCalledWith('Routing bypass read failed', { errorName: 'Error' });
+  });
+
+  it('bounds an unresolved bypass read at two seconds and retains the catalog', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, logger } = setup([], undefined, {
+        readBypass: () => new Promise(() => undefined),
+      });
+      const pending = service.read([ROW]);
+      await jest.advanceTimersByTimeAsync(BYPASS_READ_TIMEOUT_MS);
+      await expect(pending).resolves.toMatchObject({
+        lanes: [{ laneId: 'glm' }],
+        bypass: null,
+      });
+      expect(logger.warn).toHaveBeenCalledWith('Routing bypass read failed', { errorName: 'Timeout' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('omits single-pool DTO fields and retains multiple pools only for their own lane', async () => {
+    const { service } = setup();
+    const codex: CliDetectionResult = { cli: 'codex', installed: true, messagingMode: 'queue' };
+    const first = { poolKey: 'a', label: 'Pool A', state: 'at-limit', usedPercent: 100, resetAt: NOW } as const;
+    const second = { poolKey: 'b', label: 'Pool B', state: 'confirmed-room', usedPercent: 0, resetAt: NOW + 60_000 } as const;
+    const result = await service.read([ROW, codex], new Map([
+      [ROW, [first, second]],
+      [codex, [second]],
+    ]));
+    expect(result.lanes[0].pools).toEqual([first, second]);
+    expect(result.lanes[1]).not.toHaveProperty('pools');
+  });
+
   it('reads the current snapshot and schedules a background refresh even with performance routing off', async () => {
     const snapshot: LaneCatalogEntry = {
       laneId: 'glm',

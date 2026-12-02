@@ -4,9 +4,31 @@ import { REMINDER_PHASES, type RouteRef } from '@ptah-extension/lane-routing';
 import {
   formatRoutingReminder,
   formatSurfaceRouteReminder,
+  formatGateReminder,
   ROUTING_NUDGE_TEXT,
   type ReminderLabels,
 } from './routing-reminder.format';
+
+it('formats the approved plan’s route and keeps all rows that fit', () => {
+  const reminder = formatGateReminder('r1', [
+    { phaseId: 'B1', kind: 'implement', status: 'chosen', executor: { kind: 'lane', id: 'codex' } },
+    { phaseId: 'B2', kind: 'review', status: 'unavailable' },
+  ]);
+  expect(reminder).toBe('Routing: Gate 0.1 route for the approved plan. Pass route {routeId:"r1", phaseId} to ptah_agent_spawn. Roster: B1 implement=codex; B2 review=unavailable');
+});
+
+it('clips lane labels and keeps the omitted row count within the reminder budget', () => {
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    phaseId: `batch-${index}`, kind: 'implement', status: 'chosen' as const,
+    executor: { kind: 'lane' as const, id: 'x'.repeat(40) },
+  }));
+  const reminder = formatGateReminder('r'.repeat(64), rows);
+  const kept = [...reminder.matchAll(/batch-\d+ implement=(x+)/g)];
+  expect(kept.length).toBeGreaterThan(0);
+  expect(kept.every((match) => match[1].length === 32)).toBe(true);
+  expect(reminder.endsWith(` +${12 - kept.length} more`)).toBe(true);
+  expect(reminder.length).toBeLessThanOrEqual(600);
+});
 
 function roster(routeId: string, labels: readonly (string | null)[], lanes: readonly string[]): RouteRef {
   return {

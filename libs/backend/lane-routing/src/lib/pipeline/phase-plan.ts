@@ -3,7 +3,6 @@
  * constraints, additive scores, and spread order.
  */
 import {
-  LANE_DEFAULT_MODEL,
   type LaneLimitState,
   type ModelPair,
   type OutcomeTaskKind,
@@ -12,14 +11,12 @@ import {
 
 import type { RouteDecideArgs } from '../contracts/route-decide-args.schema';
 import {
-  ModelTierSchema,
   type PrunedCause,
   type UserRuleExclusion,
 } from '../contracts/route-decide-result.schema';
 import type { SystemOneTarget } from '../decision-model/decision-model.config';
 import type { DecisionModelSelection } from '../decision-model/decision-model.types';
 import type { DecisionOption } from '../decision-model/decision-payload';
-import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
 import {
   isSystemCliLane,
   type RoutingCandidate,
@@ -28,6 +25,7 @@ import type { ChoiceInput } from '../ranking/choice.types';
 import { insideClosenessBand } from '../ranking/closeness-band';
 import {
   constrainPhase,
+  resolvePin,
   REVIEW_PHASE_KINDS,
   type ConstrainPhaseInput,
   type KnownPhaseExecutor,
@@ -35,13 +33,12 @@ import {
   type PhaseKind,
 } from '../ranking/hard-constraints';
 import { resolvePreferences } from '../ranking/preference-match';
-import { withPick } from '../ranking/rotation.store';
+import { lastCandidateId, optionRotationKey, withPick } from '../ranking/rotation.store';
 import {
+  isPromotable,
   score,
-  scoreResolvedCell,
   type AdditiveCandidateScore,
   type CandidateScore,
-  type ListedModel,
 } from '../ranking/score';
 import { spread, type SpreadResult } from '../ranking/spread';
 import type { FallbackCause } from '../reasons/compile-reasons';
@@ -54,7 +51,9 @@ import { matchRoutingRule } from '../scope/routing-rules-setting';
 import { candidatesForPhase } from './candidate-tools';
 import type { GatheredCall } from './gather';
 import type { LaneQuestion, ModelRequestOutcome } from './model-refine';
+import { laneForModel, poolSubstitutionReason, scoreModelPool } from './phase-pool';
 import { resolvePhase } from './phase-resolve';
+import { scoreCandidate } from './phase-score';
 import {
   applyRoutingRule,
   policyForPhase,
@@ -119,12 +118,14 @@ export interface PhasePlan {
   readonly shape?: GatePhase['shape'];
   readonly weight?: GatePhase['weight'];
   readonly policy: PhasePolicy;
+  readonly choice?: ChoiceInput;
   readonly constraint: PhaseConstraintResult;
   readonly ranked: readonly ScoredCandidate[];
   /** Non-excluded candidates in descending additive total order (before rotation). */
   readonly rankedByTotal?: readonly ScoredCandidate[];
   readonly alternates?: readonly AlternateOption[];
   readonly spread: SpreadResult | null;
+  readonly lastOptionBoundaryId?: string | null;
   /** Full candidate inventory for this phase before exclusions. */
   readonly inventory?: readonly RoutingCandidate[];
   /** First matching user routing rule for this phase, if any. */
@@ -200,20 +201,8 @@ export function planRoutePhases(
       ruleId: applied.ruleId,
       condition: applied.condition ?? basePolicy.condition,
     };
-    const inventory = candidatesFor(phase, gathered, laneOnly);
-    remember(inventory);
-    const { userExclusions, diagnostics: excludeDiagnostics } = resolveRuleExclusions(matchedRule, inventory);
-    const ruleDiagnostics = [...settingsDiagnostics, ...excludeDiagnostics];
+    const candidates = candidatesFor(phase, gathered, laneOnly);
     const pin = args.pins?.find((entry) => entry.phaseId === phase.id);
-    const constraint = constrainPhase(constraintInput(
-      phase,
-      inventory,
-      pin?.executor,
-      deferReviewerFamily,
-      knownExecutors,
-      toolNamesByPhase?.get(phase.id),
-      userExclusions.size > 0 ? userExclusions : undefined,
-    ));
     const taskKind = taskKindFor(phase.kind);
     const evidence = gathered.matrix.evidence;
     // The scorer checks the lane's limit, default-pair samples and routed-run slot.
@@ -223,13 +212,44 @@ export function planRoutePhases(
       effortFixed: pin !== undefined || matchedRule?.set.effort !== undefined,
       exploreTurn: taskKind !== 'review' && pin === undefined && matchedRule === undefined,
     };
+    const pinned = pin === undefined ? null : resolvePin(candidates, pin.executor);
+    const tools = toolNamesByPhase?.get(phase.id);
+    // Check the pinned lane's other constraints before using its requested model.
+    // Quota can only be checked after that model is resolved.
+    const pinModelForPool = pinned?.kind === 'lane' && pinned.modelLimits !== undefined && pin?.model !== undefined
+      ? constrainPhase(constraintInput(
+          phase, [{ ...pinned, limitState: 'confirmed-room' }], pinned.id,
+          deferReviewerFamily, knownExecutors, tools,
+        ))
+      : undefined;
+    const modelScores = new Map<string, AdditiveCandidateScore>();
+    const inventory = candidates.map((candidate) => {
+      if (candidate.kind !== 'lane' || candidate.modelLimits === undefined) return candidate;
+      const requestedModel = candidate === pinned && pinModelForPool?.status === 'eligible' && pinModelForPool.pinAccepted
+        ? pin?.model : undefined;
+      const row = scoreModelPool(candidate, policy.tier, taskKind, requestedModel, gathered, choice);
+      if (row.scored !== undefined) modelScores.set(candidate.id, row.scored);
+      return row.candidate;
+    });
+    remember(inventory);
+    const { userExclusions, diagnostics: excludeDiagnostics } = resolveRuleExclusions(matchedRule, inventory);
+    const ruleDiagnostics = [...settingsDiagnostics, ...excludeDiagnostics];
+    const constraint = constrainPhase(constraintInput(
+      phase,
+      inventory,
+      pin?.executor,
+      deferReviewerFamily,
+      knownExecutors,
+      tools,
+      userExclusions.size > 0 ? userExclusions : undefined,
+    ));
     const excludedIds = new Set(constraint.excluded.map((entry) => entry.candidate));
     const scorePool = inventory.filter((candidate) => !excludedIds.has(candidate.id));
 
     if (constraint.status === 'unavailable') {
       const scored = scorePool.map((candidate) => ({
         candidate,
-        scored: scoreCandidate(candidate, policy.tier, taskKind, undefined, gathered, choice),
+        scored: modelScores.get(candidate.id) ?? scoreCandidate(candidate, policy.tier, taskKind, undefined, gathered, choice),
       }));
       const spreadResult = scored.length === 0 ? null : spread({
         phaseId: phase.id,
@@ -273,7 +293,7 @@ export function planRoutePhases(
       (phase.kind === 'visual-review' || phase.kind === 'design');
     const scored = scorePool.map((candidate) => ({
       candidate,
-      scored: scoreCandidate(candidate, policy.tier, taskKind, candidate.id === pinnedId ? pinModel : undefined, gathered, choice),
+      scored: modelScores.get(candidate.id) ?? scoreCandidate(candidate, policy.tier, taskKind, candidate.id === pinnedId ? pinModel : undefined, gathered, choice),
     }));
     const spreadCandidates = scored.map((row) => ({
       candidate: row.candidate,
@@ -312,6 +332,7 @@ export function planRoutePhases(
       cursor,
       rotate,
       gathered,
+      modelScores,
       choice,
     );
     const rankedByTotal = orderScored(scored, spreadResult.rankingByTotal);
@@ -333,10 +354,12 @@ export function planRoutePhases(
       shape: phase.shape,
       weight: phase.weight,
       policy,
+      choice,
       constraint,
       ranked,
       rankedByTotal,
-      alternates: constraint.pinAccepted ? [] : alternateOptions(ranked, taskKind, gathered, choice?.policyEffort),
+      alternates: constraint.pinAccepted ? [] : alternateOptions(ranked, taskKind, gathered, choice),
+      lastOptionBoundaryId: lastCandidateId(rotation, optionRotationKey(phase.id, taskKind)),
       spread: spreadResult,
       inventory,
       ...(matchedRule !== undefined ? { matchedRule, ruleExclusionChangedChoice } : {}),
@@ -388,6 +411,7 @@ export function laneQuestion(plan: PhasePlan): LaneQuestion {
     taskKind: plan.taskKind,
     instructions: LANE_INSTRUCTIONS,
     primaryCount: primaries.length,
+    lastOptionBoundaryId: plan.lastOptionBoundaryId ?? null,
     options: [
       ...primaries.map(toOption),
       ...(plan.alternates ?? [])
@@ -463,38 +487,33 @@ function alternateOptions(
   ranked: readonly ScoredCandidate[],
   taskKind: OutcomeTaskKind,
   gathered: GatheredCall,
-  effort: CandidateScore['effort'],
+  choice: ChoiceInput | undefined,
 ): AlternateOption[] {
   const options: AlternateOption[] = [];
   const top = ranked.length === 0 ? 0 : Math.max(...ranked.map((row) => effectiveTotal(row.scored)));
   for (const row of ranked) {
-    const candidate = row.candidate;
-    if (!isSystemCliLane(candidate)) continue;
+    const lane = row.candidate;
+    if (!isSystemCliLane(lane)) continue;
     const seen = new Set([row.scored.model]);
     const laneOptions: AlternateOption[] = [];
-    for (const listed of gathered.models.get(candidate.id)?.models ?? []) {
+    const facts = gathered.models.get(lane.id);
+    if (facts?.status !== undefined && facts.status !== 'ok') continue;
+    for (const listed of facts?.models ?? []) {
       if (
-        listed.provenance !== 'reported' || listed.auto === true ||
-        listed.id === LANE_DEFAULT_MODEL || listed.id === AUTOMATIC_MATRIX_MODEL ||
-        listed.id === '' || seen.has(listed.id)
+        listed.provenance !== 'reported' || !isPromotable(listed) || seen.has(listed.id)
       ) continue;
       seen.add(listed.id);
-      const resolved = gathered.matrix.resolve(candidate.family, listed.id, taskKind);
-      const recomputed = scoreResolvedCell(candidate, resolved, row.preferenceRank);
-      if (!insideClosenessBand(top, recomputed.total)) continue;
-      const scored: CandidateScore = {
-        candidate,
-        model: listed.id,
-        provenance: 'reported',
-        ...(effort === undefined ? {} : { effort }),
-        score: recomputed.score,
-        total: recomputed.total,
-        parts: recomputed.parts,
-        cell: recomputed.cell,
-        profileModel: recomputed.profileModel,
-        noProfile: recomputed.noProfile,
-      };
-      laneOptions.push({ option: toOption({ candidate, scored }), scored });
+      const candidate = laneForModel(lane, listed.id);
+      if (candidate.limitState === 'at-limit') continue;
+      const scored = score({
+        candidate, fixedModel: listed, preferenceRank: row.preferenceRank, choice,
+      }, taskKind, gathered.matrix);
+      if (!insideClosenessBand(top, scored.total)) continue;
+      const poolSubstitution = candidate.limitState !== 'near-limit' &&
+        poolSubstitutionReason(lane, row.scored.model, listed.id) === undefined
+        ? row.scored.poolSubstitution : undefined;
+      const alternate = { ...scored, ...(poolSubstitution === undefined ? {} : { poolSubstitution }) };
+      laneOptions.push({ option: toOption({ candidate, scored: alternate }), scored: alternate });
     }
     laneOptions.sort((a, b) => effectiveTotal(b.scored) - effectiveTotal(a.scored));
     options.push(...laneOptions.slice(0, LANE_MODEL_ALTERNATES_CAP));
@@ -502,16 +521,17 @@ function alternateOptions(
   return options;
 }
 
-export function implementersOf(
-  plans: readonly PhasePlan[],
+export function earlierAuthorsOf(
+  phaseId: string,
+  phases: readonly GatePhase[],
   resolutions: ReadonlyMap<string, PhaseResolution>,
 ): KnownPhaseExecutor[] {
   const known: KnownPhaseExecutor[] = [];
-  for (const plan of plans) {
-    if (plan.kind !== 'implement') continue;
-    const resolution = resolutions.get(plan.phaseId);
-    if (resolution === undefined || resolution.kind !== 'chosen') continue;
-    known.push({ phaseId: plan.phaseId, kind: 'implement', family: resolution.candidate.family });
+  for (const phase of phases) {
+    if (phase.id === phaseId) break;
+    const resolution = resolutions.get(phase.id);
+    if (resolution?.kind !== 'chosen') continue;
+    known.push({ phaseId: phase.id, kind: phase.kind, family: resolution.candidate.family });
   }
   return known;
 }
@@ -569,6 +589,7 @@ function computeRuleExclusionChangedChoice(
   incomingCursor: GatheredCall['rotation'],
   rotate: boolean,
   gathered: GatheredCall,
+  modelScores: ReadonlyMap<string, AdditiveCandidateScore>,
   choice?: ChoiceInput,
 ): boolean {
   if (matchedRule === undefined || constraint.pinAccepted) return false;
@@ -578,9 +599,9 @@ function computeRuleExclusionChangedChoice(
   );
   if (excludedByRule.size === 0) return false;
   const restored = inventory
-    .filter((candidate) => excludedByRule.has(candidate.id))
+    .filter((candidate) => excludedByRule.has(candidate.id) && limitOf(candidate) !== 'at-limit')
     .map((candidate) => {
-      const scored = scoreCandidate(candidate, tier, taskKind, undefined, gathered, choice);
+      const scored = modelScores.get(candidate.id) ?? scoreCandidate(candidate, tier, taskKind, undefined, gathered, choice);
       return { candidate, score: scored.score, total: scored.total, parts: scored.parts };
     });
   if (restored.length === 0) return false;
@@ -618,85 +639,6 @@ function constraintInput(
     ...(executor !== undefined ? { pin: { executor } } : {}),
     ...(deferReviewerFamily ? { deferReviewerFamily: true } : { knownExecutors }),
     ...(userExclusions !== undefined ? { userExclusions } : {}),
-  };
-}
-
-function scoreCandidate(
-  candidate: RoutingCandidate,
-  tier: PhasePolicy['tier'],
-  taskKind: OutcomeTaskKind,
-  pinModel: string | undefined,
-  gathered: GatheredCall,
-  choice?: ChoiceInput,
-): AdditiveCandidateScore {
-  const facts = candidate.kind === 'lane' ? gathered.models.get(candidate.id) : undefined;
-  const configuredModel = candidate.kind !== 'lane'
-    ? { id: tier, provenance: 'tier' as const }
-    : facts?.configuredModel;
-  const scored = score(
-    {
-      candidate,
-      ...(facts?.models !== undefined ? { models: facts.models } : {}),
-      ...(configuredModel !== undefined ? { configuredModel } : {}),
-      ...(candidate.kind === 'lane' && choice !== undefined ? { choice } : {}),
-    },
-    taskKind,
-    gathered.matrix,
-  );
-  return pinModel === undefined
-    ? scored
-    : applyPinModel(scored, candidate, pinModel, facts?.models ?? [], taskKind, gathered, choice);
-}
-
-function applyPinModel(
-  scored: AdditiveCandidateScore,
-  candidate: RoutingCandidate,
-  pinModel: string,
-  models: readonly ListedModel[],
-  taskKind: OutcomeTaskKind,
-  gathered: GatheredCall,
-  choice?: ChoiceInput,
-): AdditiveCandidateScore {
-  const listed = models.find((model) => model.id === pinModel);
-  const laneDefault = pinModel === LANE_DEFAULT_MODEL;
-  const tierPin =
-    candidate.kind === 'subagent' && ModelTierSchema.safeParse(pinModel).success;
-  if (listed === undefined && !laneDefault && !tierPin) return scored;
-  if (candidate.kind === 'lane' && choice !== undefined) {
-    // Score the pinned pair without offering other models or efforts.
-    if (laneDefault) return score({ candidate, choice }, taskKind, gathered.matrix);
-    if (listed !== undefined && pinModel !== '' && pinModel !== AUTOMATIC_MATRIX_MODEL) {
-      return {
-        ...score({
-          candidate,
-          models: [listed],
-          configuredModel: { id: pinModel, provenance: 'configured' },
-          choice,
-        }, taskKind, gathered.matrix),
-        provenance: listed.provenance,
-      };
-    }
-  }
-  const modelId = laneDefault ? LANE_DEFAULT_MODEL : pinModel;
-  const resolved = gathered.matrix.resolve(candidate.family, modelId, taskKind);
-  const recomputed = scoreResolvedCell(candidate, resolved);
-  const provenance = laneDefault
-    ? 'lane-default'
-    : tierPin
-      ? 'tier'
-      : listed === undefined
-        ? scored.provenance
-        : listed.provenance;
-  return {
-    ...scored,
-    model: modelId,
-    provenance,
-    score: recomputed.score,
-    total: recomputed.total,
-    parts: recomputed.parts,
-    cell: recomputed.cell,
-    profileModel: recomputed.profileModel,
-    noProfile: recomputed.noProfile,
   };
 }
 

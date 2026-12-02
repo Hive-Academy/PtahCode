@@ -1,19 +1,29 @@
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CLI_AGENT_RUNTIME_TOKENS: {
+    LANE_LIMIT_LOOKUP: Symbol.for('LaneLimitLookup'),
     SDK_PTAH_CLI_REGISTRY: Symbol.for('SdkPtahCliRegistry'),
   },
 }));
 
 import 'reflect-metadata';
 
+import { DatabaseSync } from 'node:sqlite';
 import { container } from 'tsyringe';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
+import { LANE_ROUTING_TOKENS, RoutingEvidenceService } from '@ptah-extension/lane-routing';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
-import type {
-  AgentGetRoutingEvidenceResult,
-  CliDetectionResult,
+import { RoutingBypassReader, RoutingBypassRecorder, SqliteRoutingBypassStore } from '@ptah-extension/lane-outcomes';
+import { MIGRATIONS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import {
+  applicableLimits,
+  classifyLaneState,
+  type AgentGetRoutingEvidenceResult,
+  type CliDetectionResult,
+  type LaneOutcomeSummary,
+  type PlanLimitOwnerSnapshot,
+  type PlanLimitWindow,
+  type RoutingBypassEvent,
 } from '@ptah-extension/shared';
 import { RoutingEvidenceRpcHandlers } from './routing-evidence-rpc.handlers';
 
@@ -41,6 +51,7 @@ const result: AgentGetRoutingEvidenceResult = {
       unverified: 0, unresolvedRevise: 0, reviseRounds: 0,
     },
   }],
+  bypass: null,
   decisionModels: [],
 };
 const unavailable = {
@@ -183,4 +194,115 @@ describe('RoutingEvidenceRpcHandlers', () => {
     read.mockRejectedValueOnce(new Error('workspace outcome store unavailable'));
     await expect(call({})).rejects.toMatchObject(unavailable);
   });
+});
+
+const NOW = Date.UTC(2026, 11, 2);
+const ANTIGRAVITY: CliDetectionResult = { cli: 'antigravity', installed: true, messagingMode: 'queue' };
+
+function evidenceService(bypassReader?: RoutingBypassReader) {
+  const outcome: LaneOutcomeSummary = {
+    runId: 'completed', laneId: 'antigravity', family: 'antigravity', model: 'gemini',
+    taskKind: 'implement', verdict: 'delivered', failureClass: null, finalReview: null,
+    reviseRounds: 0, endedAt: NOW - 1, durationMs: null, inputTokens: null,
+    outputTokens: null, costUsd: null, routingSource: 'ranking',
+  };
+  return new RoutingEvidenceService({
+    bypassReader,
+    now: () => NOW,
+    performanceRouting: { isEnabled: () => true },
+    catalog: {
+      get: () => ({ laneId: 'antigravity', status: 'ok', fetchedAt: NOW, lastOkAt: NOW, models: [] }),
+      refreshIfDue: jest.fn(),
+    },
+    outcomeReader: {
+      isPersistent: () => true,
+      recentOutcomes: async () => [],
+      recentWorkspaceOutcomes: async () => [outcome],
+    },
+  });
+}
+
+function poolSnapshot(): PlanLimitOwnerSnapshot {
+  const window: PlanLimitWindow = {
+    key: 'five_hour', kind: 'five_hour', label: '5-hour session',
+    group: 'Claude and GPT models', used: { kind: 'percent', percent: 100 },
+    usedSource: 'provider-unofficial', observedAt: NOW - 1,
+    resetsAt: NOW + 1_000, lastResetAt: NOW - 60_000,
+  };
+  return {
+    owner: { key: 'antigravity', providerId: 'antigravity', identityKind: 'account', label: 'Account' },
+    status: 'available',
+    windowSetEstablished: true,
+    ownerEvidence: [],
+    windows: [window, {
+      ...window, group: 'Gemini Models', used: { kind: 'percent', percent: 21 }, resetsAt: NOW + 2_000,
+    }, {
+      ...window, key: 'weekly', kind: 'weekly', group: 'Gemini Models',
+      used: { kind: 'percent', percent: 12 }, resetsAt: NOW + 3_000,
+    }],
+  };
+}
+
+it('returns pool evidence and saturated audit status together with sorted sessions and zero-filled counts', async () => {
+  const { call, runtime, detectAll } = setup(false);
+  detectAll.mockResolvedValue([ANTIGRAVITY]);
+  const state = classifyLaneState(applicableLimits(poolSnapshot(), undefined), {
+    now: NOW, nearLimitPercent: 90, freshnessMs: 60_000,
+  });
+  runtime.registerInstance(CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP, {
+    lookup: async () => [{ row: ANTIGRAVITY, lookup: 'ok', state }],
+  });
+  const db = new DatabaseSync(':memory:');
+  db.exec(MIGRATIONS.find(({ version }) => version === 86)?.sql ?? '');
+  const store = new SqliteRoutingBypassStore({ db: db as unknown as SqliteDatabase });
+  const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const recorder = new RoutingBypassRecorder(store, logger, 1);
+  const reader = new RoutingBypassReader(store, recorder, { getWorkspaceRoot: () => '/Workspace/' });
+  runtime.registerInstance(SERVICE_TOKEN, evidenceService(reader));
+  const event: RoutingBypassEvent = {
+    eventId: '1', kind: 'routed', sessionId: 'z', workspaceRoot: '/workspace', occurredAt: NOW,
+  };
+  const zeroCounts = {
+    routedSpawns: 0, pinnedWithoutRoute: 0, enforceRefusals: 0, unroutedSubagentRuns: 0,
+    pinnedByPolicy: { off: 0, advise: 0, enforce: 0 },
+    pinnedByPinReason: { withPinReason: 0, withoutPinReason: 0 },
+  };
+  try {
+    expect((await call({})).bypass).toEqual({
+      degraded: false, droppedCount: 0, totals: zeroCounts, sessions: [],
+    });
+    recorder.record(event);
+    recorder.record({ ...event, eventId: '2', sessionId: 'a' });
+    expect((await call({})).bypass).toMatchObject({ degraded: true, droppedCount: 0 });
+    await recorder.drain();
+    const response = await call({});
+    expect(response.lanes[0].pools).toEqual([
+      { poolKey: 'antigravity/claude-gpt', label: 'Claude and GPT', state: 'at-limit', usedPercent: 100, resetAt: NOW + 1_000 },
+      { poolKey: 'antigravity/gemini', label: 'Gemini', state: 'confirmed-room', usedPercent: 21, resetAt: NOW + 2_000 },
+    ]);
+    expect(response.bypass).toEqual({
+      degraded: true, droppedCount: 0,
+      totals: { ...zeroCounts, routedSpawns: 2 },
+      sessions: ['a', 'z'].map((sessionId) => ({ ...zeroCounts, sessionId, latestAt: NOW, routedSpawns: 1 })),
+    });
+    recorder.record({ ...event, eventId: '' });
+    expect((await call({})).bypass).toMatchObject({ degraded: true, droppedCount: 1 });
+  } finally {
+    await recorder.drain();
+    db.close();
+  }
+});
+
+it('retains the catalog and outcome funnel when the quota lookup reports a timeout', async () => {
+  const { call, runtime, detectAll } = setup(false);
+  detectAll.mockResolvedValue([ANTIGRAVITY]);
+  runtime.registerInstance(SERVICE_TOKEN, evidenceService());
+  runtime.registerInstance(CLI_AGENT_RUNTIME_TOKENS.LANE_LIMIT_LOOKUP, {
+    lookup: async () => [{ row: ANTIGRAVITY, lookup: 'timeout' }],
+  });
+  const response = await call({});
+  expect(response.lanes[0].catalog.status).toBe('ok');
+  expect(response.lanes[0]).not.toHaveProperty('pools');
+  expect(response.laneFunnels[0].funnel.delivered).toBe(1);
+  expect(response.bypass).toBeNull();
 });

@@ -161,7 +161,7 @@ export interface CliLaneBudgets {
  * CLI chose.
  */
 export type LaneModelSource =
-  'request' | 'setting' | 'ptah-default' | 'cli-default';
+  'request' | 'setting' | 'ptah-default' | 'cli-default' | 'route';
 
 export type LanePolicyDelivery =
   | 'task-prompt'

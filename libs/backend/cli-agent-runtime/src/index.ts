@@ -3,6 +3,7 @@ export * from './lib/cli-agents/external-delivery';
 export type { SpawnAdmission } from './lib/cli-agents/agent-spawn-admission';
 export { parentLanePermission } from './lib/cli-agents/parent-lane-permission';
 export { laneMcpTokenCapability } from './lib/cli-agents/lane-mcp-token-rule';
+export { ptahMcpServerUrl } from './lib/cli-agents/cli-adapters/ptah-mcp-url';
 export { AgentSpawnEnvironment } from './lib/cli-agents/agent-spawn-environment.service';
 export { codexLaneSandboxMode, resolveCliLanePolicy } from './lib/cli-agents/cli-lane-policy-resolver';
 export type { IAgentSpawnTrustedRoots } from './lib/cli-agents/agent-spawn-environment.service';
@@ -179,7 +180,7 @@ export {
   type ParentSessionExistence,
 } from './lib/cli-agents/messaging/parent-session-purge.service';
 export type { AgentDeliveryReceiptEventSink } from './lib/cli-agents/messaging/agent-delivery-receipt-event-sink';
-export { LaneSpawnPolicyError, findBlockedLaneModel } from './lib/cli-agents/lane-spawn-policy';
+export { LaneSpawnPolicyError, findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lib/cli-agents/lane-spawn-policy';
 export { CodexRolloutUsageCollector, listCodexRolloutFiles, selectedCodexUsageRoots } from './lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader';
 export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollout-file-source';
 

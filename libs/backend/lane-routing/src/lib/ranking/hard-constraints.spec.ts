@@ -332,15 +332,18 @@ describe('constrainPhase requirement 3.3', () => {
     ]);
   });
 
-  it('uses only the implement phases named by reviews', () => {
+  it('excludes every earlier author family, including child sessions and subagents', () => {
+const child: ChildSessionCandidate = { id: 'child-session', kind: 'child-session', family: SUBAGENT_FAMILY };
     const result = constrainPhase({
       phase: { id: 'review', kind: 'review', reviews: ['implement'] },
       knownExecutors: [
-        implementer('codex'),
-        implementer('grok', 'implement-b'),
+        { phaseId: 'plan', kind: 'plan', family: 'codex' },
+        { phaseId: 'previous-review', kind: 'document-review', family: SUBAGENT_FAMILY },
       ],
       candidates: [
         lane({ id: 'codex', cli: 'codex' }),
+        toSubagentCandidate('code-logic-reviewer'),
+        child,
         lane({ id: 'grok', cli: 'grok' }),
       ],
     });
@@ -348,6 +351,8 @@ describe('constrainPhase requirement 3.3', () => {
     expect(ids(result)).toEqual(['grok']);
     expect(result.excluded).toEqual([
       { candidate: 'codex', rule: 'reviewer-family' },
+      { candidate: 'subagent:code-logic-reviewer', rule: 'reviewer-family' },
+      { candidate: child.id, rule: 'reviewer-family' },
     ]);
   });
 
@@ -407,6 +412,17 @@ describe('constrainPhase requirement 3.3', () => {
         { candidate: 'codex', rule: 'reviewer-family' },
         { candidate: 'grok', rule: 'at-limit' },
       ],
+    });
+  });
+
+  it('discloses the family fallback when the independent candidate lacks required capabilities', () => {
+    const result = constrainPhase({
+      ...reviewOf('codex', [lane({ id: 'codex', cli: 'codex' }), lane({ id: 'grok', cli: 'grok' })]),
+      phase: { id: 'review', kind: 'review', requiredCapabilities: ['browser'] },
+      toolNames: new Map([['codex', ['ptah_browser_navigate']], ['grok', []]]),
+    });
+    expect(result).toMatchObject({
+      exclusionReason: 'reviewer-family', needsDisclosedFallback: true,
     });
   });
 
@@ -560,7 +576,7 @@ describe('constrainPhase requirement 3.6', () => {
     });
   });
 
-  it('returns pin-unavailable with rule reviewer-family for a same-family pin', () => {
+  it('re-ranks independent reviewers when the pin shares an author family', () => {
     const result = constrainPhase({
       ...reviewOf('codex', [
         lane({ id: 'codex', cli: 'codex' }),
@@ -569,13 +585,11 @@ describe('constrainPhase requirement 3.6', () => {
       pin: { executor: 'codex' },
     });
 
-    expect(result).toEqual({
-      phaseId: 'review',
-      status: 'unavailable',
-      exclusionReason: 'pin-unavailable',
+    expect(ids(result)).toEqual(['grok']);
+    expect(result).toMatchObject({
+      status: 'eligible',
+      pinAccepted: false,
       excluded: [{ candidate: 'codex', rule: 'reviewer-family' }],
-      pinRule: 'reviewer-family',
-      needsDisclosedFallback: false,
     });
   });
 

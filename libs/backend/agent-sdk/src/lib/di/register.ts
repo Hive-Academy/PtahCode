@@ -10,6 +10,7 @@
  * Registration uses singleton pattern to ensure consistent state across consumers.
  */
 
+import { SubagentToolStartCallbackRegistry } from '../helpers/subagent-tool-start-callback-registry';
 import {
   DependencyContainer,
   instanceCachingFactory,
@@ -144,6 +145,7 @@ import {
   SdkAdapterEvents,
 } from '../helpers';
 import { NextTurnReminderQueue } from '../helpers/next-turn-reminder.queue';
+import { PlanApprovedCallbackRegistry } from '../helpers/plan-approved-callback-registry';
 import { InternalQueryService } from '../internal-query';
 import { StructuredDecisionAdapter } from '../lane-routing/structured-decision.adapter';
 import { CommitMessageGenerator } from '../commit-message/commit-message-generator.service';
@@ -453,8 +455,18 @@ export function registerSdkServices(
   );
 
   container.register(
+    SDK_TOKENS.SDK_SUBAGENT_TOOL_START_CALLBACK_REGISTRY,
+    { useClass: SubagentToolStartCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
     SDK_TOKENS.SDK_POST_TOOL_USE_CALLBACK_REGISTRY,
     { useClass: PostToolUseCallbackRegistry },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register(
+    SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY,
+    { useClass: PlanApprovedCallbackRegistry },
     { lifecycle: Lifecycle.Singleton },
   );
 

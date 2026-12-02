@@ -64,6 +64,11 @@ describe('Electron RPC surface', () => {
     expect(surface.excluded).toEqual([]);
   });
 
+  it('serves the routing evidence RPC on Electron', () => {
+    expect(surface.registered).toContain('agent:getRoutingEvidence');
+    expect(EXPECTED_RESOLVABLE_TOKENS.some(([name]) => name === 'ROUTING_EVIDENCE_SERVICE')).toBe(true);
+  });
+
   it('serves bound guidance and generation recovery methods', () => {
     expect(surface.registered).toEqual(
       expect.arrayContaining([

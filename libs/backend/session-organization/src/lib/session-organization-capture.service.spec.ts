@@ -220,6 +220,7 @@ function postToolUsePayload(
   }> = {},
 ) {
   return {
+    toolUseId: 'toolu-test',
     toolName: overrides.toolName ?? 'Bash',
     toolInput: { command: overrides.command ?? 'gh pr create --fill' },
     toolOutput: overrides.toolOutput ?? `${PR_URL}\n`,

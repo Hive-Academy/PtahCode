@@ -110,7 +110,7 @@ function countOf(db: DatabaseShape, table: string): { n: number } {
 }
 
 describe('migration 0084_bots', () => {
-  it('registers once as the latest static migration', () => {
+  it('registers once, in version order, as a static migration', () => {
     // Version 83 belongs to a migration that lands separately, so bots must
     // not assume which version precedes it.
     const index = MIGRATIONS.findIndex((m) => m.version === 84);
@@ -120,7 +120,9 @@ describe('migration 0084_bots', () => {
       sql,
     });
     expect(MIGRATIONS.filter((m) => m.version === 84)).toHaveLength(1);
-    expect(index).toBe(MIGRATIONS.length - 1);
+    // Later migrations may follow; bots only requires strictly increasing neighbours.
+    expect(MIGRATIONS[index - 1]?.version ?? 0).toBeLessThan(84);
+    expect(MIGRATIONS[index + 1]?.version ?? Infinity).toBeGreaterThan(84);
     expect(sql).not.toContain('${');
     expect(sql).not.toMatch(/^\s*(DELETE|UPDATE|INSERT|DROP)\b/im);
   });

@@ -4,6 +4,8 @@ import {
   type SdkAdapterEvents,
   type SubagentStopCallbackRegistry,
 } from '@ptah-extension/agent-sdk';
+import { subscribeRoutingBypass } from '../bypass/subscribe-routing-bypass';
+import type { RoutingBypassRecorder } from '../bypass/routing-bypass-recorder.service';
 import { LaneOutcomeRecorder } from '../lane-outcome-recorder.service';
 import type { LaneOutcomeLogger } from '../lane-outcome-logger';
 import { OutcomeWritePipeline } from '../write/outcome-write-pipeline';
@@ -80,6 +82,19 @@ export function startLaneOutcomes(
   const pipeline = container.resolve<OutcomeWritePipeline>(
     LANE_OUTCOME_PIPELINE,
   );
+  // The audit is optional: a failed resolve must not stop outcome recording.
+  let audit: RoutingBypassRecorder | undefined;
+  try {
+    audit = container.isRegistered(LANE_OUTCOME_TOKENS.BYPASS_RECORDER, true)
+      ? container.resolve<RoutingBypassRecorder>(LANE_OUTCOME_TOKENS.BYPASS_RECORDER)
+      : undefined;
+  } catch (error: unknown) {
+    const failure = asError(error);
+    logger.warn('Routing bypass audit unavailable (non-fatal)', {
+      error: failure.message,
+    });
+    audit = undefined;
+  }
   const unsubs: Array<() => void> = [];
   const unsubscribeAll = (): void => {
     for (const unsubscribe of unsubs.splice(0)) {
@@ -105,6 +120,7 @@ export function startLaneOutcomes(
         registry.register((payload) => recorder().recordSubagentStop(payload)),
       );
     }
+    if (audit) subscribeRoutingBypass(container, audit, logger, unsubs);
     if (
       options.observeSubagentEnded &&
       container.isRegistered(SDK_TOKENS.SDK_ADAPTER_EVENTS)
@@ -126,7 +142,9 @@ export function startLaneOutcomes(
   }
   return async () => {
     unsubscribeAll();
-    await pipeline.dispose();
+    const drains = await Promise.allSettled([pipeline.dispose(), audit?.drain()]);
+    const rejected = drains.find((result) => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
   };
 }
 

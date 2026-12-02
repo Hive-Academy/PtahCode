@@ -10,6 +10,7 @@ import {
 import type {
   CliDetectionResult,
   LaneLimitState,
+  PlanLimitWindow,
 } from '@ptah-extension/shared';
 import type { AgentNamespace } from '../types';
 import {
@@ -272,6 +273,28 @@ describe('buildRouteNamespace', () => {
     expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], { allowCliFallback: true });
   });
 
+  it('forwards the singleton limit budget and signal through both port methods', async () => {
+    const limits = jest.fn().mockResolvedValue([]);
+    const source = buildRouteCandidateSource(agent({ limits }));
+    const row = cliRow('codex');
+    const options = { deadlineMs: 75, signal: new AbortController().signal };
+    await source.limitEvidence?.([row], options);
+    await source.limits([row], options);
+    expect(limits.mock.calls).toEqual([
+      [[row], { ...options, allowCliFallback: true }],
+      [[row], { ...options, allowCliFallback: true }],
+    ]);
+  });
+
+  it('gives each row read its own identity map', async () => {
+    const list = jest.fn().mockResolvedValueOnce([cliRow('codex')]).mockResolvedValueOnce([cliRow('grok')]);
+    const source = buildRouteCandidateSource(agent({ list }));
+    const first = await source.rows();
+    const second = await source.rows();
+    expect(first.rowsById).toEqual(new Map([['codex', first[0]]]));
+    expect(second.rowsById).toEqual(new Map([['grok', second[0]]]));
+  });
+
   it('projects only state, lookup status, snapshot status and readAt into limit evidence', async () => {
     const codex = cliRow('codex');
     const glm = cliRow('ptah-cli', 'glm');
@@ -295,6 +318,31 @@ describe('buildRouteNamespace', () => {
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true });
+  });
+
+  it('forwards separate unofficial Antigravity pool summaries and lookup status', async () => {
+    const row = cliRow('antigravity');
+    const owner = { key: 'antigravity-owner', providerId: 'antigravity', identityKind: 'account', label: 'Owner' } as const;
+    const window = (group: string, percent: number): PlanLimitWindow => ({
+      key: 'five_hour', kind: 'five_hour', label: '5-hour', group,
+      used: { kind: 'percent', percent }, usedSource: 'provider-unofficial',
+      observedAt: 1000, lastResetAt: 500, resetsAt: 2000, resetSource: 'provider-unofficial',
+    });
+    const limits: NonNullable<AgentNamespace['limits']> = async () => [{
+      ...limitEntry(row, 'at-limit'), owner,
+      snapshot: {
+        owner, status: 'available', readAt: 1000, windowSetEstablished: true,
+        windows: [window('Claude and GPT models', 100), window('Gemini Models', 0)], ownerEvidence: [],
+      },
+    }];
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+    expect((await source.limitEvidence?.([row]))?.get('antigravity')).toMatchObject({
+      lookup: 'ok', status: 'available', readAt: 1000,
+      modelLimits: { pools: [
+        { key: 'antigravity/claude-gpt', label: 'Claude and GPT', state: 'at-limit' },
+        { key: 'antigravity/gemini', label: 'Gemini', state: 'confirmed-room' },
+      ] },
+    });
   });
 
   it('uses CLI-only evidence to classify grok at 100% of its weekly window', async () => {
@@ -418,6 +466,17 @@ describe('route namespace dispatch context and limit errors', () => {
 
 
 describe('spawn routing namespace', () => {
+  it('reads the live policy without a registered ranker', () => {
+    const { container, resolve } = locator({ registered: false });
+    const readSpawnRoutingPolicy = jest.fn().mockReturnValueOnce('enforce').mockReturnValueOnce('off');
+    const namespace = buildRouteNamespace({
+      agent: agent(), hasIDECapabilities: false, container, readSpawnRoutingPolicy,
+    });
+    expect(namespace.rankForSpawn).toBeUndefined();
+    expect(namespace.readSpawnRoutingPolicy?.()).toBe('enforce');
+    expect(namespace.readSpawnRoutingPolicy?.()).toBe('off');
+    expect(resolve).not.toHaveBeenCalled();
+  });
   it('leaves spawn routing unavailable when the service is unregistered', () => {
     const { container, resolve } = locator({ registered: false });
     const namespace = buildRouteNamespace({ agent: agent(), hasIDECapabilities: false, container });
@@ -427,7 +486,7 @@ describe('spawn routing namespace', () => {
   });
 
   it('ranks with the host candidate source', async () => {
-    const result = { kind: 'unavailable', reason: 'no eligible lane' } as const;
+    const result = { kind: 'unavailable', cause: 'no-ranking', reason: 'no eligible lane' } as const;
     const rankForSpawn = jest.fn().mockResolvedValue(result);
     const rows = [cliRow('codex')];
     const host = agent({ list: jest.fn().mockResolvedValue(rows) });

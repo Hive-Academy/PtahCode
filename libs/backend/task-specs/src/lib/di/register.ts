@@ -19,6 +19,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { TaskScannerService } from '../task-scanner.service';
 import { TaskWriterService } from '../task-writer.service';
+import { TaskStatusTransitionRegistry } from '../task-status-transition.registry';
 import { TaskDoctorService } from '../task-doctor.service';
 import { TaskSweepService } from '../task-sweep.service';
 import { RegistryGeneratorService } from '../registry-generator.service';
@@ -46,6 +47,10 @@ export function registerTaskSpecsServices(
   container.registerSingleton(TaskScannerService);
   container.registerSingleton(RegistryGeneratorService);
   container.registerSingleton(TaskWriterService);
+  container.registerInstance(
+    TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY,
+    new TaskStatusTransitionRegistry(),
+  );
   // Registered so a surface can resolve it — never invoked from here. The
   // doctor mutates only when something calls `apply()` explicitly; nothing in
   // startup, and nothing in `ensureStarted`, may call it.

@@ -27,6 +27,10 @@
  * owner out of quota), timeouts and authentication failures are never quota.
  */
 import {
+  modelPoolKeyForModel,
+  modelPoolKeys,
+  normalizeModelPoolWindow,
+  usedPercent,
   resolveClockTimeReset,
   resolveRelativeReset,
   windowKindFromDuration,
@@ -52,6 +56,8 @@ const ANTIGRAVITY_LIMIT_REGEX =
   /(?=[^\n]{0,500}\bRESOURCE_?EXHAUSTED\b)[^\n]{0,500}?\b(?:reset after|resets in)\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
 
 const ANTIGRAVITY_QUOTA_NOTICE = /third-party quota reached\. please switch to gemini models or upgrade your subscription to increase your limits\. resets in\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
+const ANTIGRAVITY_QUOTA_REGEX =
+  /\bRESOURCE_EXHAUSTED\b[^\n]{0,500}\bquota exceeded\b/i;
 
 const OPENCODE_LIMIT_REGEX = /Free usage exceeded/i;
 
@@ -97,6 +103,7 @@ const CLAUDE_FAMILY_REGEX = /\b(opus|sonnet|haiku)\b/i;
 const WEEKLY_MODEL_PREFIX = 'weekly_model:';
 const FIVE_HOUR_MINUTES = 300;
 const WEEKLY_MINUTES = 10_080;
+const ERROR_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
 
 /** Which wording matched. Carried for the caller's debug log only. */
 export type LaneLimitPattern =
@@ -161,9 +168,10 @@ const matchCodex: PatternMatcher = (text, observedAt, tz) => {
 
 const matchAntigravity: PatternMatcher = (text, observedAt) => {
   const match = ANTIGRAVITY_QUOTA_NOTICE.exec(text) ?? ANTIGRAVITY_LIMIT_REGEX.exec(text);
-  if (!match || match[1].trim().length === 0) return null;
+  const duration = match?.[1].trim();
+  if (!duration && !ANTIGRAVITY_QUOTA_REGEX.test(text)) return null;
   return quota('antigravity-resource-exhausted', {
-    resetsAt: resolveRelativeReset(match[1], observedAt),
+    resetsAt: duration ? resolveRelativeReset(duration, observedAt) : undefined,
   });
 };
 
@@ -246,12 +254,12 @@ function capReset(result: LaneLimitClassification, observedAt: number): LaneLimi
 /** Classify a standalone provider notice in successful turn output. */
 export function classifyAntigravityQuotaNotice(text: string, observedAt: number): LaneLimitClassification | null {
   const match = ANTIGRAVITY_QUOTA_NOTICE.exec(text);
-  if (!match || !/^\s*(?:⚠️?\s*)?$/.test(text.slice(0, match.index)) || MODEL_CAPACITY_REGEX.test(text)) return null;
+  if (!match?.[1].trim() || !/^\s*(?:⚠️?\s*)?$/.test(text.slice(0, match.index)) || MODEL_CAPACITY_REGEX.test(text)) return null;
   const result = matchAntigravity(text, observedAt, undefined);
   return result ? capReset(result, observedAt) : null;
 }
 
-/** Ledger evidence for a classification: a window when one was named. */
+/** Pool providers use owner marks; legacy providers can name a window. */
 export type LaneLimitEvidence =
   | { readonly kind: 'window'; readonly window: PlanLimitWindow }
   | { readonly kind: 'owner'; readonly evidence: OwnerLimitEvidence };
@@ -259,18 +267,37 @@ export type LaneLimitEvidence =
 export function laneLimitEvidence(
   classification: LaneLimitClassification,
   observedAt: number,
+  providerId: string,
+  modelId?: string | null,
+  windows: readonly PlanLimitWindow[] = [],
 ): LaneLimitEvidence {
-  const reset =
-    classification.resetsAt !== undefined
+  const usesPools = modelPoolKeys(providerId).length > 0;
+  const modelScope = usesPools
+    ? modelPoolKeyForModel(providerId, modelId)
+    : classification.modelScope;
+  const window = classification.windowKey === undefined
+    ? undefined
+    : laneWindowDescriptor(classification.windowKey, classification.modelScope);
+  const reading = classification.resetsAt === undefined && usesPools && modelScope !== undefined
+    ? latestResetWindow(
+        windows.map((candidate) => normalizeModelPoolWindow(providerId, candidate)),
+        modelScope,
+        window?.kind,
+        observedAt,
+      )
+    : undefined;
+  const errorReset = classification.resetsAt !== undefined
+    ? { resetsAt: classification.resetsAt, resetSource: classification.resetSource }
+    : undefined;
+  const reset = errorReset ?? (reading
       ? {
-          resetsAt: classification.resetsAt,
-          resetSource: classification.resetSource,
+          resetsAt: reading.resetsAt,
+          ...(reading.resetSource !== undefined && { resetSource: reading.resetSource }),
         }
-      : {};
-  const scope =
-    classification.modelScope !== undefined
-      ? { modelScope: classification.modelScope }
-      : {};
+      : usesPools
+        ? { resetsAt: observedAt + ERROR_LIMIT_COOLDOWN_MS, resetSource: 'estimated' as const }
+        : undefined);
+  const scope = modelScope === undefined ? {} : { modelScope };
   const exhaustion: OwnerLimitEvidence = {
     observedAt,
     source: 'error-derived',
@@ -280,22 +307,40 @@ export function laneLimitEvidence(
     ...reset,
     ...scope,
   };
-  if (classification.windowKey === undefined) {
+  if (usesPools || window === undefined) {
     return { kind: 'owner', evidence: exhaustion };
   }
   return {
     kind: 'window',
     window: {
-      ...laneWindowDescriptor(
-        classification.windowKey,
-        classification.modelScope,
-      ),
+      ...window,
       ...scope,
-      ...reset,
+      ...errorReset,
       exhaustion,
       observedAt,
     },
   };
+}
+
+function latestResetWindow(
+  windows: readonly PlanLimitWindow[],
+  modelScope: string,
+  preferredKind: PlanLimitWindow['kind'] | undefined,
+  observedAt: number,
+): (PlanLimitWindow & { readonly resetsAt: number }) | undefined {
+  const candidates = windows
+    .filter(
+      (window): window is PlanLimitWindow & { readonly resetsAt: number } =>
+        window.modelScope === modelScope &&
+        (preferredKind === undefined || window.kind === preferredKind) &&
+        window.resetsAt !== undefined && window.resetsAt > observedAt,
+    )
+    .sort((a, b) => {
+      const aPercent = usedPercent(a.used) ?? -Infinity;
+      const bPercent = usedPercent(b.used) ?? -Infinity;
+      return aPercent === bPercent ? b.resetsAt - a.resetsAt : bPercent - aPercent;
+    });
+  return candidates[0];
 }
 
 function quota(

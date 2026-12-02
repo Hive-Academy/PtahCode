@@ -1210,6 +1210,43 @@ describe('PlanLimitLedgerService — session signals (G2, F62, F79)', () => {
 });
 
 describe('PlanLimitLedgerService — persistence (P6, F24, F74)', () => {
+  const poolOwner = quotaOwnerRefFromKey(
+    accountOwnerKey('antigravity', 'pool-account'),
+  );
+  const poolWindows = ['Claude and GPT models', 'Gemini Models'].map((group) => ({
+    ...exhaustedWindow('five_hour', T0, { resetsAt: T0 + HOUR }),
+    group,
+  }));
+  const expectedPools = [
+    { key: 'five_hour', group: 'Claude and GPT models', modelScope: 'antigravity/claude-gpt' },
+    { key: 'five_hour', group: 'Gemini Models', modelScope: 'antigravity/gemini' },
+  ];
+
+  it('keeps same-duration pool windows distinct in memory and after restart', () => {
+    const storage = memoryStorage();
+    const first = harness({ storage });
+    for (const window of poolWindows) first.ledger.recordWindowEvidence(poolOwner, window);
+    expect(first.ledger.snapshotFor(poolOwner.key)?.windows).toMatchObject(expectedPools);
+    const restarted = harness({ storage });
+    expect(restarted.ledger.snapshotFor(poolOwner.key)?.windows).toMatchObject(expectedPools);
+  });
+
+  it('resolves raw legacy groups before indexing persisted windows', () => {
+    const storage = memoryStorage({
+      [PLAN_LIMIT_LEDGER_STORAGE_KEY]: {
+        version: 1,
+        owners: [{
+          owner: poolOwner,
+          windows: poolWindows.map(({ key, kind, label, group, exhaustion, observedAt }) =>
+            ({ key, kind, label, group, exhaustion, observedAt })),
+          ownerEvidence: [],
+        }],
+      },
+    });
+    const restarted = harness({ storage });
+    expect(restarted.ledger.snapshotFor(poolOwner.key)?.windows).toMatchObject(expectedPools);
+  });
+
   it('persists a targeted owner clear and restores unrelated evidence', () => {
     const storage = memoryStorage();
     const first = harness({ storage });

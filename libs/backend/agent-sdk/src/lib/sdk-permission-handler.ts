@@ -54,6 +54,7 @@ import {
   type WebviewManagerLike,
 } from './permission/ask-user-question.service';
 import { ExitPlanModeService } from './permission/exit-plan-mode.service';
+import type { PlanApprovedCallbackRegistry } from './helpers/plan-approved-callback-registry';
 import { evaluateUnattendedBash } from './permission/unattended-bash-policy';
 import {
   isLaneOwnPtahTool,
@@ -361,6 +362,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     // unattended prompt instead of routing to the parent's tab.
     @inject(SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP, { isOptional: true })
     private readonly sessionLiveness?: SdkSessionLivenessLookup,
+    @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, { isOptional: true })
+    planApprovals?: PlanApprovedCallbackRegistry,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
 
@@ -379,6 +382,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       this.webviewManager,
       this.logger,
       this.requestUserPermission.bind(this),
+      planApprovals,
     );
 
     this.initializePermissionEmitter();

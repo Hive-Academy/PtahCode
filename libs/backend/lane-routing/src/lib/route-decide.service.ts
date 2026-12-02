@@ -7,6 +7,7 @@
  * (decision #46, R3-2).
  */
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import {
   GateResultSchema,
   PreflightResultSchema,
@@ -15,6 +16,7 @@ import {
   type RouteDecideResult,
 } from './contracts/route-decide-result.schema';
 import {
+  PHASE_KINDS,
   RouteDecideArgsSchema,
   type RouteDecideArgs,
 } from './contracts/route-decide-args.schema';
@@ -53,6 +55,7 @@ import {
   type RouteRotation,
 } from './pipeline/gather';
 import {
+  cappedPrimaries,
   runFixedRequest,
   runLaneRequest,
   type ModelDispatch,
@@ -61,7 +64,8 @@ import {
 } from './pipeline/model-refine';
 import {
   dispatchMode,
-  implementersOf,
+  earlierAuthorsOf,
+  effectiveTotal,
   isReviewPhase,
   laneQuestion,
   planRoutePhases,
@@ -74,6 +78,9 @@ import {
   type PhaseResolution,
 } from './pipeline/phase-plan';
 import { isSendable } from './pipeline/phase-resolve';
+import { laneForModel, scoreSiblingPool } from './pipeline/phase-pool';
+import { scoreCandidate } from './pipeline/phase-score';
+import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 import { emptyOutcome } from './pipeline/model-call';
 import {
   capRouteDeadline,
@@ -84,6 +91,7 @@ import {
 import type { RoutingCandidate } from './ranking/candidate.types';
 import {
   emptyRotationState,
+  optionRotationKey,
   rotationKey,
   withPick,
   type RotationState,
@@ -91,7 +99,7 @@ import {
 import { overallConfidence } from './reasons/confidence';
 import { compilePreflightReasons } from './reasons/compile-reasons';
 import { gateSummary, preflightSummary, type DecisionSummaryFacts } from './reasons/decision-summary';
-import { RouteRecordRegistry, type RouteRecordReader } from './route/route-record.registry';
+import { RouteRecordRegistry, type RoutePhaseContext, type RouteRecordReader } from './route/route-record.registry';
 import type { PreflightReuseCache } from './scope/preflight-reuse-cache';
 import type { RoutingRulesSetting } from './scope/routing-rules-setting';
 import {
@@ -145,6 +153,15 @@ export interface RotationStateReader {
   getLastPicks(): { readonly entries: readonly RotationPick[]; readonly reason: string | null };
 }
 
+const EarlierAuthorsSchema = z.array(z.object({
+  phaseId: z.string().regex(/\S/),
+  kind: z.enum(PHASE_KINDS),
+  family: z.string().regex(/\S/),
+})).optional();
+const RequestModelSchema = z.string().regex(/\S/).max(200).optional();
+
+type GatePhaseContext = Pick<RoutePhaseContext, 'phaseKind' | 'earlierAuthors'>;
+
 export class RouteDecideService implements RotationStateReader, RouteRecordReader {
   private rotationWrites = Promise.resolve();
   private readonly decisionCaller: DecisionCaller;
@@ -161,6 +178,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
 
   spawnFacts(routeId: string, phaseId: string): RouteSpawnFacts | null {
     return this.routeRecords.spawnFacts(routeId, phaseId);
+  }
+
+  spawnContext(routeId: string, phaseId: string): RoutePhaseContext | null {
+    return this.routeRecords.spawnContext(routeId, phaseId);
   }
 
   async decide(
@@ -219,7 +240,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         }
         return await this.decidePreflight(parsed.data, started, ioDeadline);
       }
-      return await this.decideGate(parsed.data, source, started, deadline, ioDeadline, context?.sessionKey);
+      const gate = await this.computeGate(parsed.data, source, started, deadline, ioDeadline);
+      gate.commit(context?.sessionKey);
+      return gate.result;
     } catch (error: unknown) {
       this.logSummary(() => ({
         stage, outcome: 'error', name: errorFacts(error).name,
@@ -234,6 +257,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     else this.routeRecords.clearSession(sessionId);
   }
 
+  clearRoute(routeId: string): void {
+    this.routeRecords.clearRoute(routeId);
+  }
+
   async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RouteRef | null> {
     const started = this.nowMs;
     const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
@@ -246,7 +273,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     });
     if (!parsed.success || parsed.data.stage !== 'gate-0.1') return null;
     try {
-      const { result, plans, routeId } = await this.runGate(
+      const { result, plans, routeId, routedEfforts, phaseContexts } = await this.runGate(
         parsed.data, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
       );
       if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
@@ -259,7 +286,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         const row = result.roster.find((entry) => entry.phaseId === phaseId);
         return { phaseId, kind, laneLabel: row?.status === 'chosen' ? row.executor.id : null };
       });
-      this.routeRecords.store(routeId, result.roster, null, { sessionId: input.sessionId, calibration: input.calibration });
+      this.routeRecords.store(routeId, result.roster, null, {
+        sessionId: input.sessionId, calibration: input.calibration, routedEfforts, phaseContexts,
+      });
       return { routeId, phases, lanes: [...lanes] };
     } catch (error: unknown) {
       // degradation-audit: reported - a failed roster ranking is logged; the reminder then states that no roster is available.
@@ -273,7 +302,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
     const deadline = Math.min(now() + ROUTE_DEADLINE_MS['gate-0.1'], input.deadlineAtMs ?? Infinity);
     const ioDeadline = createRouteDeadline(deadline - ROUTE_RETURN_RESERVE_MS, now);
-    const phaseId = 'spawn';
+    const phaseId = input.phaseId ?? 'spawn';
+    const earlierAuthors = EarlierAuthorsSchema.safeParse(input.earlierAuthors);
+    if (!earlierAuthors.success) throw schemaError('invalid earlier authors for spawn ranking', earlierAuthors.error);
+    const requestModel = RequestModelSchema.safeParse(input.requestModel);
+    if (!requestModel.success) throw schemaError('invalid request model for spawn ranking', requestModel.error);
     const parsed = RouteDecideArgsSchema.safeParse({
       stage: 'gate-0.1',
       request: input.task.slice(0, 8000),
@@ -286,26 +319,47 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     if (args.stage !== 'gate-0.1') throw new Error('expected a gate for spawn ranking');
 
     // Rank independently of the pin so a held pin retains the best eligible alternative.
-    const { result, plans, gathered, routeId } = await this.runGate(
-      args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true,
+    const { result, plans, gathered, routeId, routedEfforts, phaseContexts } = await this.runGate(
+      args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true, earlierAuthors.data,
     );
     const row = result.roster[0];
     const chosen = row?.status === 'chosen' ? row : undefined;
     const target = input.pin ?? chosen?.executor.id;
     const plan = plans.get(phaseId);
-    const lane = plan?.inventory?.find((candidate) => candidate.id === target);
-    if (!row || !plan || lane?.kind !== 'lane') {
-      return { kind: 'unavailable', reason: input.pin === undefined ? row?.reason ?? 'no eligible lane' : `unknown lane ${input.pin}` };
+    // Gather marks both failed and timed-out row reads as missing agent-list.
+    if (gathered.missing.includes('agent-list')) {
+      return { kind: 'unavailable', cause: 'no-ranking', reason: row?.reason ?? 'lane discovery unavailable' };
+    }
+    if (!row || plan?.inventory === undefined) {
+      return { kind: 'unavailable', cause: 'no-ranking', reason: row?.reason ?? 'phase inventory unavailable' };
+    }
+    if (input.pin !== undefined && !gathered.lanes.some((lane) => lane.id === input.pin)) {
+      return { kind: 'unavailable', cause: 'unknown-lane', reason: `unknown lane ${input.pin}` };
+    }
+    const lane = plan.inventory.find((candidate) => candidate.id === target);
+    if (lane?.kind !== 'lane') {
+      return { kind: 'unavailable', cause: 'no-ranking', reason: row.reason };
     }
 
-    const held = chosen?.executor.id !== lane.id;
-    const scored = plan.ranked.find((entry) => entry.candidate.id === lane.id)?.scored;
+    const ranked = plan.ranked.find((entry) => entry.candidate.id === lane.id)?.scored;
+    const pinnedModel = input.pin === undefined ? undefined : requestModel.data;
+    const pinnedLane = pinnedModel === undefined ? lane : laneForModel(lane, pinnedModel);
+    const pinnedScore = pinnedModel === undefined || ranked === undefined || pinnedLane.limitState === 'at-limit' ? undefined
+      : scoreCandidate(pinnedLane, plan.policy.tier, plan.taskKind, pinnedModel, gathered, plan.choice);
+    const scored = pinnedModel === undefined ? ranked : pinnedScore?.model === pinnedModel ? pinnedScore : undefined;
+    const sibling = pinnedModel === undefined || ranked === undefined ? undefined
+      : scoreSiblingPool(lane, pinnedModel, plan.taskKind, gathered, plan.choice);
+    const sameLaneAlternative = sibling !== undefined && (pinnedLane.limitState === 'at-limit' ||
+      (scored !== undefined && sibling.total > effectiveTotal(scored))) ? sibling : undefined;
+    const held = chosen?.executor.id !== lane.id || sameLaneAlternative !== undefined ||
+      (pinnedModel !== undefined && pinnedLane.limitState === 'at-limit');
+    const useChosenRecord = !held && chosen !== undefined && (pinnedModel === undefined || chosen.model === pinnedModel);
     const executor = lane.ptahCliId === undefined ? { cli: lane.cli } : { ptahCliId: lane.ptahCliId };
     const sourceOfPick = input.sourceOverride ?? (input.pin === undefined ? 'ranking' : 'pin');
-    const record = !held && chosen ? { ...chosen, source: sourceOfPick } : {
+    const record = useChosenRecord ? { ...chosen, source: sourceOfPick } : {
       phaseId, status: 'chosen' as const, source: sourceOfPick, modelProposal: null,
       executor: { ...executor, id: lane.id, kind: lane.kind, family: lane.family },
-      model: scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
+      model: pinnedModel ?? scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
       effort: scored?.effort ?? plan.policy.effort,
     };
     const preflight = input.calibration === undefined && input.callerSessionId !== undefined
@@ -317,17 +371,29 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       proposalDepth: preflight?.depth.modelProposal?.option ?? null,
       proposalConfidence: proposalConfidence(preflight),
     } : input.calibration;
-    this.routeRecords.store(routeId, [record], null, { calibration });
+    const heldEffort = scored?.routedEffort;
+    this.routeRecords.store(routeId, [record], null, {
+      calibration,
+      phaseContexts,
+      routedEfforts: useChosenRecord
+        ? routedEfforts
+        : new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]]),
+    });
     const facts = this.routeRecords.spawnFacts(routeId, phaseId);
     if (facts === null) throw new Error('missing stored spawn route');
 
-    const best = row.candidates?.filter((candidate) =>
-      candidate.candidate !== lane.id && candidate.disposition !== 'excluded' &&
-      candidate.limitEvidence?.state !== 'at-limit',
-    ).sort((a, b) => (b.total ?? -Infinity) - (a.total ?? -Infinity))[0];
-    const alternative = best ? { laneId: best.candidate, total: best.total } : null;
+    const best = sameLaneAlternative !== undefined ? { candidate: lane, scored: sameLaneAlternative }
+      : input.pin !== undefined && !held ? undefined : (plan.rankedByTotal ?? plan.ranked).find(
+        ({ candidate }) => candidate.kind === 'lane' && candidate.id !== lane.id && candidate.limitState !== 'at-limit',
+      );
+    const alternative = best ? {
+      laneId: best.candidate.id,
+      total: effectiveTotal(best.scored),
+      model: best.scored.model,
+      effort: best.scored.routedEffort ?? best.scored.effort ?? LANE_DEFAULT_MODEL,
+    } : null;
     if (held) {
-      const reason = lane.limitState === 'at-limit' ? 'at-limit' : scored ? 'ranked-lower' : 'ineligible';
+      const reason = pinnedLane.limitState === 'at-limit' ? 'at-limit' : ranked ? 'ranked-lower' : 'ineligible';
       return { kind: 'pin-held', reason, facts, executor, alternative };
     }
     return { kind: 'chosen', facts, executor, alternative };
@@ -381,37 +447,62 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     return validated.data;
   }
 
-  private async decideGate(
+  async decideHostGate(
+    args: unknown,
+    source: RouteCandidateSource,
+    { modelBudget }: { readonly modelBudget: 0 | 1 },
+  ): Promise<{ result: GateResult; routeId: string; publish(sessionKey: string): void }> {
+    const parsed = RouteDecideArgsSchema.safeParse(args);
+    if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
+    if (parsed.data.stage !== 'gate-0.1') throw new Error('Expected Gate 0.1 arguments');
+    const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
+    const deadline = createRouteDeadline(now() + ROUTE_DEADLINE_MS['gate-0.1'], now);
+    const ioDeadline = createRouteDeadline(deadline.deadlineAtMs - ROUTE_RETURN_RESERVE_MS, now);
+    const { result, routeId, commit } = await this.computeGate(
+      parsed.data, source, this.nowMs, deadline, ioDeadline, { remaining: modelBudget },
+    );
+    return { result, routeId, publish: (sessionKey) => commit(sessionKey, sessionKey) };
+  }
+
+  private async computeGate(
     args: GateArgs,
     source: RouteCandidateSource,
     started: number,
     deadline: RouteDeadline,
     ioDeadline: RouteDeadline,
-    sessionKey?: string,
-  ): Promise<GateResult> {
-    const { result, routeId, caller, gathered } = await this.runGate(
-      args, source, started, ioDeadline, this.openCaller(ioDeadline), false,
+    budget?: { remaining: number },
+  ): Promise<{ result: GateResult; routeId: string; commit(sessionKey?: string, sessionId?: string): void }> {
+    const opened: Promise<OpenedCaller> = budget?.remaining === 0
+      ? Promise.resolve({ kind: 'unset' })
+      : this.openCaller(ioDeadline);
+    const { result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts } = await this.runGate(
+      args, source, started, ioDeadline, opened, false, [], budget,
     );
-    const preflight = sessionKey === undefined ? null
-      : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
-    this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
-      calibration: {
-        taskType: args.taskType, depth: args.depth,
-        proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
-        proposalDepth: preflight?.depth.modelProposal?.option ?? null,
-        proposalConfidence: proposalConfidence(preflight),
-      },
-    });
-    if (!gathered.rotationUnavailable) {
-      let picks = emptyRotationState();
-      for (const row of result.roster) {
-        if (row.status === 'chosen') {
-          picks = withPick(picks, rotationKey(row.phaseId, row.taskKind), row.executor.id);
+    const commit = (sessionKey?: string, sessionId?: string): void => {
+      const preflight = sessionKey === undefined ? null
+        : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
+      this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+        sessionId,
+        routedEfforts,
+        phaseContexts,
+        calibration: {
+          taskType: args.taskType, depth: args.depth,
+          proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
+          proposalDepth: preflight?.depth.modelProposal?.option ?? null,
+          proposalConfidence: proposalConfidence(preflight),
+        },
+      });
+      if (!gathered.rotationUnavailable) {
+        let picks = optionPicks;
+        for (const row of result.roster) {
+          if (row.status === 'chosen') {
+            picks = withPick(picks, rotationKey(row.phaseId, row.taskKind), row.executor.id);
+          }
         }
+        if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
       }
-      if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
-    }
-    return result;
+    };
+    return { result, routeId, commit };
   }
 
   private async runGate(
@@ -421,12 +512,17 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     ioDeadline: RouteDeadline,
     opened: Promise<OpenedCaller>,
     laneOnly: boolean,
+    verifiedEarlierAuthors: readonly KnownPhaseExecutor[] = [],
+    budget?: { remaining: number },
   ): Promise<{
     result: GateResult;
     routeId: string;
     caller: OpenedCaller;
     plans: ReadonlyMap<string, PhasePlan>;
     gathered: GatheredCall;
+    optionPicks: RotationState;
+    routedEfforts: ReadonlyMap<string, string>;
+    phaseContexts: ReadonlyMap<string, GatePhaseContext>;
   }> {
     const choice = this.deps.performanceRouting?.isEnabled() ?? false;
     const routeId = (this.deps.newRouteId ?? randomUUID)();
@@ -460,13 +556,12 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       }
     };
 
-    let cursor = gathered.rotation;
     const nonReview = phases.filter((phase) => !isReviewPhase(phase.kind));
     const pass1 = planRoutePhases(
       nonReview,
       effectiveArgs,
       gathered,
-      cursor,
+      gathered.rotation,
       true,
       [],
       remember,
@@ -475,32 +570,59 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       routingRules,
       laneOnly,
     );
-    cursor = pass1.cursor;
     const pass1Run = await this.runPass(
-      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
     );
     const resolutions = new Map<string, PhaseResolution>();
     const plans = new Map<string, PhasePlan>();
     storePass(pass1.plans, pass1Run.context, plans, resolutions);
 
     const reviews = phases.filter((phase) => isReviewPhase(phase.kind));
-    const pass2 = planRoutePhases(
-      reviews,
+    const planReview = (phase: GateArgs['phases'][number], earlierAuthors: readonly KnownPhaseExecutor[]): PhasePlan => planRoutePhases(
+      [phase],
       effectiveArgs,
       gathered,
-      cursor,
+      pass1.cursor,
       false,
-      implementersOf(pass1.plans, resolutions),
+      earlierAuthors,
       remember,
       rotate,
       toolNamesByPhase,
       routingRules,
       laneOnly,
-    );
+    ).plans[0];
+    const authorsFor = (phaseId: string) => [
+      ...verifiedEarlierAuthors, ...earlierAuthorsOf(phaseId, phases, resolutions),
+    ];
+    const reviewQuestions = reviews.map((phase) => planReview(phase, authorsFor(phase.id)));
     const pass2Run = await this.runPass(
-      pass2.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline, budget,
     );
-    storePass(pass2.plans, pass2Run.context, plans, resolutions);
+    const phaseContexts = new Map<string, GatePhaseContext>();
+    for (const phase of nonReview) {
+      phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors: [] });
+    }
+    for (const phase of reviews) {
+      const earlierAuthors = authorsFor(phase.id);
+      phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
+      storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
+    }
+
+    let optionPicks = emptyRotationState();
+    for (const [questions, outcome] of [
+      [pass1.plans, pass1Run.outcome],
+      [reviewQuestions, pass2Run.outcome],
+    ] as const) {
+      if (!outcome?.sent) continue;
+      for (const plan of questions) {
+        const offered = outcome.offered.get(plan.phaseId);
+        if (offered === undefined) continue;
+        const { firstBoundaryId } = cappedPrimaries(laneQuestion(plan), offered.length);
+        if (firstBoundaryId !== undefined) {
+          optionPicks = withPick(optionPicks, optionRotationKey(plan.phaseId, plan.taskKind), firstBoundaryId);
+        }
+      }
+    }
 
     const tally = emptyTally();
     noteUsage(tally, pass1Run.outcome);
@@ -516,10 +638,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       routeId,
     );
     const costReasons = new Map<string, string>();
-    for (const [pass, run] of [[pass1, pass1Run], [pass2, pass2Run]] as const) {
+    for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
       const reason = run.outcome?.requestReason;
       if (reason === undefined) continue;
-      for (const plan of pass.plans) costReasons.set(plan.phaseId, reason);
+      for (const plan of pass) costReasons.set(plan.phaseId, reason);
     }
     const deadlineReads = gathered.deadlineReads;
     const phaseById = new Map(phases.map((phase) => [phase.id, phase]));
@@ -556,7 +678,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       caller, started,
       (pass1Run.outcome?.outcomeFigures ?? 0) + (pass2Run.outcome?.outcomeFigures ?? 0),
     )));
-    return { result: validated.data, routeId, caller, plans, gathered };
+    const routedEfforts = new Map<string, string>();
+    for (const [phaseId, resolution] of resolutions) {
+      if (resolution.kind !== 'chosen') continue;
+      const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
+        .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
+      if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
+    }
+    return { result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts };
   }
 
   private async openCaller(deadline: RouteDeadline): Promise<OpenedCaller> {
@@ -663,13 +792,15 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     plans: readonly PhasePlan[],
     args: GateArgs,
     caller: OpenedCaller,
-    mode: DispatchMode,
+    callerMode: DispatchMode,
     outcomes: OutcomeFigureLookup,
     deadline: RouteDeadline,
+    budget?: { remaining: number },
   ): Promise<{
     readonly outcome: ModelRequestOutcome | null;
     readonly context: PassContext;
   }> {
+    const mode = callerMode === 'model' && budget?.remaining === 0 ? 'ranking' : callerMode;
     const sendable = mode === 'ranking' ? [] : plans.filter(isSendable);
     sendable.sort((a, b) =>
       Number(laneQuestion(b).primaryCount >= MIN_OPTIONS_PER_PHASE) -
@@ -685,6 +816,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       send.length > 0 &&
       (caller.kind === 'system-one' || caller.kind === 'structured')
     ) {
+      if (budget) budget.remaining--;
       outcome = await this.requestWithinDeadline(caller, deadline, (dispatch) => runLaneRequest({
         provider:
           caller.kind === 'structured' ? 'structuredOutput' : caller.provider,

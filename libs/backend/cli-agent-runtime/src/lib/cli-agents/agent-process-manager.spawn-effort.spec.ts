@@ -5,6 +5,7 @@ import { AgentMessageRouter } from './agent-message-router.service';
 import { AgentOutputBuffer } from './agent-output-buffer.service';
 import { AgentProcessManager } from './agent-process-manager.service';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
+import type { TrustedSpawnRouteFacts } from './lane-spawn-policy';
 import type { CliCommandOptions, SdkHandle } from './cli-adapters/cli-adapter.interface';
 import { LaneCompletionNotifier } from './lane-completion-notifier.service';
 
@@ -19,8 +20,8 @@ const request = {
     routeId: 'route',
     phaseId: 'phase',
     laneId: 'codex',
-    model: 'test-model',
-    effort: 'max',
+    model: 'route-model',
+    effort: 'high',
     source: 'ranking',
     decisionModel: null,
     proposalConfidence: null,
@@ -141,6 +142,54 @@ describe('spawn failure after admission (V4)', () => {
 });
 
 describe('native spawn effort and session evidence', () => {
+  it('applies the same blocked-route model check in preview and execution', async () => {
+    const f = fixture();
+    const routeFacts = { ...request.routeFacts, model: 'mimo-v2.6-flash-free' };
+    const spawn = { ...request, model: undefined, routeFacts };
+    try {
+      await expect(f.manager.prepareSdkHandleSpawn(spawn)).rejects.toThrow('is blocked for lanes');
+      await expect(f.manager.spawn(spawn)).rejects.toThrow('is blocked for lanes');
+      expect(f.runSdk).not.toHaveBeenCalled();
+    } finally {
+      await f.manager.disposeAll();
+    }
+  });
+
+  it.each([
+    ['advise', 'route', 'route', 'route-model', 'max'],
+    ['off', 'cli-default', 'none', undefined, null],
+  ] as const)('uses %s policy to select adapter options and outcome sources', async (policy, modelSource, effortSource, model, effort) => {
+    const f = fixture();
+    const routeFacts: TrustedSpawnRouteFacts = {
+      ...request.routeFacts,
+      model: 'route-model',
+      effort: 'display-only',
+      routedEffort: 'max',
+      spawnRoutingPolicy: policy,
+    };
+    const spawn = { ...request, model: undefined, effort: undefined, routeFacts };
+    const error = new Error('SDK failed after admission');
+    f.runSdk.mockRejectedValue(error);
+    const ticket = f.manager.beginSpawn(spawn);
+    f.manager.markSpawnReplied(ticket);
+
+    try {
+      await expect(f.manager.executeSpawn(ticket, spawn)).rejects.toBe(error);
+      expect(f.nativeEfforts).toHaveBeenCalledWith('codex', model);
+      expect(f.runSdk).toHaveBeenCalledWith(expect.objectContaining({ model, modelSource }));
+      expect(f.manager.getStatus(ticket.agentId)).toMatchObject({
+        modelSource, spawnEffort: { source: effortSource, sent: effort },
+      });
+      await f.signal.mock.results[0].value;
+      expect(f.recordLaneCompletion).toHaveBeenCalledWith(
+        expect.objectContaining({ modelSource, effortSource, routedModel: 'route-model', routedEffort: 'max' }),
+        { brief: request.task },
+      );
+    } finally {
+      await f.manager.disposeAll();
+    }
+  });
+
   it.each(['completed', 'stopped'] as const)('captures the session when the turn is %s', async (status) => {
     const f = fixture();
     const abort = new AbortController();

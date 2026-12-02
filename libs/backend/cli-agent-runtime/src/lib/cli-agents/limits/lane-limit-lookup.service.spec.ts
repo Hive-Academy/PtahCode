@@ -18,7 +18,7 @@ import type {
   PlanLimitLedgerOwnerSnapshot,
   PlanOwnerTarget,
 } from '@ptah-extension/auth-providers';
-import { LaneOwnerResolver } from './lane-owner.resolver';
+import { copilotLaneOwner, LaneOwnerResolver } from './lane-owner.resolver';
 import {
   LaneLimitLookupService,
   laneRouteFingerprint,
@@ -118,6 +118,93 @@ describe('list-only CLI fallback and no-source CLIs', () => {
   });
 });
 describe('LaneLimitLookupService', () => {
+  it('uses empty synthetic evidence for the shared unknown Copilot owner', async () => {
+    const shared = copilotLaneOwner();
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    h.rules.resolveOwnerForLane.mockResolvedValue(shared);
+    h.ledger.snapshotFor.mockImplementation(() => {
+      throw new Error('shared Copilot owner must not reach the ledger');
+    });
+
+    const results = await h.service.lookup([
+      { cli: 'copilot' },
+      { cli: 'copilot', quotaOwner: shared },
+    ]);
+
+    for (const result of results) {
+      expect(result.snapshot).toMatchObject({ status: 'no-usage-source', ownerEvidence: [] });
+      expect(result.owner?.key).not.toBe(shared.key);
+      expect(result.state.state).toBe('unknown');
+    }
+    expect(h.ledger.snapshotFor).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a no-meter mark only for the supplied, resolved or remembered owner', async () => {
+    const marked = owner('copilot-cli', 'account', 'a');
+    const other = owner('copilot-cli', 'account', 'b');
+    const markedRun = owner('copilot-cli', 'unknown', 'run1');
+    const otherRun = owner('copilot-cli', 'unknown', 'run2');
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    const now = Date.now();
+    h.ledger.snapshotFor.mockImplementation((key) => {
+      const owner = [marked, markedRun].find((candidate) => candidate.key === key);
+      return owner && {
+        owner,
+        windows: [],
+        ownerEvidence: [{
+          observedAt: now,
+          source: 'error-derived',
+          resetsAt: now + 60_000,
+        }],
+      };
+    });
+    h.rules.resolveOwnerForLane.mockResolvedValue(otherRun);
+    h.rules.lastLaneOwner.mockReturnValue(marked);
+
+    const results = await h.service.lookup([
+      { cli: 'copilot', quotaOwner: marked },
+      { cli: 'copilot', quotaOwner: other },
+      { cli: 'copilot', quotaOwner: markedRun },
+      { cli: 'copilot', quotaOwner: otherRun },
+      { cli: 'copilot' },
+    ]);
+    expect(results.map((result) => result.snapshot?.status)).toEqual(
+      Array(5).fill('no-usage-source'),
+    );
+    expect(results.map((result) => result.state.state)).toEqual(
+      ['at-limit', 'unknown', 'at-limit', 'unknown', 'at-limit'],
+    );
+    expect(h.rules.lastLaneOwner).toHaveBeenCalledWith({ cli: 'copilot' });
+
+    h.rules.resolveOwnerForLane.mockResolvedValue(marked);
+    h.rules.lastLaneOwner.mockReturnValue(other);
+    const [resolved] = await h.service.lookup([{ cli: 'copilot' }]);
+    expect(resolved.owner).toEqual(marked);
+    expect(resolved.state.state).toBe('at-limit');
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('applies a recorded failure to its pool and leaves the sibling pool unmarked', async () => {
+    const now = Date.now();
+    const h = createHarness(async (target) => ({
+      ...snapshot(target.ownerRef),
+      ownerEvidence: [{
+        observedAt: now,
+        source: 'error-derived',
+        modelScope: 'antigravity/gemini',
+        resetsAt: now + 60_000,
+      }],
+    }));
+
+    const [gemini, claude] = await h.service.lookup([
+      { cli: 'antigravity', model: 'gemini-2.5-pro' },
+      { cli: 'antigravity', model: 'claude-sonnet-4.5' },
+    ]);
+
+    expect(gemini.state.state).toBe('at-limit');
+    expect(claude.state.state).toBe('unknown');
+  });
+
   it('honors remembered pool evidence until reset', async () => {
     const now = Date.now();
     const h = createHarness(async () => ({ ...snapshot(ANTIGRAVITY), ownerEvidence: [{ source: 'error-derived', observedAt: now, resetsAt: now + 60000, modelScope: 'claude-gpt' }] }));

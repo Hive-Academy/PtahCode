@@ -1,6 +1,9 @@
 import type { EffortSupport } from '../lane-native-values.types';
 import type { OutcomeTaskKind } from '../lane-outcome.types';
 
+import type { AgentRoutingBypass } from '../routing-bypass.types';
+import type { LaneLimitState } from '../../utils/plan-limits/lane-state';
+
 export type AgentGetRoutingEvidenceParams = Record<string, never>;
 export interface AgentRoutingFunnel {
   readonly spawned: number;          // unique runs in the window
@@ -44,6 +47,14 @@ export interface AgentRoutingEvidenceModel {
   readonly keys: readonly AgentRoutingEvidenceKey[];
 }
 
+export interface AgentRoutingEvidencePool {
+  readonly poolKey: string;
+  readonly label: string;
+  readonly state: LaneLimitState;
+  readonly usedPercent: number | null;
+  readonly resetAt: number | null;
+}
+
 export interface AgentRoutingEvidenceLane {
   readonly laneId: string;
   readonly family: string;
@@ -53,6 +64,12 @@ export interface AgentRoutingEvidenceLane {
     readonly lastOkAt: number | null;
     readonly modelCount: number;
   };
+  /**
+   * Present only when the lane reports two or more model pools. Absent for a single-pool lane
+   * and also when the quota lookup failed or timed out; consumers must not read absence as
+   * "single pool".
+   */
+  readonly pools?: readonly AgentRoutingEvidencePool[];
   readonly models: readonly AgentRoutingEvidenceModel[];
 }
 
@@ -77,5 +94,6 @@ export interface AgentGetRoutingEvidenceResult {
   readonly lanes: readonly AgentRoutingEvidenceLane[];
   /** Includes historical lanes with runs in the window, even without a current catalog. */
   readonly laneFunnels: readonly AgentRoutingLaneFunnel[];
+  readonly bypass: AgentRoutingBypass | null;
   readonly decisionModels: readonly AgentRoutingDecisionModelEvidence[];
 }

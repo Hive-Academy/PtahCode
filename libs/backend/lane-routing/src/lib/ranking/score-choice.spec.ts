@@ -80,8 +80,16 @@ function matrix(values: Readonly<Record<string, ValueMatrixCell>> = {}): ScoreMa
 }
 
 describe('model and effort choices', () => {
-  it.each([[7, LANE_DEFAULT_MODEL, 'medium'], [8, 'candidate', 'high']] as const)(
-    'requires more than the closeness band with %i successes (system CLI)',
+  it('promotes an own seed profile over the sentinel in both ranking modes', () => {
+    const priors = matrix({ [FAMILY_PROFILE_MODEL]: value('user', 66), candidate: value('seed', 90) });
+    const input: ScoreInput = { candidate: CODEX, models: [model('candidate', ['high'])] };
+    // plan-part-GHI.md H3 allows a listed model with a usable phase seed in both modes.
+    expect(score(input, 'implement', priors).model).toBe('candidate');
+    expect(score({ ...input, choice: choice([]) }, 'implement', priors).model).toBe('candidate');
+  });
+
+  it.each([[7, 'configured', 'medium'], [8, 'candidate', 'high']] as const)(
+    'requires more than the closeness band with %i successes against a configured fallback',
     (count, expectedModel, expectedEffort) => {
       const priors = matrix({
         [FAMILY_PROFILE_MODEL]: value('user', 66),
@@ -89,9 +97,10 @@ describe('model and effort choices', () => {
       });
       const input: ScoreInput = {
         candidate: CODEX,
+        // plan-part-GHI.md H3 bypasses the band only when it would leave a sentinel.
+        configuredModel: { id: 'configured', provenance: 'configured' },
         models: [model('candidate', ['high'])],
       };
-      expect(score(input, 'implement', priors).model).toBe(LANE_DEFAULT_MODEL);
       const result = score({
         ...input,
         choice: choice([
@@ -106,7 +115,7 @@ describe('model and effort choices', () => {
     },
   );
 
-  it('keeps the configured default and tier-table effort without local evidence', () => {
+  it('uses the same prior-only promotion and keeps policy effort without local evidence', () => {
     const input: ScoreInput = {
       candidate: CODEX,
       configuredModel: { id: 'selected', provenance: 'configured' },
@@ -114,6 +123,7 @@ describe('model and effort choices', () => {
     };
     const priors = matrix({ selected: value('seed', 60), other: value('seed', 90) });
     const before = score(input, 'implement', priors);
+    expect(before).toMatchObject({ model: 'other', provenance: 'reported', total: 95 });
     expect(score({ ...input, choice: choice([]) }, 'implement', priors)).toMatchObject({
       model: before.model,
       provenance: before.provenance,

@@ -15,6 +15,7 @@ import type {
   QuotaOwnerRef,
 } from '../../types/plan-limit.types';
 import type { ProviderAccountUsageStatus } from '../../types/rpc/rpc-providers.types';
+import { MODEL_POOLS, modelPoolKeyForModel, modelPoolKeyForScope, modelPoolKeys, normalizeModelPoolWindow } from './model-pools';
 import {
   activeEstimatedExhaustion,
   activeWindowExhaustion,
@@ -65,10 +66,11 @@ function normaliseScope(scope: string | null | undefined): string | undefined {
 export function windowModelScope(window: {
   readonly key: PlanWindowKey;
   readonly modelScope?: string;
+  readonly group?: string;
 }): string | undefined {
   const declared = normaliseScope(window.modelScope);
   if (declared !== undefined) return declared;
-  return window.key.startsWith(WEEKLY_MODEL_PREFIX)
+  return window.group === undefined && window.key.startsWith(WEEKLY_MODEL_PREFIX)
     ? normaliseScope(window.key.slice(WEEKLY_MODEL_PREFIX.length))
     : undefined;
 }
@@ -122,6 +124,8 @@ export interface ApplicableLimits {
   readonly windows: readonly PlanLimitWindow[];
   readonly ownerEvidence: readonly OwnerLimitEvidence[];
   readonly cooldown?: PlanLimitCooldown;
+  /** Per-pool limits when the requested model could not be resolved. */
+  readonly poolAlternatives?: readonly (ApplicableLimits & Pick<LanePoolState, 'poolKey' | 'label'>)[];
 }
 
 function hasModelScopedLimits(
@@ -143,15 +147,78 @@ export function applicableLimits(
   owner: PlanLimitOwnerSnapshot,
   modelScope: string | null | undefined,
 ): ApplicableLimits {
+  const providerId = owner.owner.providerId;
+  const poolKeys = modelPoolKeys(providerId);
+  if (poolKeys.length === 0) return limitsForScope(owner, modelScope);
+
+  const normalized = {
+    ...owner,
+    windows: owner.windows.map((window) => normalizeModelPoolWindow(providerId, window)),
+    ownerEvidence: owner.ownerEvidence.map((mark) => {
+      const modelScope = modelPoolKeyForScope(providerId, mark.modelScope);
+      return modelScope === undefined ? mark : { ...mark, modelScope };
+    }),
+  };
+  const hasPoolEvidence =
+    normalized.windows.some((window) => poolKeys.includes(windowModelScope(window) ?? '')) ||
+    normalized.ownerEvidence.some((mark) => poolKeys.includes(normaliseScope(mark.modelScope) ?? ''));
+  if (!hasPoolEvidence) return limitsForScope(normalized, modelScope);
+
+  const scope = normaliseScope(modelScope);
+  const poolKey = modelPoolKeyForScope(providerId, scope) ??
+    modelPoolKeyForModel(providerId, scope);
+  if (poolKey !== undefined) return limitsForScope(normalized, modelScope, poolKey);
+
+  return {
+    ...limitsForScope(normalized, modelScope),
+    poolAlternatives: Object.entries(MODEL_POOLS[providerId] ?? {}).map(([poolKey, pool]) => ({
+      ...limitsForScope(normalized, modelScope, poolKey),
+      poolKey,
+      label: pool.label,
+    })),
+  };
+}
+
+/** Classify against the lane's quota owner, including the per-pool fallback. */
+export function classifyOwnerModelLimits(
+  expectedOwner: QuotaOwnerRef,
+  snapshot: PlanLimitOwnerSnapshot | undefined,
+  modelId: string | null | undefined,
+  ctx: LaneStateContext,
+): LaneStateResult {
+  const matches = snapshot && (
+    expectedOwner === snapshot.owner || ownerRelation(expectedOwner, snapshot.owner) === 'same'
+  );
+  return classifyLaneState(matches ? applicableLimits(snapshot, modelId) : undefined, ctx);
+}
+
+function limitsForScope(
+  owner: PlanLimitOwnerSnapshot,
+  modelScope: string | null | undefined,
+  poolKey?: string,
+): ApplicableLimits {
+  const scope = normaliseScope(modelScope);
+  const applies = (limitScope: string | undefined): boolean =>
+    appliesToScope(limitScope, scope) || limitScope === poolKey;
   return {
     status: owner.status,
     windowSetEstablished: owner.windowSetEstablished,
     modelScopeUnresolved:
-      normaliseScope(modelScope) === undefined && hasModelScopedLimits(owner),
-    windows: applicableWindows(owner, modelScope),
-    ownerEvidence: applicableOwnerEvidence(owner, modelScope),
+      scope === undefined && (
+        poolKey === undefined ? hasModelScopedLimits(owner) : hasLegacyScopedLimits(owner)
+      ),
+    windows: owner.windows.filter((window) => applies(windowModelScope(window))),
+    ownerEvidence: owner.ownerEvidence.filter((evidence) => applies(normaliseScope(evidence.modelScope))),
     cooldown: owner.cooldown,
   };
+}
+
+function hasLegacyScopedLimits(owner: PlanLimitOwnerSnapshot): boolean {
+  const poolKeys = modelPoolKeys(owner.owner.providerId);
+  const legacy = (scope: string | undefined): boolean =>
+    scope !== undefined && !poolKeys.includes(scope);
+  return owner.windows.some((window) => legacy(windowModelScope(window))) ||
+    owner.ownerEvidence.some((mark) => legacy(normaliseScope(mark.modelScope)));
 }
 
 /** Lane state, design §2.2: mutually exclusive, evaluated in this order. */
@@ -214,6 +281,12 @@ export interface LaneStateResult {
   readonly reasons: readonly LaneStateReason[];
   /** Every applicable window with its state, in snapshot order. */
   readonly windows: readonly ClassifiedWindow[];
+  readonly poolAlternatives?: readonly LanePoolState[];
+}
+
+export interface LanePoolState extends LaneStateResult {
+  readonly poolKey: string;
+  readonly label: string;
 }
 
 /** Lane context: the window context plus a failed lookup, if any. */
@@ -315,6 +388,17 @@ export function classifyLaneState(
   limits: ApplicableLimits | undefined,
   ctx: LaneStateContext,
 ): LaneStateResult {
+  if (limits?.poolAlternatives?.length) {
+    const poolAlternatives = limits.poolAlternatives.map((pool): LanePoolState => ({
+      ...classifyLaneState(pool, ctx),
+      poolKey: pool.poolKey,
+      label: pool.label,
+    }));
+    const worst = poolAlternatives.reduce((current, next) =>
+      laneStateSeverity[next.state] > laneStateSeverity[current.state] ? next : current,
+    );
+    return { state: worst.state, reasons: worst.reasons, windows: worst.windows, poolAlternatives };
+  }
   if (limits === undefined) {
     const reasons: LaneStateReason[] =
       ctx.lookupFailure !== undefined
@@ -360,6 +444,13 @@ export function classifyLaneState(
     ? { state: 'confirmed-room', reasons, windows }
     : { state: 'unknown', reasons, windows };
 }
+
+const laneStateSeverity: Record<LaneLimitState, number> = {
+  'confirmed-room': 0,
+  unknown: 1,
+  'near-limit': 2,
+  'at-limit': 3,
+};
 
 /** Lanes grouped for the "Alternatives by limit state" section (design §5). */
 export interface LaneAlternatives<T> {

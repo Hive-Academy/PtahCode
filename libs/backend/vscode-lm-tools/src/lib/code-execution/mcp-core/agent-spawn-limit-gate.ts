@@ -9,7 +9,12 @@
  * spawn's own error stays the answer. Pure; no static string names a vendor.
  */
 import {
+  classifyOwnerModelLimits,
+  FRESHNESS_MS,
   formatToolInstant,
+  modelPoolKeyForModel,
+  NEAR_LIMIT_PERCENT,
+  type SpawnRoutingAlternative,
   type CliDetectionResult,
 } from '@ptah-extension/shared';
 import {
@@ -44,6 +49,12 @@ export type SpawnGateVerdict =
       readonly block: LaneBlock;
     };
 
+export interface SpawnLimitModelOptions {
+  readonly model?: string;
+  /** Catalog-backed alternative returned by the host ranker. */
+  readonly alternative?: SpawnRoutingAlternative | null;
+}
+
 const CLEAR: SpawnGateVerdict = { kind: 'clear' };
 
 /** The gate's decision for the lane a spawn request names. */
@@ -51,6 +62,7 @@ export function spawnGateVerdict(
   limits: readonly AgentLimit[] | LimitLookupPending | undefined,
   target: AgentLimitTarget | undefined,
   now: number,
+  model?: string,
 ): SpawnGateVerdict {
   if (!target) return CLEAR;
   if (limits === LIMIT_LOOKUP_PENDING) {
@@ -59,8 +71,13 @@ export function spawnGateVerdict(
   if (!limits) {
     return { kind: 'unknown', reason: 'limit lookup failed' };
   }
-  const limit = findAgentLimit(limits, target);
-  if (!limit || !limit.row.installed || limit.row.disabled) return CLEAR;
+  const found = findAgentLimit(limits, target);
+  if (!found || !found.row.installed || found.row.disabled) return CLEAR;
+  const limit = model && found.owner && found.snapshot
+    ? { ...found, state: classifyOwnerModelLimits(found.owner, found.snapshot, model, {
+        now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
+      }) }
+    : found;
   const block = laneBlock(limit, now);
   if (block) return { kind: 'blocked', limit, block };
   return limit.state.state === 'unknown'
@@ -127,6 +144,7 @@ export async function evaluateSpawnLimitGate(
   startTargetLookup: (
     namedTarget: AgentLimitTarget,
   ) => Promise<readonly AgentLimit[] | undefined>,
+  options: SpawnLimitModelOptions = {},
 ): Promise<EvaluatedSpawnGate> {
   const preLookup = target ? startTargetLookup(target) : undefined;
   const settlement = preLookup ? trackLimitLookup(preLookup) : undefined;
@@ -135,7 +153,7 @@ export async function evaluateSpawnLimitGate(
     : undefined;
   const now = Date.now();
   const verdict = preLimits
-    ? spawnGateVerdict(preLimits, target, now)
+    ? spawnGateVerdict(preLimits, target, now, options.model)
     : undefined;
   const resolveLimits = (
     startLookup: () => Promise<readonly AgentLimit[] | undefined>,
@@ -158,7 +176,7 @@ export async function evaluateSpawnLimitGate(
     return {
       forced: false,
       refusal: {
-        text: formatSpawnRefusal(preLimits, verdict, now),
+        text: formatSpawnRefusal(preLimits, verdict, now, options),
         verdict,
       },
       resolveLimits,
@@ -177,6 +195,7 @@ export function formatSpawnRefusal(
   limits: readonly AgentLimit[],
   verdict: Extract<SpawnGateVerdict, { kind: 'blocked' }>,
   now: number,
+  options: SpawnLimitModelOptions = {},
 ): string {
   const { limit, block } = verdict;
   const reset =
@@ -191,7 +210,21 @@ export function formatSpawnRefusal(
     targetRowKey: targetRowKey(limit.row),
     now,
   });
-  return `${refusal}\n\n${alternatives}`;
+  const { alternative, model } = options;
+  const owner = limit.owner;
+  const laneId = limit.row.ptahCliId ?? limit.row.cli;
+  if (!owner || alternative?.laneId !== laneId || !alternative.model) {
+    return `${refusal}\n\n${alternatives}`;
+  }
+  const blockedPool = modelPoolKeyForModel(owner.providerId, model);
+  const siblingPool = modelPoolKeyForModel(owner.providerId, alternative.model);
+  const sibling = blockedPool && siblingPool && blockedPool !== siblingPool &&
+    classifyOwnerModelLimits(owner, limit.snapshot, alternative.model, {
+      now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
+    }).state === 'confirmed-room'
+    ? `Retry this lane with "model": ${JSON.stringify(alternative.model)}.\n\n`
+    : '';
+  return `${refusal}\n\n${sibling}${alternatives}`;
 }
 
 /**
