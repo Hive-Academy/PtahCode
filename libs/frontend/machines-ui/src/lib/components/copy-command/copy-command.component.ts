@@ -5,12 +5,13 @@ import {
   DestroyRef,
   inject,
   input,
-  signal,
+  linkedSignal,
 } from '@angular/core';
 import { Check, Copy, LucideAngularModule } from 'lucide-angular';
 import { PtahButtonDirective } from '@ptah-extension/ui';
 
-const COPIED_FEEDBACK_MS = 2000;
+const COPY_FEEDBACK_MS = 2000;
+type CopyFeedback = '' | 'Copied' | 'Copy failed';
 
 /**
  * A command in a mono box with a Copy button (design 4.2, 4.4). The command
@@ -40,36 +41,60 @@ const COPIED_FEEDBACK_MS = 2000;
         (click)="copy()"
       >
         <lucide-angular
-          [img]="copied() ? CheckIcon : CopyIcon"
+          [img]="feedback() === 'Copied' ? CheckIcon : CopyIcon"
           class="h-3.5 w-3.5"
           aria-hidden="true"
         />
-        {{ copied() ? 'Copied' : 'Copy' }}
+        {{ feedback() || 'Copy' }}
       </button>
+      <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {{ feedback() }}
+      </span>
     </div>
   `,
 })
 export class CopyCommandComponent {
   private readonly clipboard = inject(Clipboard);
+  private readonly destroyRef = inject(DestroyRef);
 
   public readonly command = input.required<string>();
   /** Accessible name prefix of the button. */
   public readonly label = input('Copy command');
 
-  protected readonly copied = signal(false);
+  protected readonly feedback = linkedSignal<string, CopyFeedback>({
+    source: this.command,
+    computation: () => '',
+  });
   protected readonly CopyIcon = Copy;
   protected readonly CheckIcon = Check;
 
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private attempt = 0;
 
   public constructor() {
-    inject(DestroyRef).onDestroy(() => clearTimeout(this.timer));
+    this.destroyRef.onDestroy(() => clearTimeout(this.timer));
   }
 
-  protected copy(): void {
-    if (!this.clipboard.copy(this.command())) return;
-    this.copied.set(true);
+  protected async copy(): Promise<void> {
+    const command = this.command();
+    const attempt = ++this.attempt;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.copied.set(false), COPIED_FEEDBACK_MS);
+    this.feedback.set('');
+
+    let copied = false;
+    try {
+      copied = await this.clipboard.copy(command);
+    } catch {
+      // A clipboard error may contain the copied text.
+    }
+    if (
+      this.destroyRef.destroyed ||
+      attempt !== this.attempt ||
+      command !== this.command()
+    )
+      return;
+
+    this.feedback.set(copied ? 'Copied' : 'Copy failed');
+    this.timer = setTimeout(() => this.feedback.set(''), COPY_FEEDBACK_MS);
   }
 }

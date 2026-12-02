@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { MIGRATIONS, SqliteConnectionService, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_STAGE_USAGE_RUNS_MAX } from '@ptah-extension/review-contracts';
-import type { ReviewQueueHead } from '../review-queue.service';
+import type { ReviewQueueClaim, ReviewQueueHead } from '../review-queue.service';
 import type { ReviewLaneRunUsage } from '../lanes/review-lane-usage';
 import { SqliteReviewRepository } from './sqlite-review.repository';
 
@@ -18,7 +18,7 @@ function setup() {
   const migration = MIGRATIONS.find((entry) => entry.version === 65);
   if (!migration?.sql) throw new Error('Review migration missing');
   db.exec(migration.sql);
-  for (const version of [66, 67, 68, 69]) {
+  for (const version of [66, 67, 68, 69, 74, 83]) {
     const next = MIGRATIONS.find((entry) => entry.version === version);
     if (!next?.sql) throw new Error(`Review migration ${version} missing`);
     db.exec(next.sql);
@@ -28,6 +28,11 @@ function setup() {
   const connection = new SqliteConnectionService(':memory:', logger);
   Object.defineProperty(connection, 'db', { value: db });
   return { db, repository: new SqliteReviewRepository(connection, logger) };
+}
+
+function requireClaim(claim: ReviewQueueClaim | null): ReviewQueueClaim {
+  if (!claim) throw new Error('Expected a review claim');
+  return claim;
 }
 
 describe('SqliteReviewRepository', () => {
@@ -78,9 +83,9 @@ describe('SqliteReviewRepository', () => {
     try {
       const old = head(1, 'a');
       const attempt = await repository.enqueueDiscovered(old, at(0));
-      const claim = await repository.claimNext('worker', at(1), at(10000));
+      const claim = requireClaim(await repository.claimNext('worker', at(1), at(10000)));
       expect(claim?.attemptId).toBe(attempt.attemptId);
-      await repository.release(attempt.attemptId, 'worker', 'succeeded', at(2));
+      await repository.release(attempt.attemptId, claim.lease.owner, 'succeeded', at(2));
       await repository.enqueueDiscovered(head(1, 'b'), at(3));
       const now = Date.UTC(2026, 0, 1);
       db.prepare(`INSERT INTO review_findings (finding_id, repo_id, pr_number, path, category, status, severity,
@@ -122,30 +127,43 @@ describe('SqliteReviewRepository', () => {
     const { db, repository } = setup();
     try {
       const old = await repository.enqueueDiscovered(head(1, 'a'), at(0));
-      await repository.claimNext('worker', at(1), at(100));
+      const claim = requireClaim(await repository.claimNext('worker', at(1), at(100)));
       await repository.saveStage({ attemptId: old.attemptId, stage: 'checks', ordinal: 0, state: 'running', startedAt: at(1), endedAt: null,
         outcome: null, errorSummary: null, artifactHash: null, artifactPath: null });
       const next = await repository.enqueueDiscovered(head(1, 'b'), at(2));
       expect(next.headSha).toBe('b'.repeat(40));
-      expect((await repository.getAttempt(old.attemptId))?.state).toBe('cancelled');
+      expect(await repository.getAttempt(old.attemptId)).toMatchObject({
+        state: 'cancelled', generation: 0, targetGeneration: 1, targetHeadSha: next.headSha,
+      });
       expect(db.prepare('SELECT result_status FROM review_attempts WHERE attempt_id = ?').get(old.attemptId))
         .toEqual({ result_status: 'superseded' });
       expect((await repository.getStages(old.attemptId))[0].state).toBe('interrupted');
-      expect(await repository.heartbeat(old.attemptId, 'worker', at(3), at(100))).toBe(false);
+      expect(await repository.heartbeat(old.attemptId, claim.lease.owner, at(3), at(100))).toBe(false);
     } finally { db.close(); }
   });
 
-  it('claims the newest head and leaves one active claim per PR', async () => {
+  it('claims FIFO with a database-wide cap and one running attempt per PR', async () => {
     const { db, repository } = setup();
     try {
-      await repository.enqueueDiscovered(head(1, 'a'), at(0));
-      const newest = await repository.enqueueDiscovered(head(2, 'b'), at(1));
-      expect((await repository.claimNext('one', at(2), at(100)))?.attemptId).toBe(newest.attemptId);
-      await repository.enqueueManual(head(2, 'b'), 'manual-1', at(3));
-      expect((await repository.claimNext('two', at(4), at(100)))?.prNumber).toBe(1);
+      const second = await repository.enqueueManual(head(2, 'b'), 'b', at(0));
+      const first = await repository.enqueueManual(head(1, 'a'), 'a', at(0));
+      await repository.enqueueManual(head(1, 'a'), 'a-later', at(1));
+      const third = await repository.enqueueManual(head(3, 'c'), 'c', at(2));
+      const claims = await Promise.all([
+        repository.claimNext('one', at(3), at(100), 1),
+        repository.claimNext('two', at(3), at(100), 1),
+      ]);
+      const one = requireClaim(claims[0]);
+      expect(one.attemptId).toBe(first.attemptId);
+      expect(claims[1]).toBeNull();
+      const two = requireClaim(await repository.claimNext('one', at(4), at(100)));
+      expect(two.attemptId).toBe(second.attemptId);
+      expect(two.lease.owner).not.toBe(one.lease.owner);
       expect(await repository.claimNext('three', at(5), at(100))).toBeNull();
-      expect(await repository.release(newest.attemptId, 'wrong', 'succeeded', at(6))).toBe(false);
-      expect(await repository.heartbeat(newest.attemptId, 'wrong', at(6), at(100))).toBe(false);
+      expect(await repository.release(first.attemptId, two.lease.owner, 'succeeded', at(6))).toBe(false);
+      expect(await repository.heartbeat(first.attemptId, two.lease.owner, at(6), at(100))).toBe(false);
+      expect(await repository.release(second.attemptId, two.lease.owner, 'succeeded', at(6))).toBe(true);
+      expect((await repository.claimNext('three', at(7), at(100)))?.attemptId).toBe(third.attemptId);
     } finally { db.close(); }
   });
 
@@ -165,15 +183,145 @@ describe('SqliteReviewRepository', () => {
     } finally { db.close(); }
   });
 
-  it('activates a previously seen SHA and queues a fresh attempt after a force-push back', async () => {
+  it('retargets all queued intents in place and allocates unused numbers on a repeated SHA', async () => {
     const { db, repository } = setup();
     try {
-      const first = await repository.enqueueDiscovered(head(1, 'a'), at(0));
-      await repository.enqueueDiscovered(head(1, 'b'), at(1));
-      const returned = await repository.enqueueDiscovered(head(1, 'a'), at(2));
-      expect(returned.attemptId).not.toBe(first.attemptId);
-      expect((await repository.claimNext('owner', at(3), at(100)))?.attemptId).toBe(returned.attemptId);
-      expect(db.prepare(`SELECT head_sha FROM review_heads WHERE state = 'active'`).get()).toEqual({ head_sha: 'a'.repeat(40) });
+      const original = head(1, 'a');
+      const historical = await repository.enqueueDiscovered(original, at(0));
+      const claim = requireClaim(await repository.claimNext('owner', at(1), at(100)));
+      await repository.release(historical.attemptId, claim.lease.owner, 'succeeded', at(2));
+      const first = await repository.enqueueDiscovered(head(1, 'b'), at(3));
+      const manual = await repository.enqueueManual(head(1, 'b'), 'manual', at(4), false);
+      const returned = await repository.enqueueDiscovered(original, at(5));
+      expect(returned).toMatchObject({ attemptId: first.attemptId, headSha: original.headSha, generation: 1, firstQueuedAt: at(3) });
+      expect(await repository.getAttempt(first.attemptId)).toMatchObject({ attemptNumber: 1 });
+      expect(await repository.getAttempt(manual.attemptId)).toMatchObject({
+        attemptNumber: 2, headSha: original.headSha, generation: 1, firstQueuedAt: at(3),
+      });
+      expect(await repository.enqueueDiscovered(original, at(6))).toEqual(returned);
+      expect(db.prepare('SELECT COUNT(*) AS count FROM review_attempts').get()).toEqual({ count: 3 });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('coalesces polling into a manual intent while preserving the requested mode', async () => {
+    const { db, repository } = setup();
+    try {
+      const target = head(1, 'a');
+      const manual = await repository.enqueueManual(target, 'manual', at(0), false);
+      expect(await repository.enqueueDiscovered(target, at(1))).toEqual({ ...manual, skipped: true });
+      expect(await repository.enqueueDiscovered(head(1, 'b'), at(2))).toMatchObject({
+        attemptId: 'manual', firstQueuedAt: at(0), generation: 1, dryRun: false,
+      });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM review_attempts').get()).toEqual({ count: 1 });
+    } finally { db.close(); }
+  });
+
+  it('recovers an expired lease onto a pending target and fences a prior lease and generation', async () => {
+    const { db, repository } = setup();
+    try {
+      const original = await repository.enqueueDiscovered(head(1, 'a'), at(0));
+      const old = requireClaim(await repository.claimNext('same-host', at(1), at(10)));
+      await repository.saveCheckpoint(original.attemptId, 'checks', 0, { version: 1 });
+      // Phase B can leave a requested target on a running row. Model an interrupted worker with that state.
+      db.prepare("UPDATE review_heads SET state = 'superseded'").run();
+      db.prepare(`INSERT INTO review_heads (repo_id, pr_number, head_sha, state, discovered_at)
+        VALUES ('hive-academy/ptahcode', 1, ?, 'active', 2)`).run(head(1, 'b').headSha);
+      db.prepare('UPDATE review_attempts SET target_head_sha = ?, target_generation = 1').run(head(1, 'b').headSha);
+      expect(await repository.release(original.attemptId, old.lease.owner, 'succeeded', at(3), { generation: 0 })).toBe(false);
+      expect(await repository.reconcileExpiredLeases(at(10))).toBe(1);
+      const current = requireClaim(await repository.claimNext('same-host', at(11), at(100)));
+      expect(current).toMatchObject({ attemptId: original.attemptId, firstQueuedAt: at(0), generation: 1, headSha: head(1, 'b').headSha });
+      expect(current.lease.owner).not.toBe(old.lease.owner);
+      expect(await repository.getCheckpoint(original.attemptId, 'checks', 0)).toBeNull();
+      expect(await repository.heartbeat(original.attemptId, old.lease.owner, at(12), at(100))).toBe(false);
+      expect(await repository.release(original.attemptId, old.lease.owner, 'succeeded', at(12))).toBe(false);
+      expect(await repository.release(original.attemptId, current.lease.owner, 'succeeded', at(12), { generation: 0 })).toBe(false);
+      expect(await repository.release(original.attemptId, current.lease.owner, 'succeeded', at(12), { generation: 1 })).toBe(true);
+    } finally { db.close(); }
+  });
+
+  it.each([
+    { rateLimitDueAt: undefined, secondDue: 2_400_003 },
+    { rateLimitDueAt: at(3_000_000), secondDue: 3_000_000 },
+  ])('reclaims a delayed retry at $secondDue and stops at the retry limit', async ({ rateLimitDueAt, secondDue }) => {
+    const { db, repository } = setup();
+    try {
+      const target = head(1, 'a');
+      const original = await repository.enqueueDiscovered(target, at(0));
+      const options = { generation: 0, failure: { stage: 'context', code: 'github-rate-limit', message: 'Retry later' } } as const;
+      const first = requireClaim(await repository.claimNext('host', at(1), at(1_000)));
+      await repository.saveCheckpoint(original.attemptId, 'checks', 0, { version: 1 });
+      expect(await repository.requeue(original.attemptId, first.lease.owner, at(2), options)).toBe('requeued');
+      expect(await repository.claimNext('host', at(600_001), at(800_000))).toBeNull();
+      const second = requireClaim(await repository.claimNext('host', at(600_002), at(800_000)));
+      expect(second).toMatchObject({ attemptId: original.attemptId, firstQueuedAt: at(0) });
+      expect(await repository.getCheckpoint(original.attemptId, 'checks', 0)).toEqual({ version: 1 });
+      expect(await repository.requeue(original.attemptId, second.lease.owner, at(600_003), { ...options, rateLimitDueAt })).toBe('requeued');
+      const moved = await repository.enqueueDiscovered(head(1, 'b'), at(600_004));
+      expect(moved).toMatchObject({ attemptId: original.attemptId, generation: 1, firstQueuedAt: at(0) });
+      expect(await repository.claimNext('host', at(secondDue - 1), at(4_000_000))).toBeNull();
+      const third = requireClaim(await repository.claimNext('host', at(secondDue), at(4_000_000)));
+      expect(await repository.requeue(third.attemptId, third.lease.owner, at(3_000_001), options)).toBe('stale');
+      expect(await repository.requeue(third.attemptId, third.lease.owner, at(3_000_001), { ...options, generation: 1 })).toBe('terminal');
+      expect(await repository.enqueueDiscovered(head(1, 'b'), at(9_000_000))).toMatchObject({ skipped: true });
+      expect(await repository.claimNext('host', at(9_000_001), at(10_000_000))).toBeNull();
+      expect(await repository.enqueueManual(head(1, 'b'), 'retry', at(9_000_002))).toMatchObject({ firstQueuedAt: at(9_000_002) });
+    } finally { db.close(); }
+  });
+
+  it('retargets a requeued attempt whose old head already wrote a publication artifact', async () => {
+    const { db, repository } = setup();
+    try {
+      const original = await repository.enqueueDiscovered(head(1, 'a'), at(0));
+      const claim = requireClaim(await repository.claimNext('host', at(1), at(1_000)));
+      db.prepare(`INSERT OR IGNORE INTO review_stages (attempt_id, stage, ordinal, state)
+        VALUES (?, 'publication', 4, 'completed')`).run(original.attemptId);
+      db.prepare(`INSERT INTO review_artifacts
+        (artifact_id, attempt_id, stage, ordinal, path, content_hash, size_bytes, validated_at)
+        VALUES ('artifact', ?, 'publication', 4, '/tmp/review-export.json', 'hash', 1, 1)`).run(original.attemptId);
+      expect(await repository.requeue(original.attemptId, claim.lease.owner, at(2), {
+        generation: 0, failure: { stage: 'publication', code: 'github-http', message: 'Retry later' },
+      } as const)).toBe('requeued');
+      const moved = await repository.enqueueDiscovered(head(1, 'b'), at(3));
+      expect(moved).toMatchObject({ attemptId: original.attemptId, generation: 1, headSha: head(1, 'b').headSha });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM review_artifacts WHERE attempt_id = ?').get(original.attemptId))
+        .toEqual({ count: 0 });
+    } finally { db.close(); }
+  });
+
+  it('stores retired status receipts independently from the applied head', async () => {
+    const { db, repository } = setup();
+    try {
+      const old = await repository.enqueueDiscovered(head(1, 'a'), at(0), false);
+      const record = { attemptId: old.attemptId, generation: 0, targetHeadSha: old.headSha, machineId: 'host',
+        state: 'pending', description: 'Review queued', externalId: 'old-receipt', syncPending: false, retryAt: null,
+        errorSummary: null, syncedState: 'pending', syncedDescription: 'Review queued' } as const;
+      await repository.saveStatusSync(record);
+      const moved = await repository.enqueueDiscovered(head(1, 'b'), at(1), false);
+      expect(await repository.getStatusSync(old.attemptId)).toBeNull();
+      await repository.saveStatusSync({ ...record, generation: 1, targetHeadSha: moved.headSha, externalId: 'new-receipt' });
+      expect(await repository.getStatusSync(old.attemptId)).toMatchObject({
+        generation: 1, targetHeadSha: moved.headSha, externalId: 'new-receipt',
+      });
+      expect(await repository.getPendingStatusSync(at(2))).toEqual([{ ...record, syncPending: true }]);
+      expect(await repository.getStatusSync(old.attemptId, 0, old.headSha)).toEqual({ ...record, syncPending: true });
+    } finally { db.close(); }
+  });
+
+  it('persists an explicit terminal release and allows a new head to start a cycle', async () => {
+    const { db, repository } = setup();
+    try {
+      const original = await repository.enqueueDiscovered(head(1, 'a'), at(0));
+      const claim = requireClaim(await repository.claimNext('host', at(1), at(100)));
+      expect(await repository.release(claim.attemptId, claim.lease.owner, 'failed', at(2), {
+        generation: 0, terminalFailure: true,
+        failure: { stage: 'context', code: 'github-auth', message: 'GitHub denied the request' },
+      })).toBe(true);
+      expect(await repository.enqueueDiscovered(head(1, 'a'), at(3))).toMatchObject({ attemptId: original.attemptId, skipped: true });
+      const newer = await repository.enqueueDiscovered(head(1, 'b'), at(4));
+      expect(newer.attemptId).not.toBe(original.attemptId);
+      expect(newer.firstQueuedAt).toBe(at(4));
     } finally { db.close(); }
   });
 
@@ -181,8 +329,8 @@ describe('SqliteReviewRepository', () => {
     const { db, repository } = setup();
     try {
       const first = await repository.enqueueDiscovered(head(1, 'a'), at(0));
-      await repository.claimNext('owner', at(1), at(100));
-      expect(await repository.release(first.attemptId, 'owner', 'failed', at(2))).toBe(true);
+      const claim = requireClaim(await repository.claimNext('owner', at(1), at(100)));
+      expect(await repository.release(first.attemptId, claim.lease.owner, 'failed', at(2))).toBe(true);
       const retried = await repository.enqueueDiscovered(head(1, 'a'), at(3));
       expect(retried.attemptId).toBe(first.attemptId);
       expect(await repository.claimNext('owner', at(4), at(100))).toBeNull();
@@ -197,9 +345,9 @@ describe('SqliteReviewRepository', () => {
     const { db, repository } = setup();
     try {
       const first = await repository.enqueueDiscovered(head(1, 'a'), at(0));
-      await repository.claimNext('owner', at(1), at(100));
+      const claim = requireClaim(await repository.claimNext('owner', at(1), at(100)));
       await repository.saveFailure(first.attemptId, { stage: 'context', code: 'diff-too-large', message: "Diff exceeds GitHub's 20,000-line limit" });
-      expect(await repository.release(first.attemptId, 'owner', 'failed', at(2))).toBe(true);
+      expect(await repository.release(first.attemptId, claim.lease.owner, 'failed', at(2))).toBe(true);
       expect(db.prepare('SELECT failure_count, next_eligible_at FROM review_heads').get()).toEqual({ failure_count: 3, next_eligible_at: null });
       expect(await repository.enqueueDiscovered(head(1, 'a'), at(10_000_000))).toMatchObject({ skipped: true });
       const manual = await repository.enqueueManual(head(1, 'a'), 'manual-retry', at(10_000_001));

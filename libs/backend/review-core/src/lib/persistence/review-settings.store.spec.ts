@@ -163,6 +163,7 @@ describe('ReviewSettingsStore', () => {
         confidenceFloor: 0.8,
         maxNewInline: 10,
         fallbackFamilies: [],
+        maxConcurrentPrs: 2,
       };
       await store.updateSettings(settings);
       await lanes.update({

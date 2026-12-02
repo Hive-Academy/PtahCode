@@ -2,6 +2,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -23,13 +26,19 @@ import {
   type MachineBanner,
 } from '../../utils/machine-banners';
 import { errorSentence } from '../../utils/remote-session-copy';
-import { AddMachinePaneComponent } from '../add-machine-pane/add-machine-pane.component';
+import {
+  AddMachinePaneComponent,
+  type MachinePairingOutcome,
+} from '../add-machine-pane/add-machine-pane.component';
+import { CopyCommandComponent } from '../copy-command/copy-command.component';
 import { MachineListComponent } from '../machine-list/machine-list.component';
 import { ReadinessPanelComponent } from '../readiness-panel/readiness-panel.component';
 import type { RemoteSessionOpenRequest } from '../remote-session-list/remote-session-list.component';
 import { RemoteSessionViewComponent } from '../remote-session-view/remote-session-view.component';
 import {
   MachineOverviewComponent,
+  machineRemovalMessage,
+  type MachineRemovalNotice,
   type MachinesActionError,
 } from './machine-overview.component';
 import { MachinesIntroComponent } from './machines-intro.component';
@@ -63,6 +72,7 @@ export type MachinesPaneMode =
     MachineListComponent,
     MachineOverviewComponent,
     AddMachinePaneComponent,
+    CopyCommandComponent,
     ReadinessPanelComponent,
     RemoteSessionViewComponent,
     MachinesIntroComponent,
@@ -75,147 +85,194 @@ export type MachinesPaneMode =
       data-testid="machines-view"
     >
       <ptah-machines-page-header
+        [attr.inert]="wizardOpen() ? '' : null"
         [pendingApprovals]="store.pendingApprovalCount()"
         (add)="openAdd()"
       />
 
-      <ptah-inbox-layout
-        class="min-h-0 flex-1"
-        listLabel="Machines"
-        detailLabel="Machine details"
-        [listWidth]="280"
-        [detailOpen]="detailOpen()"
+      <div
+        role="status"
+        aria-live="polite"
+        [class.sr-only]="!removalNotice()"
+        data-testid="machines-removal-notice"
+        class="text-sm"
       >
-        <ptah-machine-list
-          inboxList
-          [machines]="store.machines()"
-          [selectedId]="selected()?.machineId ?? null"
-          [loading]="store.loading()"
-          [error]="store.error()"
-          [now]="now()"
-          (selected)="select($event)"
-          (retryLoad)="reload()"
-        />
+        @if (removalNotice(); as notice) {
+          {{ removalMessage(notice) }}
+        }
+      </div>
+      @if (!wizardOpen() && removalNotice(); as notice) {
+        @if (orphanCleanup(); as cleanup) {
+          <div class="flex flex-col items-start gap-2">
+            @if (cleanup.outcome.terminalCommand; as command) {
+              <ptah-copy-command [command]="command" />
+            }
+            <button
+              type="button"
+              ptahButton
+              variant="secondary"
+              size="sm"
+              [disabled]="retryingOrphan()"
+              (click)="retryOrphan(notice)"
+            >
+              Retry tunnel cleanup
+            </button>
+            @if (orphanRetryFailed()) {
+              <p role="alert" class="text-sm">
+                Could not confirm tunnel cleanup. Try again.
+              </p>
+            }
+          </div>
+        }
+      }
 
-        <div
-          class="flex min-h-0 flex-col gap-3"
-          [class.h-full]="paneMode() === 'session'"
-          data-testid="machines-pane"
+      @if (wizardOpen()) {
+        <div class="min-h-0 flex-1 overflow-auto" data-testid="machines-pane">
+          <ptah-add-machine-pane
+            [machine]="paneMode() === 'repair' ? selected() : null"
+            (paired)="onPaired($event)"
+            (cancelled)="cancelWizard()"
+            (cleanupRequired)="showFix($event)"
+            (pairingOutcome)="rememberPairing($event)"
+          />
+        </div>
+      }
+      <div
+        class="min-h-0 flex-1"
+        [class.flex]="!wizardOpen()"
+        [class.hidden]="wizardOpen()"
+        [attr.inert]="wizardOpen() ? '' : null"
+        data-testid="machines-inbox"
+      >
+        <ptah-inbox-layout
+          class="min-h-0 flex-1"
+          listLabel="Machines"
+          detailLabel="Machine details"
+          [listWidth]="280"
+          [detailOpen]="detailOpen()"
         >
-          @switch (paneMode()) {
-            @case ('add') {
-              <ptah-add-machine-pane
-                (paired)="onPaired($event)"
-                (cancelled)="closePane()"
-              />
-            }
-            @case ('repair') {
-              @if (selected(); as machine) {
-                <ptah-add-machine-pane
-                  [machine]="machine"
-                  (paired)="onPaired($event)"
-                  (cancelled)="closePane()"
-                />
-              }
-            }
-            @case ('readiness') {
-              @if (selected(); as machine) {
-                <button
-                  type="button"
-                  ptahButton
-                  variant="ghost"
-                  size="xs"
-                  class="self-start"
-                  data-testid="machines-back"
-                  (click)="closePane()"
-                >
-                  <lucide-angular
-                    [img]="ArrowLeftIcon"
-                    class="h-3.5 w-3.5"
-                    aria-hidden="true"
-                  />
-                  Back to {{ machineName(machine) }}
-                </button>
-                <ptah-readiness-panel [machine]="machine" />
-              }
-            }
-            @case ('session') {
-              @if (selected(); as machine) {
-                @if (openSession(); as session) {
-                  <button
-                    type="button"
-                    ptahButton
-                    variant="ghost"
-                    size="xs"
-                    class="self-start"
-                    data-testid="machines-session-back"
-                    (click)="closeSession()"
-                  >
-                    <lucide-angular
-                      [img]="ArrowLeftIcon"
-                      class="h-3.5 w-3.5"
-                      aria-hidden="true"
-                    />
-                    Back to {{ machineName(machine) }}
-                  </button>
-                  <ptah-remote-session-view
-                    [machineId]="machine.machineId"
-                    [sessionId]="session.sessionId"
-                    [title]="session.title"
-                    [workspacePath]="session.workspacePath"
-                  />
+          <ptah-machine-list
+            inboxList
+            [machines]="store.machines()"
+            [selectedId]="selected()?.machineId ?? null"
+            [loading]="store.loading()"
+            [error]="store.error()"
+            [now]="now()"
+            (selected)="select($event)"
+            (retryLoad)="reload()"
+          />
+
+          <div
+            class="flex min-h-0 flex-col gap-3"
+            [class.h-full]="paneMode() === 'session'"
+            data-testid="machines-pane"
+          >
+            @if (!wizardOpen()) {
+              @switch (paneMode()) {
+                @case ('readiness') {
+                  @if (selected(); as machine) {
+                    <button
+                      type="button"
+                      ptahButton
+                      variant="ghost"
+                      size="xs"
+                      class="self-start"
+                      data-testid="machines-back"
+                      (click)="closePane()"
+                    >
+                      <lucide-angular
+                        [img]="ArrowLeftIcon"
+                        class="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                      Back to {{ machineName(machine) }}
+                    </button>
+                    <ptah-readiness-panel [machine]="machine" />
+                  }
+                }
+                @case ('session') {
+                  @if (selected(); as machine) {
+                    @if (openSession(); as session) {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        size="xs"
+                        class="self-start"
+                        data-testid="machines-session-back"
+                        (click)="closeSession()"
+                      >
+                        <lucide-angular
+                          [img]="ArrowLeftIcon"
+                          class="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        Back to {{ machineName(machine) }}
+                      </button>
+                      <ptah-remote-session-view
+                        [machineId]="machine.machineId"
+                        [sessionId]="session.sessionId"
+                        [title]="session.title"
+                        [workspacePath]="session.workspacePath"
+                      />
+                    }
+                  }
+                }
+                @default {
+                  @if (selected(); as machine) {
+                    @for (row of [machine]; track row.machineId) {
+                      <ptah-machine-overview
+                        [machine]="row"
+                        [pairingOutcome]="pairingForSelection()"
+                        [banners]="banners()"
+                        [busy]="busy()"
+                        [confirmingRemove]="confirmingRemove()"
+                        [actionError]="actionError()"
+                        (openReadiness)="paneMode.set('readiness')"
+                        (askRemove)="askRemove()"
+                        (cancelRemove)="cancelRemove()"
+                        (removeMachine)="remove(row)"
+                        (removed)="onRemoved($event)"
+                        (retry)="retry(row)"
+                        (repair)="openRepair()"
+                        (opened)="showSession($event)"
+                        (backToList)="backToList()"
+                      />
+                    }
+                  } @else if (
+                    !store.loading() &&
+                    store.machines().length === 0 &&
+                    !store.error()
+                  ) {
+                    <ptah-machines-intro (add)="openAdd()" />
+                  } @else if (store.loading()) {
+                    <div
+                      class="flex flex-col gap-[var(--ptah-gap-heading)] p-[var(--ptah-surface-pad)]"
+                      role="status"
+                      aria-busy="true"
+                      data-testid="machines-detail-loading"
+                    >
+                      <span class="sr-only">Loading machines…</span>
+                      <span
+                        class="skeleton h-10 rounded-xl"
+                        aria-hidden="true"
+                      ></span>
+                      <span
+                        class="skeleton h-10 rounded-xl"
+                        aria-hidden="true"
+                      ></span>
+                      <span
+                        class="skeleton h-10 rounded-xl"
+                        aria-hidden="true"
+                      ></span>
+                    </div>
+                  }
                 }
               }
             }
-            @default {
-              @if (selected(); as machine) {
-                <ptah-machine-overview
-                  [machine]="machine"
-                  [banners]="banners()"
-                  [busy]="busy()"
-                  [confirmingRemove]="confirmingRemove()"
-                  [actionError]="actionError()"
-                  (openReadiness)="paneMode.set('readiness')"
-                  (askRemove)="askRemove()"
-                  (cancelRemove)="cancelRemove()"
-                  (removeMachine)="remove(machine)"
-                  (retry)="retry(machine)"
-                  (repair)="paneMode.set('repair')"
-                  (opened)="showSession($event)"
-                  (backToList)="narrowDetailOpen.set(false)"
-                />
-              } @else if (
-                !store.loading() &&
-                store.machines().length === 0 &&
-                !store.error()
-              ) {
-                <ptah-machines-intro (add)="openAdd()" />
-              } @else if (store.loading()) {
-                <div
-                  class="flex flex-col gap-[var(--ptah-gap-heading)] p-[var(--ptah-surface-pad)]"
-                  role="status"
-                  aria-busy="true"
-                  data-testid="machines-detail-loading"
-                >
-                  <span class="sr-only">Loading machines…</span>
-                  <span
-                    class="skeleton h-10 rounded-xl"
-                    aria-hidden="true"
-                  ></span>
-                  <span
-                    class="skeleton h-10 rounded-xl"
-                    aria-hidden="true"
-                  ></span>
-                  <span
-                    class="skeleton h-10 rounded-xl"
-                    aria-hidden="true"
-                  ></span>
-                </div>
-              }
-            }
-          }
-        </div>
-      </ptah-inbox-layout>
+          </div>
+        </ptah-inbox-layout>
+      </div>
     </div>
   `,
 })
@@ -223,15 +280,43 @@ export class MachinesViewComponent implements OnInit {
   protected readonly store = inject(MachinesStore);
 
   protected readonly paneMode = signal<MachinesPaneMode>('detail');
+  protected readonly wizardOpen = computed(
+    () => this.paneMode() === 'add' || this.paneMode() === 'repair',
+  );
+  private returnMode: MachinesPaneMode = 'detail';
+  private repairFocus = '[data-testid="machine-repair"]';
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly leavingDetail = signal(false);
+  protected readonly removalNotice = signal<MachineRemovalNotice | null>(null);
+  protected readonly removalMessage = machineRemovalMessage;
+  protected readonly retryingOrphan = signal(false);
+  protected readonly orphanRetryFailed = signal(false);
+  protected readonly orphanCleanup = computed(() => {
+    const notice = this.removalNotice();
+    const cleanup = notice?.outcome.tunnelCleanup;
+    const tracked =
+      cleanup?.status === 'pending'
+        ? this.store.pendingTunnelCleanup().get(cleanup.operationId)
+        : null;
+    return tracked && tracked.machineId === notice?.machineId ? tracked : null;
+  });
+  private readonly pairingOutcomes = signal<
+    ReadonlyMap<string, MachinePairingOutcome>
+  >(new Map());
+  protected readonly pairingForSelection = computed(
+    () => this.pairingOutcomes().get(this.selected()?.machineId ?? '') ?? null,
+  );
   private readonly selectedId = signal<string | null>(null);
   /** Narrow (< 768 px) only: the user opened the detail pane. */
   protected readonly narrowDetailOpen = signal(false);
   /** The machine whose removal waits for confirmation. */
-  private readonly removeTargetId = signal<string | null>(null);
+  private readonly removeTarget = signal<RemoteMachine | null>(null);
   /** True only while the confirmed machine is still the selected machine. */
   protected readonly confirmingRemove = computed(() => {
-    const target = this.removeTargetId();
-    return target !== null && target === this.selected()?.machineId;
+    const target = this.removeTarget()?.machineId;
+    return target !== undefined && target === this.selected()?.machineId;
   });
   protected readonly busy = signal(false);
   protected readonly actionError = signal<MachinesActionError | null>(null);
@@ -249,7 +334,11 @@ export class MachinesViewComponent implements OnInit {
   protected readonly selected = computed<RemoteMachine | null>(() => {
     const machines = this.store.machines();
     const id = this.selectedId();
-    return machines.find((m) => m.machineId === id) ?? machines[0] ?? null;
+    const target = this.removeTarget();
+    // Keep the confirming overview mounted until it emits the typed result.
+    return target
+      ? (machines.find((m) => m.machineId === target.machineId) ?? target)
+      : (machines.find((m) => m.machineId === id) ?? machines[0] ?? null);
   });
 
   protected readonly banners = computed<readonly MachineBanner[]>(() => {
@@ -273,7 +362,7 @@ export class MachinesViewComponent implements OnInit {
         this.setClock(state === 'offline' || state === 'reconnecting');
       });
     });
-    inject(DestroyRef).onDestroy(() => this.setClock(false));
+    this.destroyRef.onDestroy(() => this.setClock(false));
   }
 
   public ngOnInit(): void {
@@ -285,14 +374,35 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected select(machineId: string): void {
+    if (this.wizardOpen()) return;
+    if (this.confirmingRemove()) return;
+    this.leaveDetail(() => {
+      this.selectRow(machineId);
+      if (
+        this.host.nativeElement.ownerDocument.defaultView?.matchMedia?.(
+          '(max-width: 767px)',
+        ).matches
+      )
+        this.focusAfterRender('[data-testid="machine-detail"] h2');
+    });
+  }
+
+  private selectRow(machineId: string): void {
     if (machineId !== this.selected()?.machineId) {
-      this.removeTargetId.set(null);
+      this.removeTarget.set(null);
       this.actionError.set(null);
     }
     this.selectedId.set(machineId);
     this.openSession.set(null);
     this.paneMode.set('detail');
     this.narrowDetailOpen.set(true);
+  }
+
+  protected backToList(): void {
+    this.leaveDetail(() => {
+      this.narrowDetailOpen.set(false);
+      this.focusAfterRender('[data-testid="machine-list-search"]', true);
+    });
   }
 
   protected showSession(session: RemoteSessionOpenRequest): void {
@@ -306,8 +416,96 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected openAdd(): void {
-    this.removeTargetId.set(null);
-    this.paneMode.set('add');
+    if (this.wizardOpen() || this.confirmingRemove()) return;
+    this.leaveDetail(() => {
+      this.returnMode = this.paneMode();
+      this.removeTarget.set(null);
+      this.paneMode.set('add');
+    });
+  }
+
+  protected openRepair(): void {
+    if (this.wizardOpen() || this.confirmingRemove() || !this.selected())
+      return;
+    this.leaveDetail(() => {
+      const trigger = this.host.nativeElement.ownerDocument.activeElement;
+      this.repairFocus =
+        trigger?.getAttribute('data-testid') === 'machine-repair'
+          ? '[data-testid="machine-repair"]'
+          : '[data-testid="machine-actions"]';
+      this.returnMode = 'detail';
+      this.paneMode.set('repair');
+    });
+  }
+
+  protected cancelWizard(): void {
+    const repair = this.paneMode() === 'repair';
+    this.paneMode.set(this.returnMode);
+    this.focusAfterRender(
+      repair ? this.repairFocus : '[data-testid="machines-add"]',
+    );
+  }
+
+  protected showFix(machineId: string): void {
+    this.selectRow(machineId);
+    this.store.openSecurityFlow({ kind: 'fix', machineId });
+    this.focusAfterRender('#machine-security-flow-heading');
+  }
+
+  protected rememberPairing(outcome: MachinePairingOutcome): void {
+    this.pairingOutcomes.update((current) =>
+      new Map(current).set(outcome.machineId, outcome),
+    );
+  }
+
+  private leaveDetail(next: () => void): void {
+    if (this.leavingDetail() || this.busy()) return;
+    const flow = this.store.securityFlow();
+    if (!flow) {
+      next();
+      return;
+    }
+    if (flow.pending.length) return;
+    void this.closeDetailFlow(next, flow.machineId);
+  }
+
+  private async closeDetailFlow(
+    next: () => void,
+    machineId: string | null,
+  ): Promise<void> {
+    this.leavingDetail.set(true);
+    const result = await this.store.closeSecurityFlow();
+    this.leavingDetail.set(false);
+    if (this.destroyRef.destroyed) return;
+    if (!result.ok) {
+      this.actionError.set({
+        label: 'Could not close machine security',
+        text: 'Check the machine for pending cleanup and retry.',
+      });
+      return;
+    }
+    if (machineId && result.value.status === 'pending') this.showFix(machineId);
+    else next();
+  }
+
+  private focusAfterRender(selector: string, preferRow = false): void {
+    afterNextRender(
+      () => {
+        const host = this.host.nativeElement;
+        const target =
+          (preferRow
+            ? host.querySelector<HTMLElement>(
+                '[data-testid="machine-row"][tabindex="0"]',
+              )
+            : null) ??
+          host.querySelector<HTMLElement>(selector) ??
+          host.querySelector<HTMLElement>('[data-testid="machine-detail"] h2');
+        if (!target) return;
+        if (target.matches('h2')) target.tabIndex = -1;
+        target.focus();
+      },
+      { injector: this.injector },
+    );
   }
 
   protected closePane(): void {
@@ -319,31 +517,70 @@ export class MachinesViewComponent implements OnInit {
   }
 
   protected onPaired(machine: RemoteMachine): void {
-    this.selectedId.set(machine.machineId);
+    this.selectRow(machine.machineId);
     this.actionError.set(null);
-    this.narrowDetailOpen.set(true);
-    // Design 4.2: a successful pairing goes straight to the readiness check.
-    this.paneMode.set('readiness');
+    this.focusAfterRender('[data-testid="machine-detail"] h2');
+  }
+
+  protected onRemoved(notice: MachineRemovalNotice): void {
+    if (this.removeTarget()?.machineId !== notice.machineId) return;
+    this.orphanRetryFailed.set(false);
+    this.removalNotice.set(notice);
+    this.rememberRemovedMachine(notice.machineId);
+  }
+
+  protected async retryOrphan(notice: MachineRemovalNotice): Promise<void> {
+    const tracked = this.orphanCleanup();
+    if (!tracked || this.retryingOrphan()) return;
+    this.orphanRetryFailed.set(false);
+    this.retryingOrphan.set(true);
+    const result = await this.store.cleanupSecurityTunnel({
+      target: { machineId: notice.machineId, orphaned: true },
+      operationId: tracked.outcome.operationId,
+    });
+    this.retryingOrphan.set(false);
+    if (this.destroyRef.destroyed || this.removalNotice() !== notice) return;
+    if (!result.ok) {
+      this.orphanRetryFailed.set(true);
+      return;
+    }
+    this.removalNotice.set({
+      ...notice,
+      outcome: { ...notice.outcome, tunnelCleanup: result.value },
+    });
+    if (result.value.status !== 'pending')
+      this.focusAfterRender('[data-testid="machines-add"]');
+  }
+
+  private rememberRemovedMachine(machineId: string): void {
+    this.removeTarget.set(null);
+    this.selectedId.set(null);
+    this.narrowDetailOpen.set(false);
+    this.pairingOutcomes.update((current) => {
+      const updated = new Map(current);
+      updated.delete(machineId);
+      return updated;
+    });
+    this.focusAfterRender('[data-testid="machines-add"]');
   }
 
   protected askRemove(): void {
-    this.removeTargetId.set(this.selected()?.machineId ?? null);
+    this.removeTarget.set(this.selected());
   }
 
   protected cancelRemove(): void {
-    this.removeTargetId.set(null);
+    this.removeTarget.set(null);
   }
 
   protected async remove(machine: RemoteMachine): Promise<void> {
     // The confirmation belongs to one machine. Reject a removal of another one.
-    if (this.removeTargetId() !== machine.machineId) {
-      this.removeTargetId.set(null);
+    if (this.removeTarget()?.machineId !== machine.machineId) {
+      this.removeTarget.set(null);
       return;
     }
     await this.act('Remove failed', () => this.store.remove(machine.machineId));
     if (this.actionError() === null) {
-      this.removeTargetId.set(null);
-      this.selectedId.set(null);
+      this.rememberRemovedMachine(machine.machineId);
     }
   }
 

@@ -1,5 +1,5 @@
 import type { StageRecord } from '@ptah-extension/review-contracts';
-import { fallbackNotes, laneLine } from './review-stage-lane';
+import { fallbackNotes, laneLine, stageModelNote } from './review-stage-lane';
 
 const stage = (overrides: Partial<StageRecord>): StageRecord => ({
   name: 'triage', status: 'succeeded', family: 'claude', scope: null, durationMs: 100, error: null, artifactPath: null,
@@ -52,4 +52,14 @@ describe('fallbackNotes', () => {
     expect(fallbackNotes(stage({}))).toEqual([]);
     expect(fallbackNotes(stage({ fallback: null }))).toEqual([]);
   });
+});
+
+describe('stageModelNote', () => {
+  it('rule 1: missing or empty models', () => { expect(stageModelNote(stage({}))).toBeNull(); expect(stageModelNote(stage({ ranModels: [] }))).toBeNull(); });
+  it('rule 2: default and one model', () => expect(stageModelNote(stage({ ranModels: ['Y'] }))?.label).toBe('Lane default ran Y'));
+  it('rule 3: default and multiple models', () => expect(stageModelNote(stage({ ranModels: ['Y', 'Z'] }))?.label).toBe('Lane default ran Y, Z'));
+  it('rule 4: one substituted model', () => expect(stageModelNote(stage({ model: 'X', ranModels: ['Y'] }))).toEqual({ label: 'Model substituted', tone: 'info', detail: 'Requested X, ran Y.' }));
+  it('rule 5: requested model and others', () => expect(stageModelNote(stage({ model: 'X', ranModels: ['X', 'Y'] }))?.label).toBe('Also ran Y'));
+  it('rule 6: multiple substituted models', () => expect(stageModelNote(stage({ model: 'X', ranModels: ['Y', 'Z'] }))?.detail).toBe('Requested X, ran Y, Z.'));
+  it('rule 7: requested model only', () => expect(stageModelNote(stage({ model: 'X', ranModels: ['X'] }))).toBeNull());
 });

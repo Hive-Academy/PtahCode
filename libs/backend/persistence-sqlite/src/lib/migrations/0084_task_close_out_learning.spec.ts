@@ -1,21 +1,21 @@
 import 'reflect-metadata';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from './index';
-import { sql } from './0083_task_close_out_learning';
+import { sql } from './0084_task_close_out_learning';
 
-it('registers version 83 immediately after version 82', () => {
-  const entries = MIGRATIONS.filter((migration) => migration.version === 83);
+it('registers version 84 immediately after version 83', () => {
+  const entries = MIGRATIONS.filter((migration) => migration.version === 84);
   expect(entries).toEqual([
-    { version: 83, name: '0083_task_close_out_learning', sql },
+    { version: 84, name: '0084_task_close_out_learning', sql },
   ]);
-  expect(MIGRATIONS[MIGRATIONS.indexOf(entries[0]) - 1]?.version).toBe(82);
+  expect(MIGRATIONS[MIGRATIONS.indexOf(entries[0]) - 1]?.version).toBe(83);
 });
 
-it('requeues only capped no-carrier learning failures in a version-82 database', () => {
+it('requeues only capped no-carrier learning failures in a version-83 database', () => {
   const db = new DatabaseSync(':memory:');
   try {
     for (const migration of MIGRATIONS) {
-      if (migration.version > 82) break;
+      if (migration.version > 83) break;
       if (migration.sql) db.exec(migration.sql);
     }
 

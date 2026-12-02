@@ -110,7 +110,8 @@ import { sql as sql0078LaneOutcomeChoiceKeys } from './0078_lane_outcome_choice_
 import { sql as sql0079LaneOutcomeCalibration } from './0079_lane_outcome_calibration';
 import { sql as sql0081CronRunTerminalDetail } from './0081_cron_run_terminal_detail';
 import { sql as sql0082CronJobBudget } from './0082_cron_job_budget';
-import { sql as sql0083TaskCloseOutLearning } from './0083_task_close_out_learning';
+import { sql as sql0083ReviewQueueResteer } from './0083_review_queue_resteer';
+import { sql as sql0084TaskCloseOutLearning } from './0084_task_close_out_learning';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -550,9 +551,10 @@ export const MIGRATIONS: readonly Migration[] = [
     name: '0082_cron_job_budget',
     sql: sql0082CronJobBudget,
   },
+  { version: 83, name: '0083_review_queue_resteer', sql: sql0083ReviewQueueResteer },
   {
-    version: 83,
-    name: '0083_task_close_out_learning',
-    sql: sql0083TaskCloseOutLearning,
+    version: 84,
+    name: '0084_task_close_out_learning',
+    sql: sql0084TaskCloseOutLearning,
   },
 ];

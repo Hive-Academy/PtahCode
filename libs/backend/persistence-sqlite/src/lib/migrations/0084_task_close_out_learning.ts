@@ -1,4 +1,4 @@
-// Migration 0083 adds learning wait and conflict details and requeues learning
+// Migration 0084 adds learning wait and conflict details and requeues learning
 // steps that exhausted retries while the task carrier was missing.
 export const sql = `
 ALTER TABLE task_close_out_runs ADD COLUMN identity_conflict TEXT NULL;

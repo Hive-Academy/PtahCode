@@ -347,6 +347,8 @@ async function runBootstrap(
     logsPath: app.getPath('logs'),
     safeStorage: {
       isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+      getSelectedStorageBackend: () =>
+        safeStorage.getSelectedStorageBackend?.() ?? 'unknown',
       encryptString: (plainText: string) =>
         safeStorage.encryptString(plainText),
       decryptString: (encrypted: Buffer) =>
