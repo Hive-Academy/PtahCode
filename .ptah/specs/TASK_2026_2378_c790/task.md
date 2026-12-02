@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2378_c790
-status: in_progress
+status: in_review
 type: BUGFIX
 title: 'Fix session 200-turn stop: register error_max_turns, raise/configure turn cap'
 depends_on: []
