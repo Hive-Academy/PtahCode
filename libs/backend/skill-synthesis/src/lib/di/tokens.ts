@@ -82,6 +82,7 @@ export const SKILL_SYNTHESIS_TOKENS = {
   SKILL_ENHANCER_SERVICE: Symbol.for('PtahSkillEnhancerService'),
   /** SpecHarvesterService — reconciles .ptah/specs verdicts into telemetry. */
   SPEC_HARVESTER_SERVICE: Symbol.for('PtahSpecHarvesterService'),
+  TASK_COMPLETION_LEDGER: Symbol.for('PtahTaskCompletionLedger'),
   /** SubagentMetricsExtractor — transcript → per-invocation metrics + task_id. */
   SUBAGENT_METRICS_EXTRACTOR: Symbol.for('PtahSubagentMetricsExtractor'),
   /** SkillScorecardService — composes subagent metric aggregates + verdicts. */
