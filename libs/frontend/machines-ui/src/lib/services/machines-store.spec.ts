@@ -9,7 +9,9 @@ import {
   type MachinesHostKeyObserveResult,
   type MachinesInventoryResult,
   type MachinesListResult,
+  type MachinesProfilePairResult,
   type MachinesStoragePreflightResult,
+  type MachinesTunnelCleanupResult,
   type MachinesTunnelInstallResult,
   type MachinesEventPayload,
   type MachinesSessionAttachResult,
@@ -189,6 +191,38 @@ describe('MachinesStore', () => {
     await expect(
       store.sendPrompt(MACHINE_ID, SESSION_ID, 'hi'),
     ).resolves.toEqual({ ok: true, value: undefined });
+  });
+
+  it('applies connection and session changes from a push with an older security revision', async () => {
+    const { api, store, pushState, view } = await securitySetup();
+    pushState({
+      state: 'reconnecting',
+      nextRetryAt: 120,
+      lastSeenAt: 110,
+      security: { ...SECURITY, revision: 3, trust: 'changed' },
+    });
+    expect(store.machine(MACHINE_ID)()).toMatchObject({
+      state: 'reconnecting',
+      nextRetryAt: 120,
+      lastSeenAt: 110,
+      security: SECURITY,
+    });
+    api.attach.mockResolvedValueOnce(fail('Horus is offline'));
+    await store.openSession(MACHINE_ID, SESSION_ID);
+
+    pushState({
+      state: 'connected',
+      reason: 'session-reattach-failed',
+      security: { ...SECURITY, revision: 3 },
+    });
+    expect(api.attach).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(view()?.error).toBeNull();
+    expect(store.machine(MACHINE_ID)()).toMatchObject({
+      state: 'connected',
+      reason: 'session-reattach-failed',
+      security: SECURITY,
+    });
   });
 
   it('a failed attach while connected does not attach again until a reconnect', async () => {
@@ -758,9 +792,131 @@ describe('MachinesStore security flows', () => {
     expect(store.securityFlow()?.tunnel.installed).toBeNull();
     expect(store.securityFocusIntent()).toBeNull();
   });
+
+  it('keeps the draft until cancellation is confirmed and retries the same reference', async () => {
+    const { store, api } = await securitySetup();
+    store.openSecurityFlow({ kind: 'add' });
+    api.draftCreate.mockResolvedValueOnce(ok(DRAFT));
+    await store.prepareSecurityDraft(DRAFT.alias, SECURITY_PROFILE);
+    const cancel = deferredResult<MachinesTunnelCleanupResult>();
+    api.draftCancel.mockReturnValueOnce(cancel.promise);
+
+    const first = store.closeSecurityFlow();
+    expect(store.securityFlow()?.draft).toEqual(DRAFT);
+    await expect(store.closeSecurityFlow()).resolves.toEqual({
+      ok: false,
+      refused: 'busy',
+    });
+    cancel.resolve(fail('request failed'));
+    await expect(first).resolves.toMatchObject({
+      ok: false,
+      error: expect.any(Object),
+    });
+    expect(store.securityFlow()).toMatchObject({
+      draft: DRAFT,
+      draftCancelFailed: true,
+    });
+    expect(store.openSecurityFlow({ kind: 'fix', machineId: MACHINE_ID })).toBe(
+      false,
+    );
+
+    await expect(store.closeSecurityFlow()).resolves.toMatchObject({
+      ok: true,
+    });
+    expect(api.draftCancel.mock.calls).toEqual([
+      [{ draftId: DRAFT.draftId, revision: DRAFT.revision }],
+      [{ draftId: DRAFT.draftId, revision: DRAFT.revision }],
+    ]);
+    expect(store.securityFlow()).toBeNull();
+  });
+
+  it('refreshes a legacy row to obtain the revision for standard removal', async () => {
+    const { store, api } = setup();
+    await store.loadMachines();
+    expect(store.machine(MACHINE_ID)()?.security).toBeUndefined();
+    await expect(store.remove(MACHINE_ID)).resolves.toMatchObject({ ok: false });
+    expect(api.remove).not.toHaveBeenCalled();
+
+    api.list.mockResolvedValueOnce(
+      ok({
+        machines: [
+          { ...HORUS, security: { ...SECURITY, profileState: 'legacy' } },
+        ],
+      }),
+    );
+    api.remove.mockResolvedValueOnce(
+      ok({
+        status: 'removed',
+        hadCredential: false,
+        revokedOnWorker: false,
+        revokeAttempted: false,
+        remoteRevocation: 'not-attempted',
+        tunnelCleanup: { status: 'not-needed' },
+      }),
+    );
+
+    await expect(store.remove(MACHINE_ID)).resolves.toMatchObject({ ok: true });
+    expect(api.remove).toHaveBeenCalledWith({
+      machineId: MACHINE_ID,
+      mode: 'standard',
+      revision: SECURITY.revision,
+    });
+    expect(store.machine(MACHINE_ID)()).toBeNull();
+  });
 });
 
 describe('MachinesStore enrollment boundaries', () => {
+  it.each(['current', 'retired'] as const)(
+    'settles a paired reply behind a newer push only for a current flow (%s)',
+    async (flowState) => {
+      const { store, api, pushState } = await securitySetup();
+      store.openSecurityFlow({ kind: 'repair', machineId: MACHINE_ID });
+      api.draftCreate.mockResolvedValueOnce(
+        ok({ ...DRAFT, alias: HORUS.alias, machineId: MACHINE_ID }),
+      );
+      await store.prepareSecurityDraft(HORUS.alias, SECURITY_PROFILE);
+      api.storagePreflight.mockResolvedValueOnce(ok(STORAGE));
+      await store.checkSecurityStorage();
+      store.setSecurityWorkspaceSelection({
+        mode: 'selected',
+        workspaceIds: ['ws_0123456789ab'],
+      });
+      const reply = deferredResult<MachinesProfilePairResult>();
+      api.pairViaSsh.mockReturnValueOnce(reply.promise);
+
+      const pending = store.enroll('ssh');
+      const paired = { ...SECURITY, revision: 5, pairing: 'paired' } as const;
+      pushState({ state: 'connected', security: { ...paired, revision: 6 } });
+      if (flowState === 'retired') {
+        api.remove.mockResolvedValueOnce(
+          ok({
+            status: 'removed',
+            tunnelCleanup: { status: 'not-needed' },
+          }),
+        );
+        await store.remove(MACHINE_ID);
+        store.openSecurityFlow({ kind: 'fix', machineId: 'other' });
+      }
+      reply.resolve(
+        ok({ status: 'paired', machine: { ...HORUS, security: paired } }),
+      );
+
+      if (flowState === 'current') {
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(store.securityFlow()?.pairing?.status).toBe('paired');
+        expect(store.securityFlow()?.summary?.security?.revision).toBe(6);
+        expect(store.machine(MACHINE_ID)()?.security?.revision).toBe(6);
+      } else {
+        await expect(pending).resolves.toEqual({ ok: false, refused: 'stale' });
+        expect(store.securityFlow()).toMatchObject({
+          machineId: 'other',
+          summary: null,
+          pairing: null,
+        });
+        expect(store.machine(MACHINE_ID)()).toBeNull();
+      }
+    },
+  );
   it('sends the prepared revision, draft and selection through the correct API branch', async () => {
     const { store, api } = await securitySetup();
     store.openSecurityFlow({ kind: 'repair', machineId: MACHINE_ID });
@@ -845,6 +1001,11 @@ describe('MachinesStore enrollment boundaries', () => {
       stale: true,
       confirmation: null,
     });
+    await expect(store.confirmSecurityHostKey()).resolves.toEqual({
+      ok: false,
+      refused: 'blocked',
+    });
+    expect(api.hostKeyConfirm).toHaveBeenCalledTimes(1);
   });
 
   it('GA7 binds a LAN-to-Remote observation to the proposed policy and requires confirmation', async () => {

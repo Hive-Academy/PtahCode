@@ -5,11 +5,30 @@ import {
   type MachineVersions,
 } from '@ptah-extension/shared';
 import { WORKER_REMOTE_COMMAND } from '@ptah-extension/worker-protocol';
+import type { MachineSecurityOutcome } from '../services/machines-store';
 
 /** Legacy command for callers without an explicit workspace selection. */
 export const PAIRING_COMMAND = `${WORKER_REMOTE_COMMAND} pair`;
 
 export const MANUAL_PAIRING_TTL_SECONDS = 600;
+
+export const SECURITY_REFUSAL_COPY: Readonly<
+  Record<
+    Extract<MachineSecurityOutcome<unknown>, { refused: string }>['refused'],
+    string
+  >
+> = {
+  busy: 'Another machine security action is in progress. Wait for it to finish and try again.',
+  blocked:
+    'This action is unavailable. Review the machine security requirements and try again.',
+  stale: 'The machine security settings changed. Review them and try again.',
+};
+
+export const DRAFT_CLEANUP_RETRY_COPY =
+  'Could not confirm draft cleanup. Retry cleanup before leaving.';
+
+export const REVOKE_FALLBACK_COPY =
+  'Ptah could not validate the issued token ID. On the machine, list the worker grants, identify the grant created by this pairing, and revoke it there.';
 
 // Matches the public ID issued by the worker token store.
 const ISSUED_TOKEN_ID = /^[0-9A-HJKMNP-TV-Z]{12}$/;

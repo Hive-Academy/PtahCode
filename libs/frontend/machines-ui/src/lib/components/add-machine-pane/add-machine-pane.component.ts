@@ -31,10 +31,15 @@ import {
   MachinesStore,
   type MachineSecurityFlowViewModel,
   type MachineSecurityFocusIntent,
+  type MachineSecurityOutcome,
   type RemoteMachine,
 } from '../../services/machines-store';
 import { displayText } from '../../utils/display-text';
-import { MACHINE_REASON_COPY } from '../../utils/machine-copy';
+import {
+  DRAFT_CLEANUP_RETRY_COPY,
+  MACHINE_REASON_COPY,
+  SECURITY_REFUSAL_COPY,
+} from '../../utils/machine-copy';
 import { MachineSettingsEditorComponent } from '../machine-settings-editor/machine-settings-editor.component';
 import { MachineHostKeyStepComponent } from './machine-host-key-step.component';
 import {
@@ -153,7 +158,10 @@ export interface MachinePairingOutcome {
         <p class="sr-only" aria-live="polite" aria-atomic="true">
           {{ announcement() }}
         </p>
-        @if (error(); as message) {
+        @if (
+          flow()?.draftCancelFailed ? draftCleanupRetry : error();
+          as message
+        ) {
           <p
             class="rounded-box border border-state-err p-3 text-sm"
             role="alert"
@@ -162,7 +170,17 @@ export interface MachinePairingOutcome {
             {{ message }}
           </p>
         }
-        @if (flow(); as current) {
+        @if (flow()?.draftCancelFailed) {
+          <button
+            type="button"
+            ptahButton
+            class="self-start"
+            [disabled]="busy()"
+            (click)="retryDraftCleanup()"
+          >
+            Retry cleanup
+          </button>
+        } @else if (flow(); as current) {
           @switch (step()) {
             @case ('alias') {
               <form
@@ -404,6 +422,7 @@ export class AddMachinePaneComponent implements OnInit {
   protected readonly working = signal(false);
   protected readonly saved = signal(false);
   protected readonly error = signal<string | null>(null);
+  protected readonly draftCleanupRetry = DRAFT_CLEANUP_RETRY_COPY;
   protected readonly readFailed = signal(false);
   protected readonly confirmFailed = signal(false);
   protected readonly tunnelFailed = signal(false);
@@ -489,6 +508,7 @@ export class AddMachinePaneComponent implements OnInit {
   });
   protected readonly cleanupPending = computed(
     () =>
+      !!this.flow()?.draftCancelFailed ||
       this.tunnel().cleanup?.status === 'pending' ||
       (!this.ownsStagedTunnel() &&
         this.rowSecurity()?.tunnelKey === 'cleanup-pending'),
@@ -617,7 +637,10 @@ export class AddMachinePaneComponent implements OnInit {
     if (this.closeAfterDestroy(generation) || !this.flow()) return;
     if (!result.ok || this.flow()?.draft !== result.value) {
       if (this.cleanupPending()) this.go('tunnel-key');
-      this.error.set('Could not prepare the machine settings. Try again.');
+      this.showRefusal(
+        result,
+        'Could not prepare the machine settings. Try again.',
+      );
       return;
     }
     if (this.repairRow() && this.rowSecurity()?.hostTrust === 'verified') {
@@ -636,21 +659,27 @@ export class AddMachinePaneComponent implements OnInit {
   }
 
   protected async readHostKey(): Promise<void> {
+    this.error.set(null);
     this.readFailed.set(false);
     this.confirmFailed.set(false);
     const request = this.store.observeSecurityHostKey();
     const generation = this.flow()?.generation;
     const result = await request;
-    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
-      this.readFailed.set(!result.ok);
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed) {
+      this.showRefusal(result);
+      this.readFailed.set('error' in result);
+    }
   }
 
   protected async confirmHostKey(): Promise<void> {
+    this.error.set(null);
     this.confirmFailed.set(false);
     const generation = this.flow()?.generation;
     const result = await this.store.confirmSecurityHostKey();
-    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
-      this.confirmFailed.set(!result.ok);
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed) {
+      this.showRefusal(result);
+      this.confirmFailed.set('error' in result);
+    }
   }
 
   protected afterHostKey(): void {
@@ -673,11 +702,14 @@ export class AddMachinePaneComponent implements OnInit {
   }
 
   protected async install(operationId?: string): Promise<void> {
+    this.error.set(null);
     const generation = this.flow()?.generation;
     this.tunnelFailed.set(false);
     const result = await this.store.installSecurityTunnel(operationId);
-    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
-      this.tunnelFailed.set(!result.ok);
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed) {
+      this.showRefusal(result);
+      this.tunnelFailed.set('error' in result);
+    }
   }
 
   protected async cleanup(operationId: string): Promise<void> {
@@ -700,6 +732,7 @@ export class AddMachinePaneComponent implements OnInit {
       target = { machineId: flow.machineId, revision: row.revision };
     } else return;
 
+    this.error.set(null);
     this.tunnelFailed.set(false);
     this.working.set(true);
     const result = await this.store.cleanupSecurityTunnel({
@@ -714,7 +747,8 @@ export class AddMachinePaneComponent implements OnInit {
       this.destroyRef.destroyed
     )
       return;
-    this.tunnelFailed.set(!result.ok);
+    this.showRefusal(result);
+    this.tunnelFailed.set('error' in result);
     if (
       result.ok &&
       result.value.status !== 'pending' &&
@@ -739,11 +773,14 @@ export class AddMachinePaneComponent implements OnInit {
   }
 
   protected async loadInventory(): Promise<void> {
+    this.error.set(null);
     this.discoveryFailed.set(false);
     const generation = this.flow()?.generation;
     const result = await this.store.loadSecurityInventory();
-    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
-      this.discoveryFailed.set(!result.ok);
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed) {
+      this.showRefusal(result);
+      this.discoveryFailed.set('error' in result);
+    }
   }
 
   protected selectWorkspaces(selection: MachinePairingSelection | null): void {
@@ -754,6 +791,7 @@ export class AddMachinePaneComponent implements OnInit {
     const flow = this.flow();
     if (!flow?.workspaces.selection || this.busy() || this.cleanupPending())
       return;
+    this.error.set(null);
     if (!this.saved()) {
       this.working.set(true);
       const result = await this.store.saveSecurityDraft();
@@ -764,7 +802,8 @@ export class AddMachinePaneComponent implements OnInit {
       )
         return;
       if (!result.ok || result.value.status !== 'saved') {
-        this.error.set(
+        this.showRefusal(
+          result,
           'Could not save this machine. Resolve pending cleanup or retry the save.',
         );
         return;
@@ -780,7 +819,11 @@ export class AddMachinePaneComponent implements OnInit {
   }
 
   protected async checkStorage(): Promise<void> {
-    await this.store.checkSecurityStorage();
+    this.error.set(null);
+    const generation = this.flow()?.generation;
+    const result = await this.store.checkSecurityStorage();
+    if (generation === this.flow()?.generation && !this.destroyRef.destroyed)
+      this.showRefusal(result);
   }
 
   protected async enroll(request: MachinePairingRequest): Promise<void> {
@@ -792,6 +835,7 @@ export class AddMachinePaneComponent implements OnInit {
       this.cleanupPending()
     )
       return;
+    this.error.set(null);
     const result = await this.store.enroll(
       request.method,
       request.method === 'code' ? request.code : undefined,
@@ -799,10 +843,11 @@ export class AddMachinePaneComponent implements OnInit {
     );
     if (
       this.closeAfterDestroy(flow.generation) ||
-      !result.ok ||
       this.flow()?.generation !== flow.generation
     )
       return;
+    this.showRefusal(result);
+    if (!result.ok) return;
     if ('compensation' in result.value && result.value.compensation) {
       this.pairingOutcome.emit({
         machineId: flow.machineId,
@@ -845,6 +890,7 @@ export class AddMachinePaneComponent implements OnInit {
     )
       return;
     const flow = this.flow();
+    this.error.set(null);
     if (
       flow?.draft &&
       !this.saved() &&
@@ -860,7 +906,8 @@ export class AddMachinePaneComponent implements OnInit {
         return;
       if (!result.ok || result.value.status === 'pending') {
         this.go('tunnel-key');
-        this.tunnelFailed.set(!result.ok);
+        this.showRefusal(result);
+        this.tunnelFailed.set('error' in result);
         return;
       }
     }
@@ -881,10 +928,10 @@ export class AddMachinePaneComponent implements OnInit {
     const flow = this.flow();
     const savedCleanupId = this.rowSecurity()?.cleanupOperationId;
     const outcome = await this.retire();
-    if (!outcome) return;
+    if (!outcome?.ok) return;
 
     const id =
-      outcome.ok && outcome.value.status === 'pending'
+      outcome.value.status === 'pending'
         ? outcome.value.operationId
         : savedCleanupId;
     const row = this.store
@@ -897,14 +944,21 @@ export class AddMachinePaneComponent implements OnInit {
             : machine.machineId === flow?.machineId),
       );
     if (row) this.cleanupRequired.emit(row.machineId);
-    else if (outcome.ok) this.cancelled.emit();
+    else this.cancelled.emit();
   }
 
   protected async finish(machineId: string): Promise<void> {
     const summary = this.flow()?.summary;
     if (this.busy() || summary?.machineId !== machineId) return;
     const result = await this.retire();
-    if (result && !this.flow()) this.paired.emit(summary);
+    if (result?.ok && !this.flow()) this.paired.emit(summary);
+  }
+
+  protected retryDraftCleanup(): void {
+    const summary = this.flow()?.summary;
+    if (this.step() === 'summary' && summary)
+      void this.finish(summary.machineId);
+    else void this.cancel();
   }
 
   private async retire() {
@@ -915,12 +969,17 @@ export class AddMachinePaneComponent implements OnInit {
     this.working.set(false);
     if (this.destroyRef.destroyed) return null;
     this.opened = !!this.flow();
-    if (!result.ok) {
-      this.error.set(
-        'Could not confirm draft cleanup. Check Machines for pending cleanup.',
-      );
-    }
+    if (!result.ok) this.showRefusal(result, this.draftCleanupRetry);
     return result;
+  }
+
+  private showRefusal(
+    result: MachineSecurityOutcome<unknown>,
+    fallback?: string,
+  ): void {
+    if ('refused' in result)
+      this.error.set(SECURITY_REFUSAL_COPY[result.refused]);
+    else if (fallback) this.error.set(fallback);
   }
 
   private closeAfterDestroy(generation: number | undefined): boolean {

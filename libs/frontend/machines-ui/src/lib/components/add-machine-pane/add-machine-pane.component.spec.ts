@@ -578,6 +578,57 @@ describe('AddMachinePaneComponent', () => {
     expect(second.cancelled).toHaveLength(1);
   });
 
+  it('keeps the pane open until draft cleanup is confirmed on retry', async () => {
+    const { fixture, api, cancelled, cleanupRequired } = await setup();
+    await enterTunnel(fixture);
+    await click(fixture, 'Install tunnel key');
+    api.draftCancel.mockRejectedValueOnce(new Error('request failed'));
+    api.draftCancel.mockResolvedValueOnce(fail('request failed again'));
+
+    await click(fixture, 'Cancel');
+    expect(q(fixture, 'add-machine-failure')?.textContent).toContain(
+      'Retry cleanup before leaving.',
+    );
+    await click(fixture, 'Retry cleanup');
+    expect(cancelled).toHaveLength(0);
+    expect(cleanupRequired).toHaveLength(0);
+
+    await click(fixture, 'Retry cleanup');
+    expect(api.draftCancel.mock.calls).toEqual([
+      [{ draftId: 'd1', revision: 1 }],
+      [{ draftId: 'd1', revision: 1 }],
+      [{ draftId: 'd1', revision: 1 }],
+    ]);
+    expect(cancelled).toHaveLength(1);
+  });
+
+  it.each([
+    ['busy', 'Another machine security action is in progress.'],
+    ['blocked', 'This action is unavailable.'],
+    ['stale', 'The machine security settings changed.'],
+  ] as const)(
+    'shows a %s host-key read refusal with fixed copy',
+    async (refused, message) => {
+      const { fixture, store } = await setup();
+      jest
+        .spyOn(store, 'observeSecurityHostKey')
+        .mockResolvedValueOnce({ ok: false, refused });
+      typeAlias(fixture, 'horus');
+      await click(fixture, 'Continue');
+      host(fixture)
+        .querySelector<HTMLInputElement>('input[value="trusted-lan"]')
+        ?.click();
+      fixture.detectChanges();
+      await click(fixture, 'Continue');
+
+      expect(q(fixture, 'add-machine-failure')?.textContent).toContain(message);
+      expect(host(fixture).textContent).not.toContain(
+        'Could not verify the SSH host key',
+      );
+      expect(button(fixture, 'Read host key')?.disabled).toBe(false);
+    },
+  );
+
   it('rolls back the original install before revisiting an earlier step and editing the alias', async () => {
     const { fixture, api } = await setup();
     await enterTunnel(fixture);
@@ -646,7 +697,7 @@ describe('AddMachinePaneComponent', () => {
     fixture.detectChanges();
     await click(fixture, 'Continue');
     expect(q(fixture, 'add-machine-failure')?.textContent).toContain(
-      'Could not prepare',
+      'The machine security settings changed.',
     );
     expect(store.securityFlow()?.draft).toBeNull();
     expect(api.hostKeyObserve).not.toHaveBeenCalled();

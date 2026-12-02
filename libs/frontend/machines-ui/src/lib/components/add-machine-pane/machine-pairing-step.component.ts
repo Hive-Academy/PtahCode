@@ -31,6 +31,7 @@ import type {
 import {
   MANUAL_PAIRING_TTL_SECONDS,
   MachineCommandValidationError,
+  REVOKE_FALLBACK_COPY,
   buildPairingCommand,
   buildRevokeCommand,
 } from '../../utils/machine-copy';
@@ -368,10 +369,7 @@ let nextId = 0;
               label="Copy revoke command"
             />
           } @else if (outcome.remoteRevocation.status === 'failed') {
-            <p>
-              Ptah could not validate the issued token ID. Check the grants on
-              the machine.
-            </p>
+            <p>{{ revokeFallback }}</p>
           }
         </div>
       }
@@ -529,6 +527,7 @@ export class MachinePairingStepComponent {
     const result = this.result();
     return result && 'compensation' in result ? result.compensation : null;
   });
+  protected readonly revokeFallback = REVOKE_FALLBACK_COPY;
   protected readonly revokeInstructions = computed(() => {
     const revocation = this.compensation()?.remoteRevocation;
     if (revocation?.status !== 'failed') return null;

@@ -66,6 +66,7 @@ export type MachineSecurityOperation =
   | 'draft-create'
   | 'draft-update'
   | 'draft-save'
+  | 'draft-cancel'
   | 'host-key-observe'
   | 'host-key-confirm'
   | 'tunnel-install'
@@ -153,6 +154,7 @@ export interface MachineSecurityFlowViewModel {
   readonly summary: RemoteMachine | null;
   readonly pending: readonly MachineSecurityOperation[];
   readonly error: MachinesError | null;
+  readonly draftCancelFailed?: boolean;
 }
 
 const SECURITY_READ_OPERATIONS: ReadonlySet<MachineSecurityOperation> = new Set(
@@ -512,9 +514,13 @@ export class MachinesStore {
     const request = ++this.listRequest;
     const atStart = this._machines();
     this._loading.set(true);
-    const result = await this.api.list();
+    const result = await this.api.list().catch(() => null);
     if (request !== this.listRequest) return;
     this._loading.set(false);
+    if (!result) {
+      this._error.set({ message: 'Could not refresh the machines list.' });
+      return;
+    }
     if (!result.isSuccess()) {
       this._error.set(toError(result));
       return;
@@ -631,8 +637,20 @@ export class MachinesStore {
     machineId: string,
     mode: 'standard' | 'local-only',
   ): Promise<MachineSecurityOutcome<MachinesProfileRemoveResult>> {
-    const machine = this._machines().find((row) => row.machineId === machineId);
+    let machine = this._machines().find((row) => row.machineId === machineId);
+    // A legacy list row can omit security, but the host requires a revision
+    // for standard removal. Refresh the row before submitting the request.
+    if (machine && !machine.security && mode === 'standard') {
+      await this.loadMachines();
+      machine = this._machines().find((row) => row.machineId === machineId);
+    }
     if (!machine?.security) return BLOCKED_SECURITY;
+    const flow = this._securityFlow();
+    if (
+      flow?.machineId === machineId &&
+      (flow.draftCancelFailed || flow.pending.includes('draft-cancel'))
+    )
+      return BLOCKED_SECURITY;
     const revision = machine.security.revision;
     const result = await this.callSecurity(() =>
       this.api.remove({ machineId, revision, mode }),
@@ -643,7 +661,12 @@ export class MachinesStore {
       this.trackCleanup(machine.alias, machineId, value.cleanup);
     if (value.status !== 'removed') return result;
     this.trackCleanup(machine.alias, machineId, value.tunnelCleanup);
-    if (this._securityFlow()?.machineId === machineId) {
+    const current = this._securityFlow();
+    if (
+      current?.machineId === machineId &&
+      !current.draftCancelFailed &&
+      !current.pending.includes('draft-cancel')
+    ) {
       this._securityFlow.set(null);
       this._securityFocusIntent.set(null);
     }
@@ -718,8 +741,9 @@ export class MachinesStore {
       (row) => row.machineId === input.machineId,
     );
     if (input.kind !== 'add' && !machine) return false;
-    if (this.cannotCloseSecurityFlow()) return false;
-    void this.closeSecurityFlow();
+    if (this._securityFlow()?.draft || this.cannotCloseSecurityFlow())
+      return false;
+    this._securityFocusIntent.set(null);
     const saved = machine?.security?.profile ?? null;
     this._securityFlow.set({
       kind: input.kind,
@@ -746,21 +770,31 @@ export class MachinesStore {
   > {
     const flow = this._securityFlow();
     if (this.cannotCloseSecurityFlow()) return BUSY_SECURITY;
-    this._securityFlow.set(null);
     this._securityFocusIntent.set(null);
-    if (!flow?.draft) return { ok: true, value: { status: 'not-needed' } };
+    if (!flow?.draft) {
+      this._securityFlow.set(null);
+      return { ok: true, value: { status: 'not-needed' } };
+    }
+    // Retire outstanding reads and installs while retaining the draft for retry.
+    this.patchSecurityFlow({
+      generation: this.nextToken++,
+      pending: ['draft-cancel'],
+    });
     // Host cancellation is serialized with installation and owns rollback,
     // including when the install result was never delivered to this renderer.
     const draft = draftRef(flow.draft);
     const result = await this.callSecurity(() => this.api.draftCancel(draft));
-    if (result.ok)
+    if (result.ok) {
       this.trackCleanup(
         flow.alias,
         flow.machineId,
         result.value,
         this.ownedTunnelOperation(flow) ?? undefined,
       );
+    }
     await this.loadMachines();
+    if (result.ok) this._securityFlow.set(null);
+    else this.patchSecurityFlow({ pending: [], draftCancelFailed: true });
     return result;
   }
 
@@ -771,6 +805,7 @@ export class MachinesStore {
           operation === 'draft-create' ||
           operation === 'draft-update' ||
           operation === 'draft-save' ||
+          operation === 'draft-cancel' ||
           operation === 'pairing' ||
           operation === 'profile-apply',
       ) ?? false
@@ -783,7 +818,8 @@ export class MachinesStore {
   ): Promise<MachineSecurityOutcome<MachineDraft>> {
     const flow = this._securityFlow();
     if (!flow) return STALE_SECURITY;
-    if (flow.kind === 'editor') return BLOCKED_SECURITY;
+    if (flow.kind === 'editor' || flow.draftCancelFailed)
+      return BLOCKED_SECURITY;
     if (flow.aliasLocked && alias !== flow.alias) return BLOCKED_SECURITY;
     if (
       flow.pending.some((operation) => !SECURITY_READ_OPERATIONS.has(operation))
@@ -973,6 +1009,7 @@ export class MachinesStore {
       !flow ||
       flow.kind === 'editor' ||
       !target ||
+      flow.hostKey.stale ||
       observation?.status !== 'observed'
     )
       return Promise.resolve(BLOCKED_SECURITY);
@@ -1320,9 +1357,21 @@ export class MachinesStore {
               : current.workspaces,
         };
       },
+      // Pairing itself publishes a revision before returning. Keep the outcome
+      // for this request and let upsertMachine preserve any newer row.
       (pairing) =>
         pairing.status !== 'paired' ||
-        this.matchesMachineResult(pairing.machine, params.machineId),
+        (pairing.machine.machineId === params.machineId &&
+          !!pairing.machine.security &&
+          pairing.machine.security.revision >= params.revision),
+      () => {
+        const current = this._securityFlow();
+        return (
+          current?.machineId === params.machineId &&
+          current.draft?.draftId === params.draft?.draftId &&
+          current.draft?.revision === params.draft?.revision
+        );
+      },
     );
   }
 
@@ -1560,7 +1609,12 @@ export class MachinesStore {
   ): Promise<MachineSecurityOutcome<T>> {
     const flow = this._securityFlow();
     if (!flow) return STALE_SECURITY;
-    if (flow.pending.includes(operation)) return BUSY_SECURITY;
+    if (flow.draftCancelFailed) return BLOCKED_SECURITY;
+    if (
+      flow.pending.includes('draft-cancel') ||
+      flow.pending.includes(operation)
+    )
+      return BUSY_SECURITY;
     this.patchSecurityFlow({
       pending: [...flow.pending, operation],
       error: null,
@@ -1791,13 +1845,13 @@ export class MachinesStore {
     );
     // A push for a machine the list does not have yet waits for the list.
     if (previous === undefined) return;
-    if (
+    const staleSecurity =
       push.security &&
       previous.security &&
-      push.security.revision < previous.security.revision
-    )
-      return;
-    const security = push.security ?? previous.security;
+      push.security.revision < previous.security.revision;
+    const security = staleSecurity
+      ? previous.security
+      : (push.security ?? previous.security);
     this.invalidateMachineChecks(
       push.machineId,
       previous.security?.revision,

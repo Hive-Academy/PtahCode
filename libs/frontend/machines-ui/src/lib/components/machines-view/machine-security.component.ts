@@ -30,6 +30,7 @@ import type {
 import { DisplayTextPipe } from '../../utils/display-text';
 import {
   MachineCommandValidationError,
+  REVOKE_FALLBACK_COPY,
   buildRevokeCommand,
 } from '../../utils/machine-copy';
 import { CopyCommandComponent } from '../copy-command/copy-command.component';
@@ -343,6 +344,8 @@ export interface MachineSecurityStorageCheck {
                 <code class="break-all">{{ help.tokenId }}</code>
               </p>
               <ptah-copy-command [command]="help.command" />
+            } @else if (outcome.remoteRevocation.status === 'failed') {
+              <p>{{ revokeFallback }}</p>
             }
           </div>
         }
@@ -469,6 +472,7 @@ export class MachineSecurityComponent {
         : '';
     return KEYRING[keyring] + recovery;
   });
+  protected readonly revokeFallback = REVOKE_FALLBACK_COPY;
   protected readonly revokeHelp = computed(() => {
     const result = this.currentPairing();
     const revoke =

@@ -220,6 +220,31 @@ describe('MachineSecurityComponent', () => {
     );
     expect(host.querySelector('ptah-copy-command')).toBeNull();
   });
+
+  it('shows manual revoke guidance in Machines without rendering an invalid ID', () => {
+    const { fixture, host } = renderCard();
+    const invalidId = 'unexpected-issued-id';
+    fixture.componentRef.setInput('pairing', {
+      machineId: FIRST.machineId,
+      result: {
+        status: 'commit-failed',
+        compensation: {
+          remoteRevocation: { status: 'failed', tokenId: invalidId },
+          localCleanup: 'removed',
+        },
+      },
+    });
+    fixture.detectChanges();
+
+    const cleanup = host.querySelector(
+      '[data-testid="machine-pairing-compensation"]',
+    );
+    expect(cleanup?.textContent).toContain(
+      'On the machine, list the worker grants',
+    );
+    expect(cleanup?.textContent).not.toContain(invalidId);
+    expect(cleanup?.querySelector('ptah-copy-command')).toBeNull();
+  });
 });
 
 describe('MachineOverview security mounts', () => {
@@ -266,6 +291,24 @@ describe('MachineOverview security mounts', () => {
     expect(document.activeElement).toBe(
       host.querySelector('[data-testid="machine-storage-result"]'),
     );
+  });
+
+  it('shows a busy keyring refusal in Fix while a host-key read is pending', async () => {
+    const { api, fixture, host, store } = await renderOverview();
+    store.openSecurityFlow({ kind: 'fix', machineId: FIRST.machineId });
+    fixture.detectChanges();
+    const check = button(host, 'Check keyring again');
+    api.hostKeyObserve.mockReturnValueOnce(new Promise(() => undefined));
+    void store.observeSecurityHostKey();
+
+    check.click();
+    await flush();
+    fixture.detectChanges();
+
+    expect(host.textContent).toContain(
+      'Another machine security action is in progress.',
+    );
+    expect(api.storagePreflight).not.toHaveBeenCalled();
   });
 
   it('requires fresh confirmation for LAN to Remote and shows reconnecting until the accepted push', async () => {

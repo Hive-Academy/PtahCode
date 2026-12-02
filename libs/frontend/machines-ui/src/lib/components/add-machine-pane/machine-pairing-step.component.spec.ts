@@ -377,6 +377,25 @@ describe('MachinePairingStepComponent', () => {
     expect(view.root.querySelector('ptah-copy-command')).toBeNull();
   });
 
+  it('shows manual revoke guidance when an issued ID cannot be validated', () => {
+    const view = render();
+    const invalidId = 'unexpected-issued-id';
+    view.setResult({
+      status: 'commit-failed',
+      compensation: {
+        remoteRevocation: { status: 'failed', tokenId: invalidId },
+        localCleanup: 'removed',
+      },
+    });
+
+    const cleanup = view.root.querySelector('[aria-label="Pairing cleanup"]');
+    expect(cleanup?.textContent).toContain(
+      'On the machine, list the worker grants',
+    );
+    expect(cleanup?.textContent).not.toContain(invalidId);
+    expect(cleanup?.querySelector('ptah-copy-command')).toBeNull();
+  });
+
   it('requires explicit plaintext acknowledgement and resets it on a new preflight', () => {
     const view = render(PLAINTEXT);
     expect(view.root.textContent).toContain(

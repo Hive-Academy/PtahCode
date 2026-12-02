@@ -33,6 +33,7 @@ import {
   MachinesStore,
   type MachineSecurityFlowViewModel,
   type MachineSecurityFocusIntent,
+  type MachineSecurityOutcome,
   type RemoteMachine,
 } from '../../services/machines-store';
 import { MachineHostKeyStepComponent } from '../add-machine-pane/machine-host-key-step.component';
@@ -48,6 +49,10 @@ import {
 import { CopyCommandComponent } from '../copy-command/copy-command.component';
 import type { MachineBanner } from '../../utils/machine-banners';
 import { DisplayTextPipe, displayText } from '../../utils/display-text';
+import {
+  DRAFT_CLEANUP_RETRY_COPY,
+  SECURITY_REFUSAL_COPY,
+} from '../../utils/machine-copy';
 import { MachineApprovalsComponent } from './machine-approvals.component';
 import { MachineStatusComponent } from '../machine-status/machine-status.component';
 import {
@@ -415,7 +420,24 @@ export function machineRemovalMessage({
               flow.kind === 'editor' ? 'Change profile' : 'Fix machine security'
             }}
           </h3>
-          @if (flow.kind === 'editor') {
+          @if (flow.draftCancelFailed) {
+            <ptah-alert
+              tone="error"
+              title="Fix needs attention"
+              [compact]="true"
+            >
+              {{ draftCleanupRetry }}
+            </ptah-alert>
+            <button
+              type="button"
+              ptahButton
+              class="self-start"
+              [disabled]="securityBusy()"
+              (click)="closeSecurity()"
+            >
+              Retry cleanup
+            </button>
+          } @else if (flow.kind === 'editor') {
             <ptah-machine-settings-editor
               mode="change-profile"
               [editor]="flow.editor"
@@ -619,6 +641,7 @@ export class MachineOverviewComponent {
   protected readonly tunnelFailed = signal(false);
   protected readonly applyingFix = signal(false);
   protected readonly flowError = signal<string | null>(null);
+  protected readonly draftCleanupRetry = DRAFT_CLEANUP_RETRY_COPY;
   private readonly fixExitFailure = signal<string | null>(null);
   protected readonly fixExitError = computed(() =>
     this.fixExitFailure() === this.machine().machineId
@@ -880,10 +903,13 @@ export class MachineOverviewComponent {
     const closed = await this.store.closeSecurityFlow();
     if (
       this.destroyRef.destroyed ||
-      this.machine().machineId !== flow.machineId ||
-      this.activeFlow()
+      this.machine().machineId !== flow.machineId
     )
       return false;
+    if (this.activeFlow()) {
+      this.showRefusal(closed);
+      return false;
+    }
     if (!closed.ok) this.fixExitFailure.set(flow.machineId);
     this.flowOwner.set(null);
     const target = this.returnFocus;
@@ -921,14 +947,14 @@ export class MachineOverviewComponent {
     )
       return;
     this.storageFailureGeneration.set(null);
+    this.flowError.set(null);
     const generation = this.activeFlow()?.generation;
     const result = await this.store.checkSecurityStorage();
-    if (
-      !result.ok &&
-      'error' in result &&
-      generation === this.activeFlow()?.generation
-    )
-      this.storageFailureGeneration.set(generation ?? null);
+    if (!result.ok && generation === this.activeFlow()?.generation) {
+      this.showRefusal(result);
+      if ('error' in result)
+        this.storageFailureGeneration.set(generation ?? null);
+    }
   }
 
   protected async readHostKey(): Promise<void> {
@@ -937,12 +963,8 @@ export class MachineOverviewComponent {
     const request = this.store.observeSecurityHostKey();
     const generation = this.activeFlow()?.generation;
     const result = await request;
-    if (
-      generation !== this.activeFlow()?.generation ||
-      result.ok ||
-      !('error' in result)
-    )
-      return;
+    if (generation !== this.activeFlow()?.generation || result.ok) return;
+    if (this.showRefusal(result)) return;
     if (this.activeFlow()?.kind === 'editor')
       this.flowError.set('Could not read the host key. Try reading it again.');
     else this.hostKeyFailure.set('read');
@@ -950,11 +972,12 @@ export class MachineOverviewComponent {
 
   protected async confirmHostKey(): Promise<void> {
     this.hostKeyFailure.set(null);
+    this.flowError.set(null);
     const generation = this.activeFlow()?.generation;
     const result = await this.store.confirmSecurityHostKey();
     if (generation !== this.activeFlow()?.generation) return;
     if (result.ok && result.value.status === 'verified') this.finishHostKey();
-    else if (!result.ok && 'error' in result)
+    else if (!result.ok && !this.showRefusal(result) && 'error' in result)
       this.hostKeyFailure.set('confirm');
   }
 
@@ -970,7 +993,7 @@ export class MachineOverviewComponent {
     if (generation !== this.activeFlow()?.generation) return;
     if (result.ok && result.value.status === 'applied')
       await this.closeSecurity();
-    else if (!result.ok && 'error' in result)
+    else if (!result.ok && !this.showRefusal(result))
       this.flowError.set(
         'Could not apply the security profile. The saved settings are still shown.',
       );
@@ -1002,17 +1025,20 @@ export class MachineOverviewComponent {
       }
       if (generation !== this.activeFlow()?.generation) return;
       if (!prepared.ok) {
-        this.flowError.set(
-          'Could not prepare tunnel setup. Refresh the machine before retrying.',
-        );
+        if (!this.showRefusal(prepared))
+          this.flowError.set(
+            'Could not prepare tunnel setup. Refresh the machine before retrying.',
+          );
         return;
       }
     }
     if (this.security()?.hostTrust !== 'verified') return;
     const generation = this.activeFlow()?.generation;
     const result = await this.store.installSecurityTunnel(operationId);
-    if (generation === this.activeFlow()?.generation)
-      this.tunnelFailed.set(!result.ok);
+    if (generation === this.activeFlow()?.generation) {
+      this.showRefusal(result);
+      this.tunnelFailed.set('error' in result);
+    }
   }
 
   protected async cleanupTunnel(operationId: string): Promise<void> {
@@ -1040,24 +1066,31 @@ export class MachineOverviewComponent {
       target = { machineId: flow.machineId, revision: row.revision };
     } else return;
     this.tunnelFailed.set(false);
+    this.flowError.set(null);
     const result = await this.store.cleanupSecurityTunnel({
       target,
       operationId,
     });
     if (result.ok && result.value.status !== 'pending')
       await this.store.loadMachines();
-    if (this.activeFlow()?.generation === flow.generation)
-      this.tunnelFailed.set(!result.ok);
+    if (this.activeFlow()?.generation === flow.generation) {
+      this.showRefusal(result);
+      this.tunnelFailed.set('error' in result);
+    }
   }
 
   protected async rollbackTunnel(): Promise<void> {
     const flow = this.activeFlow();
     if (!flow || this.securityBusy()) return;
+    this.flowError.set(null);
     const result = await this.store.rollbackSecurityTunnel();
     if (this.activeFlow()?.generation !== flow.generation) return;
     if (result.ok && result.value.status !== 'pending')
       await this.closeSecurity();
-    else this.tunnelFailed.set(!result.ok);
+    else {
+      this.showRefusal(result);
+      this.tunnelFailed.set('error' in result);
+    }
   }
 
   protected async finishTunnel(): Promise<void> {
@@ -1073,14 +1106,17 @@ export class MachineOverviewComponent {
       return;
     }
     this.applyingFix.set(true);
+    this.flowError.set(null);
     try {
       const result = await this.store.saveSecurityDraft();
       if (this.activeFlow()?.generation !== flow.generation) return;
-      if (!result.ok || result.value.status !== 'saved')
+      if (
+        !this.showRefusal(result) &&
+        (!result.ok || result.value.status !== 'saved')
+      )
         this.flowError.set(
           'Ptah could not save the verified tunnel key. Retry or close Fix to roll it back.',
         );
-      else this.flowError.set(null);
       if (result.ok && result.value.status === 'saved') {
         this.applyingFix.set(false);
         await this.closeSecurity();
@@ -1088,6 +1124,12 @@ export class MachineOverviewComponent {
     } finally {
       this.applyingFix.set(false);
     }
+  }
+
+  private showRefusal(result: MachineSecurityOutcome<unknown>): boolean {
+    if (!('refused' in result)) return false;
+    this.flowError.set(SECURITY_REFUSAL_COPY[result.refused]);
+    return true;
   }
 
   protected async requestRepair(): Promise<void> {
