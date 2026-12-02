@@ -13,6 +13,8 @@ export interface RankForSpawnInput {
   readonly phaseId?: string;
   readonly phaseKind?: (typeof PHASE_KINDS)[number];
   readonly pin?: string;
+  /** Effective model the pinned lane would run. */
+  readonly requestModel?: string;
   readonly sourceOverride?: RouteSpawnFacts['source'];
   readonly callerSessionId?: string;
   readonly calibration?: RouteCalibration | null;

@@ -39,6 +39,7 @@ import type {
   PtahAPI,
 } from '../types';
 import { AgentToolDispatcher } from '../mcp-stdio/agent-tool.dispatcher';
+import { spawnRouteContext } from './spawn-route-resolver';
 import type { AgentLimit } from './agent-limit.formatter';
 import { formatAgentList, formatAgentSpawn } from './mcp-response-formatter';
 import {
@@ -243,12 +244,14 @@ function quietLogger(): Logger {
 function resultText(response: MCPResponse | null): {
   text: string;
   isError: boolean;
+  structuredContent?: unknown;
 } {
   const result = response?.result as
-    { content: Array<{ text: string }>; isError?: boolean } | undefined;
+    { content: Array<{ text: string }>; isError?: boolean; structuredContent?: unknown } | undefined;
   return {
     text: result?.content[0]?.text ?? '',
     isError: result?.isError === true,
+    structuredContent: result?.structuredContent,
   };
 }
 
@@ -258,7 +261,7 @@ async function overHttp(
   callerSessionId: string | null = 'caller-B',
   logger = quietLogger(),
   getSessionTabId?: ProtocolHandlerDependencies['getSessionTabId'],
-): Promise<{ text: string; isError: boolean }> {
+): Promise<ReturnType<typeof resultText>> {
   const deps: ProtocolHandlerDependencies = {
     ptahAPI: h.ptahAPI,
     permissionPromptService:
@@ -281,9 +284,12 @@ async function overStdio(
   args: Record<string, unknown>,
   callerSessionId: string | null = 'caller-B',
   logger = quietLogger(),
-): Promise<{ text: string; isError: boolean }> {
+): Promise<ReturnType<typeof resultText>> {
   const dispatcher = new AgentToolDispatcher(
-    h.ptahAPI,
+    {
+      ...h.ptahAPI,
+      route: { readSpawnRoutingPolicy: () => 'off', ...h.ptahAPI.route },
+    },
     logger,
     callerSessionId ?? undefined,
   );
@@ -310,7 +316,118 @@ describe('HTTP spawn routing', () => {
     const rank = jest.spyOn(h.ptahAPI.route, 'rankForSpawn');
     await overHttp(h, { task: 'rank lane', ...args }, 'sdk-a', quietLogger(),
       (id) => id === 'sdk-a' ? 'tab-a' : undefined);
-    expect(rank).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'tab-a' }));
+    expect(rank).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'tab-a' }), expect.any(Function));
+  });
+});
+
+describe.each([['http', overHttp], ['stdio', overStdio]] as const)('enforce spawn over %s', (_transport, call) => {
+  it('starts a justified provider pin with the nested parent session', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    const reply = await call(h, {
+      task: 'nested provider', ptahCliId: GLM_ROW.ptahCliId, pinReason: 'provider required',
+    }, 'nested-provider-session');
+    expect(reply).toMatchObject({ isError: false });
+    expect(h.spawn).toHaveBeenCalledWith(expect.objectContaining({
+      ptahCliId: GLM_ROW.ptahCliId, parentSessionId: 'nested-provider-session',
+    }), undefined);
+  });
+
+  it('refuses before admission and starts a verified override with the nested caller', async () => {
+    const h = harness(SPAWNED);
+    const facts = fixtureRouting('claude').facts;
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    h.ptahAPI.route.spawnFacts = () => facts;
+    h.ptahAPI.agent.beginSpawn = jest.fn(() => ({ agentId: SPAWNED.agentId, startedAt: SPAWNED.startedAt }));
+    const previewContext = jest.fn();
+    h.ptahAPI.agent.spawnLimitModel = (request) => {
+      previewContext(spawnRouteContext.getStore()?.facts);
+      return request.model;
+    };
+    const execute = jest.fn().mockImplementation(async (_ticket, request) => {
+      expect(spawnRouteContext.getStore()?.facts).toMatchObject({
+        routeId: facts.routeId, phaseId: facts.phaseId, laneId: 'codex', pinOverride: true,
+      });
+      expect(request).toMatchObject({ parentSessionId: 'nested-session', cli: 'codex', model: 'explicit-model' });
+      return SPAWNED;
+    });
+    h.ptahAPI.agent.executeSpawn = execute;
+    const args = { task: 'nested enforce', cli: 'codex', model: 'explicit-model' };
+    const refused = await call(h, { ...args, force: true }, 'nested-session');
+    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('requires a route') });
+    expect(h.ptahAPI.agent.beginSpawn).not.toHaveBeenCalled();
+    const started = await call(h, { ...args, route: { routeId: facts.routeId, phaseId: facts.phaseId } }, 'nested-session');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(previewContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      pinOverride: true, laneId: 'codex',
+    }));
+    expect(started.structuredContent).toMatchObject({
+      routing: { facts: { routeId: facts.routeId, phaseId: facts.phaseId, laneId: 'codex', source: 'pin' } },
+    });
+    expect(JSON.stringify(started.structuredContent)).not.toContain('pinOverride');
+    expect(started.structuredContent).not.toHaveProperty('routingBypass');
+  });
+});
+
+describe.each([['http', overHttp], ['stdio', overStdio]] as const)('I6 spawn over %s', (_transport, call) => {
+  it.each(['off', 'advise', 'enforce'] as const)('gates the effective pinned model and allows the sibling retry in %s', async (policy) => {
+    const h = harness(SPAWNED);
+    const row = { ...CODEX_ROW, cli: 'antigravity' as const, name: 'Antigravity' };
+    const limit = codexLane({
+      windows: [
+        { ...NEAR_WINDOW, used: { kind: 'percent', percent: 100 }, modelScope: 'antigravity/claude-gpt' },
+        { ...NEAR_WINDOW, used: { kind: 'percent', percent: 0 }, modelScope: 'antigravity/gemini' },
+      ],
+    });
+    h.list.mockResolvedValue([row]);
+    if (!limit.owner || !limit.snapshot) throw new Error('Missing test quota ownership');
+    const owner = { ...limit.owner, providerId: 'antigravity' };
+    h.limits.mockResolvedValue([{ ...limit, row, owner, snapshot: { ...limit.snapshot, owner } }]);
+    const model = 'claude-opus-4';
+    const sibling = { laneId: 'antigravity', model: 'gemini-3-pro', effort: 'high', total: 70 };
+    const rankForSpawn = jest.fn(async ({ requestModel }: { requestModel?: string }) => {
+      const facts = { ...fixtureRouting('antigravity').facts, model: requestModel ?? 'lane-default' };
+      const executor = { cli: 'antigravity' };
+      return requestModel === sibling.model
+        ? { kind: 'chosen', facts, executor, alternative: null }
+        : { kind: 'pin-held', facts, executor, reason: 'at-limit', alternative: sibling };
+    });
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => policy;
+    h.ptahAPI.route.rankForSpawn = rankForSpawn as PtahAPI['route']['rankForSpawn'];
+    h.ptahAPI.agent.spawnLimitModel = (request) => request.model ?? model;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const args = { task: 'pool-bound', cli: 'antigravity', pinReason: 'requires this lane' };
+      const refused = await call(h, args);
+      expect(refused.isError).toBe(true);
+      expect(h.spawn).not.toHaveBeenCalled();
+      if (policy === 'off') {
+        expect(refused.text).not.toContain('Retry this lane');
+        expect(rankForSpawn).not.toHaveBeenCalled();
+      } else {
+        expect(refused.text).toMatch(/Retry this lane with "model": "gemini-3-pro"\.[\s\S]*Alternatives/);
+        expect(rankForSpawn).toHaveBeenCalledWith(expect.objectContaining({ requestModel: model }), expect.any(Function));
+      }
+      const forced = await call(h, { ...args, force: true, model });
+      expect(forced.isError).toBe(false);
+      expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining({ cli: 'antigravity', model }), true);
+      if (policy !== 'off') {
+        expect(forced.structuredContent).toMatchObject({ routingBypass: { pinHeld: true, alternative: sibling } });
+      }
+      rankForSpawn.mockResolvedValueOnce({
+        kind: 'pin-held', reason: 'at-limit', executor: { cli: 'antigravity' },
+        facts: { ...fixtureRouting('antigravity').facts, model: 'claude-sonnet-4' },
+        alternative: { ...sibling, model: 'claude-opus-4' },
+      });
+      const control = await call(h, { ...args, model: 'claude-sonnet-4' });
+      expect(control.isError).toBe(true);
+      expect(control.text).not.toContain('Retry this lane');
+      const retry = await call(h, { ...args, model: sibling.model });
+      expect(retry.isError).toBe(false);
+      expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining({ model: sibling.model }), undefined);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
@@ -338,17 +455,28 @@ describe('spawn reply deadline', () => {
     expect(h.ptahAPI.agent.executeSpawn).toHaveBeenCalledTimes(1);
   });
 
-  it('returns a starting reply over stdio at the deadline', async () => {
+  it('returns a starting reply with structured routing bypass over stdio at the deadline', async () => {
     jest.useFakeTimers();
     const h = harness(SPAWNED);
     h.ptahAPI.agent.beginSpawn = jest.fn(() => ({ agentId: SPAWNED.agentId, startedAt: SPAWNED.startedAt }));
     h.ptahAPI.agent.executeSpawn = jest.fn(() => new Promise<SpawnAgentResult>(() => undefined));
     h.ptahAPI.agent.failSpawn = jest.fn();
     h.ptahAPI.agent.markSpawnReplied = jest.fn(() => true);
-    const reply = overStdio(h, { task: 'stdio-deadline', cli: 'codex' });
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';
+    const reply = overStdio(h, { task: 'stdio-deadline', cli: 'codex', pinReason: 'pending private reason' });
     await jest.advanceTimersByTimeAsync(2_000);
-    expect((await reply).text).toContain('starting');
-    expect((await reply).text).not.toContain('Spawn gate unavailable');
+    const result = await reply;
+    expect(result.text).toContain('starting');
+    expect(result.text).not.toContain('Spawn gate unavailable');
+    expect(result.structuredContent).toMatchObject({
+      routingBypass: { pinReason: 'pending private reason' },
+    });
+    expect(result.text).not.toContain('pending private reason');
+    expect(h.ptahAPI.agent.executeSpawn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.not.objectContaining({ pinReason: expect.anything() }),
+      undefined,
+    );
     expect(h.ptahAPI.agent.markSpawnReplied).toHaveBeenCalledTimes(1);
   });
 

@@ -1082,3 +1082,15 @@ describe('advertised tool schemas are RE2-portable', () => {
     });
   });
 });
+
+it('advertises identical pinReason guidance on HTTP and stdio', () => {
+  const property = (transport: 'http' | 'stdio') =>
+    buildAgentSpawnTool({ transport }).inputSchema.properties?.['pinReason'];
+  expect(property('http')).toEqual({
+    type: 'string',
+    minLength: 1,
+    maxLength: 500,
+    description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
+  });
+  expect(property('stdio')).toEqual(property('http'));
+});

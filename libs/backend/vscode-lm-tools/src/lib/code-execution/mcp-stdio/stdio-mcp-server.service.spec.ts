@@ -23,6 +23,7 @@
  */
 
 import 'reflect-metadata';
+import { getCallerAgentId, getCallerSessionId } from '../mcp-core/mcp-request-context';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -192,6 +193,18 @@ describe('StdioMcpServerService', () => {
             | undefined
         )?._meta?.['anthropic/alwaysLoad'],
       ).toBeUndefined();
+    });
+
+    it('advertises the shared pin and attribution schema for agent_spawn', () => {
+      const { svc } = makeService();
+      const response = svc.handleToolsList(makeRequest({ method: 'tools/list' }));
+      const { tools } = response.result as { tools: { name: string; inputSchema: unknown }[] };
+      expect(tools.find((tool) => tool.name === 'agent_spawn')?.inputSchema).toMatchObject({
+        properties: {
+          pinReason: { type: 'string' },
+          routingSource: { description: expect.stringContaining('host-verified routes') },
+        },
+      });
     });
 
     it('filters tools through the allowedTools override', () => {
@@ -390,6 +403,30 @@ describe('StdioMcpServerService', () => {
       it('passes parentSessionId undefined when the env var is unset', async () => {
         delete process.env['PTAH_MCP_HOST_SESSION_ID'];
         await expect(spawnAndReadParent()).resolves.toBeUndefined();
+      });
+
+      it('preserves nested stdio session and agent attribution during spawn', async () => {
+        const originalAgentId = process.env['PTAH_MCP_HOST_AGENT_ID'];
+        process.env['PTAH_MCP_HOST_SESSION_ID'] = 'host-session-uuid';
+        process.env['PTAH_MCP_HOST_AGENT_ID'] = 'nested-agent';
+        const caller = jest.fn();
+        const { svc } = makeService({
+          spawn: jest.fn(async (request) => {
+            caller(request.parentSessionId, getCallerSessionId(), getCallerAgentId());
+            return {
+              agentId: 'child', cli: 'codex', status: 'running', startedAt: '2026-12-02T00:00:00Z',
+            } as Awaited<ReturnType<PtahAPI['agent']['spawn']>>;
+          }),
+        });
+        try {
+          await svc.handleToolsCall(makeRequest({
+            params: { name: 'agent_spawn', arguments: { task: 'nested' } },
+          }));
+          expect(caller).toHaveBeenCalledWith('host-session-uuid', 'host-session-uuid', 'nested-agent');
+        } finally {
+          if (originalAgentId === undefined) delete process.env['PTAH_MCP_HOST_AGENT_ID'];
+          else process.env['PTAH_MCP_HOST_AGENT_ID'] = originalAgentId;
+        }
       });
 
       it('still threads a real host session id through to spawn', async () => {

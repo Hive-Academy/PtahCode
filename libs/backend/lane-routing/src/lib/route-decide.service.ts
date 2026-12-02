@@ -78,6 +78,8 @@ import {
   type PhaseResolution,
 } from './pipeline/phase-plan';
 import { isSendable } from './pipeline/phase-resolve';
+import { laneForModel, scoreSiblingPool } from './pipeline/phase-pool';
+import { scoreCandidate } from './pipeline/phase-score';
 import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 import { emptyOutcome } from './pipeline/model-call';
 import {
@@ -156,6 +158,7 @@ const EarlierAuthorsSchema = z.array(z.object({
   kind: z.enum(PHASE_KINDS),
   family: z.string().regex(/\S/),
 })).optional();
+const RequestModelSchema = z.string().regex(/\S/).max(200).optional();
 
 type GatePhaseContext = Pick<RoutePhaseContext, 'phaseKind' | 'earlierAuthors'>;
 
@@ -296,6 +299,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const phaseId = input.phaseId ?? 'spawn';
     const earlierAuthors = EarlierAuthorsSchema.safeParse(input.earlierAuthors);
     if (!earlierAuthors.success) throw schemaError('invalid earlier authors for spawn ranking', earlierAuthors.error);
+    const requestModel = RequestModelSchema.safeParse(input.requestModel);
+    if (!requestModel.success) throw schemaError('invalid request model for spawn ranking', requestModel.error);
     const parsed = RouteDecideArgsSchema.safeParse({
       stage: 'gate-0.1',
       request: input.task.slice(0, 8000),
@@ -330,14 +335,25 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       return { kind: 'unavailable', cause: 'no-ranking', reason: row.reason };
     }
 
-    const held = chosen?.executor.id !== lane.id;
-    const scored = plan.ranked.find((entry) => entry.candidate.id === lane.id)?.scored;
+    const ranked = plan.ranked.find((entry) => entry.candidate.id === lane.id)?.scored;
+    const pinnedModel = input.pin === undefined ? undefined : requestModel.data;
+    const pinnedLane = pinnedModel === undefined ? lane : laneForModel(lane, pinnedModel);
+    const pinnedScore = pinnedModel === undefined || ranked === undefined || pinnedLane.limitState === 'at-limit' ? undefined
+      : scoreCandidate(pinnedLane, plan.policy.tier, plan.taskKind, pinnedModel, gathered, plan.choice);
+    const scored = pinnedModel === undefined ? ranked : pinnedScore?.model === pinnedModel ? pinnedScore : undefined;
+    const sibling = pinnedModel === undefined || ranked === undefined ? undefined
+      : scoreSiblingPool(lane, pinnedModel, plan.taskKind, gathered, plan.choice);
+    const sameLaneAlternative = sibling !== undefined && (pinnedLane.limitState === 'at-limit' ||
+      (scored !== undefined && sibling.total > effectiveTotal(scored))) ? sibling : undefined;
+    const held = chosen?.executor.id !== lane.id || sameLaneAlternative !== undefined ||
+      (pinnedModel !== undefined && pinnedLane.limitState === 'at-limit');
+    const useChosenRecord = !held && chosen !== undefined && (pinnedModel === undefined || chosen.model === pinnedModel);
     const executor = lane.ptahCliId === undefined ? { cli: lane.cli } : { ptahCliId: lane.ptahCliId };
     const sourceOfPick = input.sourceOverride ?? (input.pin === undefined ? 'ranking' : 'pin');
-    const record = !held && chosen ? { ...chosen, source: sourceOfPick } : {
+    const record = useChosenRecord ? { ...chosen, source: sourceOfPick } : {
       phaseId, status: 'chosen' as const, source: sourceOfPick, modelProposal: null,
       executor: { ...executor, id: lane.id, kind: lane.kind, family: lane.family },
-      model: scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
+      model: pinnedModel ?? scored?.model ?? gathered.models.get(lane.id)?.configuredModel?.id ?? LANE_DEFAULT_MODEL,
       effort: scored?.effort ?? plan.policy.effort,
     };
     const preflight = input.calibration === undefined && input.callerSessionId !== undefined
@@ -353,16 +369,17 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     this.routeRecords.store(routeId, [record], null, {
       calibration,
       phaseContexts,
-      routedEfforts: held
-        ? new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]])
-        : routedEfforts,
+      routedEfforts: useChosenRecord
+        ? routedEfforts
+        : new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]]),
     });
     const facts = this.routeRecords.spawnFacts(routeId, phaseId);
     if (facts === null) throw new Error('missing stored spawn route');
 
-    const best = input.pin !== undefined && !held ? undefined : (plan.rankedByTotal ?? plan.ranked).find(
-      ({ candidate }) => candidate.kind === 'lane' && candidate.id !== lane.id && candidate.limitState !== 'at-limit',
-    );
+    const best = sameLaneAlternative !== undefined ? { candidate: lane, scored: sameLaneAlternative }
+      : input.pin !== undefined && !held ? undefined : (plan.rankedByTotal ?? plan.ranked).find(
+        ({ candidate }) => candidate.kind === 'lane' && candidate.id !== lane.id && candidate.limitState !== 'at-limit',
+      );
     const alternative = best ? {
       laneId: best.candidate.id,
       total: effectiveTotal(best.scored),
@@ -370,7 +387,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       effort: best.scored.routedEffort ?? best.scored.effort ?? LANE_DEFAULT_MODEL,
     } : null;
     if (held) {
-      const reason = lane.limitState === 'at-limit' ? 'at-limit' : scored ? 'ranked-lower' : 'ineligible';
+      const reason = pinnedLane.limitState === 'at-limit' ? 'at-limit' : ranked ? 'ranked-lower' : 'ineligible';
       return { kind: 'pin-held', reason, facts, executor, alternative };
     }
     return { kind: 'chosen', facts, executor, alternative };

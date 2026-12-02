@@ -27,7 +27,7 @@ import {
   type HostRoutingSetting,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
-import type { SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
+import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
 import { effectiveLaneState } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -60,10 +60,11 @@ export interface RouteNamespace extends Partial<SpawnRouteReader> {
 }
 
 export interface RouteNamespaceDependencies {
-  readonly agent: Pick<AgentNamespace, 'list' | 'limits' | 'listRoles'>;
+  readonly agent: Pick<AgentNamespace, 'list' | 'limits' | 'listRoles' | 'hasConfiguredSpawnLane'>;
   /** Lazy caller-bound child eligibility; absent hosts offer no child session. */
   readonly childSession?: { canStart(): SessionChildEligibility };
   readonly hasIDECapabilities: boolean;
+  readonly readSpawnRoutingPolicy?: SpawnRouteReader['readSpawnRoutingPolicy'];
   /** Read on every call. Absent or unregistered → F9, and no agent I/O. */
   readonly container: RouteServiceLocator | undefined;
 }
@@ -198,10 +199,35 @@ export function buildRouteNamespace(
   }, deps.childSession);
   return {
     decide: async (args, context) => service().decide(args, candidateSource(), context),
+    readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
+    async hasSpawnLane(selector, signal) {
+      if (selector.ptahCliId && deps.agent.hasConfiguredSpawnLane) {
+        return deps.agent.hasConfiguredSpawnLane(selector.ptahCliId, signal);
+      }
+      const rows = await deps.agent.list();
+      if (signal.aborted) return undefined;
+      const match = spawnLaneInRows(rows, selector);
+      // Combined lists can omit provider rows if registration failed.
+      return selector.ptahCliId && match === false ? undefined : match;
+    },
+    get spawnContext(): SpawnRouteReader['spawnContext'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.spawnContext?.bind(resolved);
+    },
     get rankForSpawn(): SpawnRouteReader['rankForSpawn'] | undefined {
       const resolved = resolveRouteDecideService(deps.container);
       if (!resolved?.rankForSpawn) return undefined;
-      return (args) => resolved.rankForSpawn(args, candidateSource());
+      return (args, captureRows) => {
+        const source = candidateSource();
+        return resolved.rankForSpawn(args, {
+          ...source,
+          rows: async (...options) => {
+            const rows = await source.rows(...options);
+            captureRows?.(rows);
+            return rows;
+          },
+        });
+      };
     },
     get spawnFacts(): SpawnRouteReader['spawnFacts'] | undefined {
       const resolved = resolveRouteDecideService(deps.container);

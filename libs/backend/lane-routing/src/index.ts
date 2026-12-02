@@ -14,6 +14,7 @@ export {
   ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
 } from './lib/routing-constants';
+export { createRouteDeadline, withinBudget, type RouteDeadline } from './lib/pipeline/route-deadline';
 export { skillRankingText } from './lib/decision-model/skill-ranking-caller.types';
 export { SkillRankingCallerService } from './lib/decision-model/skill-ranking-caller.service';
 export type {

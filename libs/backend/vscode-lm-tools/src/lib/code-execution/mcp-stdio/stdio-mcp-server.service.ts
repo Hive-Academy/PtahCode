@@ -75,6 +75,8 @@ export interface StdioMcpServerConfig {
 @injectable()
 export class StdioMcpServerService {
   private agentDispatcher: AgentToolDispatcher | null = null;
+  private agentCallerSessionId?: string;
+  private agentCallerAgentId?: string;
   private sessionSubmitHandler: ISessionSubmitHandler | null = null;
   /**
    * Cached SDK-init failure. Set the first time
@@ -305,7 +307,12 @@ export class StdioMcpServerService {
     let resp: MCPResponse | null;
     try {
       resp = await runWithMcpRequestContext(
-        { externalOwner: this.owner, signal: controller.signal },
+        {
+          callerSessionId: this.agentCallerSessionId,
+          callerAgentId: this.agentCallerAgentId,
+          externalOwner: this.owner,
+          signal: controller.signal,
+        },
         () => dispatcher.dispatch(
           name,
           { ...request, _externalOwner: this.owner, _abortSignal: controller.signal },
@@ -479,7 +486,7 @@ export class StdioMcpServerService {
         typeof process !== 'undefined'
           ? process.env?.['PTAH_MCP_HOST_SESSION_ID']
           : undefined;
-      const callerSessionId = hostSessionId ? hostSessionId : undefined;
+      this.agentCallerSessionId = hostSessionId?.trim() || undefined;
       // The stdio surface has no URL, so it cannot carry the `/agent/{id}`
       // segment the HTTP surface reads its caller identity from. The launching
       // process states it here instead — same trust level and same empty-string
@@ -489,12 +496,12 @@ export class StdioMcpServerService {
         typeof process !== 'undefined'
           ? process.env?.['PTAH_MCP_HOST_AGENT_ID']
           : undefined;
-      const callerAgentId = hostAgentId ? hostAgentId : undefined;
+      this.agentCallerAgentId = hostAgentId?.trim() || undefined;
       this.agentDispatcher = new AgentToolDispatcher(
         ptahAPI,
         this.logger,
-        callerSessionId,
-        callerAgentId,
+        this.agentCallerSessionId,
+        this.agentCallerAgentId,
         () => Date.now(),
         () => process.cwd(),
         () =>

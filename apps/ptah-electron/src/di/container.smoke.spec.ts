@@ -92,7 +92,11 @@ import {
   registerSessionOrganizationServices,
   startSessionOrganization,
 } from '@ptah-extension/session-organization';
-import { registerVsCodeLmToolsServices } from '@ptah-extension/vscode-lm-tools';
+import {
+  AgentToolDispatcher,
+  PtahAPIBuilder,
+  registerVsCodeLmToolsServices,
+} from '@ptah-extension/vscode-lm-tools';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { PLUGIN_MARKETPLACE_TOKENS } from '@ptah-extension/plugin-marketplace';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
@@ -1561,6 +1565,44 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       if (!c.isRegistered(token, true)) c.register(token, { useValue: {} });
     }
   }
+
+  it('composes the Electron route and policy ports for MCP lane dispatch', async () => {
+    const { c, logger } = composePhase2(false);
+    composePhase3(c, logger);
+    const workspace = c.resolve<{ getConfiguration: jest.Mock }>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+    workspace.getConfiguration.mockImplementation((section, key, fallback) =>
+      section === 'ptah' && key === 'agentOrchestration.spawnRoutingPolicy' ? 'enforce' : fallback,
+    );
+    const facts = {
+      routeId: 'electron', phaseId: 'implement', laneId: 'claude', model: 'default',
+      effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
+    };
+    const rankForSpawn = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+    c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, {
+      rankForSpawn, spawnFacts: () => facts, spawnContext: () => null,
+    });
+    const api = c.resolve<PtahAPIBuilder>(TOKENS.PTAH_API_BUILDER).build();
+    expect(api.route.readSpawnRoutingPolicy?.()).toBe('enforce');
+    const startedAt = '2026-12-02T00:00:00Z';
+    const agentId = 'child' as Awaited<ReturnType<typeof api.agent.spawn>>['agentId'];
+    const spawn = jest.spyOn(api.agent, 'executeSpawn').mockResolvedValue({
+      agentId, cli: 'codex', status: 'running', startedAt,
+    });
+    jest.spyOn(api.agent, 'beginSpawn').mockReturnValue({ agentId, startedAt });
+    jest.spyOn(api.agent, 'list').mockResolvedValue([]);
+    api.agent.spawnLimitModel = (request) => request.model;
+    const dispatcher = new AgentToolDispatcher(api, logger, 'electron-session');
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call' } as const;
+    await dispatcher.dispatch('agent_spawn', request, { task: 'named', cli: 'codex', pinReason: 'lane required' });
+    await dispatcher.dispatch('agent_spawn', request, {
+      task: 'override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[1]?.[1]).toMatchObject({
+      parentSessionId: 'electron-session', cli: 'codex', routingSource: 'pin',
+      route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+  });
 
   it('the bound recorder reaches all three producers and capture subscribes to PostToolUse', () => {
     const { c, logger, output } = composePhase2(false);

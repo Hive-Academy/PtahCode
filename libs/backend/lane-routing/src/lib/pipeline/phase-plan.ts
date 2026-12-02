@@ -118,6 +118,7 @@ export interface PhasePlan {
   readonly shape?: GatePhase['shape'];
   readonly weight?: GatePhase['weight'];
   readonly policy: PhasePolicy;
+  readonly choice?: ChoiceInput;
   readonly constraint: PhaseConstraintResult;
   readonly ranked: readonly ScoredCandidate[];
   /** Non-excluded candidates in descending additive total order (before rotation). */
@@ -353,6 +354,7 @@ export function planRoutePhases(
       shape: phase.shape,
       weight: phase.weight,
       policy,
+      choice,
       constraint,
       ranked,
       rankedByTotal,

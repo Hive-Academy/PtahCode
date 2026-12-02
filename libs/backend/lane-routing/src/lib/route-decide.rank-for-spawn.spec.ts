@@ -166,6 +166,60 @@ describe('rankForSpawn', () => {
     });
   });
 
+  it('holds the full pinned Claude model and offers Gemini with its own score', async () => {
+    const { service, source } = modelFixture();
+    const candidates = {
+      ...source,
+      rows: async () => [systemRow('antigravity')],
+      limitEvidence: async () => new Map([['antigravity', antigravityLimits(0)]]),
+    };
+    const pin = { task: 'Implement routing', pin: 'antigravity' };
+    expect(await service.rankForSpawn({ ...pin, requestModel: 'claude-sonnet-4-6' }, candidates))
+      .toMatchObject({
+        kind: 'pin-held', reason: 'at-limit',
+        facts: { laneId: 'antigravity', model: 'claude-sonnet-4-6' },
+        alternative: { laneId: 'antigravity', model: 'gemini-3-pro', total: 77, effort: 'lane-default' },
+      });
+    expect(await service.rankForSpawn(pin, candidates))
+      .toMatchObject({ kind: 'chosen', facts: { model: 'gemini-3-pro' }, alternative: null });
+  });
+
+  it.each([
+    ['claude-sonnet-4-6', { kind: 'chosen', alternative: null }],
+    ['gemini-3-pro', {
+      kind: 'pin-held', reason: 'ranked-lower',
+      alternative: { laneId: 'antigravity', model: 'gemini-3-pro', total: 77 },
+    }],
+  ])('compares a better model %s against the effective pinned model', async (betterModel, expected) => {
+    const { service, source } = modelFixture(['gpt-5.4', betterModel]);
+    expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'antigravity', requestModel: 'gpt-5.4' }, {
+      ...source,
+      rows: async () => [systemRow('antigravity')],
+      limitEvidence: async () => new Map([['antigravity', antigravityLimits(0, false, 0)]]),
+    })).toMatchObject({ ...expected, facts: { model: 'gpt-5.4' } });
+  });
+
+  it.each([
+    [95, ['claude-sonnet-4-6', 'gemini-3-pro']],
+    [0, ['claude-sonnet-4-6', 'lane-default']],
+  ])('offers no sibling with Gemini at %s%% and catalog %j', async (percent, models) => {
+    const { service, source } = modelFixture(models);
+    expect(await service.rankForSpawn({
+      task: 'Implement routing', pin: 'antigravity', requestModel: 'claude-sonnet-4-6',
+    }, {
+      ...source,
+      rows: async () => [systemRow('antigravity')],
+      limitEvidence: async () => new Map([['antigravity', antigravityLimits(percent)]]),
+    })).toMatchObject({ kind: 'pin-held', reason: 'at-limit', alternative: null });
+  });
+
+  it.each([' ', 42, 'x'.repeat(201)])('rejects an invalid effective request model %p', async (requestModel) => {
+    const { service, source } = fixture();
+    await expect(service.rankForSpawn({
+      task: 'Implement routing', pin: 'a', requestModel: requestModel as string,
+    }, source)).rejects.toThrow('invalid request model for spawn ranking');
+  });
+
   it.each([95, 100])('excludes the full Claude pool if Gemini is %s%% used', async (percent) => {
     const { service, source } = modelFixture();
     expect(await service.rankForSpawn({ task: 'Implement routing' }, {

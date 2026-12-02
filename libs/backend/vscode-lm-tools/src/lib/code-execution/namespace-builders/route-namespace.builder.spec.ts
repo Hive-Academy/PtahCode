@@ -466,6 +466,17 @@ describe('route namespace dispatch context and limit errors', () => {
 
 
 describe('spawn routing namespace', () => {
+  it('reads the live policy without a registered ranker', () => {
+    const { container, resolve } = locator({ registered: false });
+    const readSpawnRoutingPolicy = jest.fn().mockReturnValueOnce('enforce').mockReturnValueOnce('off');
+    const namespace = buildRouteNamespace({
+      agent: agent(), hasIDECapabilities: false, container, readSpawnRoutingPolicy,
+    });
+    expect(namespace.rankForSpawn).toBeUndefined();
+    expect(namespace.readSpawnRoutingPolicy?.()).toBe('enforce');
+    expect(namespace.readSpawnRoutingPolicy?.()).toBe('off');
+    expect(resolve).not.toHaveBeenCalled();
+  });
   it('leaves spawn routing unavailable when the service is unregistered', () => {
     const { container, resolve } = locator({ registered: false });
     const namespace = buildRouteNamespace({ agent: agent(), hasIDECapabilities: false, container });

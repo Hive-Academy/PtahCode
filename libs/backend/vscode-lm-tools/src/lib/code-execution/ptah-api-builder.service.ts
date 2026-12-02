@@ -136,6 +136,7 @@ import {
 import { resolveSessionWorkspaceRoot as resolveWorkspaceRootWithPrecedence } from './workspace-root-resolver';
 import {
   AgentProcessManager,
+  AgentSpawnEnvironment,
   CLI_AGENT_RUNTIME_TOKENS,
   CliDetectionService,
   McpRegistryProvider,
@@ -151,6 +152,7 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
+import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -792,6 +794,7 @@ export class PtahAPIBuilder {
           agentProcessManager: this.agentProcessManager,
           cliDetectionService: this.cliDetectionService,
           getRouteRecordReader: () => resolveRouteDecideService(this.container),
+          resolveModel: (...args) => this.container?.resolve(AgentSpawnEnvironment).resolveModel(...args).model,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           resolveSessionId: (tabIdOrSessionId: string) => {
             try {
@@ -919,8 +922,19 @@ export class PtahAPIBuilder {
             'ptah.route requires ptah.agent, which was not built',
           );
         }
+        const policy = new SpawnRoutingPolicySetting({
+          getConfiguration: (...args) => {
+            try {
+              return sessionAwareWorkspaceProvider.getConfiguration(...args);
+            } catch (error) {
+              this.logger.debug('Spawn routing policy read failed. Using advise.');
+              throw error;
+            }
+          },
+        });
         return buildRouteNamespace({
           agent: builtAgent,
+          readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
               this.resolveSessionSpawner()?.canStart(

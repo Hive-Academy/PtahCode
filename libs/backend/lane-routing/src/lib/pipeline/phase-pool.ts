@@ -51,17 +51,29 @@ export function scoreModelPool(
     };
   }
 
+  if (pinModel === selected.model) return { candidate };
+  const best = scoreSiblingPool(lane, selected.model, taskKind, gathered, choice);
+  return best === undefined ? { candidate } : { candidate: laneForModel(lane, best.model), scored: best };
+}
+
+export function scoreSiblingPool(
+  lane: LaneCandidate,
+  model: string,
+  taskKind: OutcomeTaskKind,
+  gathered: GatheredCall,
+  choice?: ChoiceInput,
+): AdditiveCandidateScore | undefined {
   const facts = gathered.models.get(lane.id);
-  if (pinModel === selected.model || (facts?.status !== undefined && facts.status !== 'ok')) return { candidate };
+  if (facts?.status !== undefined && facts.status !== 'ok') return undefined;
   let best: AdditiveCandidateScore | undefined;
   for (const listed of facts?.models ?? []) {
     if (!isPromotable(listed)) continue;
-    const poolSubstitution = poolSubstitutionReason(lane, selected.model, listed.id);
+    const poolSubstitution = poolSubstitutionReason(lane, model, listed.id);
     if (poolSubstitution === undefined) continue;
     const sibling = laneForModel(lane, listed.id);
     if (sibling.limitState !== 'confirmed-room' && sibling.limitState !== 'unknown') continue;
     const scored = score({ candidate: sibling, fixedModel: listed, choice }, taskKind, gathered.matrix);
     if (best === undefined || scored.total > best.total) best = { ...scored, poolSubstitution };
   }
-  return best === undefined ? { candidate } : { candidate: laneForModel(lane, best.model), scored: best };
+  return best;
 }

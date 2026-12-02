@@ -11,7 +11,7 @@ import type { RouteLimitEvidence } from '../route-candidate-source.port';
 
 export const POOL_NOW = Date.UTC(2026, 9, 4, 12);
 
-export function antigravityLimits(geminiPercent: number, noMeter = false): RouteLimitEvidence {
+export function antigravityLimits(geminiPercent: number, noMeter = false, claudePercent = 100): RouteLimitEvidence {
   const owner = { key: 'antigravity#account:test', providerId: 'antigravity', identityKind: 'account', label: 'test' } as const;
   const window = (group: string, percent: number): PlanLimitWindow => ({
     key: 'five_hour',
@@ -30,7 +30,7 @@ export function antigravityLimits(geminiPercent: number, noMeter = false): Route
     status: noMeter ? 'no-usage-source' : 'available',
     windowSetEstablished: !noMeter,
     readAt: POOL_NOW,
-    windows: noMeter ? [] : [window('Claude and GPT models', 100), window('Gemini Models', geminiPercent)],
+    windows: noMeter ? [] : [window('Claude and GPT models', claudePercent), window('Gemini Models', geminiPercent)],
     ownerEvidence: noMeter ? [{
       source: 'error-derived', observedAt: POOL_NOW, resetsAt: POOL_NOW + 60_000,
       modelScope: 'antigravity/claude-gpt',

@@ -4840,7 +4840,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     expect(text).toContain('no approval prompt will appear');
   });
 
-  it('forwards routing fields and leaves them undefined when absent', async () => {
+  it('forwards task kind and ignores caller routing attribution', async () => {
     const spawn = jest.fn().mockResolvedValue(spawned);
     await handleMCPRequest(
       spawnRequest({
@@ -4853,10 +4853,59 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     await handleMCPRequest(spawnRequest({ task: 'Review' }), spawnDeps(spawn));
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({
       taskKind: 'review',
-      routingSource: 'ranking',
     });
+    expect(spawn.mock.calls[0]?.[0].routingSource).toBeUndefined();
     expect(spawn.mock.calls[1]?.[0].taskKind).toBeUndefined();
     expect(spawn.mock.calls[1]?.[0].routingSource).toBeUndefined();
+  });
+
+  it('preserves unnamed resume on a host without ranking', async () => {
+    const spawn = jest.fn().mockResolvedValue(spawned);
+    await handleMCPRequest(spawnRequest({ task: 'resume', resume_session_id: 'missing' }), spawnDeps(spawn));
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ resumeSessionId: 'missing', cli: undefined });
+  });
+
+  it('exposes pinReason only in the successful HTTP routingBypass', async () => {
+    const spawn = jest.fn().mockResolvedValue(spawned);
+    const logger = createMockLogger();
+    const reason = 'http private justification';
+    const response = await handleMCPRequest(
+      spawnRequest({ task: 'Review', cli: 'codex', pinReason: ' ' + reason + ' ' }),
+      { ...spawnDeps(spawn), logger: asLogger(logger) },
+    );
+    expect(response.result).toMatchObject({ structuredContent: { routingBypass: { pinReason: reason } } });
+    expect(JSON.stringify(spawn.mock.calls)).not.toContain(reason);
+    expect(JSON.stringify([logger.debug, logger.info, logger.warn, logger.error].map(
+      (log) => log.mock.calls,
+    ))).not.toContain(reason);
+  });
+
+  it('includes the HTTP routing bypass in the admitted slow-start reply', async () => {
+    jest.useFakeTimers();
+    try {
+      const markSpawnReplied = jest.fn().mockReturnValue(true);
+      const executeSpawn = jest.fn(() => new Promise<never>(() => undefined));
+      const deps = spawnDeps(jest.fn());
+      Object.assign(deps.ptahAPI.agent, {
+        beginSpawn: jest.fn().mockReturnValue(spawned),
+        executeSpawn,
+        markSpawnReplied,
+      });
+      const response = handleMCPRequest(
+        spawnRequest({ task: 'Slow review', cli: 'codex', pinReason: 'HTTP justification' }),
+        deps,
+      );
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(markSpawnReplied).toHaveBeenCalledWith(spawned);
+      expect(executeSpawn).toHaveBeenCalledTimes(1);
+      const reply = await response;
+      expect(reply.result).toMatchObject({
+        structuredContent: { routingBypass: { pinReason: 'HTTP justification' } },
+      });
+      expect(agentToolResult(reply).text).toContain('starting');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('accepts boolean force but does not forward it to the spawn API', async () => {

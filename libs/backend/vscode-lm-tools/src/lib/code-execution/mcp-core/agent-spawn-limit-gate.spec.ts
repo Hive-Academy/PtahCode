@@ -18,6 +18,7 @@ import {
 } from './agent-limit.formatter';
 import {
   appendPendingSpawnLimits,
+  evaluateSpawnLimitGate,
   formatAttemptedLimitSuffix,
   formatPendingSpawnLimitBlock,
   formatSpawnRefusal,
@@ -401,4 +402,39 @@ describe('rowsWithSpawnModel', () => {
     const rows = [cliRow('opencode')];
     expect(rowsWithSpawnModel(rows, { cli: 'opencode' }, undefined)).toBe(rows);
   });
+});
+
+it('offers a confirmed same-owner sibling pool first and clears an explicit retry (I6)', async () => {
+  const owner = { key: 'ag', providerId: 'antigravity', identityKind: 'account', label: 'Account' } as const;
+  const limit = lane(cliRow('antigravity'), snapshot({
+    owner,
+    windows: [
+      window(100, { modelScope: 'antigravity/claude-gpt' }),
+      window(0, { modelScope: 'antigravity/gemini' }),
+    ],
+  }));
+  const target = { cli: 'antigravity' } as const;
+  const model = 'claude-opus-4';
+  const alternative = { laneId: 'antigravity', model: 'gemini-3-pro', effort: 'high', total: 70 };
+  const verdict = spawnGateVerdict([limit], target, NOW, model);
+  expect(verdict.kind).toBe('blocked');
+  if (verdict.kind !== 'blocked') throw new Error('Expected a blocked Claude pool');
+  const text = formatSpawnRefusal([limit], verdict, NOW, { model, alternative });
+  expect(text).toMatch(/Retry this lane with "model": "gemini-3-pro"\.[\s\S]*Alternatives/);
+  expect(spawnGateVerdict([limit], target, NOW, alternative.model).kind).toBe('clear');
+  expect(formatSpawnRefusal([limit], verdict, NOW, {
+    model, alternative: { ...alternative, model: 'claude-sonnet-4' },
+  })).not.toContain('Retry this lane');
+  expect(formatSpawnRefusal([limit], verdict, NOW, { model })).not.toContain('Retry this lane');
+  const now = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+  try {
+    const lookup = jest.fn().mockResolvedValue([limit]);
+    const forced = await evaluateSpawnLimitGate(target, true, lookup, { model, alternative });
+    expect(forced).toMatchObject({ forced: true });
+    expect(forced.refusal).toBeUndefined();
+    const unforced = await evaluateSpawnLimitGate(target, false, lookup, { model, alternative });
+    expect(unforced.refusal?.text).toContain('Retry this lane with "model": "gemini-3-pro"');
+  } finally {
+    now.mockRestore();
+  }
 });
