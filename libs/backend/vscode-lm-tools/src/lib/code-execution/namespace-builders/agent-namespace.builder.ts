@@ -204,6 +204,7 @@ interface PtahCliRegistryLike {
       network?: SpawnAgentRequest['network'];
       parentLevel?: SpawnAgentRequest['parentLevel'];
       phase?: SpawnAgentRequest['phase'];
+      deliverables?: SpawnAgentRequest['deliverables'];
     },
   ): Promise<
     | {
@@ -368,7 +369,9 @@ function assertEffort(effort: unknown): void {
  * the same combination identically. This only sees the raw spawn request;
  * a lane whose EFFECTIVE permission resolves to `plan` through a saved
  * default or a parent ceiling is caught later, once resolved, by the same
- * shared function in `AgentProcessManager`'s spawn pipeline.
+ * shared function in the lane's own spawn pipeline —
+ * `AgentProcessManager.doSpawn` for a system CLI, `PtahCliRegistry
+ * .spawnAgent` for a `ptahCliId` lane.
  */
 function assertPlanDeliverables(request: UntypedSpawnRequest): void {
   const refusal = laneDeliverablesPlanRefusal({
@@ -652,6 +655,7 @@ export function buildAgentNamespace(
               permission: request.permission,
               network: request.network,
               parentLevel,
+              deliverables: request.deliverables,
               ...(request.phase ? { phase: request.phase } : {}),
             },
           );
