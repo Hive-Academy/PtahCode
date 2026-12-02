@@ -1,13 +1,15 @@
 import { inject, injectable } from 'tsyringe';
 import { TASK_SPECS_TOKENS, type TaskIndexService } from '@ptah-extension/task-specs';
 import { z } from 'zod';
-import { resolve } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { TASK_END_TOKENS } from '../di/tokens';
 import type {
   CloseOutLookup,
   CloseOutRunRecord,
   CloseOutStep,
+  CloseOutStepRecord,
   ITaskCloseOutStore,
 } from '../persistence/task-end-store.interface';
 import type { CurationPort } from '../ports/curation.port';
@@ -28,7 +30,10 @@ const requestSchema = z.object({
   merged: z.literal(true),
   sessionIds: z.array(z.string().min(1)),
   autoRemoveMergedWorktreeAndBranch: z.boolean(),
+  bypassBackoff: z.boolean().optional(),
 });
+
+const LEARNING_RECHECK_MS = 5 * 60_000;
 
 export type TaskCloseOutRequest = z.infer<typeof requestSchema>;
 export type CloseOutStartResult = CloseOutLookup;
@@ -41,6 +46,7 @@ type StepResult = {
 export class TaskCloseOutService {
   private readonly active = new Map<string, Promise<CloseOutRunRecord>>();
   private readonly conflictWarnings = new Set<string>();
+  private readonly learningRecheckAfter = new Map<string, number>();
 
   constructor(
     @inject(TASK_END_TOKENS.STORE) private readonly store: ITaskCloseOutStore,
@@ -85,7 +91,7 @@ export class TaskCloseOutService {
     }
     if (this.active.has(record.runId)) return result;
     const work = Promise.resolve().then(() => this.execute(
-      record.runId, request.sessionIds, request.autoRemoveMergedWorktreeAndBranch, manual,
+      record.runId, request, manual,
     ));
     this.track(record.runId, work);
     void work.catch((error: unknown) => {
@@ -134,11 +140,10 @@ export class TaskCloseOutService {
 
   private async execute(
     runId: string,
-    sessionIds: readonly string[],
-    allowRemoval: boolean,
+    { sessionIds, autoRemoveMergedWorktreeAndBranch: allowRemoval, bypassBackoff }: TaskCloseOutRequest,
     manual: boolean,
   ): Promise<CloseOutRunRecord> {
-    const { mainRoot, taskId } = this.requireRun(runId);
+    const { mainRoot } = this.requireRun(runId);
     await this.step(runId, 'memory', async () => {
       const sessions = new Set(sessionIds);
       if (sessions.size === 0)
@@ -165,6 +170,39 @@ export class TaskCloseOutService {
         return { state: 'skipped', reason: 'all-sessions-gated' };
       return { state: 'ok', reason: null };
     }, false, manual);
+    await this.learn(this.requireRun(runId), manual, bypassBackoff ?? false);
+    await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
+    return this.requireRun(runId);
+  }
+
+  private async learn(
+    { runId, mainRoot, taskId, steps }: CloseOutRunRecord,
+    manual: boolean,
+    bypassBackoff: boolean,
+  ): Promise<void> {
+    const learning = steps.find((step) => step.step === 'learning');
+    if (!this.canStartStep(learning, false, manual)) {
+      this.learningRecheckAfter.delete(runId);
+      return;
+    }
+    const recheckAfter = this.learningRecheckAfter.get(runId);
+    if (!manual && !bypassBackoff && recheckAfter !== undefined && recheckAfter > Date.now()) return;
+
+    const present = mainRoot && await stat(join(mainRoot, '.ptah', 'specs', taskId))
+      .then((info) => info.isDirectory())
+      .catch(() => false);
+    if (!present) {
+      const current = this.requireRun(runId).steps.find((step) => step.step === 'learning');
+      if (current?.state !== 'running' && this.canStartStep(current, false, manual)) {
+        this.store.deferCloseOutStep(runId, 'learning', 'awaiting-main-update');
+        // A scan probe must preserve the scheduled retry's eligibility.
+        if (!bypassBackoff || recheckAfter === undefined) {
+          this.learningRecheckAfter.set(runId, Date.now() + LEARNING_RECHECK_MS);
+        }
+      }
+      return;
+    }
+    this.learningRecheckAfter.delete(runId);
     await this.step(runId, 'learning', async () => {
       const result = await this.harvest.harvestTask(mainRoot, taskId);
       if (
@@ -176,8 +214,6 @@ export class TaskCloseOutService {
         return { state: 'failed', reason: 'task-not-completed' };
       return { state: 'failed', reason: result.outcome };
     }, false, manual);
-    await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
-    return this.requireRun(runId);
   }
 
   private async cleanupSteps(
@@ -187,6 +223,9 @@ export class TaskCloseOutService {
   ): Promise<void> {
     const { runId, mainRoot, worktreePath, branch } = record;
     await this.step(runId, 'worktree', async () => {
+      const learning = this.requireRun(runId).steps.find((step) => step.step === 'learning');
+      if (learning?.state === 'pending' || learning?.state === 'running')
+        return { state: 'refused', reason: 'learning-pending' };
       if (!allowRemoval)
         return { state: 'refused', reason: 'pending-user-approval' };
       const first = await this.cleanup.inspectTaskWorktree(
@@ -235,12 +274,7 @@ export class TaskCloseOutService {
     const current = this.store
       .getCloseOut(runId)
       ?.steps.find((step) => step.step === name);
-    if (!current || current.state === 'ok' || current.state === 'skipped')
-      return;
-    if (!manual && current.state === 'failed' && current.attempts >= 5) return;
-    if (!manual && current.state === 'refused' &&
-        !((current.reason === 'pending-user-approval' ||
-            current.reason === 'worktree-removal-pending') && optedIn)) return;
+    if (!this.canStartStep(current, optedIn, manual)) return;
     this.store.startCloseOutStep(runId, name);
     let result: StepResult;
     try {
@@ -253,6 +287,22 @@ export class TaskCloseOutService {
       result = { state: 'failed', reason: 'dependency-failed' };
     }
     this.store.finishCloseOutStep(runId, name, result.state, result.reason);
+  }
+
+  private canStartStep(
+    current: CloseOutStepRecord | undefined,
+    optedIn: boolean,
+    manual: boolean,
+  ): boolean {
+    if (!current || current.state === 'ok' || current.state === 'skipped') return false;
+    if (manual) return true;
+    if (current.state === 'failed') return current.attempts < 5;
+    if (current.state !== 'refused') return true;
+    return optedIn && (
+      current.reason === 'pending-user-approval' ||
+      current.reason === 'worktree-removal-pending' ||
+      current.reason === 'learning-pending'
+    );
   }
 
   private inspectionResult(
