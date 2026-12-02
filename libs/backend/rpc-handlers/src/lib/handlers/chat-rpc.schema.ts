@@ -284,6 +284,18 @@ export const ChatAbortParamsSchema = z
   .passthrough();
 
 /**
+ * `chat:tab-closed` params — the renderer's notification that a specific tab
+ * closed while its session is still shown elsewhere, so the host must drop
+ * only that tab's binding and leave the session running (#1577).
+ */
+export const ChatTabClosedParamsSchema = z
+  .object({
+    sessionId: uuidString('sessionId'),
+    tabId: uuidString('tabId'),
+  })
+  .strict();
+
+/**
  * `chat:pending-questions` params — `sessionId` is required. The handler uses
  * it as a lookup key against the live AskUserQuestion registry, so a
  * malformed id must be rejected here rather than silently matching nothing.

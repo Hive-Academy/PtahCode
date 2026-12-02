@@ -20,6 +20,7 @@ import {
   ChatResumeParamsSchema,
   ChatSetStreamViewportParamsSchema,
   ChatAbortParamsSchema,
+  ChatTabClosedParamsSchema,
   ChatPendingQuestionsParamsSchema,
   ChatHistoryPageParamsSchema,
   ChatCarryOverParamsSchema,
@@ -377,6 +378,47 @@ describe('chat-rpc.schema', () => {
 
     it('rejects when sessionId is missing', () => {
       expect(() => ChatAbortParamsSchema.parse({})).toThrow(ZodError);
+    });
+  });
+
+  describe('ChatTabClosedParamsSchema', () => {
+    it('accepts a payload with valid tabId and sessionId UUIDs', () => {
+      const parsed = ChatTabClosedParamsSchema.parse({
+        tabId: VALID_TAB_UUID,
+        sessionId: VALID_SESSION_UUID,
+      });
+      expect(parsed).toEqual({
+        tabId: VALID_TAB_UUID,
+        sessionId: VALID_SESSION_UUID,
+      });
+    });
+
+    it('rejects a non-UUID tabId', () => {
+      expect(() =>
+        ChatTabClosedParamsSchema.parse({
+          tabId: 'not-a-uuid',
+          sessionId: VALID_SESSION_UUID,
+        }),
+      ).toThrow(ZodError);
+    });
+
+    it('rejects an unknown field', () => {
+      expect(() =>
+        ChatTabClosedParamsSchema.parse({
+          tabId: VALID_TAB_UUID,
+          sessionId: VALID_SESSION_UUID,
+          extra: true,
+        }),
+      ).toThrow(ZodError);
+    });
+
+    it('rejects when either id is missing', () => {
+      expect(() =>
+        ChatTabClosedParamsSchema.parse({ tabId: VALID_TAB_UUID }),
+      ).toThrow(ZodError);
+      expect(() =>
+        ChatTabClosedParamsSchema.parse({ sessionId: VALID_SESSION_UUID }),
+      ).toThrow(ZodError);
     });
   });
 

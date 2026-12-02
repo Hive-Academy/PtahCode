@@ -2,10 +2,12 @@ import {
   afterRenderEffect,
   afterNextRender,
   ChangeDetectionStrategy,
+  DestroyRef,
   Component,
   computed,
   inject,
   Injector,
+  linkedSignal,
   input,
   output,
   signal,
@@ -16,8 +18,6 @@ import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import type {
   ProjectGuidance,
-  SkillJudgeCandidate,
-  SkillJudgeItem,
   SkillRecommendation,
   SkillShEntry,
   StackSummaryItem,
@@ -26,21 +26,29 @@ import type {
 import {
   PtahAlertComponent,
   PtahBadgeDirective,
+  PtahSelectDirective,
   PtahSkeletonComponent,
   PtahButtonDirective,
-  PtahCheckboxDirective,
   PtahFieldComponent,
   PtahInputDirective,
   PtahStatePanelComponent,
 } from '@ptah-extension/ui';
 
-import { SkillPickCardComponent } from './skill-pick-card.component';
-import { StackCoverageStripComponent } from './stack-coverage-strip.component';
+import {
+  SkillBuildTableComponent,
+  type SkillBuildPreviewRequest,
+} from './skill-build-table.component';
+import {
+  SkillCandidateTableComponent,
+  type SkillCandidateColumn,
+} from './skill-candidate-table.component';
+import { SkillDraftPreviewComponent } from './skill-draft-preview.component';
+import { SkillReviewSummaryComponent } from './skill-review-summary.component';
 import { SkillSelectionRailComponent } from './skill-selection-rail.component';
 import {
-  type ManualDraftRequest,
-  UnmatchedStackListComponent,
-} from './unmatched-stack-list.component';
+  SkillVerdictFilterComponent,
+  type SkillVerdictFilterValue,
+} from './skill-verdict-filter.component';
 import {
   buildStackCoverage,
   canonicalCandidateId,
@@ -48,13 +56,23 @@ import {
   splitStackEvidence,
 } from './stack-coverage';
 import {
-  type SkillBuildPreviewRequest,
-  SkillBuildRowComponent,
-} from './skill-build-row.component';
-import { SkillDraftPreviewComponent } from './skill-draft-preview.component';
-import { SkillMethodBannerComponent } from './skill-method-banner.component';
-import { SkillNotJudgedRowComponent } from './skill-not-judged-row.component';
-import { SkillVerdictFilterComponent } from './skill-verdict-filter.component';
+  toJudgedRowViews,
+  toRecommendationCandidateViews,
+  toRegistryCandidateView,
+  toUnjudgedRowViews,
+  type SkillCandidateView,
+} from './stack-skill-table.adapters';
+import {
+  StackSkillTableComponent,
+  type StackSkillTableMessage,
+} from './stack-skill-table.component';
+import type {
+  StackSkillBuildReason,
+  StackSkillItemAction,
+  StackSkillProposalLink,
+  StackSkillScopedSearch,
+  StackSkillSearchRequest,
+} from './stack-skill-row-detail.component';
 import type {
   DraftTransitionResult,
   OpenSkillDraft,
@@ -73,11 +91,30 @@ export interface SkillDraftCreateAction {
   readonly submitted: SkillDraftSubmittedSnapshot;
 }
 
-interface InstallCard {
-  candidate: SkillJudgeCandidate;
-  coveredItems: string[];
-  reasons: Set<string>;
-}
+const SEARCH_COLUMNS = [
+  'select',
+  'skill',
+  'source',
+  'installs',
+  'link',
+] as const satisfies readonly SkillCandidateColumn[];
+const RECOMMENDATION_COLUMNS = [
+  'select',
+  'skill',
+  'source',
+  'installs',
+  'covers',
+  'link',
+] as const satisfies readonly SkillCandidateColumn[];
+const RESIDUAL_COLUMNS = [
+  'select',
+  'skill',
+  'source',
+  'installs',
+  'outcome',
+  'reason',
+  'link',
+] as const satisfies readonly SkillCandidateColumn[];
 
 @Component({
   selector: 'ptah-stack-skill-review',
@@ -85,20 +122,18 @@ interface InstallCard {
   imports: [
     FormsModule,
     NgTemplateOutlet,
-    SkillPickCardComponent,
-    StackCoverageStripComponent,
-    SkillSelectionRailComponent,
-    UnmatchedStackListComponent,
-    SkillBuildRowComponent,
+    SkillBuildTableComponent,
+    SkillCandidateTableComponent,
     SkillDraftPreviewComponent,
-    SkillMethodBannerComponent,
-    SkillNotJudgedRowComponent,
+    SkillReviewSummaryComponent,
+    SkillSelectionRailComponent,
     SkillVerdictFilterComponent,
+    StackSkillTableComponent,
     PtahAlertComponent,
     PtahBadgeDirective,
+    PtahSelectDirective,
     PtahSkeletonComponent,
     PtahButtonDirective,
-    PtahCheckboxDirective,
     PtahFieldComponent,
     PtahInputDirective,
     PtahStatePanelComponent,
@@ -173,72 +208,6 @@ export class StackSkillReviewComponent {
           ?.items.map((item) => [item.itemId, item]),
       ),
   );
-  protected readonly installCards = computed(() => {
-    const store = this.store();
-    const cards = new Map<string, InstallCard>();
-    if (!store || !['all', 'install'].includes(store.verdictFilter()))
-      return [];
-    for (const row of store.visibleItemRows()) {
-      for (const outcome of row.installOutcomes) {
-        const id = canonicalCandidateId(outcome.candidateId);
-        const candidate = store.candidateById().get(id);
-        if (!candidate) continue;
-        const card = cards.get(id) ?? {
-          candidate,
-          coveredItems: [],
-          reasons: new Set<string>(),
-        };
-        card.coveredItems.push(row.item.name);
-        const model =
-          outcome.stage === 'decision' ? 'Decision model' : 'Normal model';
-        card.reasons.add(`${model}: ${outcome.reason}`);
-        cards.set(id, card);
-      }
-    }
-    return [...cards.values()]
-      .sort((a, b) =>
-        compareSkillsByInstallsDesc(a.candidate.skill, b.candidate.skill),
-      )
-      .map(({ candidate, coveredItems, reasons }) => ({
-        candidate,
-        coveredItems: [...new Set(coveredItems)],
-        reason: [...reasons].join(' · '),
-      }));
-  });
-  protected readonly residualCards = computed(() =>
-    [...(this.store()?.residualCandidates() ?? [])]
-      .sort((a, b) =>
-        compareSkillsByInstallsDesc(a.candidate.skill, b.candidate.skill),
-      )
-      .map((entry) => ({
-        ...entry,
-        coveredItems: [...entry.itemNames],
-        reason: entry.rejections.length
-          ? entry.rejections
-              .map(
-                ({ itemName, reason }) => `Rejected for ${itemName}. ${reason}`,
-              )
-              .join(' · ')
-          : 'No verdict',
-      })),
-  );
-  protected readonly judgedUnmatchedItems = computed(() => {
-    const items = this.judgeItemsById();
-    return (this.store()?.visibleItemRows() ?? []).flatMap((row) => {
-      const item = items.get(row.itemId);
-      return item && row.verdict !== 'not-judged' && !row.installOutcomes.length
-        ? [item]
-        : [];
-    });
-  });
-  protected readonly createdManualItemIds = computed(() => {
-    const store = this.store();
-    return new Set(
-      this.judgedUnmatchedItems()
-        .filter(({ itemId }) => store?.createdPathFor('manual:' + itemId))
-        .map(({ itemId }) => itemId),
-    );
-  });
   protected readonly draftDisabledReason = computed(
     () =>
       this.store()?.draftBlockedReason() ??
@@ -260,6 +229,7 @@ export class StackSkillReviewComponent {
     viewChild<ElementRef<HTMLDialogElement>>('discardDialog');
   private readonly title = viewChild<ElementRef<HTMLElement>>('reviewTitle');
   private draftOpener: HTMLButtonElement | null = null;
+  private closingFromExpander = false;
   private previewParams: WizardGenerateSkillDraftParams | null = null;
   private discardAction: (() => void) | null = null;
   private focusedDraft: Pick<OpenSkillDraft, 'key' | 'mode'> | null = null;
@@ -281,7 +251,31 @@ export class StackSkillReviewComponent {
   protected readonly submittedQuery = this.submittedQueryState.asReadonly();
   private readonly searchInput =
     viewChild<ElementRef<HTMLInputElement>>('searchInput');
-  protected readonly skeletons = [1, 2, 3, 4, 5, 6];
+  protected readonly recommendationSkeletons = [1, 2, 3, 4, 5, 6];
+  protected readonly searchColumns = SEARCH_COLUMNS;
+  protected readonly recommendationColumns = RECOMMENDATION_COLUMNS;
+  protected readonly residualColumns = RESIDUAL_COLUMNS;
+  protected readonly stackOpenIds = signal<ReadonlySet<string>>(new Set());
+  protected readonly buildOpenIds = signal<ReadonlySet<string>>(new Set());
+  private readonly itemSelect =
+    viewChild<ElementRef<HTMLSelectElement>>('itemSelect');
+  private readonly resultsHeading =
+    viewChild<ElementRef<HTMLElement>>('resultsHeading');
+  private readonly buildTable = viewChild(SkillBuildTableComponent);
+  private readonly selectionRail = viewChild('selectionRail', {
+    read: ElementRef<HTMLElement>,
+  });
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly itemQueries = linkedSignal<ReadonlyMap<string, string>>(
+    () => {
+      this.store()?.judge();
+      return new Map();
+    },
+  );
+  private readonly submittedItem = linkedSignal<string | null>(() => {
+    this.store()?.judge();
+    return null;
+  });
   protected readonly blocked = computed(
     () => this.busy() || this.previewing() || this.loading(),
   );
@@ -314,14 +308,234 @@ export class StackSkillReviewComponent {
           ),
       ),
   );
+  protected readonly recommendationEntries = computed(() =>
+    toRecommendationCandidateViews(
+      this.filteredRecommendations(),
+      this.detectedItems(),
+    ),
+  );
+  protected readonly selectedKeys = computed(() => {
+    const store = this.store();
+    return store?.judgedMode()
+      ? new Set(store.selectedSelectionKeys())
+      : this.selectedIds();
+  });
   protected readonly otherResults = computed(() =>
     this.searchResults()
       .filter((skill) => !this.recommendationIds().has(this.key(skill)))
       .sort(compareSkillsByInstallsDesc),
   );
-  protected readonly selectedSkills = computed(() => {
+  protected readonly searchEntries = computed(() =>
+    this.candidateViews(this.otherResults()),
+  );
+  protected readonly residualEntries = computed(() =>
+    [...(this.store()?.residualCandidates() ?? [])]
+      .sort((a, b) =>
+        compareSkillsByInstallsDesc(a.candidate.skill, b.candidate.skill),
+      )
+      .map(({ candidate, itemNames, rejections }) => ({
+        ...toRegistryCandidateView(
+          candidate.skill,
+          rejections.length ? 'rejected' : 'none',
+          candidate.selectionKey,
+        ),
+        covers: itemNames,
+        reason: rejections.length
+          ? rejections
+              .map(
+                ({ itemName, reason }) => `Rejected for ${itemName}. ${reason}`,
+              )
+              .join(' · ')
+          : 'No verdict',
+      })),
+  );
+  protected readonly unjudgedRows = computed(() =>
+    toUnjudgedRowViews(
+      this.coverage(),
+      this.recommendations(),
+      this.searchFailures(),
+    ),
+  );
+  protected readonly visibleRows = computed(() => {
     const store = this.store();
-    const skills = new Map(
+    if (store?.judgedMode()) {
+      return toJudgedRowViews(
+        store.itemRows(),
+        store.visibleItemRows(),
+        store.stackCoverage(),
+        store.candidateById(),
+        store.selectionKeyByCandidateId(),
+      );
+    }
+    const active = this.activeItem();
+    return this.unjudgedRows().filter(
+      ({ itemId }) => !active || itemId === active,
+    );
+  });
+  protected readonly showStackTable = computed(
+    () =>
+      this.judgedMode() ||
+      !!this.store() ||
+      !!this.detectedItems().length ||
+      this.stackLoading() ||
+      this.summarySource() !== null,
+  );
+  protected readonly stackMessage = computed<StackSkillTableMessage | null>(
+    () => {
+      const store = this.store();
+      // Check the in-flight first load before `loadError`: the host sets
+      // `loadError` optimistically (true) when a first load starts, before
+      // the request has had a chance to succeed or fail.
+      if (this.loading() && !store?.judge() && !this.detectedItems().length) {
+        return {
+          kind: 'loading',
+          text: this.stackLoading()
+            ? 'Loading your stack…'
+            : 'Finding skills for your stack…',
+        };
+      }
+      if (this.loadError()) {
+        return {
+          kind: 'error',
+          text:
+            this.error() ??
+            'Could not load the skill review. Check your connection, then try again.',
+        };
+      }
+      if (this.summarySource() === 'none' && !this.visibleRows().length) {
+        return {
+          kind: 'empty',
+          text: 'No stack summary was found for this analysis.',
+        };
+      }
+      if (store?.judgedMode() && !this.visibleRows().length) {
+        return {
+          kind: 'empty',
+          text: store.itemRows().length
+            ? 'No items match this filter.'
+            : 'No skills found for this stack.',
+        };
+      }
+      return null;
+    },
+  );
+  protected readonly filterItems = computed(() => {
+    const store = this.store();
+    return store?.judgedMode()
+      ? (store.judge()?.items ?? []).map(({ itemId, item }) => ({
+          itemId,
+          item,
+        }))
+      : this.detectedItems().map((item) => ({
+          itemId: item.kind + ':' + item.name,
+          item,
+        }));
+  });
+  protected readonly uniqueChosenCount = computed(
+    () =>
+      new Set(
+        this.visibleRows().flatMap(({ candidates }) =>
+          candidates
+            .filter(({ outcome }) => outcome === 'chosen')
+            .map(({ candidateId }) => candidateId),
+        ),
+      ).size,
+  );
+  protected readonly summaryCounts = computed(() => ({
+    items: this.coverage().length,
+    covered: this.coveredCount(),
+    build: this.coverage().filter(
+      ({ verdict }) => verdict === 'build' || verdict === 'install-and-build',
+    ).length,
+    noSkill: this.coverage().filter(({ verdict }) => verdict === 'no-skill')
+      .length,
+    pool: this.totalSkills(),
+  }));
+  protected readonly buildReasons = computed(
+    () =>
+      new Map(
+        [...this.judgeItemsById()].map(([id, { outcomes }]) => [
+          id,
+          outcomes.filter(
+            (outcome): outcome is StackSkillBuildReason =>
+              outcome.verdict === 'build',
+          ),
+        ]),
+      ),
+  );
+  protected readonly proposalNames = computed(
+    () =>
+      new Map(
+        this.store()
+          ?.judge()
+          ?.proposals.map(({ proposalId, name }) => [proposalId, name]),
+      ),
+  );
+  protected readonly createdManualItemIds = computed(
+    () =>
+      new Set(
+        this.visibleRows()
+          .filter(({ itemId }) =>
+            this.store()?.createdPathFor('manual:' + itemId),
+          )
+          .map(({ itemId }) => itemId),
+      ),
+  );
+  protected readonly proposalPaths = computed(() => {
+    const store = this.store();
+    const paths = new Map<string, string>();
+    for (const { proposalId } of store?.judge()?.proposals ?? []) {
+      const path = store?.createdPathFor('proposal:' + proposalId);
+      if (path) paths.set(proposalId, path);
+    }
+    return paths;
+  });
+  protected readonly scopedSearch = computed(() => {
+    const store = this.store();
+    const states = new Map<string, StackSkillScopedSearch>();
+    if (!store) return states;
+    const current = store.itemSearchResultsByItemId();
+    const retained = store.retainedItemSearchResultsByItemId();
+    const active = this.submittedItem();
+    for (const item of store.itemRows()) {
+      const { itemId, manualCandidates } = item;
+      if (
+        !current.has(itemId) &&
+        !retained.has(itemId) &&
+        !this.itemQueries().has(itemId)
+      )
+        continue;
+      states.set(itemId, {
+        query: this.itemQueries().get(itemId) ?? item.item.name,
+        results: this.candidateViews(manualCandidates),
+        searching: active === itemId && this.searching(),
+        error: active === itemId ? this.searchError() : null,
+      });
+    }
+    return states;
+  });
+  protected readonly globalSearching = computed(
+    () => !this.submittedItem() && this.searching(),
+  );
+  protected readonly globalSearchError = computed(() =>
+    this.submittedItem() ? null : this.searchError(),
+  );
+  private candidateViews(
+    skills: readonly SkillShEntry[],
+  ): SkillCandidateView[] {
+    const keys = this.store()?.selectionKeyByCandidateId();
+    return [
+      ...new Map(
+        skills.map((skill) => {
+          const id = canonicalCandidateId(skill);
+          return [id, toRegistryCandidateView(skill, 'manual', keys?.get(id))];
+        }),
+      ).values(),
+    ];
+  }
+  private readonly availableSkills = computed(() => {
+    const store = this.store();
+    return new Map(
       [
         ...this.recommendations().map((row) => row.skill),
         ...this.retainedSearchResults(),
@@ -333,10 +547,12 @@ export class StackSkillReviewComponent {
         ].flat(),
       ].map((skill) => [this.key(skill), skill]),
     );
-    const selected = store?.judgedMode()
-      ? store.selectedSelectionKeys()
-      : this.selectedIds();
-    return [...selected]
+  });
+  protected readonly selectedSkills = computed(() => {
+    if (this.loadError()) return [];
+    const skills = this.availableSkills();
+    if (!skills.size && !this.loading()) return [];
+    return [...this.selectedKeys()]
       .sort((a, b) => {
         const skillA = skills.get(a);
         const skillB = skills.get(b);
@@ -347,13 +563,20 @@ export class StackSkillReviewComponent {
         if (skillB) return 1;
         return a.localeCompare(b);
       })
-      .map((key) => ({
-        key,
-        name: skills.get(key)?.name ?? key,
-      }));
+      .map((key) => {
+        const skill = skills.get(key);
+        return {
+          key,
+          name: skill?.name ?? key,
+          source: skill?.source,
+          installs: skill?.installs,
+        };
+      });
   });
   protected readonly totalSkills = computed(() => {
     const store = this.store();
+    if (this.loadError() || (!this.availableSkills().size && !this.loading()))
+      return 0;
     if (store?.judgedMode()) return store.selectionKeyByCandidateId().size;
     return new Set([
       ...this.recommendations().map((row) => this.key(row.skill)),
@@ -362,7 +585,21 @@ export class StackSkillReviewComponent {
     ]).size;
   });
 
+  protected onContinue(): void {
+    if (
+      !this.loadError() &&
+      !this.availableSkills().size &&
+      !this.loading() &&
+      this.selectedKeys().size
+    ) {
+      this.skip.emit();
+      return;
+    }
+    this.continueRequested.emit();
+  }
+
   public constructor() {
+    afterNextRender(() => this.observeRail());
     afterRenderEffect(() => {
       const draft = this.store()?.openDraft();
       const previous = this.focusedDraft;
@@ -374,12 +611,48 @@ export class StackSkillReviewComponent {
       } else if (!draft) {
         this.focusedDraft = null;
         const opener = this.draftOpener;
+        const closingFromExpander = this.closingFromExpander;
+        this.closingFromExpander = false;
         this.draftOpener = null;
         this.previewParams = null;
         if (!opener) return;
-        if (opener.isConnected) opener.focus();
-        else this.title()?.nativeElement.focus();
+        if (opener.isConnected && !opener.disabled) opener.focus();
+        else if (closingFromExpander && this.itemSelect())
+          this.itemSelect()?.nativeElement.focus();
+        else if (
+          !previous?.key.startsWith('proposal:') ||
+          !this.buildTable()?.focusProposal(
+            previous.key.slice('proposal:'.length),
+          )
+        ) {
+          this.title()?.nativeElement.focus();
+        }
       }
+    });
+  }
+
+  private observeRail(): void {
+    const rail = this.selectionRail()?.nativeElement;
+    if (!rail || typeof ResizeObserver === 'undefined') return;
+    let scroller = this.host.parentElement;
+    while (
+      scroller &&
+      !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)
+    ) {
+      scroller = scroller.parentElement;
+    }
+    const scrollport = scroller ?? this.host.ownerDocument.documentElement;
+    const previous = scrollport.style.scrollPaddingBlockEnd;
+    const observer = new ResizeObserver(() => {
+      scrollport.style.scrollPaddingBlockEnd =
+        getComputedStyle(rail).bottom === '0px'
+          ? `${rail.offsetHeight}px`
+          : previous;
+    });
+    observer.observe(rail);
+    this.destroyRef.onDestroy(() => {
+      observer.disconnect();
+      scrollport.style.scrollPaddingBlockEnd = previous;
     });
   }
 
@@ -428,6 +701,7 @@ export class StackSkillReviewComponent {
         store.openProposalDraft(proposalId, { forceDiscardDirty }),
       (result) => {
         if (result.status !== 'ok') return;
+        this.buildOpenIds.update((ids) => new Set([...ids, proposalId]));
         this.rememberDraftOpener(request.opener, result.draft);
         this.previewParams = request.params;
         this.emitDraftPreview(result.draft, request.params);
@@ -437,13 +711,14 @@ export class StackSkillReviewComponent {
 
   protected openManualDraft(
     store: StackSkillStore,
-    request: ManualDraftRequest,
+    { itemId, opener }: StackSkillItemAction,
   ): void {
-    const { item, opener } = request;
-    const itemId = request.itemId ?? `${item.kind}:${item.name}`;
+    const item = this.judgeItemsById().get(itemId)?.item;
     if (
+      !item ||
       this.draftDisabledReason() ||
-      store.openDraft()?.key === `manual:${itemId}`
+      store.openDraft()?.key === `manual:${itemId}` ||
+      store.createdPathFor('manual:' + itemId)
     )
       return;
     this.transitionDraft(
@@ -457,18 +732,79 @@ export class StackSkillReviewComponent {
     );
   }
 
-  protected openNotJudgedDraft(
-    store: StackSkillStore,
-    item: SkillJudgeItem,
-    row: HTMLFieldSetElement,
+  protected toggleStackRow(
+    itemId: string,
+    expanded: boolean,
+    opener: HTMLButtonElement,
   ): void {
-    const opener = row.querySelector<HTMLButtonElement>('button');
-    if (opener)
-      this.openManualDraft(store, {
-        itemId: item.itemId,
-        item: item.item,
-        opener,
-      });
+    const store = this.store();
+    this.toggleRow(
+      this.stackOpenIds,
+      itemId,
+      expanded,
+      opener,
+      store?.pinnedDraftItemId() === itemId ? store : null,
+    );
+  }
+
+  protected toggleBuildRow(
+    proposalId: string,
+    expanded: boolean,
+    opener: HTMLButtonElement,
+  ): void {
+    const store = this.store();
+    this.toggleRow(
+      this.buildOpenIds,
+      proposalId,
+      expanded,
+      opener,
+      store?.pinnedDraftProposalId() === proposalId ? store : null,
+    );
+  }
+
+  private toggleRow(
+    ids: typeof this.stackOpenIds,
+    id: string,
+    expanded: boolean,
+    opener: HTMLButtonElement,
+    draftStore: StackSkillStore | null,
+  ): void {
+    if (expanded) {
+      ids.update((current) => new Set([...current, id]));
+    } else if (draftStore) {
+      this.transitionDraft(
+        draftStore,
+        (forceDiscardDirty) => draftStore.closeDraft({ forceDiscardDirty }),
+        (result) => {
+          if (result.status !== 'closed') return;
+          this.draftOpener = opener;
+          this.closingFromExpander = true;
+          ids.update(
+            (current) => new Set([...current].filter((key) => key !== id)),
+          );
+        },
+      );
+    } else {
+      ids.update(
+        (current) => new Set([...current].filter((key) => key !== id)),
+      );
+    }
+  }
+
+  protected openBuildDetails({ proposalId }: StackSkillProposalLink): void {
+    const store = this.store();
+    if (!store) return;
+    if (
+      !store
+        .visibleProposals()
+        .some((proposal) => proposal.proposalId === proposalId)
+    ) {
+      store.resetFilters();
+    }
+    this.buildOpenIds.update((ids) => new Set([...ids, proposalId]));
+    afterNextRender(() => this.buildTable()?.focusProposal(proposalId), {
+      injector: this.injector,
+    });
   }
 
   protected openBlankDraft(
@@ -516,19 +852,27 @@ export class StackSkillReviewComponent {
     if (action) this.draftCreateRequested.emit(action);
   }
 
-  protected searchJudgedItem(
-    store: StackSkillStore,
-    itemId: string,
-    query: string,
-  ): void {
+  protected searchStackItem({ itemId, query }: StackSkillSearchRequest): void {
     if (this.searching()) return;
+    const store = this.store();
+    if (!store?.judgedMode()) {
+      this.searchItem(query);
+      afterNextRender(() => this.resultsHeading()?.nativeElement.focus(), {
+        injector: this.injector,
+      });
+      return;
+    }
     this.transitionDraft(
       store,
       (forceDiscardDirty) =>
         store.requestCloseDraftForItemSearch({ forceDiscardDirty }),
       (result) => {
-        if (result.status === 'closed')
-          this.itemSearchRequested.emit({ itemId, query });
+        if (result.status !== 'closed') return;
+        this.itemQueries.update((queries) =>
+          new Map(queries).set(itemId, query),
+        );
+        this.submittedItem.set(itemId);
+        this.itemSearchRequested.emit({ itemId, query });
       },
     );
   }
@@ -578,14 +922,42 @@ export class StackSkillReviewComponent {
   } {
     return splitStackEvidence(value, this.detectedItems());
   }
-  protected setFilter(name: string | null): void {
-    this.activeItemState.set(name);
+  protected setFilter(itemId: string | null): void {
+    const store = this.store();
+    if (store?.judgedMode()) store.setActiveItemId(itemId);
+    else this.activeItemState.set(itemId);
+    this.pruneOpenRows();
+  }
+  protected setVerdict(filter: SkillVerdictFilterValue): void {
+    this.store()?.setVerdictFilter(filter);
+    this.pruneOpenRows();
+  }
+  protected resetFilters(): void {
+    this.store()?.resetFilters();
+    this.activeItemState.set(null);
+    this.pruneOpenRows();
+    this.itemSelect()?.nativeElement.focus();
+  }
+  private pruneOpenRows(): void {
+    const rows = new Set(this.visibleRows().map(({ itemId }) => itemId));
+    const proposals = new Set(
+      this.store()
+        ?.visibleProposals()
+        .map(({ proposalId }) => proposalId),
+    );
+    this.stackOpenIds.update(
+      (ids) => new Set([...ids].filter((id) => rows.has(id))),
+    );
+    this.buildOpenIds.update(
+      (ids) => new Set([...ids].filter((id) => proposals.has(id))),
+    );
   }
   protected focusSearch(): void {
     this.searchInput()?.nativeElement.focus();
   }
   protected searchItem(name: string): void {
     if (this.searching()) return;
+    this.submittedItem.set(null);
     this.queryChange.emit(name);
     this.submittedQueryState.set(name);
     this.searchRequested.emit(name);
@@ -607,6 +979,7 @@ export class StackSkillReviewComponent {
         : 'Follow';
   }
   protected clearSearch(): void {
+    this.submittedItem.set(null);
     this.submittedQueryState.set('');
     this.queryChange.emit('');
     this.searchCleared.emit();
@@ -614,6 +987,7 @@ export class StackSkillReviewComponent {
   }
   public submitSearch(event: Event): void {
     event.preventDefault();
+    this.submittedItem.set(null);
     this.submittedQueryState.set(this.query().trim());
     this.searchRequested.emit(this.query().trim());
   }

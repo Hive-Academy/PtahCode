@@ -15,7 +15,7 @@ const event: RoutingBypassEvent = {
 it('scopes the inclusive window, fills policy and reason buckets, and totals beyond the sorted 50-session cap', async () => {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec(MIGRATIONS.find(({ version }) => version === 85)?.sql ?? '');
+    db.exec(MIGRATIONS.find(({ version }) => version === 86)?.sql ?? '');
     const store = new SqliteRoutingBypassStore({ db: db as unknown as SqliteDatabase });
     await store.insertIfAbsent(event);
     await store.insertIfAbsent({ ...event, policy: 'off' });
@@ -50,7 +50,7 @@ it('deduplicates a refusal across database reopen independently of a matching st
   try {
     const first = new DatabaseSync(file);
     try {
-      first.exec(MIGRATIONS.find(({ version }) => version === 85)?.sql ?? '');
+      first.exec(MIGRATIONS.find(({ version }) => version === 86)?.sql ?? '');
       await new SqliteRoutingBypassStore({ db: first as unknown as SqliteDatabase }).insertIfAbsent(refusal);
     } finally {
       first.close();

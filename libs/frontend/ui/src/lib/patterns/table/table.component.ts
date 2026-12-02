@@ -46,6 +46,7 @@ const GUARD_HYSTERESIS_PX = 32;
   template: `
     <div
       #wrapper
+      class="ptah-table-scrollport"
       [class.overflow-x-auto]="!columnsMode() || overflowFallback()"
       [class.ptah-table-reflow]="columnsMode()"
     >

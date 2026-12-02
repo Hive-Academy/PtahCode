@@ -41,6 +41,7 @@ import {
   ArrowLeft,
   LayoutGrid,
   ClipboardList,
+  Bot,
   GitPullRequest,
   AppWindow,
   Mic,
@@ -248,7 +249,7 @@ import {
         <div class="flex-1"></div>
 
         <!-- Navbar tabs (DaisyUI tabs-lifted, fixed navigation).
-             Without a local folder the strip shrinks to Machines alone
+             Without a local folder the strip shrinks to Bots and Machines
              (design-spec D12): remote machines need no local folder. -->
         @if (layout.hasWorkspaceFolders() || layout.workspaceResolved()) {
           <div
@@ -326,6 +327,18 @@ import {
             <button
               role="tab"
               class="tab gap-1.5 no-drag whitespace-nowrap"
+              [class.tab-active]="appState.currentView() === 'bots'"
+              [attr.aria-selected]="appState.currentView() === 'bots'"
+              title="Bots"
+              aria-label="Bots"
+              (click)="appState.setCurrentView('bots')"
+            >
+              <lucide-angular [img]="BotIcon" class="w-3.5 h-3.5" />
+              <span class="tab-label whitespace-nowrap">Bots</span>
+            </button>
+            <button
+              role="tab"
+              class="tab gap-1.5 no-drag whitespace-nowrap"
               data-testid="machines-tab"
               [class.tab-active]="appState.currentView() === 'machines'"
               [attr.aria-selected]="appState.currentView() === 'machines'"
@@ -389,7 +402,8 @@ import {
             @if (
               !layout.hasWorkspaceFolders() &&
               (appState.openConfigurationSurface() !== null ||
-                appState.currentView() === 'machines')
+                appState.currentView() === 'machines' ||
+                appState.currentView() === 'bots')
             ) {
               <button
                 type="button"
@@ -434,7 +448,8 @@ import {
       } @else if (
         !layout.hasWorkspaceFolders() &&
         appState.openConfigurationSurface() === null &&
-        appState.currentView() !== 'machines'
+        appState.currentView() !== 'machines' &&
+        appState.currentView() !== 'bots'
       ) {
         <!-- Deferred so the welcome, its vitals stores and the
              @ptah-extension/chat-ui/vitals molecules load as a lazy chunk,
@@ -771,6 +786,7 @@ export class ElectronShellComponent {
   readonly ArrowLeftIcon = ArrowLeft;
   readonly LayoutGridIcon = LayoutGrid;
   readonly ClipboardListIcon = ClipboardList;
+  readonly BotIcon = Bot;
   readonly GitPullRequestIcon = GitPullRequest;
   readonly AppWindowIcon = AppWindow;
   readonly MicIcon = Mic;

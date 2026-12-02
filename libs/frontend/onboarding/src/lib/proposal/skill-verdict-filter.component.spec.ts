@@ -30,11 +30,11 @@ function setup(
 describe('SkillVerdictFilterComponent', () => {
   it('renders every option with its label and item count', () => {
     const { root } = setup('all');
-    expect(root.textContent).toContain('All (12 items)');
-    expect(root.textContent).toContain('Install (8 items)');
-    expect(root.textContent).toContain('Build (2 items)');
-    expect(root.textContent).toContain('No skill needed (1 item)');
-    expect(root.textContent).toContain('Not judged (1 item)');
+    expect(root.textContent).toContain('All 12');
+    expect(root.textContent).toContain('Install 8');
+    expect(root.textContent).toContain('Build 2');
+    expect(root.textContent).toContain('No skill needed 1');
+    expect(root.textContent).toContain('Not judged 1');
   });
 
   it('marks the active option and emits the clicked filter value', () => {
@@ -48,9 +48,9 @@ describe('SkillVerdictFilterComponent', () => {
       groupButtons.find((button) => button.textContent?.includes('All')),
     ).toBeTruthy();
     expect(
-      groupButtons.find((button) =>
-        button.textContent?.includes('Install'),
-      )?.getAttribute('aria-pressed'),
+      groupButtons
+        .find((button) => button.textContent?.includes('Install'))
+        ?.getAttribute('aria-pressed'),
     ).toBe('false');
     expect(
       groupButtons
@@ -70,7 +70,9 @@ describe('SkillVerdictFilterComponent', () => {
     const showAllRequested = jest.fn();
     fixture.componentInstance.filterChange.subscribe(filterChange);
     fixture.componentInstance.showAllRequested.subscribe(showAllRequested);
-    expect(root.textContent).toContain('5 more candidates - Show all');
+    expect(root.textContent).toContain(
+      '5 more candidates are hidden by the filter.',
+    );
 
     const showAll = Array.from(
       root.querySelectorAll<HTMLButtonElement>('button'),
@@ -82,12 +84,16 @@ describe('SkillVerdictFilterComponent', () => {
 
   it('pluralizes one hidden candidate, shows Show-all under All when hidden count is positive, and hides at zero', () => {
     const { root: singleRoot } = setup('build', allOptions, 1);
-    expect(singleRoot.textContent).toContain('1 more candidate - Show all');
+    expect(singleRoot.textContent).toContain(
+      '1 more candidate is hidden by the filter.',
+    );
 
     const { fixture: allFixture, root: allRoot } = setup('all', allOptions, 7);
     const showAllRequested = jest.fn();
     allFixture.componentInstance.showAllRequested.subscribe(showAllRequested);
-    expect(allRoot.textContent).toContain('7 more candidates - Show all');
+    expect(allRoot.textContent).toContain(
+      '7 more candidates are hidden by the filter.',
+    );
     Array.from(allRoot.querySelectorAll<HTMLButtonElement>('button'))
       .find((button) => button.textContent?.includes('Show all'))
       ?.click();

@@ -151,6 +151,22 @@ export class ChatStreamBroadcaster {
   }
 
   /**
+   * Mark stopped only the run/end record that is still exactly this
+   * (tabId, sessionId) pair (#1577). Unlike `noteUserStop`, this never
+   * touches a run or end whose session no longer matches: `tabId` may
+   * already be rebound to a different session by the time this
+   * fire-and-forget `chat:tab-closed` notification arrives, and a plain
+   * tabId match (as `noteUserStop` does) would then wrongly stop that
+   * newer, unrelated session's run or stream-end record.
+   */
+  noteTabClosed(tabId: string, sessionId: string): void {
+    const run = this.streamRunsByTab.get(tabId);
+    if (run?.sessionId === sessionId) run.stopped = true;
+    const end = this.streamEnds.get(sessionId);
+    if (end?.tabId === tabId) end.stopped = true;
+  }
+
+  /**
    * True while a broadcast loop is attached to this id — the liveness signal
    * that registry presence (`isSessionActive`) is NOT. Callers deciding
    * "continue into the live session vs. resume it" must consult this, since a

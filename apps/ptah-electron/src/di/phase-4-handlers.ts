@@ -15,6 +15,7 @@
 
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { app } from 'electron';
+import { registerBotsComposition } from './register-bots-composition';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -115,11 +116,14 @@ export function registerPhase4Handlers(
     useToken: LANE_ROUTING_TOKENS.SKILL_RANKING_CALLER,
   });
   registerHarnessServices(container);
+  registerBotsComposition(container, logger);
   registerChatServices(container);
   container.registerSingleton(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, ParentActivationHostAdapter);
   registerHostRouting(container);
   container.registerSingleton(SessionHandoffCloser);
-  container.register(CLI_AGENT_RUNTIME_TOKENS.HANDOFF_PREDECESSOR_CLOSER, { useToken: SessionHandoffCloser });
+  container.register(CLI_AGENT_RUNTIME_TOKENS.HANDOFF_PREDECESSOR_CLOSER, {
+    useToken: SessionHandoffCloser,
+  });
   container.registerSingleton(SessionRpcHandlers);
   container.registerSingleton(ArtifactRpcHandlers);
   container.registerSingleton(DisplayWindowRpcHandlers);

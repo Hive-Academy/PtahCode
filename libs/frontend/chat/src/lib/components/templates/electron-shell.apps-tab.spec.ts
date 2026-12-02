@@ -133,19 +133,20 @@ describe('ElectronShellComponent Apps tab', () => {
 
   afterEach(() => fixture.destroy());
 
-  it('orders the tab row Chat, Voice, Tasks, Reviews, Apps, Machines, Analytics when folders exist', () => {
+  it('orders the tab row Chat, Voice, Tasks, Reviews, Apps, Bots, Machines, Analytics when folders exist', () => {
     const order = [
       'Chat',
       'Voice',
       'Tasks',
       'Reviews',
       'Apps',
+      'Bots',
       'Machines',
       'Analytics',
     ];
     expect(tabs().map((tab) => tab.title)).toEqual(order);
     expect(tabs().map((tab) => tab.textContent?.trim())).toEqual(order);
-    expect(shell().querySelectorAll('[role="tab"]')).toHaveLength(7);
+    expect(shell().querySelectorAll('[role="tab"]')).toHaveLength(8);
   });
 
   it('renders the Apps tab with the sibling tab pattern and the AppWindow icon', () => {
@@ -170,8 +171,8 @@ describe('ElectronShellComponent Apps tab', () => {
   it('does not render the Apps tab without workspace folders', () => {
     layoutStub.hasWorkspaceFolders.set(false);
     fixture.detectChanges();
-    // The strip shrinks to Machines alone (D12).
-    expect(tabs().map((tab) => tab.title)).toEqual(['Machines']);
+    // The strip shrinks to Bots and Machines (D12).
+    expect(tabs().map((tab) => tab.title)).toEqual(['Bots', 'Machines']);
     expect(shell().querySelector('button[title="Apps"]')).toBeNull();
 
     layoutStub.hasWorkspaceFolders.set(true);
@@ -197,6 +198,7 @@ describe('ElectronShellComponent Apps tab', () => {
       'false',
       'false',
       'true',
+      'false',
       'false',
       'false',
     ]);

@@ -53,7 +53,7 @@ it.each([true, false])('wires optional audit ports and SDK subscriptions in Elec
     c.registerInstance(PERSISTENCE_TOKENS.SQLITE_DB_PATH, ':memory:');
     registerPersistenceSqliteServices(c, logger);
     for (const migration of MIGRATIONS) {
-      if ((migration.version === 54 || migration.version === 85) && migration.sql) db.exec(migration.sql);
+      if ((migration.version === 54 || migration.version === 86) && migration.sql) db.exec(migration.sql);
     }
     c.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
       db: {

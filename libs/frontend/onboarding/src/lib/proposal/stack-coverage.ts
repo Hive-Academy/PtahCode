@@ -636,13 +636,19 @@ export function computeJudgeResidualCandidates(
   return residual;
 }
 
+/**
+ * Count distinct pool candidates hidden by the current filters. For every
+ * verdict filter, a visible row exposes its registry candidates, install
+ * outcomes and manual results in its expandable details, even while collapsed.
+ * Under All, candidates in the Other candidates section also remain reachable.
+ */
 export function computeHiddenPoolCandidateCount(
   judge: SkillJudgeResult,
   filter: SkillVerdictFilterValue,
   activeItemId: string | null,
   visibleRows: readonly Pick<
     JudgeItemRowView,
-    'verdict' | 'installOutcomes' | 'candidates' | 'manualCandidates'
+    'candidates' | 'installOutcomes' | 'manualCandidates'
   >[],
   residualCandidates: readonly Pick<ResidualCandidateView, 'candidate'>[] = [],
 ): number {
@@ -660,25 +666,13 @@ export function computeHiddenPoolCandidateCount(
     if (poolIds.has(cid)) visiblePoolIds.add(cid);
   };
 
-  if (filter === 'all' || filter === 'install') {
-    for (const row of visibleRows) {
-      for (const outcome of row.installOutcomes) {
-        addIfInPool(outcome.candidateId);
-      }
-    }
-  }
-
-  if (filter === 'all' || filter === 'not-judged') {
-    for (const row of visibleRows) {
-      if (row.verdict === 'not-judged') {
-        for (const entry of row.candidates) {
-          addIfInPool(entry.candidate.candidateId);
-        }
-      }
-    }
-  }
-
   for (const row of visibleRows) {
+    for (const entry of row.candidates) {
+      addIfInPool(entry.candidate.candidateId);
+    }
+    for (const outcome of row.installOutcomes) {
+      addIfInPool(outcome.candidateId);
+    }
     for (const skill of row.manualCandidates) {
       addIfInPool(skill);
     }

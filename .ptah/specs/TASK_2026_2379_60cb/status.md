@@ -53,3 +53,5 @@
 - Coordinator requires a cross-family (codex) APPROVE on the final head before merge. Codex final review lane 3ff1aecf-40be-45cf-a39f-f4269316c81c -> review-final-codex.md (head f036be20a4).
 - review-final-codex.md: REQUEST_CHANGES (2 major: pre-flight budget pointer R2-4/3.17; T2 root seeding R2-6; 1 minor alias). Fix lane 08e04950-d936-4ddf-bd1c-50837a1e09b6 -> b6-fix-report.md. Then: Claude review of fix, commit, push, CI, then codex re-review for APPROVE.
 - Codex re-review review-final-codex-r2.md: APPROVE on e5c2eb7cac. Pending: CI on e5c2eb7cac, then coordinator's v2.0.0 announcement.
+- CI on e5c2eb7cac: ALL green incl. main. Coordinator informed. Local unpushed: 774a3f3b31 (docs). WAITING for v2.0.0 announcement.
+- v2.0.0 published (main 00c3deeeac). Merged origin/main; renumbered to 0085_lane_outcome_route_identity / 0086_routing_bypass_events after 0084_bots; relaxed 0084_bots 'latest' assertion to ordering. Focused checks green.

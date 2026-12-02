@@ -356,6 +356,24 @@ export interface ChatAbortResult {
 }
 
 /**
+ * Parameters for chat:tab-closed RPC method (#1577). Sent when a tab closes
+ * but its session is still shown elsewhere, so the session itself must not
+ * be aborted — only this tab's own binding and stream-end record.
+ */
+export interface ChatTabClosedParams {
+  /** The tab that closed. */
+  tabId: string;
+  /** The session the closed tab showed. */
+  sessionId: SessionId;
+}
+
+/** Response from chat:tab-closed RPC method */
+export interface ChatTabClosedResult {
+  success: boolean;
+  error?: string;
+}
+
+/**
  * Parameters for chat:dismiss-resumable-subagents RPC method.
  *
  * Dismissing hides the interrupted subagents from every webview read

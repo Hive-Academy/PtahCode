@@ -34,6 +34,7 @@ import {
 } from '@ptah-extension/setup-wizard';
 import { HarnessChatLauncherService } from '../launcher/harness-chat-launcher.service';
 import { WorkspaceHeaderComponent } from '../shell/workspace-header.component';
+import { skillPreviewRpcTimeoutMs } from '../skill-consent-rpc-timeouts';
 import {
   PtahButtonDirective,
   PtahCheckboxDirective,
@@ -662,7 +663,7 @@ export class TeamBuilderStartPage {
   public async reviewSelection(): Promise<void> {
     if (this.blockForOwnerDecision()) return;
     // "Continue without skills": there is nothing to preview, so start the chat.
-    if (!this.state.selectedIds().size) {
+    if (this.loadError() || !this.state.selectedIds().size) {
       await this.launchChat();
       return;
     }
@@ -1107,9 +1108,11 @@ export class TeamBuilderStartPage {
     this.state.setPreviewing(true);
     this.state.setError(null);
     try {
-      const result = await this.rpc.call('wizard:preview-skills-for-consent', {
-        skills: [...this.state.selectedIds()],
-      });
+      const result = await this.rpc.call(
+        'wizard:preview-skills-for-consent',
+        { skills: [...this.state.selectedIds()] },
+        { timeout: skillPreviewRpcTimeoutMs(this.state.selectedIds().size) },
+      );
       if (isStale()) return false;
       if (!result.isSuccess()) {
         this.state.setError(
