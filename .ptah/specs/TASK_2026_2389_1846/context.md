@@ -73,13 +73,44 @@ starting the SDK resume, but only at discrete checkpoints *before* `activateSess
 again once the real SDK resume is in flight. The **final** post-resume ownership check (originally
 only `end.tabRebound || !isTabBoundToSession(...)`) never re-checked `hasUserIntent` at all.
 
-Fix: add the same `watch.userArrived || this.hasUserIntent(keys)` check to that final
-post-resume branch, before the existing `tabRebound` / `isTabBoundToSession` check (which stays,
-unchanged, as a second line of defense for the case where the other session's resume completed
-quickly enough to have already rebound the tab). Note `preflight()` itself cannot be reused
-verbatim here: its first branch, `hasLiveSessionStream(sessionId, end.tabId)`, becomes true as
-soon as `S1`'s resume has started streaming — calling the whole closure would short-circuit to
-`{ activated: true }` before ever reaching the `hasUserIntent` check.
+Fix (first pass): add `watch.userArrived || this.hasUserIntent(keys)` to that final post-resume
+branch. Note `preflight()` itself cannot be reused verbatim here: its first branch,
+`hasLiveSessionStream(sessionId, end.tabId)`, becomes true as soon as `S1`'s resume has started
+streaming — calling the whole closure would short-circuit to `{ activated: true }` before ever
+reaching the `hasUserIntent` check.
+
+### Round-2 Codex review: same-session false positive
+
+A second Codex review round (`review-codex-round-2.md`) confirmed the round-1 findings were
+resolved, then found a new Serious issue with the first pass above: `hasUserIntent`/
+`watch.userArrived` are keyed only by `sessionId`/`tabId`, with no notion of *which* session
+registered the intent. A plain `chat:resume(S1, T1, activate: false)` for the **same** session
+`S1` (e.g. the webview re-reading its own transcript) also calls `beginUserIntent([S1, T1])`
+synchronously, which already sets `watch.userArrived = true` for `S1`'s own recovery watch and
+makes `hasUserIntent([S1, T1])` true — with no real conflict (there is no other session
+contending for the tab). Before this task's fix, that was harmless: the old final check never
+consulted either signal, so the successful resume stood. With the first-pass fix, the final
+check now tore down (`endRecoveredSession` → `interruptSession('user-stop')`) the
+just-successfully-resumed `S1` stream for no reason, whenever a benign same-session history load
+happened to overlap with its SDK resume.
+
+Fix (adopted): `UserIntent` gained a `readonly ownerSessionId: string` field, set from `keys[0]`
+in `beginUserIntent` (every caller already passes `[sessionId, tabId]`). A new
+`hasOtherSessionIntent(tabId, sessionId)` walks the intents registered for `tabId` and returns
+true only when one belongs to a *different* session — unlike `hasUserIntent`, it does not trip on
+the same session's own open call. `activateOfflineParent`'s final check now: (1) checks
+`tabRebound` / `isTabBoundToSession` first and returns the durable, nonretryable `'not-owned'`
+when the other session's resume has already finished (fixing a round-2 Minor finding too: the
+delivery drainer backs off and retries `'user-active'` but treats `'not-owned'` as terminal, so
+the already-settled case must report the latter); (2) only then checks `hasOtherSessionIntent`
+and returns the retryable `'user-active'` while that other session's resume is still in flight.
+`watch.userArrived` is intentionally *not* used in this new check — unlike `hasUserIntent`, it is
+also legitimately set by this *same* session's own explicit activation attempts
+(`withActivationGate(keys, 'user', ...)`, e.g. `chat:continue`/`chat:resume(activate: true)`,
+`ensureSessionActiveForRewind`), which already serialize against the recovery's
+`withActivationGate(keys, 'recovery', ...)` through the shared `activationGates` map — they do
+not run concurrently with it, so no post-resume re-check is needed for them, and reusing
+`watch.userArrived` here would reintroduce the same same-session false positive.
 
 File: `libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts`. No change to
 `resumeSession` / `resumeSessionUnderIntent` remains in the final diff — the late
@@ -98,15 +129,28 @@ concurrent chat:resume of another session starts before this SDK resume settles 
 - Then resolves the pending history read and asserts the `other` resume still succeeds and ends
   up bound to the tab, confirming the parent's decline didn't block the real request.
 
-Verified by temporarily restoring `chat-session.service.ts` to the exact `origin/main` content
-(no fix) and running only this test: it fails with `{ activated: true }` (the bug). With the fix
-restored, the full spec (13 tests) passes.
+A second test, "does not end its own just-resumed stream for a concurrent same-session history
+load (#1580)", reproduces the round-2 regression: same setup, but the concurrent call is
+`resumeHistory(sessionId)` — the *same* session `S1`, not `other`. Asserts the activation still
+resolves `{ activated: true }` and `adapter.interruptSession` is never called. Verified to fail
+(`{ activated: false, reason: 'user-active' }`) against the prior commit (before
+`hasOtherSessionIntent` existed) and pass with the fix. The full spec (14 tests) passes, and was
+also verified end-to-end against the exact `origin/main` content of `chat-session.service.ts`
+(no fix at all): the first new test fails there too (`{ activated: true }`, the original bug).
 
 ## Review
 
-Cross-family review by a Codex lane (`review-codex.md`) on the first attempt returned
-`VERDICT: CHANGES_REQUESTED` with one Serious finding (the failure-mode side effect described
-above) and one Moderate finding about `adoptFollowUps` ordering interacting with the new early
-write — both are moot under the revised fix, which makes no change to `resumeSession` /
-`resumeSessionUnderIntent`. Its Minor finding (test clarity) was addressed by renaming the test
-and tightening its comments. A second Codex review round ran on the revised diff.
+Cross-family review by Codex lanes, two rounds:
+- Round 1 (`review-codex.md`) reviewed the first attempt (moving the tab-binding writes early
+  into `resumeSession`). `VERDICT: CHANGES_REQUESTED`: Serious (a failing resume still committed
+  tab/queue ownership), Moderate (`adoptFollowUps` ordering interacting with the new early
+  write), Minor (test clarity). Resolved by reverting that attempt in favor of the
+  `hasUserIntent`-based post-resume check (see "Fix" above) — both the Serious and Moderate
+  findings are moot once `resumeSession` / `resumeSessionUnderIntent` are back to their
+  `origin/main` form.
+- Round 2 (`review-codex-round-2.md`) reviewed the `hasUserIntent`-based check. Confirmed the
+  round-1 Serious/Moderate findings resolved. Found a new Serious issue (the same-session false
+  positive — a benign same-session history load could tear down the just-resumed stream) and a
+  Minor issue (reporting the retryable `'user-active'` even when the durable `'not-owned'` was
+  already determinable). Both resolved by the `hasOtherSessionIntent` fix and check reordering
+  (see "Round-2 Codex review" above).

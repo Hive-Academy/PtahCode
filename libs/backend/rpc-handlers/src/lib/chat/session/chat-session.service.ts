@@ -390,6 +390,8 @@ interface RecoveryWatch {
 interface UserIntent {
   stopped: boolean;
   readonly end: () => void;
+  /** The session the call is for — `keys[0]` at `beginUserIntent`. */
+  readonly ownerSessionId: string;
 }
 
 @injectable()
@@ -3115,19 +3117,27 @@ export class ChatSessionService {
             return { activated: false, reason: 'stopped' };
           }
           if ('resumed' in activation && activation.resumed) {
-            // A concurrent chat:resume of a different session on this tab
-            // registers its intent (`beginUserIntent`) synchronously, before
-            // its own history read, but this SDK resume can still finish
-            // first. Re-check that signal here too — not only the tab
-            // binding, which that other call only updates once its (possibly
-            // slow) history read completes (#1580).
-            if (watch.userArrived || this.hasUserIntent(keys)) {
-              await this.endRecoveredSession(sessionId);
-              return { activated: false, reason: 'user-active' };
-            }
+            // The durable signal first: a competing session's `chat:resume`
+            // already finished and rebound the tab away from this one. Report
+            // the nonretryable reason the delivery drainer expects for a lost
+            // tab.
             if (end.tabRebound || !this.followUpQueue?.isTabBoundToSession(sessionId, end.tabId)) {
               await this.endRecoveredSession(sessionId);
               return { activated: false, reason: 'not-owned' };
+            }
+            // A concurrent chat:resume/continue of a *different* session on
+            // this tab registers its intent (`beginUserIntent`) synchronously,
+            // before its own history read, but this SDK resume can still
+            // finish first — the tab binding above only updates once that
+            // other call's (possibly slow) history read completes. Report the
+            // retryable reason: that other call may yet fail and leave this
+            // tab free again. Scoped to a different session: `watch.userArrived`
+            // / `hasUserIntent` also trip on this same session's own open
+            // (e.g. history-only) call, which must not tear down the stream it
+            // just (successfully) brought back (#1580).
+            if (this.hasOtherSessionIntent(end.tabId, sessionId)) {
+              await this.endRecoveredSession(sessionId);
+              return { activated: false, reason: 'user-active' };
             }
           }
           if ('alreadyActive' in activation || activation.resumed) return { activated: true };
@@ -3298,7 +3308,8 @@ export class ChatSessionService {
    * Record an open user `chat:continue` / `chat:resume` for the keys and mark
    * any watchdog recovery of them, so the recovery stands down. Call it at RPC
    * entry, before the first await: a stop of either key from then on cancels
-   * the call's activation (TASK_2026_2288 C).
+   * the call's activation (TASK_2026_2288 C). `keys[0]` must be the session
+   * the call is for — every caller passes `[sessionId, tabId]`.
    */
   private beginUserIntent(keys: readonly (string | undefined)[]): UserIntent {
     const unique = [
@@ -3307,6 +3318,7 @@ export class ChatSessionService {
     let ended = false;
     const intent: UserIntent = {
       stopped: false,
+      ownerSessionId: keys[0] ?? '',
       end: () => {
         if (ended) return;
         ended = true;
@@ -3330,6 +3342,23 @@ export class ChatSessionService {
 
   private hasUserIntent(keys: readonly string[]): boolean {
     return keys.some((key) => (this.userIntents.get(key)?.size ?? 0) > 0);
+  }
+
+  /**
+   * True when `tabId` has an open `chat:continue` / `chat:resume` for a
+   * session other than `sessionId`. Unlike {@link hasUserIntent}, this does
+   * not trip on that same session's own open (e.g. history-only) call, so a
+   * caller can use it to detect only a genuine cross-session tab contest.
+   */
+  private hasOtherSessionIntent(
+    tabId: string | undefined,
+    sessionId: string,
+  ): boolean {
+    if (!tabId) return false;
+    for (const intent of this.userIntents.get(tabId) ?? []) {
+      if (intent.ownerSessionId !== sessionId) return true;
+    }
+    return false;
   }
 
   /** A stop of `id` cancels the activation of every open user intent for it. */
