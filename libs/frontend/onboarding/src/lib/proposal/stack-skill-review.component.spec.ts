@@ -151,6 +151,29 @@ function button(root: ParentNode, text: string): HTMLButtonElement {
   return match;
 }
 
+function expand(root: ParentNode, name: string): HTMLButtonElement {
+  const expander = root.querySelector<HTMLButtonElement>(
+    `button[aria-label="Details for ${name}"]`,
+  );
+  if (!expander) throw new Error(`Missing expander: ${name}`);
+  expander.click();
+  return expander;
+}
+
+async function selectStackItem(
+  fixture: ComponentFixture<StackSkillReviewComponent>,
+  root: ParentNode,
+  itemId: string,
+): Promise<HTMLSelectElement> {
+  await fixture.whenStable();
+  const select = root.querySelector('select');
+  if (!select) throw new Error('Missing Stack item select');
+  select.value = itemId;
+  select.dispatchEvent(new Event('change'));
+  fixture.detectChanges();
+  return select;
+}
+
 function renderDraft(fixture: ComponentFixture<StackSkillReviewComponent>) {
   return fixture.debugElement
     .query(By.directive(SkillDraftPreviewComponent))
@@ -160,11 +183,13 @@ function renderDraft(fixture: ComponentFixture<StackSkillReviewComponent>) {
 function applyPreview(store: StackSkillStore) {
   const draft = store.openDraft();
   if (!draft) throw new Error('Expected an open proposal draft');
+  const body = '# Routing\n\nUse the shared navigation service.';
   store.applyDraftPreviewResult(draft, {
     ok: true,
     name: 'routing',
     description: 'Project routing',
-    body: '# Routing\n\nUse the shared navigation service.',
+    body,
+    content: body,
     destinationSlug: 'routing',
     pairUsed: pair,
   });
@@ -190,8 +215,10 @@ describe('StackSkillReviewComponent judged review', () => {
     const { fixture, root, store } = setup();
     const requested = jest.fn();
     fixture.componentInstance.draftPreviewRequested.subscribe(requested);
+    expand(root, 'Angular');
+    fixture.detectChanges();
     expect(
-      root.querySelector('[aria-label="Install skills"]')?.textContent,
+      root.querySelector('ptah-stack-skill-row-detail')?.textContent,
     ).toContain('Matches the signal-based application');
     button(root, 'Preview draft').click();
     fixture.detectChanges();
@@ -208,24 +235,28 @@ describe('StackSkillReviewComponent judged review', () => {
       revision: store.openDraft()?.revision,
       previewRequestSeq: store.openDraft()?.previewRequestSeq,
     });
-    button(root, 'No skill needed (').click();
+    button(root, 'No skill needed').click();
     fixture.detectChanges();
     expect(store.verdictFilter()).toBe('no-skill');
-    expect(root.querySelector('[aria-label="Install skills"]')).toBeNull();
     expect(
-      root.querySelector('ptah-skill-build-row ptah-skill-draft-preview'),
+      root.querySelector('input[aria-label="Select angular-patterns"]'),
+    ).toBeNull();
+    expect(
+      root.querySelector('ptah-skill-build-table ptah-skill-draft-preview'),
     ).not.toBeNull();
     expect(button(root, 'Cancel')).toBeDefined();
-    expect(root.querySelector('ul[aria-label="Other candidates"]')).toBeNull();
-    button(root, '2 more candidates - Show all').click();
+    expect(
+      root.querySelector('table[aria-label="Other candidates"]'),
+    ).toBeNull();
+    button(root, 'Show all').click();
     fixture.detectChanges();
     expect(store.verdictFilter()).toBe('all');
     expect(
-      root.querySelector('ul[aria-label="Other candidates"]'),
+      root.querySelector('table[aria-label="Other candidates"]'),
     ).not.toBeNull();
   });
 
-  it('clears both active filters when showing all counted candidates', () => {
+  it('clears both active filters when showing all counted candidates', async () => {
     const second = candidate('rxjs-patterns');
     const { fixture, root, store } = setup({
       ...judge,
@@ -249,22 +280,19 @@ describe('StackSkillReviewComponent judged review', () => {
       counts: { decision: 2, normal: 0, notJudged: 0 },
       proposals: [],
     });
-    const angularChip = root.querySelector<HTMLButtonElement>(
-      '[data-strip-chip][aria-label^="Angular"]',
-    );
-    if (!angularChip) throw new Error('Expected an Angular stack filter');
-    angularChip.click();
-    button(root, 'Install (').click();
+    await selectStackItem(fixture, root, 'angular');
+    button(root, 'Install').click();
     fixture.detectChanges();
     const installCards = () =>
-      root.querySelector('[aria-label="Install skills"]');
+      root.querySelector('[aria-label="Stack items and chosen skills"]');
     expect(store.activeItemId()).toBe('angular');
     expect(store.verdictFilter()).toBe('install');
     expect(installCards()?.textContent).toContain('angular-patterns');
     expect(installCards()?.textContent).not.toContain('rxjs-patterns');
     expect(root.querySelector('[aria-label="Other candidates"]')).toBeNull();
 
-    button(root, '2 more candidates - Show all').click();
+    expect(store.hiddenPoolCandidateCount()).toBe(1);
+    button(root, 'Show all').click();
     fixture.detectChanges();
     expect(store.activeItemId()).toBeNull();
     expect(store.verdictFilter()).toBe('all');
@@ -272,7 +300,7 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(
       root.querySelector('[aria-label="Other candidates"]')?.textContent,
     ).toContain('angular-v1');
-    expect(root.textContent).not.toContain('more candidates - Show all');
+    expect(root.textContent).not.toContain('hidden by the filter');
   });
 
   it('keeps Install and rejection reasons per item when candidates are shared', () => {
@@ -314,21 +342,25 @@ describe('StackSkillReviewComponent judged review', () => {
       counts: { decision: 2, normal: 0, notJudged: 0 },
       proposals: [],
     });
-    const install = root.querySelector('[aria-label="Install skills"]');
+    expand(root, 'Angular');
+    expand(root, 'Forms');
+    fixture.detectChanges();
+    const install = root.querySelector(
+      '[aria-label="Stack items and chosen skills"]',
+    );
     expect(install?.textContent).toContain(
       'Matches the signal-based application',
     );
     const itemRows = root.querySelector(
-      '[aria-labelledby="stack-skill-items-title"]',
+      'table[aria-label="Candidates for Forms"]',
     );
     expect(itemRows?.textContent).toMatch(
-      /angular-patterns rejected for Forms\.\s+Does not cover form validation/,
+      /angular-patterns[\s\S]*Rejected[\s\S]*Does not cover form validation/i,
     );
 
     const other = root.querySelector('[aria-label="Other candidates"]');
     if (!other) throw new Error('Expected residual candidates');
     other.closest('details')?.setAttribute('open', '');
-    button(other, 'More').click();
     fixture.detectChanges();
     expect(other.textContent).toContain(
       'Rejected for Angular. Uses obsolete Angular APIs',
@@ -344,11 +376,10 @@ describe('StackSkillReviewComponent judged review', () => {
       store.toggle(key),
     );
     const candidates = root.querySelector<HTMLUListElement>(
-      'ul[aria-label="Other candidates"]',
+      'table[aria-label="Other candidates"]',
     );
     if (!candidates) throw new Error('Expected residual candidates');
     candidates.closest('details')?.setAttribute('open', '');
-    button(candidates, 'More').click();
     fixture.detectChanges();
     expect(candidates.textContent).toContain('Uses obsolete Angular APIs');
     candidates
@@ -384,6 +415,8 @@ describe('StackSkillReviewComponent judged review', () => {
         proposals: [],
         stages: [],
       });
+      expand(root, 'Angular');
+      fixture.detectChanges();
       if (failed) {
         fixture.componentRef.setInput('searchFailures', [
           { item: 'Angular', reason: 'Registry timed out' },
@@ -393,18 +426,16 @@ describe('StackSkillReviewComponent judged review', () => {
           root.querySelector('ul[aria-label="Skill search failures"]'),
         ).not.toBeNull();
         expect(
-          root.querySelector('ptah-skill-not-judged-row')?.textContent,
+          root.querySelector('ptah-stack-skill-row-detail')?.textContent,
         ).toContain('Search failed');
       } else {
         expect(
-          root.querySelector(
-            'ul[aria-label="Registry candidates for Angular"]',
-          ),
+          root.querySelector('table[aria-label="Candidates for Angular"]'),
         ).not.toBeNull();
       }
-      expect(root.textContent).toContain('AI review is unavailable');
+      expect(root.textContent).toContain('The AI did not judge these skills');
       expect(
-        root.querySelector('ul[aria-label="Other candidates"]'),
+        root.querySelector('table[aria-label="Other candidates"]'),
       ).toBeNull();
       expect(store.selectedCandidateIds().size).toBe(0);
       expect(button(root, 'Search for Angular')).toBeDefined();
@@ -412,22 +443,30 @@ describe('StackSkillReviewComponent judged review', () => {
   );
 
   it('discloses search failures on Build and No-skill outcomes', () => {
-    const { root } = setup();
-    expect(root.querySelector('ptah-skill-build-row')?.textContent).toContain(
-      'Judged without registry candidates (search failed)',
+    const { fixture, root } = setup();
+    const build = root.querySelector('ptah-skill-build-table');
+    if (!build) throw new Error('Missing build table');
+    expand(build, judge.proposals[0].name);
+    expand(root, 'Routing');
+    expand(root, 'Forms');
+    fixture.detectChanges();
+    expect(root.querySelector('ptah-skill-build-table')?.textContent).toContain(
+      'Search failed for this item, so no registry skill was checked.',
     );
+    const details = [...root.querySelectorAll('ptah-stack-skill-row-detail')];
+    expect(details).toHaveLength(2);
     expect(
-      root.querySelector('ptah-unmatched-stack-list')?.textContent,
-    ).toContain('Judged without registry candidates (search failed)');
-    expect(
-      root.querySelector('[aria-label="Install skills"]')?.textContent,
-    ).not.toContain('Routing');
+      details.every((detail) => detail.textContent?.includes('Failed')),
+    ).toBe(true);
+    expect(root.querySelector('input[aria-label="Select Routing"]')).toBeNull();
   });
 
   it('opens a manual draft for each item status without automatically opening forms', async () => {
     const { fixture, root, store } = setup();
     expect(root.querySelector('ptah-skill-draft-preview')).toBeNull();
     for (const { item: stackItem, itemId } of judge.items) {
+      expand(root, stackItem.name);
+      fixture.detectChanges();
       const opener = root.querySelector<HTMLButtonElement>(
         `[aria-label="Write a skill by hand for ${stackItem.name}"]`,
       );
@@ -458,6 +497,7 @@ describe('StackSkillReviewComponent judged review', () => {
     fixture.componentInstance.selectionToggled.subscribe((key) =>
       store.toggle(key),
     );
+    expand(root, 'Angular');
     store.openConsent([]);
     store.approve(recommended.selectionKey);
     fixture.detectChanges();
@@ -498,6 +538,8 @@ describe('StackSkillReviewComponent judged review', () => {
     'keeps the manual draft opener for %s focusable and disabled after Create',
     (itemName) => {
       const { fixture, root, store } = setup();
+      expand(root, itemName);
+      fixture.detectChanges();
       const opener = root.querySelector<HTMLButtonElement>(
         `[aria-label="Write a skill by hand for ${itemName}"]`,
       );
@@ -554,13 +596,17 @@ describe('StackSkillReviewComponent judged review', () => {
     store.completeCreateDraft(revision, '/workspace/routing/SKILL.md');
     fixture.detectChanges();
     expect(root.querySelector('ptah-skill-draft-preview')).toBeNull();
-    expect(root.textContent).toContain('Created: /workspace/routing/SKILL.md');
+    expect(root.textContent).toContain(
+      'Created at /workspace/routing/SKILL.md',
+    );
     expect(document.activeElement).toBe(opener);
     expect(opener.getAttribute('aria-disabled')).toBe('true');
   });
 
   it('confirms dirty per-item search before closing the draft and emits its item identity', () => {
     const { fixture, root, store } = setup();
+    expand(root, 'Angular');
+    fixture.detectChanges();
     const searched = jest.fn();
     fixture.componentInstance.itemSearchRequested.subscribe(searched);
     button(root, 'Preview draft').click();
@@ -592,6 +638,143 @@ describe('StackSkillReviewComponent judged review', () => {
     });
   });
 
+  it.each(['stack', 'build'])(
+    'keeps edited text through rerender and restores the %s expander after dirty Escape',
+    async (kind) => {
+      const { fixture, root, store } = setup();
+      const stack = kind === 'stack';
+      const table = root.querySelector(
+        stack ? 'ptah-stack-skill-table' : 'ptah-skill-build-table',
+      );
+      if (!table) throw new Error('Missing row table');
+      const name = stack ? 'Angular' : judge.proposals[0].name;
+      const expander = expand(table, name);
+      fixture.detectChanges();
+      button(table, stack ? 'Write a skill by hand' : 'Preview draft').click();
+      if (!stack) applyPreview(store);
+      store.setDraftMode('edit');
+      store.updateDraftFields({
+        description: 'Edited description',
+        body: 'Edited body',
+      });
+      fixture.detectChanges();
+
+      const draft = root.querySelector('ptah-skill-draft-preview');
+      const text = draft?.querySelector('textarea');
+      if (!text) throw new Error('Missing draft body');
+      store.toggle(recommended.selectionKey);
+      fixture.detectChanges();
+      expect(draft?.querySelector('textarea')).toBe(text);
+      expect(root.querySelector('ptah-skill-draft-preview textarea')).toBe(
+        text,
+      );
+      await fixture.whenStable();
+      expect(text.value).toBe('Edited body');
+
+      const dialog = root.querySelector('dialog');
+      if (!dialog) throw new Error('Missing discard dialog');
+      text.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      expect(dialog.open).toBe(false);
+      draft
+        ?.querySelector('input')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      expect(dialog.open).toBe(true);
+      button(dialog, 'Keep editing').click();
+      fixture.detectChanges();
+      expect(store.openDraft()?.description).toBe('Edited description');
+      expect(expander.getAttribute('aria-expanded')).toBe('true');
+
+      if (stack) {
+        draft
+          ?.querySelector('input')
+          ?.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+      } else {
+        expander.click();
+      }
+      expect(dialog.open).toBe(true);
+      button(dialog, 'Discard edits').click();
+      fixture.detectChanges();
+      expect(store.openDraft()).toBeNull();
+      expect(expander.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(expander);
+    },
+  );
+
+  it('keeps the row open when skill creation blocks closing its draft', () => {
+    const { fixture, root, store } = setup();
+    const expander = expand(root, 'Angular');
+    fixture.detectChanges();
+    button(root, 'Write a skill by hand').click();
+    fixture.detectChanges();
+    button(root, 'Create skill').click();
+    fixture.detectChanges();
+    expect(store.openDraft()?.busy).toBe(true);
+    expander.click();
+    fixture.detectChanges();
+    expect(root.querySelector('dialog')?.open).toBe(false);
+    expect(expander.getAttribute('aria-expanded')).toBe('true');
+    expect(store.openDraft()?.busy).toBe(true);
+  });
+
+  it('filters Analyze fallback recommendations and returns focus when Show all disappears', async () => {
+    const { fixture, root } = setup(null);
+    fixture.componentRef.setInput('headingLevel', 1);
+    fixture.componentRef.setInput(
+      'detectedItems',
+      judge.items.map(({ item }) => item),
+    );
+    fixture.componentRef.setInput('recommendations', [
+      {
+        skill: recommended.skill,
+        evidence: 'Angular',
+        score: 1,
+      },
+    ]);
+    fixture.detectChanges();
+    const rows = () =>
+      root.querySelectorAll('table[aria-label="Recommended skills"] tbody tr');
+    expect(rows()).toHaveLength(1);
+    const forms = judge.items.find(({ item }) => item.name === 'Forms');
+    if (!forms) throw new Error('Missing Forms fixture');
+    const select = await selectStackItem(
+      fixture,
+      root,
+      forms.item.kind + ':Forms',
+    );
+    expect(rows()).toHaveLength(0);
+    expect(root.textContent).toContain('No recommended skills cover Forms.');
+    const reset = button(root, 'Show all');
+    reset.focus();
+    reset.click();
+    fixture.detectChanges();
+    expect(rows()).toHaveLength(1);
+    expect(reset.isConnected).toBe(false);
+    expect(document.activeElement).toBe(select);
+  });
+
+  it('omits the pool denominator in empty and load-error states', () => {
+    const { fixture, root, store } = setup(null);
+    fixture.componentRef.setInput('store', store);
+    fixture.detectChanges();
+    const railCount = () =>
+      root.querySelector('[data-selection-count]')?.textContent;
+    expect(railCount()?.trim()).toBe('0 selected');
+
+    store.setJudge(judge);
+    fixture.detectChanges();
+    expect(railCount()).toMatch(/of \d+ selected/);
+    fixture.componentRef.setInput('loadError', true);
+    fixture.componentRef.setInput('error', 'Could not load skills');
+    fixture.detectChanges();
+    expect(railCount()?.trim()).toBe('0 selected');
+  });
+
   it('opens a blank manual draft in the empty state and allows another skill after Create', () => {
     const { fixture, root, store } = setup({
       ...judge,
@@ -601,8 +784,8 @@ describe('StackSkillReviewComponent judged review', () => {
       proposals: [],
       counts: { decision: 0, normal: 0, notJudged: 0 },
     });
-    expect(root.textContent).toContain('No skills match your stack yet');
-    expect(root.querySelector('ptah-skill-method-banner')).toBeNull();
+    expect(root.textContent).toContain('No skills found for this stack.');
+    expect(root.querySelector('ptah-skill-review-summary')).toBeNull();
     const search = root.querySelector('[aria-labelledby="search-title"]');
     if (!search) throw new Error('Missing search controls');
     const opener = button(search, 'Write a skill by hand');
@@ -641,7 +824,7 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(renderDraft(fixture).usedSlugs()).toEqual(['first-skill']);
   });
 
-  it('shows Show-all under All verdict when an item filter hides candidates and clears the item filter', () => {
+  it('shows Show-all under All verdict when an item filter hides candidates and clears the item filter', async () => {
     const second = candidate('rxjs-patterns');
     const { fixture, root, store } = setup({
       ...judge,
@@ -665,20 +848,17 @@ describe('StackSkillReviewComponent judged review', () => {
       counts: { decision: 2, normal: 0, notJudged: 0 },
       proposals: [],
     });
-    const angularChip = root.querySelector<HTMLButtonElement>(
-      '[data-strip-chip][aria-label^="Angular"]',
-    );
-    angularChip?.click();
+    await selectStackItem(fixture, root, 'angular');
     fixture.detectChanges();
     expect(store.verdictFilter()).toBe('all');
     expect(store.activeItemId()).toBe('angular');
-    button(root, '1 more candidate - Show all').click();
+    button(root, 'Show all').click();
     fixture.detectChanges();
     expect(store.activeItemId()).toBeNull();
     expect(root.textContent).not.toContain('Show all');
   });
 
-  it('does not show Show-all while a pinned draft row keeps the sole Install card visible', () => {
+  it('does not show Show-all while a pinned draft row keeps the sole Install card visible', async () => {
     const shared = candidate('shared-skill');
     const { fixture, root, store } = setup({
       method: 'decision',
@@ -686,17 +866,7 @@ describe('StackSkillReviewComponent judged review', () => {
       items: [
         item('Angular', {
           registry: 'matched',
-          candidateIds: [shared.candidateId],
-          candidateAssessments: [
-            {
-              candidateId: shared.candidateId,
-              eligible: true,
-              rejection: {
-                reason: 'Not needed for Angular',
-                stage: 'decision',
-              },
-            },
-          ],
+          candidateIds: [],
           outcomes: [
             {
               verdict: 'no-skill',
@@ -728,6 +898,8 @@ describe('StackSkillReviewComponent judged review', () => {
       stages: [],
     });
 
+    expand(root, 'RxJS');
+    fixture.detectChanges();
     const draftOpener = root.querySelector<HTMLButtonElement>(
       'button[aria-label="Write a skill by hand for RxJS"]',
     );
@@ -735,16 +907,13 @@ describe('StackSkillReviewComponent judged review', () => {
     draftOpener.click();
     fixture.detectChanges();
 
-    const angularChip = root.querySelector<HTMLButtonElement>(
-      '[data-strip-chip][aria-label^="Angular"]',
-    );
-    angularChip?.click();
+    await selectStackItem(fixture, root, 'angular');
     fixture.detectChanges();
 
     expect(store.verdictFilter()).toBe('all');
     expect(store.activeItemId()).toBe('angular');
     expect(
-      root.querySelectorAll('[data-testid="skill-pick-card"]'),
+      root.querySelectorAll('td[ptahColumn="skill"] input[type="checkbox"]'),
     ).toHaveLength(1);
     expect(store.hiddenPoolCandidateCount()).toBe(0);
     expect(root.textContent).not.toContain('Show all');
@@ -753,13 +922,13 @@ describe('StackSkillReviewComponent judged review', () => {
     fixture.detectChanges();
 
     expect(
-      root.querySelectorAll('[data-testid="skill-pick-card"]'),
+      root.querySelectorAll('td[ptahColumn="skill"] input[type="checkbox"]'),
     ).toHaveLength(0);
     expect(store.hiddenPoolCandidateCount()).toBe(1);
-    expect(button(root, '1 more candidate - Show all')).toBeTruthy();
+    expect(button(root, 'Show all')).toBeTruthy();
   });
 
-  it('updates Show-all when per-item manual search renders or clears a pool candidate', () => {
+  it('updates Show-all when per-item manual search renders or clears a pool candidate', async () => {
     const shared = candidate('shared-skill');
     const outsidePool = candidate('outside-pool').skill;
     const { fixture, root, store } = setup({
@@ -768,17 +937,7 @@ describe('StackSkillReviewComponent judged review', () => {
       items: [
         item('Angular', {
           registry: 'matched',
-          candidateIds: [shared.candidateId],
-          candidateAssessments: [
-            {
-              candidateId: shared.candidateId,
-              eligible: true,
-              rejection: {
-                reason: 'Not needed for Angular',
-                stage: 'decision',
-              },
-            },
-          ],
+          candidateIds: [],
           outcomes: [
             {
               verdict: 'no-skill',
@@ -810,29 +969,33 @@ describe('StackSkillReviewComponent judged review', () => {
       stages: [],
     });
 
-    const angularChip = root.querySelector<HTMLButtonElement>(
-      '[data-strip-chip][aria-label^="Angular"]',
-    );
-    angularChip?.click();
+    await selectStackItem(fixture, root, 'angular');
     fixture.detectChanges();
     expect(store.verdictFilter()).toBe('all');
     expect(store.activeItemId()).toBe('angular');
-    expect(button(root, '1 more candidate - Show all')).toBeTruthy();
+    expect(button(root, 'Show all')).toBeTruthy();
+
+    expand(root, 'Angular');
+    fixture.detectChanges();
 
     // Non-pool search result renders on Angular's row without changing hidden pool count.
     store.setItemSearchResults('angular', [outsidePool]);
     fixture.detectChanges();
     expect(
-      root.querySelectorAll('[data-testid="skill-pick-card"]'),
+      root.querySelectorAll(
+        'table[aria-label^="Search results for "] [data-testid="skill-candidate-row"]',
+      ),
     ).toHaveLength(1);
     expect(store.hiddenPoolCandidateCount()).toBe(1);
-    expect(button(root, '1 more candidate - Show all')).toBeTruthy();
+    expect(button(root, 'Show all')).toBeTruthy();
 
     // Pool candidate returned for Angular renders a selectable card and drops hidden count to 0.
     store.setItemSearchResults('angular', [shared.skill]);
     fixture.detectChanges();
     expect(
-      root.querySelectorAll('[data-testid="skill-pick-card"]'),
+      root.querySelectorAll(
+        'table[aria-label^="Search results for "] [data-testid="skill-candidate-row"]',
+      ),
     ).toHaveLength(1);
     expect(store.hiddenPoolCandidateCount()).toBe(0);
     expect(root.textContent).not.toContain('Show all');
@@ -841,10 +1004,12 @@ describe('StackSkillReviewComponent judged review', () => {
     store.clearItemSearchResults('angular');
     fixture.detectChanges();
     expect(
-      root.querySelectorAll('[data-testid="skill-pick-card"]'),
+      root.querySelectorAll(
+        'table[aria-label^="Search results for "] [data-testid="skill-candidate-row"]',
+      ),
     ).toHaveLength(0);
     expect(store.hiddenPoolCandidateCount()).toBe(1);
-    expect(button(root, '1 more candidate - Show all')).toBeTruthy();
+    expect(button(root, 'Show all')).toBeTruthy();
   });
 
   it('preserves itemId when searching from a duplicate-named judged unmatched row', () => {
@@ -892,8 +1057,17 @@ describe('StackSkillReviewComponent judged review', () => {
     const generalSearched = jest.fn();
     fixture.componentInstance.itemSearchRequested.subscribe(itemSearched);
     fixture.componentInstance.searchRequested.subscribe(generalSearched);
+    const expanders = [
+      ...root.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Details for Shared"]',
+      ),
+    ];
+    expanders.forEach((expander) => expander.click());
+    fixture.detectChanges();
     const searchButtons = [
-      ...root.querySelectorAll('ptah-unmatched-stack-list button'),
+      ...root.querySelectorAll<HTMLButtonElement>(
+        'ptah-stack-skill-row-detail button',
+      ),
     ].filter((btn) => btn.textContent?.includes('Search for Shared'));
     expect(searchButtons).toHaveLength(2);
     searchButtons[1]?.click();
@@ -904,7 +1078,7 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(generalSearched).not.toHaveBeenCalled();
   });
 
-  it('orders installCards, residualCards, row.candidates, row.manualCandidates, otherResults, and initial selection rail by installs descending', () => {
+  it('keeps stack item order and sorts candidate tables and the selection rail by installs descending', () => {
     const makeCand = (
       id: string,
       installs: number,
@@ -1014,28 +1188,37 @@ describe('StackSkillReviewComponent judged review', () => {
     ]);
     fixture.detectChanges();
 
+    expand(root, 'NotJudgedItem');
+    fixture.detectChanges();
     const cardNames = (selector: string): string[] =>
       [...root.querySelectorAll(`${selector} input[type="checkbox"]`)].map(
         (el) => (el.getAttribute('aria-label') ?? '').replace(/^Select /, ''),
       );
 
-    expect(cardNames('ul[aria-label="Install skills"]')).toEqual([
-      'install-high',
-      'install-mid',
-      'install-low',
-    ]);
-    expect(cardNames('ul[aria-label="Other candidates"]')).toEqual([
+    expect(
+      cardNames(
+        'table[aria-label="Stack items and chosen skills"] td[ptahColumn="skill"]',
+      ),
+    ).toEqual(['install-low', 'install-mid', 'install-high', 'manual-top']);
+    expect(cardNames('table[aria-label="Other candidates"]')).toEqual([
       'res-high',
       'res-mid',
       'res-low',
     ]);
     expect(
-      cardNames('ul[aria-label="Registry candidates for NotJudgedItem"]'),
-    ).toEqual(['nj-high', 'nj-mid', 'nj-low']);
+      cardNames('table[aria-label="Candidates for NotJudgedItem"]'),
+    ).toEqual([
+      'manual-top',
+      'nj-high',
+      'manual-mid',
+      'nj-mid',
+      'nj-low',
+      'manual-low',
+    ]);
     expect(
-      cardNames('ul[aria-label="Search results for NotJudgedItem"]'),
+      cardNames('table[aria-label="Search results for NotJudgedItem"]'),
     ).toEqual(['manual-top', 'manual-mid', 'manual-low']);
-    expect(cardNames('ul[aria-label="Search results skills"]')).toEqual([
+    expect(cardNames('table[aria-label="Search results skills"]')).toEqual([
       'search-high',
       'search-mid',
       'search-low',
@@ -1116,12 +1299,12 @@ describe('StackSkillReviewComponent judged review', () => {
         (el) => (el.getAttribute('aria-label') ?? '').replace(/^Select /, ''),
       );
 
-    expect(cardNames('ul[aria-label="Recommended skills"]')).toEqual([
+    expect(cardNames('table[aria-label="Recommended skills"]')).toEqual([
       'rec-high',
       'rec-mid',
       'rec-low',
     ]);
-    expect(cardNames('ul[aria-label="Search results skills"]')).toEqual([
+    expect(cardNames('table[aria-label="Search results skills"]')).toEqual([
       'other-high',
       'other-low',
     ]);

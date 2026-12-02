@@ -11,11 +11,11 @@
     <div aria-live="polite">
       <p data-selection-count class="text-xl font-semibold">
         {{ selected().length }}
-        <span class="text-sm font-normal text-base-content-muted"
-          >of {{ total() }} selected</span
-        >
+        <span class="text-sm font-normal text-base-content-muted">{{
+          total() > 0 ? 'of ' + total() + ' selected' : 'selected'
+        }}</span>
       </p>
-      @if (stackCount() > 0) {
+      @if (!loading() && stackCount() > 0) {
         <p class="text-xs text-base-content-muted">
           Covers {{ coveredCount() }} of {{ stackCount() }} stack items
         </p>
@@ -27,17 +27,28 @@
         ></progress>
       }
     </div>
-    @if (layout() === 'bar' && selected().length > 0) {
+    @if (loading() && layout() === 'bar') {
+      <p role="status" class="text-xs text-base-content-muted">
+        Finding skills…
+      </p>
+    }
+    @if (
+      (layout() === 'bar' || responsive()) &&
+      (selected().length || selectedListOpen())
+    ) {
       <button
         ptahButton
         type="button"
         variant="ghost"
         size="xs"
+        data-selected-toggle
         [attr.aria-controls]="selectedListId"
         [attr.aria-expanded]="selectedListOpen()"
         (click)="toggleSelectedList()"
       >
-        {{ selectedListOpen() ? 'Hide selected skills' : 'Show selected skills' }}
+        {{
+          selectedListOpen() ? 'Hide selected skills' : 'Show selected skills'
+        }}
       </button>
     }
   </div>
@@ -45,37 +56,67 @@
     data-selected-list
     class="min-h-0 flex-1 overflow-y-auto"
     [id]="selectedListId"
-    [hidden]="layout() === 'bar' && (!selectedListOpen() || !selected().length)"
+    [class.selected-list-open]="selectedListOpen()"
+    [hidden]="layout() === 'bar' && !selectedListOpen()"
   >
-    @if (loading()) {
+    @if (loading() && layout() !== 'bar') {
       <p role="status">Finding skills…</p>
     } @else if (!selected().length) {
-      <p class="text-sm text-base-content-muted">No skills selected.</p>
+      <p class="text-sm text-base-content-muted">No skills selected yet.</p>
     }
-    <ul class="space-y-2">
-      @for (item of selected(); track item.key) {
-        <li class="flex min-w-0 items-center gap-2">
-          <span class="min-w-0 flex-1 truncate text-sm" [title]="item.name">{{
-            item.name
-          }}</span
-          ><button
-            ptahButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            [disabled]="blocked()"
-            [attr.aria-label]="'Remove ' + item.name"
-            (click)="removed.emit(item.key)"
-          >
-            <lucide-icon
-              [img]="close"
-              class="size-ptah-icon-xs"
-              aria-hidden="true"
-            />
-          </button>
-        </li>
-      }
-    </ul>
+    @if (selected().length) {
+      <table class="selected-skills-table" aria-label="Selected skills">
+        <thead>
+          <tr>
+            <th scope="col">Skill</th>
+            <th scope="col" class="selected-source">Source</th>
+            <th scope="col" class="selected-installs">Installs</th>
+            <th scope="col"><span class="sr-only">Remove</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (item of selected(); track item.key) {
+            <tr>
+              <th scope="row">
+                <span>{{ item.name }}</span>
+                <span class="selected-meta text-base-content-muted">
+                  {{ item.source || 'Unknown source' }} ·
+                  @if (item.installs !== null && item.installs !== undefined) {
+                    {{ item.installs | number: '1.0-0' : 'en-US' }} installs
+                  } @else {
+                    Installs unknown
+                  }
+                </span>
+              </th>
+              <td class="selected-source">
+                {{ item.source || 'Unknown source' }}
+              </td>
+              <td class="selected-installs">
+                {{ (item.installs | number: '1.0-0' : 'en-US') ?? '—' }}
+              </td>
+              <td class="selected-remove">
+                <button
+                  ptahButton
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  [disabled]="blocked()"
+                  [attr.aria-label]="'Remove ' + item.name"
+                  [attr.data-selected-key]="item.key"
+                  (click)="removeSelected(item.key)"
+                >
+                  <lucide-icon
+                    [img]="close"
+                    class="size-ptah-icon-xs"
+                    aria-hidden="true"
+                  />
+                </button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
   </div>
   <footer class="mt-auto shrink-0 space-y-2 border-t border-base-300 pt-3">
     <ptah-form-actions
@@ -104,14 +145,21 @@
       >
         {{ primaryLabel() }}
       </button>
-      @if (selected().length > 0) {
+      @if (
+        selected().length ||
+        (layout() === 'bar' && (loading() || total() === 0))
+      ) {
         <button
           ptahButton
           type="button"
           variant="ghost"
           data-selection-skip
           size="sm"
-          [disabled]="blocked()"
+          [disabled]="
+            busy() ||
+            previewing() ||
+            (loading() && (layout() !== 'bar' || selected().length > 0))
+          "
           (click)="skip.emit()"
         >
           Skip skills
@@ -136,6 +184,9 @@
         }
         @if (!loading()) {
           <p>
+            @if (layout() === 'bar') {
+              Next: project guidance.
+            }
             {{
               selected().length
                 ? 'Installs the selected skills in this workspace, then opens the next step.'

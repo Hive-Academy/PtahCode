@@ -71,7 +71,7 @@
   @for (reason of buildReasons(); track reason.proposalId) {
     @if (
       reason.reason !== item.rationale?.text ||
-      reason.stage !== item.rationale?.stage
+      reason.stage !== item.rationale.stage
     ) {
       <p class="rationale">
         <strong
@@ -158,11 +158,14 @@
         variant="ghost"
         size="xs"
         [disabled]="busy() || !!manualDraftBlockedReason()"
+        [attr.aria-disabled]="manualSkillCreated() ? 'true' : null"
+        [attr.aria-label]="'Write a skill by hand for ' + item.name"
         (click)="
-          manualDraftRequested.emit({
-            itemId: item.itemId,
-            opener: manualOpener,
-          })
+          !manualSkillCreated() &&
+            manualDraftRequested.emit({
+              itemId: item.itemId,
+              opener: manualOpener,
+            })
         "
       >
         Write a skill by hand

@@ -5,6 +5,7 @@ import {
   DestroyRef,
   ElementRef,
   inject,
+  Injector,
   computed,
   input,
   output,
@@ -14,18 +15,26 @@ import {
   PtahButtonDirective,
   PtahFormActionsComponent,
 } from '@ptah-extension/ui';
+import { DecimalPipe } from '@angular/common';
 import { LucideAngularModule, X } from 'lucide-angular';
 
 export interface SelectedSkillItem {
   key: string;
   name: string;
+  source?: string;
+  installs?: number | null;
 }
 let nextRailId = 0;
 
 @Component({
   selector: 'ptah-skill-selection-rail',
   standalone: true,
-  imports: [PtahButtonDirective, PtahFormActionsComponent, LucideAngularModule],
+  imports: [
+    DecimalPipe,
+    PtahButtonDirective,
+    PtahFormActionsComponent,
+    LucideAngularModule,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '[class.responsive]': 'responsive()',
@@ -38,6 +47,7 @@ let nextRailId = 0;
 })
 export class SkillSelectionRailComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   public constructor() {
     afterNextRender(() => this.observeScrollHeight());
@@ -119,6 +129,30 @@ export class SkillSelectionRailComponent {
   });
   protected toggleSelectedList(): void {
     this.selectedListOpen.update((open) => !open);
+  }
+  protected removeSelected(key: string): void {
+    const selected = this.selected();
+    const index = selected.findIndex((item) => item.key === key);
+    if (index === -1 || this.blocked()) return;
+    const neighbor = selected[index + 1] ?? selected[index - 1];
+    this.removed.emit(key);
+    afterNextRender(
+      () => {
+        if (this.selected().some((item) => item.key === key)) return;
+        const host = this.host.nativeElement;
+        const next = Array.from(
+          host.querySelectorAll<HTMLButtonElement>('[data-selected-key]'),
+        ).find((button) => button.dataset['selectedKey'] === neighbor?.key);
+        (
+          next ??
+          host.querySelector<HTMLButtonElement>('[data-selected-toggle]') ??
+          host.querySelector<HTMLButtonElement>(
+            '[data-testid="skill-install-primary"]',
+          )
+        )?.focus();
+      },
+      { injector: this.injector },
+    );
   }
   protected onPrimaryClick(): void {
     if (this.primaryDisabled()) {

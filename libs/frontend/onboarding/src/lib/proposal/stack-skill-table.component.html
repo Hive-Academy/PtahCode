@@ -270,6 +270,7 @@
                 [busy]="busy()"
                 [scopedSearch]="scopedSearchByItemId().get(row.itemId) ?? null"
                 [searchBusy]="searchBusy()"
+                [manualSkillCreated]="createdManualItemIds().has(row.itemId)"
                 [manualDraftBlockedReason]="manualDraftBlockedReason()"
                 [buildReasons]="buildReasonsByItemId().get(row.itemId) ?? []"
                 [proposalNames]="proposalNames()"

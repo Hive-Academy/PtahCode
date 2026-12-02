@@ -152,10 +152,10 @@ describe('StackSkillReviewComponent coverage board', () => {
     fixture.componentRef.setInput('warning', 'Some results are unavailable.');
     fixture.componentRef.setInput('selectionReset', true);
     fixture.detectChanges();
-    const panel = root.querySelector('ptah-stack-coverage-strip section');
+    const panel = root.querySelector('.skills-coverage');
     expect(
-      panel?.querySelector('[data-coverage-count]')?.textContent,
-    ).toContain('1 of 2 stack items covered');
+      root.querySelector('[data-selection-header]')?.textContent,
+    ).toContain('Covers 1 of 2 stack items');
     expect(
       root.querySelector('[data-recommendation-count]')?.textContent?.trim(),
     ).toBe('2');
@@ -179,11 +179,11 @@ describe('StackSkillReviewComponent coverage board', () => {
     fixture.detectChanges();
     // R19: a selected skill covers an item even when its original search failed.
     expect(
-      panel?.querySelector('[data-coverage-count]')?.textContent,
-    ).toContain('2 of 2 stack items covered');
+      root.querySelector('[data-selection-header]')?.textContent,
+    ).toContain('Covers 2 of 2 stack items');
     fixture.componentRef.setInput('detectedItems', []);
     fixture.detectChanges();
-    expect(root.querySelector('ptah-stack-coverage-strip')).toBeNull();
+    expect(root.querySelector('ptah-skill-review-summary')).toBeNull();
     expect(
       root.querySelector('[aria-label="Skill search failures"]')?.textContent,
     ).toContain('Jest: offline');
@@ -191,30 +191,39 @@ describe('StackSkillReviewComponent coverage board', () => {
   });
   it('shows a source-only metadata line with the full canonical key in title, and omits score', () => {
     const { root } = setup();
-    const source = root.querySelector('[title="owner/repo/angular"]');
+    const source = root.querySelector(
+      '[data-testid="skill-candidate-row"] [ptahColumn="source"]',
+    );
+    expect(root.querySelector('[title$=" · owner/repo/angular"]')).toBeTruthy();
     expect(source?.textContent?.trim()).toBe('owner/repo');
     expect(root.textContent).not.toContain('Relevance score');
   });
-  it('filters recommendations by the coverage strip, toggles the filter off, and removes from the rail', () => {
+  it('filters recommendations by stack item, resets the filter, and removes from the rail', async () => {
     const { fixture, root } = setup();
     const toggled = jest.fn();
     fixture.componentInstance.selectionToggled.subscribe(toggled);
-    const chip = root.querySelector<HTMLButtonElement>(
-      'button[aria-label="Angular, covered by 1 selected skill"]',
-    );
-    chip?.click();
+    await fixture.whenStable();
+    const select = root.querySelector('select');
+    if (!select) throw new Error('Missing Stack item select');
+    select.value = 'framework:Angular';
+    select.dispatchEvent(new Event('change'));
     fixture.detectChanges();
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(1);
-    expect(chip?.getAttribute('aria-pressed')).toBe('true');
+    expect(
+      root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ).toHaveLength(1);
+    expect(select.value).toBe('framework:Angular');
     root
       .querySelector<HTMLButtonElement>(
         '[aria-label="Remove Angular patterns"]',
       )
       ?.click();
     expect(toggled).toHaveBeenCalledWith('owner/repo/angular');
-    chip?.click();
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
     fixture.detectChanges();
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(2);
+    expect(
+      root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ).toHaveLength(2);
   });
   it('places deduplicated search results above recommendations', () => {
     const { fixture, root } = setup();
@@ -223,7 +232,9 @@ describe('StackSkillReviewComponent coverage board', () => {
       { ...skill, skillId: 'extra', name: 'Extra result' },
     ]);
     fixture.detectChanges();
-    const cards = [...root.querySelectorAll('ptah-skill-pick-card')];
+    const cards = [
+      ...root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ];
     expect(cards).toHaveLength(3);
     expect(cards[0]?.textContent).toContain('Extra result');
     const headings = [...root.querySelectorAll('h2')].map(
@@ -238,7 +249,9 @@ describe('StackSkillReviewComponent coverage board', () => {
     const { fixture, root } = setup();
     fixture.componentRef.setInput('previewing', true);
     fixture.detectChanges();
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(2);
+    expect(
+      root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ).toHaveLength(2);
     expect(
       root.querySelector('[data-testid="skill-install-primary"]')?.textContent,
     ).toContain('Preparing install\u2026');
@@ -252,7 +265,9 @@ describe('StackSkillReviewComponent coverage board', () => {
     const { fixture, root } = setup();
     fixture.componentRef.setInput('loading', true);
     fixture.detectChanges();
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(2);
+    expect(
+      root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ).toHaveLength(2);
     expect(
       root
         .querySelector('[aria-labelledby="recommended-title"]')
@@ -260,7 +275,9 @@ describe('StackSkillReviewComponent coverage board', () => {
     ).toBe('true');
     fixture.componentRef.setInput('recommendations', []);
     fixture.detectChanges();
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(0);
+    expect(
+      root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ).toHaveLength(0);
     expect(
       root.querySelectorAll(
         '[aria-labelledby="recommended-title"] ptah-skeleton',
@@ -271,10 +288,10 @@ describe('StackSkillReviewComponent coverage board', () => {
     const { fixture, root } = setup();
     fixture.componentRef.setInput('detectedItems', []);
     fixture.detectChanges();
-    expect(root.querySelector('ptah-stack-coverage-strip')).toBeNull();
-    expect(root.querySelector('ptah-skill-pick-card')?.textContent).toContain(
-      'Angular',
-    );
+    expect(root.querySelector('ptah-skill-review-summary')).toBeNull();
+    expect(
+      root.querySelector('[data-testid="skill-candidate-row"]')?.textContent,
+    ).toContain('Angular');
   });
   it('focuses search from the empty-state action', () => {
     const { fixture, root } = setup();
@@ -311,7 +328,9 @@ describe('StackSkillReviewComponent coverage board', () => {
     expect(clear).toHaveBeenCalledTimes(1);
     expect(query).toHaveBeenLastCalledWith('');
     expect(root.querySelector('#search-results-title')).toBeNull();
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(2);
+    expect(
+      root.querySelectorAll('[data-testid="skill-candidate-row"]'),
+    ).toHaveLength(2);
   });
   it('shows stack skeletons before the analysis summary arrives without adding a strip to team builder', () => {
     const { fixture, root } = setup();
@@ -319,15 +338,16 @@ describe('StackSkillReviewComponent coverage board', () => {
     fixture.componentRef.setInput('recommendations', []);
     fixture.componentRef.setInput('loading', true);
     fixture.detectChanges();
-    expect(root.querySelector('ptah-stack-coverage-strip')).toBeNull();
+    expect(root.querySelector('ptah-skill-review-summary')).toBeNull();
     fixture.componentRef.setInput('stackLoading', true);
     fixture.detectChanges();
     expect(
-      root.querySelectorAll('ptah-stack-coverage-strip ptah-skeleton'),
+      root.querySelectorAll('ptah-stack-skill-table .stack-skeleton'),
     ).toHaveLength(6);
   });
   it('renders action failures once without a destructive retry and types load errors separately', () => {
     const { fixture, root } = setup();
+    fixture.componentRef.setInput('detectedItems', []);
     fixture.componentRef.setInput('recommendations', []);
     fixture.componentRef.setInput(
       'error',
@@ -374,7 +394,8 @@ describe('StackSkillReviewComponent coverage board', () => {
     fixture.componentInstance.submitSearch(new Event('submit'));
     fixture.detectChanges();
     expect(
-      root.querySelector('[aria-label="Search results skills"]')?.textContent,
+      root.querySelector('[aria-labelledby="search-results-title"]')
+        ?.textContent,
     ).not.toContain('ESLint');
     expect(
       [...root.querySelectorAll('[role="status"]')].some((item) =>

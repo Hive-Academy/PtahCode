@@ -14,6 +14,7 @@ import {
 import type {
   SkillBuildProposal,
   SkillJudgeItem,
+  WizardGenerateSkillDraftParams,
 } from '@ptah-extension/shared';
 import {
   PtahBadgeDirective,
@@ -25,7 +26,10 @@ import {
   PtahTableComponent,
   type PtahTableColumn,
 } from '@ptah-extension/ui';
-import type { SkillBuildPreviewRequest } from './skill-build-row.component';
+export interface SkillBuildPreviewRequest {
+  readonly params: WizardGenerateSkillDraftParams;
+  readonly opener: HTMLButtonElement;
+}
 
 export interface SkillBuildRowToggle {
   readonly proposalId: string;
@@ -203,11 +207,7 @@ export class SkillBuildTableComponent {
     if (opener) this.rowToggled.emit({ proposalId, expanded, opener });
   }
 
-  protected escape(
-    event: Event,
-    proposalId: string,
-    host: HTMLElement,
-  ): void {
+  protected escape(event: Event, proposalId: string, host: HTMLElement): void {
     if (event.target instanceof HTMLTextAreaElement) {
       event.stopPropagation();
       return;

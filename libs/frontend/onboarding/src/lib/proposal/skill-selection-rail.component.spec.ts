@@ -69,6 +69,40 @@ describe('SkillSelectionRailComponent', () => {
       }
     },
   );
+  it('restores focus after removing selected rows', () => {
+    const { fixture, root } = setup(2);
+    const items = [
+      { key: 'first', name: 'First' },
+      { key: 'second', name: 'Second' },
+    ];
+    fixture.componentRef.setInput('layout', 'bar');
+    fixture.componentRef.setInput('selected', items);
+    fixture.componentInstance.removed.subscribe((key) => {
+      fixture.componentRef.setInput(
+        'selected',
+        key === 'first' ? [items[1]] : [],
+      );
+    });
+    fixture.detectChanges();
+    const disclosure = root.querySelector<HTMLButtonElement>(
+      '[data-selected-toggle]',
+    );
+    disclosure?.click();
+    fixture.detectChanges();
+    const first = root.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove First"]',
+    );
+    const second = root.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove Second"]',
+    );
+    first?.click();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(second);
+    second?.click();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(disclosure);
+  });
+
   it('shows each script helper state and resets via the preview input', () => {
     const { fixture, root } = setup(2);
     expect(root.textContent).toContain(
@@ -114,7 +148,9 @@ describe('SkillSelectionRailComponent', () => {
     const disclosure = root.querySelector<HTMLButtonElement>(
       'button[aria-expanded="false"][aria-controls]',
     );
-    const selectedList = root.querySelector<HTMLElement>('[data-selected-list]');
+    const selectedList = root.querySelector<HTMLElement>(
+      '[data-selected-list]',
+    );
     expect(disclosure?.getAttribute('aria-controls')).toBe(selectedList?.id);
     expect(selectedList?.hidden).toBe(true);
 
@@ -122,9 +158,11 @@ describe('SkillSelectionRailComponent', () => {
     fixture.detectChanges();
     expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
     expect(selectedList?.hidden).toBe(false);
-    expect(selectedList?.querySelectorAll('li')).toHaveLength(2);
+    expect(selectedList?.querySelectorAll('tbody tr')).toHaveLength(2);
     selectedList
-      ?.querySelector<HTMLButtonElement>('[aria-label="Remove Retained registry skill"]')
+      ?.querySelector<HTMLButtonElement>(
+        '[aria-label="Remove Retained registry skill"]',
+      )
       ?.click();
     expect(removed).toHaveBeenCalledWith('registry:retained');
 

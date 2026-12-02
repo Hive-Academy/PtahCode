@@ -1158,7 +1158,9 @@ describe('AnalyzeSkillsPage', () => {
     expect(page.state.previewing()).toBe(true);
     expect(page.state.loading()).toBe(false);
     expect(
-      element.querySelectorAll('ptah-skill-pick-card').length,
+      element.querySelectorAll(
+        '[data-testid="skill-candidate-row"], ptah-stack-skill-table td[ptahColumn="skill"] input[type="checkbox"]',
+      ).length,
     ).toBeGreaterThanOrEqual(1);
     expect(primaryButton(element).textContent).toContain(
       'Preparing install\u2026',
@@ -1210,6 +1212,12 @@ describe('AnalyzeSkillsPage', () => {
       }
       return defaultRpcImpl(method);
     });
+    element
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Details for Unmatched"]',
+      )
+      ?.click();
+    fixture.detectChanges();
     [...element.querySelectorAll('button')]
       .find((button) => button.textContent?.includes('Search for Unmatched'))
       ?.click();
@@ -2125,7 +2133,9 @@ describe('AnalyzeSkillsPage', () => {
       element.querySelector('[data-testid="setup-model-blocked"]')?.textContent,
     ).toContain('stale-race');
     expect(element.textContent).toContain('Angular Patterns');
-    expect(element.querySelector('ptah-state-panel[state="error"]')).toBeNull();
+    expect(
+      element.querySelector('ptah-stack-skill-table td:has([role="alert"])'),
+    ).toBeNull();
   });
 
   it('ANALYSIS_LOAD_FAILED and SKILLS_RECOMMEND_FAILED open loadError panel with Try again and Back', async () => {
@@ -2146,7 +2156,9 @@ describe('AnalyzeSkillsPage', () => {
       const element = fixture.nativeElement as HTMLElement;
       expect(fixture.componentInstance.loadError()).toBe(true);
       expect(fixture.componentInstance.backOnLoadError()).toBe(true);
-      const panel = element.querySelector('ptah-state-panel[state="error"]');
+      const panel = element.querySelector(
+        'ptah-stack-skill-table td:has([role="alert"])',
+      );
       expect(panel).not.toBeNull();
       expect(panel?.textContent).toContain(expectedMessage);
       expect(panel?.textContent).not.toContain(
@@ -2188,7 +2200,7 @@ describe('AnalyzeSkillsPage', () => {
     fixture.detectChanges();
     const element = fixture.nativeElement as HTMLElement;
     expect(
-      element.querySelector('ptah-state-panel[state="error"]'),
+      element.querySelector('ptah-stack-skill-table td:has([role="alert"])'),
     ).not.toBeNull();
     expect(element.textContent).toContain('Try again');
     expect(element.textContent).toContain('Back');
@@ -2245,7 +2257,13 @@ describe('AnalyzeSkillsPage', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.state.selectedIds().size).toBe(0);
     expect(element.textContent).toContain('Search failed for 1 stack item');
-    expect(element.textContent).toContain('AI review is unavailable');
+    element
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Details for Angular"]',
+      )
+      ?.click();
+    fixture.detectChanges();
+    expect(element.textContent).toContain('The AI did not judge these skills');
     expect(element.textContent).toContain('Search for Angular');
     expect(element.textContent).toContain('Write a skill by hand');
     expect(element.textContent).toContain('Back');

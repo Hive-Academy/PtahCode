@@ -669,23 +669,25 @@ describe('TeamBuilderStartPage', () => {
   it('cancels a pending launch on explicit Cancel and marks the record cancelled without an error', async () => {
     let promptSignal: AbortSignal | undefined;
     let settlePrompt!: (value: { isSuccess: () => boolean }) => void;
-    call.mockImplementation((method: string, _params: unknown, opts?: { signal?: AbortSignal }) => {
-      if (method === 'harness:workflow-prompt') {
-        promptSignal = opts?.signal;
-        return new Promise((resolve) => {
-          settlePrompt = resolve;
+    call.mockImplementation(
+      (method: string, _params: unknown, opts?: { signal?: AbortSignal }) => {
+        if (method === 'harness:workflow-prompt') {
+          promptSignal = opts?.signal;
+          return new Promise((resolve) => {
+            settlePrompt = resolve;
+          });
+        }
+        return Promise.resolve({
+          isSuccess: () => true,
+          data:
+            method === 'wizard:list-analyses'
+              ? { analyses: [] }
+              : method === 'wizard:get-project-guidance'
+                ? { facts: [], ownerDecisionPrompt: '' }
+                : { skills: [] },
         });
-      }
-      return Promise.resolve({
-        isSuccess: () => true,
-        data:
-          method === 'wizard:list-analyses'
-            ? { analyses: [] }
-            : method === 'wizard:get-project-guidance'
-              ? { facts: [], ownerDecisionPrompt: '' }
-              : { skills: [] },
-      });
-    });
+      },
+    );
     const page = TestBed.runInInjectionContext(
       () => new TeamBuilderStartPage(),
     );
@@ -1471,7 +1473,11 @@ describe('TeamBuilderStartPage', () => {
     const root = fixture.nativeElement as HTMLElement;
     expect(page.state.previewing()).toBe(true);
     expect(page.state.loading()).toBe(false);
-    expect(root.querySelectorAll('ptah-skill-pick-card')).toHaveLength(1);
+    expect(
+      root.querySelectorAll(
+        '[data-testid="skill-candidate-row"]',
+      ),
+    ).toHaveLength(1);
     expect(
       root.querySelector('[data-testid="skill-install-primary"]')?.textContent,
     ).toContain('Preparing install\u2026');
@@ -2024,7 +2030,16 @@ describe('TeamBuilderStartPage', () => {
   it('invalidates pending loadReview work when rebinding a mounted page to another record', async () => {
     let finishRecommendA!: (value: {
       isSuccess: () => boolean;
-      data: { skills: Array<{ skill: { source: string; skillId: string; name: string; installs: number } }> };
+      data: {
+        skills: Array<{
+          skill: {
+            source: string;
+            skillId: string;
+            name: string;
+            installs: number;
+          };
+        }>;
+      };
     }) => void;
     call.mockImplementation(async (method: string) => {
       if (method === 'wizard:recommend-skills') {

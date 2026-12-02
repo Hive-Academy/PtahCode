@@ -140,6 +140,7 @@ export class StackSkillRowDetailComponent {
   public readonly busy = input(false);
   public readonly scopedSearch = input<StackSkillScopedSearch | null>(null);
   public readonly searchBusy = input(false);
+  public readonly manualSkillCreated = input(false);
   public readonly manualDraftBlockedReason = input<string | null>(null);
   public readonly buildReasons = input<readonly StackSkillBuildReason[]>([]);
   public readonly proposalNames = input<ReadonlyMap<string, string>>(new Map());

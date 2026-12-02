@@ -73,7 +73,8 @@
               variant="outline"
               size="xs"
               type="button"
-              [disabled]="!runId() || !!reason"
+              [disabled]="!runId() || !!disabledReason()"
+              [attr.aria-disabled]="reason ? 'true' : null"
               [attr.aria-describedby]="
                 reason ? details + '-preview-hint' : null
               "

@@ -93,8 +93,7 @@ let nextTableId = 0;
       --ptah-focus-ring-color: var(--ptah-link);
     }
 
-    /* ptah-table-reflow is the columns-mode wrapper in the current primitive. */
-    .ptah-stack-skill-table > ptah-table > .ptah-table-reflow {
+    .ptah-stack-skill-table > ptah-table > .ptah-table-scrollport {
       max-block-size: min(60vh, 40rem);
       overflow: auto;
       scrollbar-gutter: stable;
@@ -103,7 +102,7 @@ let nextTableId = 0;
 
     .ptah-stack-skill-table
       > ptah-table
-      > .ptah-table-reflow
+      > .ptah-table-scrollport
       > .ptah-table-grid {
       table-layout: fixed;
       border-collapse: separate;
@@ -113,7 +112,7 @@ let nextTableId = 0;
 
     .ptah-stack-skill-table
       > ptah-table
-      > .ptah-table-reflow
+      > .ptah-table-scrollport
       > .ptah-table-grid
       > thead
       > tr
@@ -243,6 +242,7 @@ export class StackSkillTableComponent {
     ReadonlyMap<string, StackSkillScopedSearch>
   >(new Map());
   public readonly searchBusy = input(false);
+  public readonly createdManualItemIds = input<ReadonlySet<string>>(new Set());
   public readonly manualDraftBlockedReason = input<string | null>(null);
   public readonly buildReasonsByItemId = input<
     ReadonlyMap<string, readonly StackSkillBuildReason[]>
@@ -295,11 +295,7 @@ export class StackSkillTableComponent {
     if (opener) this.rowToggled.emit({ itemId, expanded, opener });
   }
 
-  protected escape(
-    event: Event,
-    itemId: string,
-    host: HTMLElement,
-  ): void {
+  protected escape(event: Event, itemId: string, host: HTMLElement): void {
     if (event.target instanceof HTMLTextAreaElement) {
       event.stopPropagation();
       return;
