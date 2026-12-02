@@ -40,6 +40,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  booleanAttribute,
   computed,
   input,
   linkedSignal,
@@ -82,6 +83,7 @@ let instanceCounter = 0;
       data-testid="native-tablist"
     >
       @for (tab of tabs(); track tab.id) {
+        @let busyDisabled = busy() && tab.id !== activeTabId();
         <button
           #tabButton
           type="button"
@@ -92,9 +94,10 @@ let instanceCounter = 0;
           [attr.aria-controls]="panelDomId()"
           [attr.aria-selected]="tab.id === activeTabId()"
           [attr.aria-label]="tab.ariaLabel ?? null"
+          [attr.aria-disabled]="busyDisabled ? 'true' : null"
           [attr.tabindex]="tab.id === activeTabId() ? 0 : -1"
           [attr.data-tab-id]="tab.id"
-          [disabled]="tab.disabled === true"
+          [disabled]="tab.disabled === true || busyDisabled"
           data-testid="native-tab"
           (click)="select(tab)"
           (keydown)="onKeydown($event)"
@@ -148,6 +151,9 @@ export class NativeTabGroupComponent {
 
   /** Accessible name for the tablist itself. */
   readonly ariaLabel = input<string | null>(null);
+
+  /** Prevents user-driven tab changes while keeping the selected panel visible. */
+  readonly busy = input(false, { transform: booleanAttribute });
 
   /**
    * Emitted whenever the user picks a different tab. `activeId` is updated
@@ -214,7 +220,7 @@ export class NativeTabGroupComponent {
   }
 
   protected select(tab: NativeTab): void {
-    if (tab.disabled === true) return;
+    if (this.busy() || tab.disabled === true) return;
     if (tab.id === this.activeTabId()) return;
     this.activeId.set(tab.id);
     this.tabSelected.emit(tab.id);
@@ -252,6 +258,7 @@ export class NativeTabGroupComponent {
     }
 
     event.preventDefault();
+    if (this.busy()) return;
     const target = enabled[next];
     this.select(target);
     this.focusTab(target.id);

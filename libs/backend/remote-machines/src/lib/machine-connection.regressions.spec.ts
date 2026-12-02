@@ -1,5 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type WebSocket from 'ws';
 import {
   WorkerClient,
@@ -10,7 +13,9 @@ import {
 import {
   MachineConnection,
   type MachineConnectionOptions,
+  type VerifiedMachineTransport,
 } from './machine-connection';
+import { SshHostTrust } from './ssh-host-trust';
 
 type Call = { method: string; params: unknown };
 type Callbacks = {
@@ -263,7 +268,9 @@ it('L2 advances backoff once when failed open closes its own client', async () =
     throw new Error('offline');
   });
   for (let i = 0; i < 6; i++)
-    await expect(h.connection.connect()).rejects.toThrow('offline');
+    await expect(h.connection.connect()).rejects.toMatchObject({
+      code: 'CONNECTION_CLOSED',
+    });
   expect(h.delays).toEqual([1000, 2000, 5000, 10000, 30000, 30000]);
   expect(
     h.clients.every((client) => client.close.mock.calls.length === 1),
@@ -276,9 +283,13 @@ it('restores the next backoff retry when pairing fails on an offline paired mach
     if (method === 'hello') return hello;
     throw new Error('offline');
   });
-  await expect(h.connection.connect()).rejects.toThrow('offline');
+  await expect(h.connection.connect()).rejects.toMatchObject({
+    code: 'CONNECTION_CLOSED',
+  });
   expect(h.delays).toEqual([1000]);
-  await expect(h.connection.exchange('code')).rejects.toThrow('offline');
+  await expect(h.connection.exchange('code')).rejects.toMatchObject({
+    code: 'CONNECTION_CLOSED',
+  });
   expect(h.cancelled).toHaveLength(1);
   expect(h.delays).toEqual([1000, 2000]);
   expect(h.connection.nextRetryAt).toBeDefined();
@@ -374,19 +385,21 @@ it.each([4401, 4410])(
   },
 );
 
-it('L7 ignores an old socket close and error after a newer retry begins; S7 caps ws payload', async () => {
+it('L7 disposes an obsolete transport and ignores its socket events; S7 caps ws payload', async () => {
   const sockets: Array<
     EventEmitter & { send: jest.Mock; close: jest.Mock; ping: jest.Mock }
   > = [];
   const transports: PassThrough[] = [];
   const delays: number[] = [];
+  const verifiedContexts: Array<VerifiedMachineTransport | undefined> = [];
   const connection = new MachineConnection({
     machineId: 'local',
     alias: 'host',
     token: 'secret',
     workerMachineId: 'worker',
     ptahVersion: '1',
-    createTransport: () => {
+    createTransport: (_alias, verified) => {
+      verifiedContexts.push(verified);
       const stream = new PassThrough();
       transports.push(stream);
       return stream;
@@ -429,8 +442,12 @@ it('L7 ignores an old socket close and error after a newer retry begins; S7 caps
     clearTimer: () => undefined,
   });
   await connection.connect();
-  sockets[0].emit('close', 1006, Buffer.alloc(0));
-  await connection.retry();
+  await connection.setRequirements({
+    prepareTransport: async () => verifiedTransport,
+  });
+  expect(transports[0].destroyed).toBe(true);
+  expect(sockets[0].close).toHaveBeenCalledTimes(1);
+  expect(verifiedContexts).toEqual([undefined, verifiedTransport]);
   expect(connection.state).toBe('connected');
   const scheduled = delays.length;
   sockets[0].emit('error', new Error('old'));
@@ -627,5 +644,328 @@ it('tracks nothing after a failed first attach that delivered no events', async 
   expect(
     h.calls.slice(before).filter((call) => call.method === 'session.attach'),
   ).toEqual([]);
+  h.connection.dispose();
+});
+
+const verifiedTransport: VerifiedMachineTransport = {
+  identityFile: join(tmpdir(), 'forward-identity'),
+  invocation: {
+    route: {
+      alias: 'host',
+      host: 'host',
+      port: 22,
+      user: 'test',
+      proxyJump: null,
+    },
+    knownHostsFile: join(tmpdir(), 'known_hosts'),
+    hostKeyAlias: 'pinned-host',
+    args: ['-o', 'StrictHostKeyChecking=yes'],
+  },
+};
+
+it('drops obsolete verification and authentication results when requirements change', async () => {
+  const blockedGate = deferred<VerifiedMachineTransport>();
+  const gateStarted = deferred<AbortSignal>();
+  const blockedAuth = deferred<unknown>();
+  const authStarted = deferred<void>();
+  const pushes = jest.fn();
+  const deleteToken = jest.fn(async () => undefined);
+  const h = harness(
+    {
+      onState: pushes,
+      onTokenRejected: deleteToken,
+      requirements: {
+        prepareTransport: (signal) => {
+          gateStarted.resolve(signal);
+          return blockedGate.promise;
+        },
+      },
+    },
+    async (method, _params, index) => {
+      if (method === 'hello') return hello;
+      if (index === 0) {
+        authStarted.resolve();
+        return blockedAuth.promise;
+      }
+      return auth;
+    },
+  );
+  const old = h.connection.connect();
+  const signal = await gateStarted.promise;
+  const middle = h.connection.setRequirements({
+    prepareTransport: async () => verifiedTransport,
+  });
+  await authStarted.promise;
+  expect(signal.aborted).toBe(true);
+  expect(h.clients).toHaveLength(1);
+  const latest = h.connection.setRequirements({
+    prepareTransport: async () => verifiedTransport,
+  });
+  await latest;
+  expect(h.clients[0].close).toHaveBeenCalledTimes(1);
+  expect(h.clients[1].close).not.toHaveBeenCalled();
+
+  h.callbacks[0].onClose(4401);
+  blockedGate.resolve(verifiedTransport);
+  blockedAuth.resolve(auth);
+  await Promise.all([old, middle]);
+  expect(deleteToken).not.toHaveBeenCalled();
+  expect(h.clients).toHaveLength(2);
+  expect(pushes.mock.calls.map(([state]) => state.state)).toEqual([
+    'reconnecting',
+    'reconnecting',
+    'reconnecting',
+    'connected',
+  ]);
+  h.connection.dispose();
+});
+
+it('replays the last confirmed cursor when a requirements change supersedes a pending attach', async () => {
+  const delayed = deferred<unknown>();
+  const started = deferred<void>();
+  const h = harness({}, async (method, params, index) => {
+    if (method === 'hello') return hello;
+    if (method === 'auth') return auth;
+    if (index === 0 && (params as { afterSeq: number }).afterSeq === 99) {
+      started.resolve();
+      return delayed.promise;
+    }
+    return { ...attachResult, headSeq: 100 };
+  });
+  await h.connection.connect();
+  await h.connection.attach('s');
+  h.callbacks[0].onEvent(frame(7));
+  const obsolete = h.connection.attach('s', 99);
+  const rejected = expect(obsolete).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  });
+  await started.promise;
+  await h.connection.setRequirements({
+    prepareTransport: async () => verifiedTransport,
+  });
+  expect(h.calls.at(-1)).toEqual({
+    method: 'session.attach',
+    params: { sessionId: 's', afterSeq: 7, epoch: 'e' },
+  });
+  delayed.resolve({
+    ...attachResult,
+    epoch: 'obsolete',
+    fromSeq: 99,
+    headSeq: 100,
+  });
+  await rejected;
+  h.callbacks[1].onClose(1006);
+  expect(h.delays).toEqual([1000]);
+  await h.connection.retry();
+  expect(h.calls.at(-1)?.params).toEqual({
+    sessionId: 's',
+    afterSeq: 7,
+    epoch: 'e',
+  });
+  h.connection.dispose();
+});
+
+it('requires explicit confirmation after LAN auto-pin and rejects a changed exact key', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ptah-generation-trust-'));
+  const publicKey = (fill: number) => {
+    const bytes = Buffer.alloc(51, fill);
+    bytes.writeUInt32BE(11);
+    bytes.write('ssh-ed25519', 4);
+    bytes.writeUInt32BE(32, 15);
+    return 'ssh-ed25519 ' + bytes.toString('base64');
+  };
+  let key = publicKey(1);
+  const trust = new SshHostTrust(
+    root,
+    { executable: process.execPath, script: join(root, 'unused-reporter.cjs') },
+    async (executable) => ({
+      status: 'exited',
+      code: 0,
+      stdout:
+        executable === 'ssh-keyscan'
+          ? 'host ' + key + '\n'
+          : 'hostname host\nport 22\nuser test\n',
+      stderr: '',
+    }),
+  );
+  const h = harness();
+  try {
+    const lan = {
+      scope: 'machine:local',
+      revision: 1,
+      alias: 'host',
+      policy: 'auto-pin',
+    } as const;
+    const remote = {
+      ...lan,
+      revision: 2 as number,
+      policy: 'confirm',
+    } as const;
+    const pinFor = async (
+      request: typeof lan | typeof remote,
+      replace = false,
+    ) => {
+      const observed = await trust.observe(request);
+      await trust.confirm(
+        request,
+        observed.observationId,
+        request.policy === 'confirm'
+          ? { kind: 'confirm', replace }
+          : { kind: 'auto-pin' },
+      );
+      const { pin } = await trust.useApproved(
+        request,
+        observed.observationId,
+        async () => ({
+          status: 'verified',
+          value: undefined,
+        }),
+      );
+      return pin;
+    };
+    const lanPin = await pinFor(lan);
+    const requirements = (
+      policy: 'auto-pin' | 'confirm',
+      pin: typeof lanPin,
+    ) => ({
+      prepareTransport: async (signal: AbortSignal) => ({
+        invocation: await trust.pinned('host', policy, pin, signal),
+        identityFile: verifiedTransport.identityFile,
+      }),
+    });
+
+    await h.connection.setRequirements(requirements(lan.policy, lanPin));
+    expect(h.connection.state).toBe('connected');
+    await expect(
+      h.connection.setRequirements(requirements(remote.policy, lanPin)),
+    ).rejects.toMatchObject({ reason: 'confirmation-required' });
+    expect(h.clients[0].close).toHaveBeenCalledTimes(1);
+    expect(h.clients).toHaveLength(1);
+    expect(h.connection.state).toBe('offline');
+    expect(h.connection.hasToken()).toBe(true);
+    expect(h.delays).toEqual([]);
+
+    const remotePin = await pinFor(remote);
+    await h.connection.setRequirements(requirements(remote.policy, remotePin));
+    expect(h.clients).toHaveLength(2);
+    expect(h.connection.state).toBe('connected');
+
+    key = publicKey(2);
+    const rotatedPin = await pinFor({ ...remote, revision: 3 }, true);
+    expect(rotatedPin.fingerprint).not.toBe(remotePin.fingerprint);
+    await expect(
+      h.connection.setRequirements(requirements(remote.policy, remotePin)),
+    ).rejects.toMatchObject({ reason: 'host-key-changed' });
+    expect(h.clients[1].close).toHaveBeenCalledTimes(1);
+    expect(h.clients).toHaveLength(2);
+    expect(h.connection.state).toBe('offline');
+    expect(h.connection.hasToken()).toBe(true);
+  } finally {
+    h.connection.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('retries a migrated credential without deleting it and waits for authenticated worker identity before Connected', async () => {
+  const persisted = deferred<void>();
+  const persistStarted = deferred<void>();
+  const persistWorkerIdentity = jest.fn((_id: string, _signal: AbortSignal) => {
+    persistStarted.resolve();
+    return persisted.promise;
+  });
+  let retry: (() => void) | undefined;
+  const pushes = jest.fn();
+  const deleteToken = jest.fn(async () => undefined);
+  const h = harness(
+    {
+      workerMachineId: undefined,
+      requirements: {
+        prepareTransport: async () => verifiedTransport,
+        persistWorkerIdentity,
+      },
+      onState: pushes,
+      onTokenRejected: deleteToken,
+      setTimer: (callback) => {
+        retry = callback;
+        return setTimeout(() => undefined, 0);
+      },
+    },
+    async (method, _params, index, cb) => {
+      if (method === 'hello') return hello;
+      if (index === 0) {
+        cb.onClose(4401);
+        throw new WorkerClientError('CONNECTION_CLOSED');
+      }
+      return auth;
+    },
+  );
+  try {
+    expect(h.connection.state).toBe('offline');
+    await expect(h.connection.connect()).rejects.toMatchObject({
+      code: 'CONNECTION_CLOSED',
+    });
+    expect(h.connection.hasToken()).toBe(true);
+    expect(deleteToken).not.toHaveBeenCalled();
+    expect(persistWorkerIdentity).not.toHaveBeenCalled();
+    expect(retry).toBeDefined();
+    retry?.();
+    const connecting = h.connection.connect();
+    await persistStarted.promise;
+    expect(h.connection.state).toBe('reconnecting');
+    expect(persistWorkerIdentity).toHaveBeenCalledWith(
+      'worker',
+      expect.any(AbortSignal),
+    );
+    expect(h.calls.filter(({ method }) => method === 'auth')).toEqual([
+      { method: 'auth', params: { token: 'secret' } },
+      { method: 'auth', params: { token: 'secret' } },
+    ]);
+    persisted.resolve();
+    await connecting;
+    expect(pushes.mock.calls.map(([state]) => state.state)).toEqual([
+      'reconnecting',
+      'offline',
+      'reconnecting',
+      'connected',
+    ]);
+    await h.connection.setRequirements({
+      prepareTransport: async () => verifiedTransport,
+      persistWorkerIdentity,
+    });
+    expect(h.connection.state).toBe('connected');
+    expect(persistWorkerIdentity).toHaveBeenCalledTimes(1);
+  } finally {
+    h.connection.dispose();
+  }
+});
+
+it('ignores a pairing reply that arrives after its transport is retired', async () => {
+  const pairing = deferred<unknown>();
+  const dispatched = deferred<void>();
+  const validate = jest.fn();
+  const h = harness({}, async (method) => {
+    if (method === 'hello') return hello;
+    if (method !== 'pair.exchange') return auth;
+    dispatched.resolve();
+    return pairing.promise;
+  });
+  const obsolete = h.connection.exchange('code', validate);
+  const rejected = expect(obsolete).rejects.toMatchObject({
+    code: 'NOT_CONNECTED',
+  });
+  await dispatched.promise;
+  const reconnecting = h.connection.setRequirements({
+    prepareTransport: async () => verifiedTransport,
+  });
+  expect(h.clients[0].close).toHaveBeenCalledTimes(1);
+  pairing.resolve({ token: 'obsolete-credential', grant: auth.grant });
+  await rejected;
+  await reconnecting;
+  expect(validate).not.toHaveBeenCalled();
+  expect(h.calls.at(-1)).toEqual({
+    method: 'auth',
+    params: { token: 'secret' },
+  });
+  expect(h.connection.state).toBe('connected');
   h.connection.dispose();
 });

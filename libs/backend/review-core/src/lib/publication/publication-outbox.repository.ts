@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { ulid } from 'ulid';
 import { z } from 'zod';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import { ReviewPublicationStaleHeadError } from '@ptah-extension/review-github';
 import {
   CandidateFindingSchema,
   IdentityVerdictSchema,
@@ -55,6 +56,28 @@ const semanticRelation = z
       });
   });
 export type PublicationKind = 'walkthrough' | 'review' | 'follow_up';
+export interface PublicationFence {
+  attemptId: string;
+  headSha: string;
+  generation?: number;
+  leaseOwner?: string;
+}
+
+export function assertPublicationCurrent(db: SqliteDatabase, fence: PublicationFence): void {
+  if (fence.generation === undefined) return; // Callers predating generation-aware claims.
+  const row = db.prepare(`SELECT 1 FROM review_attempts
+    WHERE attempt_id = ? AND head_sha = ? AND generation = ?
+      AND target_generation = generation AND COALESCE(target_head_sha, head_sha) = head_sha
+      AND (? IS NULL OR (state = 'running' AND lease_owner = ? AND lease_expires_at > ?))`)
+    .get(fence.attemptId, fence.headSha, fence.generation, fence.leaseOwner ?? null, fence.leaseOwner ?? null, Date.now());
+  if (!row) throw new ReviewPublicationStaleHeadError(fence.headSha, fence.generation);
+}
+
+/** Keep historical generation receipts even if a PR returns to an earlier commit. */
+export function publicationIntentKey(attemptId: string, generation: number | undefined, key: string): string {
+  return generation ? `${attemptId}:${generation}:${key}` : key;
+}
+
 export interface PublicationIntent {
   attemptId: string;
   kind: PublicationKind;
@@ -95,21 +118,22 @@ export class PublicationOutboxRepository {
     publicationId: string,
     findingIds: readonly string[],
   ): void {
-    const markers = [...new Set(findingIds)]
-      .map((id) => `<!-- ptah-review:finding:${id} -->`)
-      .join('\n');
-    if (markers)
-      this.db
-        .prepare(
-          `UPDATE review_publications SET marker = marker || char(10) || ?, updated_at = ?
-      WHERE publication_id = ? AND kind = 'review' AND state = 'confirmed'`,
-        )
-        .run(markers, Date.now(), publicationId);
+    if (!findingIds.length) return;
+    const append = this.db.prepare(
+      `UPDATE review_publications SET marker = marker || char(10) || ?, updated_at = ?
+      WHERE publication_id = ? AND kind = 'review' AND state = 'confirmed' AND instr(marker, ?) = 0`,
+    );
+    const now = Date.now();
+    for (const id of new Set(findingIds)) {
+      const marker = `<!-- ptah-review:finding:${id} -->`;
+      append.run(marker, now, publicationId, marker);
+    }
   }
 
   pendingFollowUp(
     attemptId: string,
     findingId: string,
+    generation?: number,
   ): 'addressed' | 'reopened' | null {
     // Match on the attempt's head, not its id: a manual retryHead/rerun gets a new attempt id
     // for the same head, and the unconfirmed follow-up row keeps the id of the attempt that planned it.
@@ -118,9 +142,9 @@ export class PublicationOutboxRepository {
         `SELECT p.marker FROM review_publications p
       JOIN review_attempts a ON a.repo_id = p.repo_id AND a.pr_number = p.pr_number AND a.head_sha = p.head_sha
       WHERE a.attempt_id = ? AND p.finding_id = ? AND p.kind = 'follow_up' AND p.state != 'confirmed'
-      LIMIT 1`,
+      AND p.publication_key = ? LIMIT 1`,
       )
-      .get(attemptId, findingId);
+      .get(attemptId, findingId, publicationIntentKey(attemptId, generation, findingId));
     if (!row) return null;
     const marker = z.object({ marker: z.string() }).parse(row).marker;
     return marker.includes(':addressed:')
@@ -541,8 +565,9 @@ export class PublicationOutboxRepository {
     })();
   }
 
-  plan(input: PublicationIntent): StoredPublication {
+  plan(input: PublicationIntent, fence?: PublicationFence): StoredPublication {
     return this.db.transaction((): StoredPublication => {
+      if (fence) assertPublicationCurrent(this.db, fence);
       const attempt = attemptRow.parse(
         this.db
           .prepare(
@@ -591,14 +616,15 @@ export class PublicationOutboxRepository {
         row.request_hash !== hash &&
         (input.kind === 'walkthrough' || row.state !== 'confirmed')
       ) {
+        const state = row.state === 'confirmed' ? 'planned' : row.state;
         this.db
           .prepare(
-            `UPDATE review_publications SET request_hash = ?, state = 'planned', updated_at = ? WHERE publication_id = ?`,
+            `UPDATE review_publications SET request_hash = ?, state = ?, updated_at = ? WHERE publication_id = ?`,
           )
-          .run(hash, now, row.publication_id);
+          .run(hash, state, now, row.publication_id);
         return {
           id: row.publication_id,
-          state: 'planned',
+          state,
           githubId: row.github_id,
         };
       }
@@ -622,8 +648,8 @@ export class PublicationOutboxRepository {
     this.db
       .prepare(
         `UPDATE review_publications SET state = ?, github_id = COALESCE(?, github_id), updated_at = ?,
-      last_reconciled_at = CASE WHEN ? = 'confirmed' THEN ? ELSE last_reconciled_at END WHERE publication_id = ?`,
+      last_reconciled_at = CASE WHEN ? = 'confirmed' THEN ? ELSE last_reconciled_at END WHERE publication_id = ? AND (? != 'unknown' OR state = 'inflight')`,
       )
-      .run(state, githubId ?? null, Date.now(), state, Date.now(), id);
+      .run(state, githubId ?? null, Date.now(), state, Date.now(), id, state);
   }
 }

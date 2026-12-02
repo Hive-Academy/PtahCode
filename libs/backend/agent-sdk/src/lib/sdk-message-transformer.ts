@@ -216,7 +216,7 @@ export class SdkMessageTransformer implements TransformerState {
     this.userTransformer = new UserMessageTransformer();
     this.streamEventTransformer = new StreamEventTransformer();
     this.systemTransformer = new SystemMessageTransformer();
-    this.resultTransformer = new ResultMessageTransformer();
+    this.resultTransformer = new ResultMessageTransformer(this.adapterEvents);
   }
 
   createIsolated(): SdkMessageTransformer {

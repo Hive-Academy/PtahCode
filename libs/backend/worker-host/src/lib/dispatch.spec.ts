@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runWorkerCommand, type CommandIo } from './dispatch';
 import type { WorkerPaths } from '@ptah-extension/worker-runtime';
 
@@ -13,12 +16,6 @@ const paths: WorkerPaths = {
 jest.mock('./commands/admin-client', () => ({
   adminCall: jest.fn(async () => ({ ready: true })),
 }));
-jest.mock('./commands/pair', () => ({
-  pairCommand: jest.fn(async () => ({ code: 'PAIR' })),
-}));
-jest.mock('./commands/workspace', () => ({
-  workspaceCommand: jest.fn(async () => []),
-}));
 jest.mock('./commands/grants', () => ({
   grantsCommand: jest.fn(async () => []),
 }));
@@ -26,6 +23,9 @@ jest.mock('./commands/grants', () => ({
 jest.mock('@ptah-extension/platform-core', () => {
   const state = { id: '' };
   return {
+    ...jest.requireActual<typeof import('@ptah-extension/platform-core')>(
+      '@ptah-extension/platform-core',
+    ),
     KernelSessionDriverLock: class {
       async acquire(id: string) {
         state.id = id;
@@ -58,12 +58,23 @@ function output(): { io: CommandIo; stdout: string[]; stderr: string[] } {
 }
 
 describe('worker command dispatch', () => {
+  beforeAll(async () => {
+    await import('@ptah-extension/platform-core');
+    await import('@ptah-extension/worker-runtime');
+  }, 180_000);
+
   it.each([
     ['status', ['status', '--json'], { ready: true }],
-    ['pair', ['pair', '--json'], { code: 'PAIR' }],
-    ['workspace', ['workspace', 'list', '--json'], []],
-    ['workspace add', ['workspace', 'add', '/tmp/project', '--json'], []],
-    ['workspace remove', ['workspace', 'remove', '/tmp/project', '--json'], []],
+    [
+      'workspace add',
+      ['workspace', 'add', '/tmp/project', '--json'],
+      { ready: true },
+    ],
+    [
+      'workspace remove',
+      ['workspace', 'remove', '/tmp/project', '--json'],
+      { ready: true },
+    ],
     ['grants', ['grants', '--json'], []],
     ['grants add', ['grants', 'add', 'token-1', 'workspace-1', '--json'], []],
     ['grants revoke', ['grants', 'revoke', 'token-1', '--json'], []],
@@ -74,6 +85,83 @@ describe('worker command dispatch', () => {
     expect(JSON.parse(stdout[0])).toEqual(expected);
     expect(stderr).toEqual([]);
   });
+
+  it('lists registered workspaces as a bare JSON array without calling admin', async () => {
+    const { adminCall } = await import('./commands/admin-client');
+    jest.mocked(adminCall).mockClear();
+    const directory = await mkdtemp(join(tmpdir(), 'worker-host-dispatch-'));
+    try {
+      const registryPaths = {
+        ...paths,
+        directory,
+        workspaces: join(directory, 'workspaces'),
+      };
+      const workspaces = [
+        {
+          workspaceId: 'ws_0123456789ab',
+          name: 'project',
+          path: '/tmp/project',
+        },
+      ];
+      await writeFile(registryPaths.workspaces, JSON.stringify(workspaces));
+
+      const { io, stdout, stderr } = output();
+      const exitCode = await runWorkerCommand(
+        ['workspace', 'list', '--json'],
+        io,
+        registryPaths,
+      );
+      expect(stderr).toEqual([]);
+      expect(exitCode).toBe(0);
+      expect(stdout).toHaveLength(1);
+      expect(JSON.parse(stdout[0])).toEqual(workspaces);
+      expect(adminCall).not.toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    {
+      name: 'repeated workspace IDs and explicit TTL',
+      args: [
+        '--workspace',
+        'ws_0123456789ab',
+        '--workspace',
+        'ws_abcdef012345',
+        '--ttl',
+        '600',
+      ],
+      input: {
+        ttlSeconds: 600,
+        workspaces: ['ws_0123456789ab', 'ws_abcdef012345'],
+      },
+    },
+    {
+      name: 'a standalone workspace path and default TTL',
+      args: ['--workspace', '/tmp/project with spaces'],
+      input: { ttlSeconds: 300, workspaces: ['/tmp/project with spaces'] },
+    },
+    {
+      name: 'no workspace selection and default TTL',
+      args: [],
+      input: { ttlSeconds: 300 },
+    },
+  ])('passes $name to pairing', async ({ args, input }) => {
+    const { adminCall } = await import('./commands/admin-client');
+    const pairing = { code: 'PAIR', expiresAt: 1_000_000, workspaces: [] };
+    jest.mocked(adminCall).mockClear().mockResolvedValueOnce(pairing);
+    const { io, stdout, stderr } = output();
+    expect(await runWorkerCommand(['pair', ...args, '--json'], io, paths)).toBe(
+      0,
+    );
+    expect(adminCall).toHaveBeenCalledTimes(1);
+    expect(adminCall).toHaveBeenCalledWith(paths, 'admin.pairing.open', input);
+    expect(stdout).toHaveLength(1);
+    expect(JSON.parse(stdout[0])).toEqual(pairing);
+    expect(stderr).toEqual([]);
+  });
+
   it('emits one JSON line for a successful lock self-test', async () => {
     const { io, stdout, stderr } = output();
     expect(

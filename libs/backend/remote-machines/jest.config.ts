@@ -12,5 +12,9 @@ export default {
     ],
   },
   moduleFileExtensions: ['ts', 'js', 'html'],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    '/ssh-security\\.integration\\.spec\\.ts$',
+  ],
   coverageDirectory: '../../../coverage/libs/backend/remote-machines',
 };

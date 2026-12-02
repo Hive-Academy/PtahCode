@@ -54,7 +54,7 @@ describe('dry-run fixture without UI or GitHub mutation', () => {
       const migration = MIGRATIONS.find((entry) => entry.version === 65);
       if (!migration?.sql) throw new Error('Review migration missing');
       first.db.exec(migration.sql);
-      for (const version of [67, 68, 69]) {
+      for (const version of [67, 68, 69, 74, 83]) {
         const addition = MIGRATIONS.find((entry) => entry.version === version);
         if (!addition?.sql) throw new Error('Review migration missing: ' + version);
         first.db.exec(addition.sql);

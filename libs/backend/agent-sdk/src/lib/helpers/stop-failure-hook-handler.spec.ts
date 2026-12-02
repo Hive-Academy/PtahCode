@@ -286,6 +286,56 @@ describe('StopFailureHookHandler', () => {
     ]);
   });
 
+  it('emits turnFailed carrying the open turn revision, read before settleTurn (TASK_2026_2378 review finding 1)', async () => {
+    const logger = makeLogger();
+    const events = new SdkAdapterEvents(logger);
+    const turnState = new SessionTurnStateRegistry();
+    const generating = turnState.markGenerating('sess-1');
+    const busListener = jest.fn();
+    events.onTurnFailed(busListener);
+    const handler = new StopFailureHookHandler(logger, events, turnState);
+    const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+    const input = {
+      hook_event_name: 'StopFailure',
+      error: 'rate_limit',
+    } as unknown as HookInput;
+    await fn(input, undefined, { signal: new AbortController().signal });
+
+    expect(busListener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turnRevision: generating?.revision,
+        source: 'hook',
+      }),
+    );
+  });
+
+  it('emits turnFailed with a freshly-opened turnRevision when the hook is the first to observe this turn (TASK_2026_2378 D11)', async () => {
+    const logger = makeLogger();
+    const events = new SdkAdapterEvents(logger);
+    const turnState = new SessionTurnStateRegistry();
+    const busListener = jest.fn();
+    events.onTurnFailed(busListener);
+    const handler = new StopFailureHookHandler(logger, events, turnState);
+    const fn = getHookCallback(handler, 'sess-1', '/workspace');
+
+    const input = {
+      hook_event_name: 'StopFailure',
+      error: 'rate_limit',
+    } as unknown as HookInput;
+    await fn(input, undefined, { signal: new AbortController().signal });
+
+    // No turn was open before this hook ran, so the hook itself opens one
+    // (TASK_2026_2378 D11) — the hook is the FIRST source to observe this
+    // turn, not a late reader of a stale 0.
+    expect(busListener).toHaveBeenCalledWith(
+      expect.objectContaining({
+        turnRevision: turnState.openTurn('sess-1'),
+        source: 'hook',
+      }),
+    );
+  });
+
   it('listener throw inside emitTurnFailed does not propagate (safeEmit)', async () => {
     const logger = makeLogger();
     const events = new SdkAdapterEvents(logger);

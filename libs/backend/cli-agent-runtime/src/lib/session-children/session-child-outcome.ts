@@ -54,6 +54,7 @@ const CAUSE_WORDS: Readonly<
   'provider-no-response': formatProviderHang(undefined),
   'provider-input-closed': formatProviderInputClosed(),
   'config-reinit': 'configuration reloaded',
+  'max-turns': 'the query reached its turn limit (max turns)',
   'runtime-cap': 'runtime cap reached',
   'first-turn-not-started': 'first turn did not start',
   unknown: 'the session ended for an unknown reason',
@@ -114,6 +115,8 @@ function kindOf(
     return 'interrupted';
   }
   if (status !== 'ended') return status;
+  // A turn cut off by the SDK turn cap did not finish its work.
+  if (cause === 'max-turns') return 'failed';
   if (
     cause === 'user-stop' ||
     cause === 'tab-close' ||

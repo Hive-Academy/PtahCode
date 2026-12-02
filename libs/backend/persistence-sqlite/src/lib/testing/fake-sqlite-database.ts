@@ -186,6 +186,15 @@ export class FakeSqliteDatabase implements SqliteDatabase {
       this.tables.delete(dropTableMatch[1]);
       return;
     }
+    const renameMatch =
+      /^ALTER TABLE ([A-Za-z_][A-Za-z0-9_]*) RENAME TO ([A-Za-z_][A-Za-z0-9_]*)$/i.exec(
+        normalised,
+      );
+    if (renameMatch) {
+      // A table rebuild renames the old table before it creates the new one.
+      if (this.tables.delete(renameMatch[1])) this.tables.add(renameMatch[2]);
+      return;
+    }
     if (/^ALTER TABLE/i.test(normalised) || /^DROP /i.test(normalised)) {
       return;
     }
@@ -204,7 +213,9 @@ export class FakeSqliteDatabase implements SqliteDatabase {
       upper.startsWith('SELECT') ||
       upper.startsWith('INSERT') ||
       upper.startsWith('UPDATE') ||
-      upper.startsWith('DELETE')
+      upper.startsWith('DELETE') ||
+      // A CTE-led data statement (`WITH … UPDATE`), e.g. a migration backfill.
+      upper.startsWith('WITH')
     ) {
       return;
     }

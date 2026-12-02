@@ -62,6 +62,7 @@ import {
   formatProviderHang,
   type AgentProcessInfo,
   type PermissionLevel,
+  type SessionEndCause,
   type SessionTurnPhase,
 } from '@ptah-extension/shared';
 import { resolveWorktreePath, type Logger } from '@ptah-extension/vscode-core';
@@ -75,8 +76,11 @@ import {
 import type {
   SessionChildCompletionDelivery,
   SessionChildCompletionEnvelope,
+  SessionChildCompletionSubject,
+  SessionChildSettle,
   SessionChildStartRequest,
 } from './session-spawner.port';
+import { buildSessionChildCompletionEnvelope } from '../cli-agents/lane-completion-notifier.service';
 import type {
   ChildChatSessionStartInput,
   IChildChatSessionHost,
@@ -107,12 +111,16 @@ const BRANCH = 'feat/child-1';
 const WORKTREE = resolveWorktreePath(ROOT, BRANCH);
 const SHA = 'b'.repeat(40);
 const PROVISIONED_AT = Date.UTC(2026, 9, 1, 12, 0, 0);
-function envelope(turn: number): SessionChildCompletionEnvelope {
+function envelope(
+  turn: number,
+  cause?: SessionEndCause,
+): SessionChildCompletionEnvelope {
   return {
     childSessionId: 'child',
     turn,
     verdict: 'unverified',
     text: `<agent-lane-completed turn="${turn}"/>`,
+    ...(cause ? { cause } : {}),
   };
 }
 export function makeHarness(
@@ -222,11 +230,14 @@ export function makeHarness(
   };
   const notifier = {
     signalSessionChild: jest.fn(
-      async (_subject: unknown, settle: { turn: number }) =>
+      async (
+        _subject: unknown,
+        settle: { turn: number; cause?: SessionEndCause },
+      ) =>
         ({
           delivered: true,
           parentSessionId: PARENT,
-          envelope: envelope(settle.turn),
+          envelope: envelope(settle.turn, settle.cause),
         }) as SessionChildCompletionDelivery,
     ),
   };
@@ -257,11 +268,13 @@ export function makeHarness(
     ),
   };
   const phases = new Map<string, SessionTurnPhase>();
+  /** Turn-state revision per session; the spawner's settle dedupe key. */
+  const revisions = new Map<string, number>();
   const generatingListeners = new Set<() => void>();
   const turnState = {
     get: jest.fn((id: string) => {
       const phase = phases.get(id);
-      return phase ? { phase } : undefined;
+      return phase ? { phase, revision: revisions.get(id) } : undefined;
     }),
     onGeneratingChange: jest.fn((listener: () => void) => {
       generatingListeners.add(listener);
@@ -420,6 +433,7 @@ export function makeHarness(
     lifecycleIds,
     parentLevel,
     phases,
+    revisions,
     startGenerating,
     transcripts,
     workspace,
@@ -1926,6 +1940,8 @@ describe('SessionSpawnerService — settle and completion push', () => {
       turn: 1,
       status: 'completed',
       completedAt: new Date(1000).toISOString(),
+      // Send-time cause lookup (TASK_2026_2378 D16).
+      latestCause: expect.any(Function),
     });
     const status = h.spawner.status({ callerSessionId: PARENT });
     expect(status).toMatchObject({
@@ -2021,6 +2037,613 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
   });
 
+  it('settles a max_turns result failed with cause max-turns', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) => ({
+        delivered: true,
+        parentSessionId: PARENT,
+        envelope: buildSessionChildCompletionEnvelope(
+          subject as SessionChildCompletionSubject,
+          settle as SessionChildSettle,
+          [],
+        ),
+      }) as SessionChildCompletionDelivery,
+    );
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: 'ran out of turns',
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: 'max_turns',
+      timestamp: 5,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+      turn: 1,
+      status: 'failed',
+      cause: 'max-turns',
+    });
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+      { turn: 1, verdict: 'failed', delivered: true, cause: 'max-turns' },
+    );
+  });
+
+  it('settles a turn once when the hook and the result subtype both end it', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    // Both emitters captured the SAME turn's revision at their own emission
+    // point (production code reads it there, not later from live phase —
+    // TASK_2026_2378 review finding 1), even though by the time the second
+    // event's handler runs, the registry has already settled past
+    // `generating` for this turn.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: 'max_turns',
+      timestamp: 5,
+      turnRevision: 7,
+      source: 'result',
+    });
+    h.turnEnded(child.childSessionId, { timestamp: 6, turnRevision: 7 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+      status: 'failed',
+      cause: 'max-turns',
+    });
+    expect(h.registry.get(child.childSessionId)?.turnsSettled).toBe(1);
+
+    // A later turn (new revision) settles again.
+    h.turnEnded(child.childSessionId, { timestamp: 7, turnRevision: 8 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles once when the turn ends before any assistant chunk (no revision to read)', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    // No `markGenerating` ever ran for this turn, so the emitter had no
+    // open record to read a revision from — `turnRevision` is absent, as it
+    // would be for a real early-abort result.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: 'max_turns',
+      timestamp: 5,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+      { turn: 1, cause: 'max-turns' },
+    );
+  });
+
+  it('corrects an already-settled StopFailure cause once the max_turns result arrives', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    // StopFailure fires first with its generic, hook-only cause.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: null,
+      timestamp: 5,
+      turnRevision: 7,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+      { cause: 'provider-error' },
+    );
+
+    // The result arrives moments later, carrying the same turn's revision
+    // and the SDK's actual `error_max_turns` subtype.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: 'max_turns',
+      timestamp: 6,
+      turnRevision: 7,
+      source: 'result',
+    });
+    await flush();
+    // Same status ('failed'): the cause is corrected in place, with no
+    // second notification to the parent.
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+      { turn: 1, cause: 'max-turns' },
+    );
+  });
+
+  it('settles a turn deferred by a Stop with background tasks once the max_turns result arrives', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    // `onTurnEnded` defers (no settle) while background tasks are pending.
+    h.turnEnded(child.childSessionId, {
+      timestamp: 5,
+      turnRevision: 7,
+      backgroundTasks: [{ taskId: 't1' }] as never,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: 'max_turns',
+      timestamp: 6,
+      turnRevision: 7,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+      { turn: 1, cause: 'max-turns' },
+    );
+  });
+
+  describe('Stop/result turn correlation (TASK_2026_2378 D9/D10)', () => {
+    /** Notifier that builds the real envelope, so verdicts follow status. */
+    function realEnvelopes(h: ReturnType<typeof makeHarness>): void {
+      h.notifier.signalSessionChild.mockImplementation(
+        async (subject: unknown, settle: { turn: number }) =>
+          ({
+            delivered: true,
+            parentSessionId: PARENT,
+            envelope: buildSessionChildCompletionEnvelope(
+              subject as SessionChildCompletionSubject,
+              settle as SessionChildSettle,
+              [],
+            ),
+          }) as SessionChildCompletionDelivery,
+      );
+    }
+    function maxTurnsResult(
+      h: ReturnType<typeof makeHarness>,
+      sessionId: string,
+      turnRevision: number,
+    ): void {
+      h.adapterEvents.emitTurnFailed({
+        sessionId,
+        cwd: WORKTREE,
+        lastAssistantMessage: 'ran out of turns',
+        error: 'unknown' as never,
+        errorDetails: null,
+        terminalReason: 'max_turns',
+        timestamp: 6,
+        turnRevision,
+        source: 'result',
+      });
+    }
+
+    it('re-delivers a Stop-completed turn as a correction when the result reports error_max_turns', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      realEnvelopes(h);
+
+      h.turnEnded(child.childSessionId, { timestamp: 5, turnRevision: 3 });
+      maxTurnsResult(h, child.childSessionId, 3);
+      await flush();
+      await flush();
+
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+      expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+        turn: 1,
+        status: 'completed',
+      });
+      expect(
+        h.notifier.signalSessionChild.mock.calls[0][1],
+      ).not.toHaveProperty('correction');
+      expect(h.notifier.signalSessionChild.mock.calls[1][1]).toMatchObject({
+        turn: 1,
+        status: 'failed',
+        cause: 'max-turns',
+        correction: true,
+      });
+      const record = h.registry.get(child.childSessionId);
+      expect(record?.turnsSettled).toBe(1);
+      expect(record?.lastCompletion).toMatchObject({
+        turn: 1,
+        verdict: 'failed',
+        delivered: true,
+        cause: 'max-turns',
+      });
+    });
+
+    // Covers pre-correlated turn ids only: the Stop carries the same turn id
+    // as the result. Live hook/result ordering is decision D17.
+    it('keeps the result outcome when a stale Stop for the same pre-correlated turn id lands after it', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      realEnvelopes(h);
+
+      maxTurnsResult(h, child.childSessionId, 3);
+      h.turnEnded(child.childSessionId, { timestamp: 7, turnRevision: 3 });
+      await flush();
+      await flush();
+
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+      const record = h.registry.get(child.childSessionId);
+      expect(record?.turnsSettled).toBe(1);
+      expect(record?.lastCompletion).toMatchObject({
+        turn: 1,
+        verdict: 'failed',
+        cause: 'max-turns',
+      });
+    });
+
+    it('treats two hook events with the same pre-chunk revision as two turns', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      const hookFailure = (timestamp: number): void =>
+        h.adapterEvents.emitTurnFailed({
+          sessionId: child.childSessionId,
+          cwd: WORKTREE,
+          lastAssistantMessage: null,
+          error: 'unknown' as never,
+          errorDetails: null,
+          terminalReason: null,
+          timestamp,
+          turnRevision: 0,
+          source: 'hook',
+        });
+
+      hookFailure(5);
+      await flush();
+      hookFailure(6);
+      await flush();
+
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+      expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+        turn: 1,
+        status: 'failed',
+      });
+      expect(h.notifier.signalSessionChild.mock.calls[1][1]).toMatchObject({
+        turn: 2,
+        status: 'failed',
+      });
+      expect(h.registry.get(child.childSessionId)?.turnsSettled).toBe(2);
+    });
+
+    it('[review-codex-3.md finding 2] still delivers a correction when the hook and the result share the same millisecond', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      realEnvelopes(h);
+
+      // Same timestamp on both events: the old guard compared only
+      // `runtime.lastSettleTimestamp === event.timestamp` before any
+      // turnRevision-based dedupe ran, so the result's correction below
+      // would have been dropped outright (TASK_2026_2378 D11).
+      h.turnEnded(child.childSessionId, { timestamp: 5, turnRevision: 3 });
+      h.adapterEvents.emitTurnFailed({
+        sessionId: child.childSessionId,
+        cwd: WORKTREE,
+        lastAssistantMessage: 'ran out of turns',
+        error: 'unknown' as never,
+        errorDetails: null,
+        terminalReason: 'max_turns',
+        timestamp: 5,
+        turnRevision: 3,
+        source: 'result',
+      });
+      await flush();
+      await flush();
+
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+      expect(h.notifier.signalSessionChild.mock.calls[1][1]).toMatchObject({
+        turn: 1,
+        status: 'failed',
+        cause: 'max-turns',
+        correction: true,
+      });
+      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject({
+        turn: 1,
+        verdict: 'failed',
+        cause: 'max-turns',
+      });
+    });
+
+    it("[review-codex-3.md finding 3] an older turn's suspended delivery cannot overwrite a newer turn's lastCompletion", async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+
+      let releaseFirst: (() => void) | undefined;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let calls = 0;
+      const defaultImpl = (
+        subject: unknown,
+        settle: { turn: number; cause?: SessionEndCause },
+      ): Promise<SessionChildCompletionDelivery> =>
+        Promise.resolve({
+          delivered: true,
+          parentSessionId: PARENT,
+          envelope: envelope(settle.turn, settle.cause),
+        });
+      h.notifier.signalSessionChild.mockImplementation(async (subject, settle) => {
+        calls += 1;
+        if (calls === 1) await firstGate;
+        return defaultImpl(
+          subject,
+          settle as { turn: number; cause?: SessionEndCause },
+        );
+      });
+
+      // Turn 1 fails via hook (provider-error); its delivery is suspended.
+      h.adapterEvents.emitTurnFailed({
+        sessionId: child.childSessionId,
+        cwd: WORKTREE,
+        lastAssistantMessage: null,
+        error: 'unknown' as never,
+        errorDetails: null,
+        terminalReason: null,
+        timestamp: 1,
+        turnRevision: 1,
+        source: 'hook',
+      });
+      await flush();
+      // Turn 1's own result corrects its cause to max-turns while that
+      // delivery is still pending — a same-status refinement, recorded in
+      // the turn map even though nothing has reached `lastCompletion` yet.
+      maxTurnsResult(h, child.childSessionId, 1);
+      await flush();
+
+      // Turn 2 settles normally; its delivery resolves immediately and
+      // writes `lastCompletion` first.
+      h.turnEnded(child.childSessionId, { timestamp: 2, turnRevision: 2 });
+      await flush();
+      await flush();
+      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+        { turn: 2 },
+      );
+
+      // Turn 1's suspended delivery finally resolves. The monotonic guard
+      // in `recordDelivery` must drop it rather than clobber turn 2's
+      // already-written `lastCompletion` (TASK_2026_2378 D11).
+      releaseFirst?.();
+      await flush();
+      await flush();
+
+      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+        { turn: 2 },
+      );
+    });
+
+    it('[review-codex-3.md finding 4] a held completion correction updates the rendered text, not just the cause field', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+      h.notifier.signalSessionChild.mockImplementation(
+        async (
+          subject: unknown,
+          settle: { turn: number },
+        ) =>
+          ({
+            delivered: false,
+            reason: 'parent-session-not-active',
+            envelope: buildSessionChildCompletionEnvelope(
+              subject as SessionChildCompletionSubject,
+              settle as SessionChildSettle,
+              [],
+            ),
+          }) as SessionChildCompletionDelivery,
+      );
+
+      h.adapterEvents.emitTurnFailed({
+        sessionId: child.childSessionId,
+        cwd: WORKTREE,
+        lastAssistantMessage: null,
+        error: 'unknown' as never,
+        errorDetails: null,
+        terminalReason: null,
+        timestamp: 1,
+        turnRevision: 1,
+        source: 'hook',
+      });
+      await flush();
+      const heldBefore = h.registry.get(child.childSessionId)?.heldCompletion;
+      expect(heldBefore?.envelope.text).toContain('Cause: provider-error.');
+
+      maxTurnsResult(h, child.childSessionId, 1);
+      await flush();
+
+      const [corrected] = h.spawner.takeHeldCompletions(PARENT);
+      expect(corrected.cause).toBe('max-turns');
+      expect(corrected.text).toContain('Cause: max-turns.');
+      expect(corrected.text).not.toContain('Cause: provider-error.');
+      expect(corrected.completion?.parentSignal).toContain('Cause: max-turns.');
+      expect(corrected.completion?.parentSignal).not.toContain(
+        'Cause: provider-error.',
+      );
+    });
+
+    it("[review-codex-4.md finding 1] a 3rd turn settling does not discard turn 1's pending correction", async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+
+      const gates: Array<() => void> = [];
+      let calls = 0;
+      h.notifier.signalSessionChild.mockImplementation(
+        async (subject: unknown, settle: { turn: number; cause?: SessionEndCause }) => {
+          const index = calls;
+          calls += 1;
+          await new Promise<void>((resolve) => {
+            gates[index] = resolve;
+          });
+          return {
+            delivered: true,
+            parentSessionId: PARENT,
+            envelope: buildSessionChildCompletionEnvelope(
+              subject as SessionChildCompletionSubject,
+              settle as SessionChildSettle,
+              [],
+            ),
+          } as SessionChildCompletionDelivery;
+        },
+      );
+
+      // Turn 1 fails via hook (provider-error); its delivery is suspended.
+      h.adapterEvents.emitTurnFailed({
+        sessionId: child.childSessionId,
+        cwd: WORKTREE,
+        lastAssistantMessage: null,
+        error: 'unknown' as never,
+        errorDetails: null,
+        terminalReason: null,
+        timestamp: 1,
+        turnRevision: 1,
+        source: 'hook',
+      });
+      await flush();
+      // Turn 1's own result corrects its cause to max-turns while that
+      // delivery is still pending (same-status refinement, no new delivery
+      // — `settled.finalizedBy` becomes 'result' in the turn map).
+      maxTurnsResult(h, child.childSessionId, 1);
+      await flush();
+
+      // Turn 2 settles; its delivery is also suspended.
+      h.turnEnded(child.childSessionId, { timestamp: 2, turnRevision: 2 });
+      await flush();
+      // Turn 3 settles. Before the fix, THIS settle() call's own prune
+      // deleted turn 1's entry (age 3 - 1 = 2, and 1 < 2) purely by age,
+      // even though turn 1's delivery had not resolved yet.
+      h.turnEnded(child.childSessionId, { timestamp: 3, turnRevision: 3 });
+      await flush();
+      expect(calls).toBe(3);
+
+      // Release turn 1's suspended delivery FIRST, before turns 2 and 3
+      // have written anything to `lastCompletion` — the monotonic
+      // "newer write" guard in `recordDelivery` has nothing to compare
+      // against yet, so only the settledTurns lookup (if it survived) can
+      // supply the authoritative max-turns cause.
+      gates[0]();
+      await flush();
+      await flush();
+
+      expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+        { turn: 1, cause: 'max-turns' },
+      );
+
+      gates[1]();
+      gates[2]();
+      await flush();
+      await flush();
+
+      // [review-codex-7.md finding 2] Once every delivery has landed, later
+      // turns must reclaim turn 1's entry. Turn 1's cause correction replaced
+      // the entry by spread while its delivery ran; a per-object pending flag
+      // stayed `true` on the copy and kept the entry alive forever (D15).
+      h.turnEnded(child.childSessionId, { timestamp: 4, turnRevision: 4 });
+      await flush();
+      gates[3]();
+      await flush();
+      await flush();
+      h.turnEnded(child.childSessionId, { timestamp: 5, turnRevision: 5 });
+      await flush();
+      gates[4]();
+      await flush();
+      await flush();
+      expect(calls).toBe(5);
+
+      // No public surface exposes the per-turn map; this local peek is the
+      // only way to observe that the entry was reclaimed.
+      const internals = h.spawner as unknown as {
+        runtimes: Map<string, { settledTurns: Map<number, unknown> }>;
+      };
+      const settledTurns = internals.runtimes.get(
+        child.childSessionId,
+      )?.settledTurns;
+      expect(settledTurns).toBeDefined();
+      expect(settledTurns?.has(1)).toBe(false);
+      expect(settledTurns?.has(5)).toBe(true);
+    });
+
+    it('[review-codex-4.md finding 2] a held failure corrected before delivery lands still renders the corrected cause', async () => {
+      const h = makeHarness();
+      const child = await h.startChild();
+
+      let releaseHeld: (() => void) | undefined;
+      const heldGate = new Promise<void>((resolve) => {
+        releaseHeld = resolve;
+      });
+      h.notifier.signalSessionChild.mockImplementation(
+        async (
+          subject: unknown,
+          settle: { turn: number; cause?: SessionEndCause },
+        ) => {
+          await heldGate;
+          return {
+            delivered: false,
+            reason: 'parent-session-not-active',
+            envelope: buildSessionChildCompletionEnvelope(
+              subject as SessionChildCompletionSubject,
+              settle as SessionChildSettle,
+              [],
+            ),
+          } as SessionChildCompletionDelivery;
+        },
+      );
+
+      // Turn 1 fails via hook (provider-error); its held delivery is
+      // suspended on the gate above.
+      h.adapterEvents.emitTurnFailed({
+        sessionId: child.childSessionId,
+        cwd: WORKTREE,
+        lastAssistantMessage: null,
+        error: 'unknown' as never,
+        errorDetails: null,
+        terminalReason: null,
+        timestamp: 1,
+        turnRevision: 1,
+        source: 'hook',
+      });
+      await flush();
+      expect(
+        h.registry.get(child.childSessionId)?.heldCompletion,
+      ).toBeUndefined();
+
+      // The result corrects the SAME turn's cause to max-turns before the
+      // held delivery above has landed — `correctSettledCause` has no
+      // same-turn `lastCompletion` yet to patch, so the correction can only
+      // reach the parent through the held delivery's own completion below.
+      maxTurnsResult(h, child.childSessionId, 1);
+      await flush();
+      expect(
+        h.registry.get(child.childSessionId)?.lastCompletion,
+      ).toBeUndefined();
+
+      releaseHeld?.();
+      await flush();
+      await flush();
+
+      const [held] = h.spawner.takeHeldCompletions(PARENT);
+      expect(held.cause).toBe('max-turns');
+      expect(held.text).toContain('Cause: max-turns.');
+      expect(held.text).not.toContain('Cause: provider-error.');
+      expect(held.completion?.parentSignal).toContain('Cause: max-turns.');
+      expect(held.completion?.parentSignal).not.toContain(
+        'Cause: provider-error.',
+      );
+    });
+  });
+
   it('binds the SDK id by cwd when the turn event arrives first', async () => {
     const h = makeHarness();
     const child = await h.startChild();
@@ -2084,6 +2707,45 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([]);
     expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
       children: [{ lastCompletion: { turn: 2, delivered: true } }],
+    });
+  });
+
+  it('keeps the end cause on a held completion restored later', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    const held: SessionChildCompletionEnvelope = {
+      ...envelope(1),
+      verdict: 'failed',
+      cause: 'max-turns',
+    };
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: false,
+      reason: 'parent-session-not-active',
+      envelope: held,
+    } as SessionChildCompletionDelivery);
+    h.adapterEvents.emitTurnFailed({
+      sessionId: child.childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: 'max_turns',
+      timestamp: 5,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild.mock.calls[0][1]).toMatchObject({
+      cause: 'max-turns',
+    });
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toMatchObject(
+      { turn: 1, delivered: false, cause: 'max-turns' },
+    );
+
+    expect(h.spawner.takeHeldCompletions(PARENT)).toEqual([held]);
+    expect(h.registry.get(child.childSessionId)?.lastCompletion).toEqual({
+      turn: 1,
+      verdict: 'failed',
+      delivered: true,
+      cause: 'max-turns',
     });
   });
 

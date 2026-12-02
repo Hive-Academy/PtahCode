@@ -1,3 +1,4 @@
+import { parseStopResetIso } from './review-stop-cause';
 import type {
   ReviewLaneCatalog,
   ReviewLaneEntry,
@@ -14,19 +15,20 @@ export interface ReviewLaneSource {
   /** Never rejects for one lane; a lane missing from the result was not read. */
   listModels(laneIds: readonly string[], signal: AbortSignal): Promise<Record<string, ReviewLaneCatalog>>;
   modelBlocked(model: string): boolean;
+  resolveAvailableModel?(laneId: string, model: string | null, signal?: AbortSignal): Promise<string | null | undefined>;
 }
 
 export type ReviewLaneCatalogs = Readonly<Record<string, ReviewLaneCatalog>>;
 
 export type ReviewLaneFailoverFrom = { lane: string | null; family: string | null };
 
+const MAX_RESET_COOLDOWN_MS = 8 * 24 * 60 * 60_000;
 const UNKNOWN_RESET_COOLDOWN_MS = 60 * 60_000;
-const MAX_RESET_COOLDOWN_MS = 24 * 60 * 60_000;
 
 export function reviewLaneStopResetAt(reason: string, now: number): number | undefined {
   if (!/^status-failed: (?:usage-limit|auth)(?=$| )/.test(reason)) return undefined;
-  const resetText = / \(resets at ([^)]+)\)$/.exec(reason)?.[1];
-  const reset = resetText === undefined ? NaN : Date.parse(resetText);
+  const resetText = parseStopResetIso(reason);
+  const reset = resetText === null ? NaN : Date.parse(resetText);
   if (!Number.isFinite(reset) || reset <= now || new Date(reset).toISOString() !== resetText) {
     return now + UNKNOWN_RESET_COOLDOWN_MS;
   }

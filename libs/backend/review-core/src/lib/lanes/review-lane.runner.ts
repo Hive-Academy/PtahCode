@@ -1,3 +1,4 @@
+import { classifyReviewFailureRetry } from '../review-failure';
 import { inject, injectable } from 'tsyringe';
 import {
   OperatorSettingsSchema, REVIEW_LANE_POOL_MAX, RepoIdentitySchema, ReviewLaneFallbackSchema, ReviewLaneIdSchema, ReviewModelIdSchema,
@@ -230,6 +231,7 @@ export class ReviewLaneRunner {
     } catch (error: unknown) {
       if (controller.signal.aborted || this.clock.now() >= deadline)
         return { status: 'partial', reason: request.signal?.aborted ? 'aborted' : 'deadline', lane, ...(run ? { run } : {}) };
+      if (classifyReviewFailureRetry(error).kind === 'transient') throw error;
       const failure = error instanceof Error ? error : new Error('Review lane failed');
       this.logger.error(new Error(failure.message === 'Lane mutated source' ? 'Lane mutated source' : 'Review lane failed'));
       const precise = /^(output-missing|output-invalid:|status-failed:|timeout|cancelled)/.test(failure.message);

@@ -48,6 +48,14 @@ export interface SdkAdapterTurnEndedEvent {
   readonly sessionCrons: readonly SessionCronSummary[];
   readonly terminalReason: TerminalReason | null;
   readonly timestamp: number;
+  /**
+   * The turn's stable correlation id (`SessionTurnStateRegistry.
+   * openTurnRevision`) — frozen when the turn started, so it still names this
+   * turn after `settleTurn` advanced the raw revision. A dedupe key for a
+   * consumer that settles a turn from more than one source (TASK_2026_2378
+   * D9). Every emitter supplies it; `0` before the session's first turn.
+   */
+  readonly turnRevision?: number;
 }
 
 export interface SdkAdapterTurnFailedEvent {
@@ -59,6 +67,15 @@ export interface SdkAdapterTurnFailedEvent {
   readonly errorDetails: string | null;
   readonly terminalReason: TerminalReason | null;
   readonly timestamp: number;
+  /** See `SdkAdapterTurnEndedEvent.turnRevision`. */
+  readonly turnRevision?: number;
+  /**
+   * Which caller learned of the failure first — a real `StopFailure` hook, or
+   * `ResultMessageTransformer`'s direct emission for a subtype no hook
+   * announced. `session-spawner.service.ts` uses this to decide whether a
+   * correction may flip an already-settled turn's outcome.
+   */
+  readonly source?: 'hook' | 'result';
 }
 
 export interface SdkAdapterSubagentEndedEvent {

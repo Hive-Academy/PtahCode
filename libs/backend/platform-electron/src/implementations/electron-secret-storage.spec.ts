@@ -15,10 +15,14 @@
  */
 
 import 'reflect-metadata';
+import { promises as fsPromises } from 'node:fs';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { runSecretStorageContract } from '@ptah-extension/platform-core/testing';
+import {
+  createMockSecretStorage,
+  runSecretStorageContract,
+} from '@ptah-extension/platform-core/testing';
 import {
   ElectronSecretStorage,
   type SafeStorageApi,
@@ -28,6 +32,7 @@ import {
 function createEncryptingSafeStorage(): SafeStorageApi {
   return {
     isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
     // Reversible but non-identity encoding so we can detect round-trip
     // failures without pulling a real crypto dep into unit tests.
     encryptString: (plain: string) => Buffer.from(plain, 'utf-8'),
@@ -69,25 +74,29 @@ afterEach(async () => {
   }
 });
 
-// Known divergence exposed by the contract (tracked by this spec):
-//   "empty-string value is retrievable" fails for the encrypting branch
-//   because `ElectronSecretStorage.get` uses `if (!stored) return undefined`
-//   on a value that serializes to an empty base64 string. The VS Code impl
-//   treats `""` as a legitimate secret. A 1-line fix (check for strict
-//   `undefined` instead of truthiness) restores parity — intentionally left
-//   for the impl owner to address in a follow-up patch.
 runSecretStorageContract(
   'ElectronSecretStorage (encryption available)',
   async () => {
     const storage = await makeTempDir();
     return new ElectronSecretStorage(storage, createEncryptingSafeStorage());
   },
+  undefined,
+  'protected',
 );
 
-runSecretStorageContract('ElectronSecretStorage (plain fallback)', async () => {
-  const storage = await makeTempDir();
-  return new ElectronSecretStorage(storage, createPlainSafeStorage());
-});
+runSecretStorageContract(
+  'ElectronSecretStorage (plain fallback)',
+  async () => {
+    const storage = await makeTempDir();
+    return new ElectronSecretStorage(storage, createPlainSafeStorage());
+  },
+  undefined,
+  'unavailable',
+);
+
+runSecretStorageContract('provider without optional capabilities', () =>
+  createMockSecretStorage(),
+);
 
 describe('ElectronSecretStorage — Electron-specific behaviour', () => {
   let storage: string;
@@ -97,19 +106,42 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
   });
 
   it('reports whether the current adapter can encrypt secrets', () => {
-    expect(new ElectronSecretStorage(storage, createEncryptingSafeStorage()).storageMode()).toBe('encrypted');
-    expect(new ElectronSecretStorage(storage, createPlainSafeStorage()).storageMode()).toBe('plaintext');
+    expect(
+      new ElectronSecretStorage(
+        storage,
+        createEncryptingSafeStorage(),
+      ).storageMode(),
+    ).toBe('encrypted');
+    expect(
+      new ElectronSecretStorage(
+        storage,
+        createPlainSafeStorage(),
+      ).storageMode(),
+    ).toBe('plaintext');
   });
 
   it('persists the review bot credential across adapter restarts and removes it durably', async () => {
     const key = 'ptah.review.githubToken';
-    const first = new ElectronSecretStorage(storage, createEncryptingSafeStorage());
+    const first = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
     await first.store(key, 'github-token-value');
-    expect(await fs.readFile(path.join(storage, 'secrets.json'), 'utf8')).not.toContain('github-token-value');
-    const restarted = new ElectronSecretStorage(storage, createEncryptingSafeStorage());
+    expect(
+      await fs.readFile(path.join(storage, 'secrets.json'), 'utf8'),
+    ).not.toContain('github-token-value');
+    const restarted = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
     expect(await restarted.get(key)).toBe('github-token-value');
     await restarted.delete(key);
-    expect(await new ElectronSecretStorage(storage, createEncryptingSafeStorage()).get(key)).toBeUndefined();
+    expect(
+      await new ElectronSecretStorage(
+        storage,
+        createEncryptingSafeStorage(),
+      ).get(key),
+    ).toBeUndefined();
   });
 
   it('encrypts values via safeStorage.encryptString when encryption is available', async () => {
@@ -134,6 +166,19 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
     const parsed = JSON.parse(raw) as Record<string, string>;
     expect(Object.keys(parsed)).toContain('key');
   });
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'publishes secrets with owner-only permissions',
+    async () => {
+      const provider = new ElectronSecretStorage(
+        storage,
+        createEncryptingSafeStorage(),
+      );
+      await provider.store('key', 'value');
+      const { mode } = await fs.stat(path.join(storage, 'secrets.json'));
+      expect(mode & 0o777).toBe(0o600);
+    },
+  );
 
   it('secrets survive a provider restart (file reload path)', async () => {
     const first = new ElectronSecretStorage(
@@ -161,6 +206,102 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
       createEncryptingSafeStorage(),
     );
     expect(await reader.get('legacy')).toBe('marked-value');
+    expect(reader.getStorageBackend()).toBe('protected');
+    expect(reader.getValueProtection('legacy')).toBe('plaintext');
+  });
+
+  it('leaves legacy unmarked values readable with unknown protection', async () => {
+    const provider = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    await provider.store('legacy', 'old-value');
+    const restarted = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    expect(restarted.getValueProtection('legacy')).toBe('unknown');
+    expect(await restarted.get('legacy')).toBe('old-value');
+  });
+
+  it('retains protected representation across restart and backend loss', async () => {
+    const provider = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    await provider.storeProtected('credential', 'value');
+    const restarted = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    expect(await restarted.get('credential')).toBe('value');
+    const unavailable = new ElectronSecretStorage(
+      storage,
+      createPlainSafeStorage(),
+    );
+    expect(unavailable.getStorageBackend()).toBe('unavailable');
+    expect(unavailable.getValueProtection('credential')).toBe('protected');
+  });
+
+  describe('Linux backend selection', () => {
+    const platform = process.platform;
+
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+    });
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: platform });
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['basic_text', 'basic_text'],
+      ['unknown', 'unknown'],
+      ['unrecognized', 'unknown'],
+      [undefined, 'unknown'],
+    ])(
+      'rejects protected writes with backend %s',
+      async (selected, expected) => {
+        const safeStorage = createEncryptingSafeStorage();
+        safeStorage.getSelectedStorageBackend =
+          selected === undefined ? undefined : () => selected;
+        const encrypt = jest.spyOn(safeStorage, 'encryptString');
+        const provider = new ElectronSecretStorage(storage, safeStorage);
+        expect(provider.storageMode()).toBe('encrypted');
+        expect(provider.getStorageBackend()).toBe(expected);
+        await expect(
+          provider.storeProtected('credential', 'value'),
+        ).rejects.toThrow();
+        expect(encrypt).not.toHaveBeenCalled();
+        expect(provider.getValueProtection('credential')).toBe('missing');
+        await expect(fs.readdir(storage)).resolves.toEqual([]);
+      },
+    );
+
+    it('preserves the prior protected value when the backend changes after preflight', async () => {
+      const safeStorage = createEncryptingSafeStorage();
+      const provider = new ElectronSecretStorage(storage, safeStorage);
+      await provider.storeProtected('credential', 'prior-value');
+      const file = path.join(storage, 'secrets.json');
+      const before = await fs.readFile(file, 'utf8');
+      expect(provider.getStorageBackend()).toBe('protected');
+      const changed = jest.fn();
+      const sub = provider.onDidChange(changed);
+      try {
+        const write = provider.storeProtected(
+          'credential',
+          'replacement-value',
+        );
+        safeStorage.getSelectedStorageBackend = () => 'basic_text';
+        await expect(write).rejects.toThrow();
+        expect(changed).not.toHaveBeenCalled();
+        expect(await provider.get('credential')).toBe('prior-value');
+        expect(await fs.readFile(file, 'utf8')).toBe(before);
+      } finally {
+        sub.dispose();
+      }
+    });
   });
 
   it('delete removes the key from the on-disk file', async () => {
@@ -238,24 +379,63 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
       createEncryptingSafeStorage(),
     );
     await expect(provider.store('k1', 'v1')).rejects.toBeDefined();
+    await expect(provider.get('k1')).resolves.toBeUndefined();
     // Now remove the blocker so the next persist can succeed via the error
     // branch — the chain must not be permanently broken.
     await fs.rm(blocker, { force: true });
-    await expect(provider.store('k2', 'v2')).resolves.toBeUndefined();
-  });
-
-  it('delete recovers when a previous persist rejected (then-error branch)', async () => {
-    const blocker = path.join(storage, 'blocker2');
-    await fs.writeFile(blocker, 'not-a-dir', 'utf-8');
-    const unreachable = path.join(blocker, 'nested');
-    const provider = new ElectronSecretStorage(
+    await provider.store('k1', 'v1');
+    const restarted = new ElectronSecretStorage(
       unreachable,
       createEncryptingSafeStorage(),
     );
-    // Seed in-memory so delete() does not early-return on missing key.
-    await expect(provider.store('to-del', 'x')).rejects.toBeDefined();
-    await fs.rm(blocker, { force: true });
+    await expect(restarted.get('k1')).resolves.toBe('v1');
+    await expect(provider.store('k2', 'v2')).resolves.toBeUndefined();
+  });
+
+  it('reports failed temporary file cleanup and preserves the write rejection', async () => {
+    const provider = new ElectronSecretStorage(
+      storage,
+      createEncryptingSafeStorage(),
+    );
+    const writeError = new Error('rename interrupted');
+    const rename = jest
+      .spyOn(fsPromises, 'rename')
+      .mockRejectedValueOnce(writeError);
+    const unlink = jest
+      .spyOn(fsPromises, 'unlink')
+      .mockRejectedValueOnce(new Error('private cleanup detail'));
+    const log = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    try {
+      await expect(provider.store('key', 'value')).rejects.toBe(writeError);
+      await expect(provider.get('key')).resolves.toBeUndefined();
+      expect(log.mock.calls).toEqual([
+        ['[ElectronSecretStorage] Failed to remove a temporary secrets file'],
+      ]);
+    } finally {
+      log.mockRestore();
+      unlink.mockRestore();
+      rename.mockRestore();
+    }
+  });
+
+  it('delete recovers when a previous persist rejected (then-error branch)', async () => {
+    const safeStorage = createEncryptingSafeStorage();
+    const provider = new ElectronSecretStorage(storage, safeStorage);
+    const file = path.join(storage, 'secrets.json');
+    const saved = path.join(storage, 'saved.json');
+    await provider.store('to-del', 'x');
+    await fs.rename(file, saved);
+    await fs.mkdir(file);
+    await expect(provider.delete('to-del')).rejects.toBeDefined();
+    await expect(provider.get('to-del')).resolves.toBe('x');
+    await fs.rmdir(file);
+    await fs.rename(saved, file);
     await expect(provider.delete('to-del')).resolves.toBeUndefined();
+    await expect(
+      new ElectronSecretStorage(storage, safeStorage).get('to-del'),
+    ).resolves.toBeUndefined();
   });
 
   it('get on a corrupted (non-base64) encrypted value returns undefined', async () => {
