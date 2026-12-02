@@ -151,6 +151,7 @@ export {
   classifyOwnerModelLimits,
   modelPoolKeyForGroup,
   modelPoolKeyForModel,
+  modelPoolKeyForScope,
   modelPoolKeys,
   normalizeModelPoolWindow,
   type ModelPool,

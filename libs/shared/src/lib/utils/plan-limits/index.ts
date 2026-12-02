@@ -38,6 +38,7 @@ export {
   isModelPoolKey,
   modelPoolKeyForGroup,
   modelPoolKeyForModel,
+  modelPoolKeyForScope,
   modelPoolKeys,
   normalizeModelPoolWindow,
   type ModelPool,

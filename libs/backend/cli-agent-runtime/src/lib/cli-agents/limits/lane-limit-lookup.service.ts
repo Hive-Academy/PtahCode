@@ -35,6 +35,8 @@ import {
   applicableLimits,
   classifyLaneState,
   modelPoolKeyForModel,
+  modelPoolKeyForScope,
+  normalizeModelPoolWindow,
   type CliType,
   type LaneLookupFailure,
   type LaneStateResult,
@@ -333,18 +335,27 @@ export class LaneLimitLookupService {
       };
     }
     const { owner, snapshot } = outcome.read;
+    const providerId = snapshot?.owner.providerId;
+    const modelScope = providerId !== undefined &&
+      (modelPoolKeyForScope(providerId, row.model) ?? modelPoolKeyForModel(providerId, row.model))
+      ? row.model
+      : row.modelScope;
+    const scopedSnapshot = snapshot && row.cli === 'antigravity'
+      ? {
+          ...snapshot,
+          windows: snapshot.windows.filter((window) =>
+            !window.group ||
+            normalizeModelPoolWindow(snapshot.owner.providerId, window).modelScope !== undefined,
+          ),
+        }
+      : snapshot;
     return {
       row,
       lookup: owner ? 'ok' : 'no-owner',
       ...(owner && { owner }),
       ...(snapshot && { snapshot }),
       state: classifyLaneState(
-        snapshot
-          ? applicableLimits(
-              snapshot,
-              modelPoolKeyForModel(snapshot.owner.providerId, row.model) ?? row.modelScope,
-            )
-          : undefined,
+        scopedSnapshot ? applicableLimits(scopedSnapshot, modelScope) : undefined,
         ctx,
       ),
     };

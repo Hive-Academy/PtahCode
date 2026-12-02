@@ -8,6 +8,7 @@
  * - Graceful shutdown on extension deactivation
  * - Cross-platform process termination (SIGTERM/taskkill)
  */
+import { antigravityModelPool } from './limits/antigravity-pool';
 import { randomUUID } from 'node:crypto';
 import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
@@ -44,6 +45,8 @@ import {
   isLiveAgentStatus,
   laneDeliverablesPlanRefusal,
   modelPoolKeyForModel,
+  modelPoolKeyForScope,
+  normalizeModelPoolWindow,
   modelPoolKeys,
   type AgentActionNotice,
 } from '@ptah-extension/shared';
@@ -193,6 +196,7 @@ import {
 } from './lane-model-log';
 import {
   classifyLaneLimit,
+  classifyAntigravityQuotaNotice,
   laneLimitEvidence,
   laneLimitWording,
   type LaneLimitClassification,
@@ -4335,7 +4339,7 @@ export class AgentProcessManager {
       this.releaseLaneGuard(agentId);
     }
     if (tracked.info.status === 'running') {
-      const status: AgentStatus = code === 0 ? 'completed' : 'failed';
+      let status: AgentStatus = code === 0 ? 'completed' : 'failed';
       const observedAt = Date.now();
       const isCopilot = tracked.info.cli === 'copilot';
       const copilotLimit = isCopilot
@@ -4352,11 +4356,15 @@ export class AgentProcessManager {
               STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
             )
           : failureTexts;
-      const limit = this.classifyLaneFailure(
-        tracked,
-        observedAt,
-        structuredLimitTexts,
+      const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
+        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
+            .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
+            .map((segment) => segment.content).join(''), observedAt)
+        : null;
+      const limit = agyNotice ?? this.classifyLaneFailure(
+        tracked, observedAt, structuredLimitTexts,
       );
+      if (limit) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4393,11 +4401,22 @@ export class AgentProcessManager {
           });
         }
       }
+      const providerId = owner?.providerId ?? tracked.info.cli;
+      const usesPools = modelPoolKeys(providerId).length > 0;
+      const resetPool = modelPoolKeyForModel(providerId, tracked.info.model);
+      const appliesToPool = (scope: string | undefined): boolean =>
+        !usesPools || !scope || (resetPool !== undefined &&
+          (modelPoolKeyForScope(providerId, scope) ?? modelPoolKeyForModel(providerId, scope)) === resetPool);
       const registeredResets = [
         snapshot?.cooldown?.until,
-        ...(snapshot?.ownerEvidence.map((entry) => entry.resetsAt) ?? []),
+        ...(snapshot?.ownerEvidence
+          .filter((entry) => appliesToPool(entry.modelScope))
+          .map((entry) => entry.resetsAt) ?? []),
         ...(snapshot?.windows
-          .filter((window) => window.exhaustion)
+          .map((window) => normalizeModelPoolWindow(providerId, window))
+          .filter((window) => window.exhaustion &&
+            (!usesPools || !window.group || window.modelScope !== undefined) &&
+            appliesToPool(window.modelScope ?? window.exhaustion.modelScope))
           .map((window) => window.exhaustion?.resetsAt ?? window.resetsAt) ??
           []),
       ].filter(
@@ -4439,7 +4458,7 @@ export class AgentProcessManager {
       tracked.rateLimitMatched = rateLimited;
       this.recordLaneLimits(
         tracked,
-        code === 0 && !structuredLimitTexts.length ? null : limit,
+        code === 0 && !structuredLimitTexts.length && !agyNotice ? null : limit,
         observedAt,
         copilotLimit,
       );
@@ -4710,12 +4729,14 @@ export class AgentProcessManager {
             ? (this.laneOwners.ownerForLane('opencode', 'opencode/') ??
               runOwner)
             : runOwner;
+        const pool = modelPoolKeyForModel(owner.providerId, model);
+        if (modelPoolKeys(owner.providerId).length > 0 && pool === undefined) return;
         const evidence = laneLimitEvidence(
           limit,
           observedAt,
           owner.providerId,
           model,
-          limit.resetsAt === undefined && modelPoolKeyForModel(owner.providerId, model) !== undefined
+          limit.resetsAt === undefined && pool !== undefined
             ? this.planLimits.snapshotFor?.(owner.key)?.windows
             : undefined,
         );
@@ -4724,6 +4745,17 @@ export class AgentProcessManager {
         } else {
           this.planLimits.recordOwnerEvidence(owner, evidence.evidence);
         }
+        return;
+      }
+      const reset = tracked.info.stopResetAt;
+      const usesPools = modelPoolKeys(runOwner.providerId).length > 0;
+      const pool = modelPoolKeyForModel(runOwner.providerId, model);
+      if (tracked.info.stopReason === 'usage-limit' && reset !== undefined &&
+          reset > observedAt && (!usesPools || pool !== undefined)) {
+        this.planLimits.recordOwnerEvidence(runOwner, {
+          observedAt, source: 'error-derived', resetsAt: reset, resetSource: 'error-derived',
+          ...(pool && { modelScope: pool }),
+        });
         return;
       }
       const billing = LANE_SUCCESS_BILLING[cli];
@@ -4736,12 +4768,14 @@ export class AgentProcessManager {
       ) {
         return;
       }
-      const successScope = modelPoolKeys(runOwner.providerId).length > 0
-        ? modelPoolKeyForModel(runOwner.providerId, model)
-        : modelScope;
+      const legacyPool = cli === 'antigravity' ? antigravityModelPool(model) : undefined;
+      const successScope = usesPools && pool === undefined ? undefined : modelScope;
+      const modelScopes = [...new Set([successScope, pool, legacyPool].filter(
+        (scope): scope is string => typeof scope === 'string',
+      ))];
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
-        modelScopes: successScope ? [successScope] : [],
+        modelScopes,
         billing,
         observedAt,
       });

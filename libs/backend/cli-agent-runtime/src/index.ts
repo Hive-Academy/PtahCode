@@ -182,3 +182,5 @@ export type { AgentDeliveryReceiptEventSink } from './lib/cli-agents/messaging/a
 export { LaneSpawnPolicyError, findBlockedLaneModel, type TrustedSpawnRouteFacts } from './lib/cli-agents/lane-spawn-policy';
 export { CodexRolloutUsageCollector, listCodexRolloutFiles, selectedCodexUsageRoots } from './lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader';
 export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollout-file-source';
+
+export { antigravityModelPool, antigravityGroupPool } from './lib/cli-agents/limits/antigravity-pool';

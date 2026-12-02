@@ -4905,6 +4905,31 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(emptyId)).toHaveProperty('modelScope', null);
     });
 
+    it('does not classify a quota notice quoted in successful output', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, { onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; } });
+      laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+      const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+      emit?.({ type: 'text', content: 'The log said: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h0m0s.' });
+      sdkControls.resolve(0);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'completed' });
+      expect(manager.getStatus(agentId)).toMatchObject({ failureKind: undefined });
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it('records an exit-zero Antigravity quota message for its model pool', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, { onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; } });
+      laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+      const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+      emit?.({ type: 'text', content: '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n' });
+      sdkControls.resolve(0);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: expect.any(Number) });
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(antigravityAccount, expect.objectContaining({ modelScope: 'antigravity/claude-gpt', resetsAt: expect.any(Number) }));
+    });
+
     it('classifies a quota failure from the output tail and files owner evidence (F35)', async () => {
       laneOwners.ownerForLane.mockReturnValue(codexAccount);
       const agentId = await spawnLane('codex');
@@ -5153,7 +5178,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       expect(planLimits.recordSuccess).toHaveBeenCalledWith({
         ownerKey: antigravityStore.key,
-        modelScopes: ['antigravity/claude-gpt'],
+        modelScopes: ['claude-sonnet-4.5', 'antigravity/claude-gpt', 'claude-gpt'],
         billing: 'plan',
         observedAt: expect.any(Number),
       });

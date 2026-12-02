@@ -80,7 +80,7 @@ describe('unofficial model pool thresholds', () => {
     expect(classifyWindow(poolWindow(100, { resetsAt: NOW }), ctx())).toBe('reset-usage-unknown');
     expect(classifyWindow(poolWindow(100, { used: undefined }), ctx())).toBe('usage-unknown');
     expect(classifyWindow(poolWindow(100, { usedSource: 'estimated' }), ctx())).toBe('estimate-only');
-    expect(classifyWindow(poolWindow(100, { modelScope: undefined }), ctx())).toBe('not-confirmed');
+    expect(classifyWindow(poolWindow(100, { modelScope: undefined, resetsAt: undefined }), ctx())).toBe('not-confirmed');
   });
 
   it('preserves authoritative exhaustion and the configured authoritative near-limit threshold', () => {
@@ -103,6 +103,15 @@ describe('provider reported full windows', () => {
     expect(classifyWindow({ ...full, observedAt: NOW - FRESHNESS_MS - 1 }, ctx())).toBe('aged');
     expect(classifyWindow({ ...full, usedSource: 'estimated' }, ctx())).toBe('estimate-only');
     expect(classifyWindow({ ...full, used: { kind: 'percent', percent: 99 } }, ctx())).toBe('near-limit');
+  });
+});
+
+describe('unofficial full window', () => {
+  it('requires a fresh observation and future reset', () => {
+    const full = win({ used: { kind: 'percent', percent: 100 }, usedSource: 'provider-unofficial', lastResetAt: undefined });
+    expect(classifyWindow(full, ctx())).toBe('limit-reached');
+    expect(classifyWindow({ ...full, resetsAt: undefined }, ctx())).toBe('not-confirmed');
+    expect(classifyWindow({ ...full, observedAt: NOW - FRESHNESS_MS - 1 }, ctx())).toBe('aged');
   });
 });
 

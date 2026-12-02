@@ -46,10 +46,25 @@ export function modelPoolKeyForModel(
 
 export function modelPoolKeyForGroup(
   providerId: string,
-  group: string,
+  group: string | undefined,
+  ignoreCase = false,
 ): string | undefined {
-  return Object.entries(providerPools(providerId))
-    .find(([, pool]) => pool.groups.includes(group))?.[0];
+  if (group === undefined) return undefined;
+  const name = ignoreCase ? group.trim().toLowerCase() : group;
+  return Object.entries(providerPools(providerId)).find(
+    ([, pool]) => pool.groups.some((entry) => (ignoreCase ? entry.toLowerCase() : entry) === name),
+  )?.[0];
+}
+
+/** Resolve persisted pool scopes, including the earlier unqualified keys. */
+export function modelPoolKeyForScope(
+  providerId: string,
+  scope: string | null | undefined,
+): string | undefined {
+  const id = scope?.trim().toLowerCase();
+  return modelPoolKeys(providerId).find(
+    (key) => key === id || key.slice(providerId.length + 1) === id,
+  );
 }
 
 export function isModelPoolKey(scope: string | undefined): boolean {
@@ -62,8 +77,8 @@ export function normalizeModelPoolWindow(
   providerId: string,
   window: PlanLimitWindow,
 ): PlanLimitWindow {
-  if (window.group === undefined) return window;
-  const modelScope = modelPoolKeyForGroup(providerId, window.group);
+  const groupScope = modelPoolKeyForGroup(providerId, window.group, true);
+  const modelScope = groupScope ?? modelPoolKeyForScope(providerId, window.modelScope);
   // An unmapped group keeps whatever scope the window already declared (or none).
   if (modelScope === undefined) return window;
   return modelScope === window.modelScope ? window : { ...window, modelScope };

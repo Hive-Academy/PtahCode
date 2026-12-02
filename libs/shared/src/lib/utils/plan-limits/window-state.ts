@@ -137,42 +137,26 @@ export function activeWindowExhaustion(
   now: number,
   ctx?: PlanLimitStateContext,
 ): OwnerLimitEvidence | undefined {
-  const active = explicitOrAuthoritativeExhaustion(window, now, ctx);
-  if (active !== undefined) return active;
-  if (ctx === undefined || unofficialPoolState(window, ctx) !== 'limit-reached') {
-    return undefined;
-  }
-  return {
-    source: 'provider-unofficial',
-    observedAt: windowObservedAt(window),
-    modelScope: window.modelScope,
-    ...(window.resetsAt !== undefined && {
-      resetsAt: window.resetsAt,
-      resetSource: window.resetSource,
-    }),
-  };
-}
-
-function explicitOrAuthoritativeExhaustion(
-  window: PlanLimitWindow,
-  now: number,
-  ctx?: PlanLimitStateContext,
-): OwnerLimitEvidence | undefined {
   const exhaustion = windowExhaustion(window);
   if (exhaustion !== undefined && isActiveLimitEvidence(exhaustion, now)) {
     return exhaustion;
   }
   if (
     ctx?.status === 'available' &&
-    window.usedSource === 'provider-api' &&
+    (window.usedSource === 'provider-api' ||
+      (window.usedSource !== undefined && window.usedSource !== 'estimated' &&
+        (window.resetsAt !== undefined ||
+          (window.usedSource === 'provider-unofficial' && isModelPoolKey(window.modelScope))))) &&
     (usedPercent(window.used) ?? 0) >= 100 &&
     now - windowObservedAt(window) <= ctx.freshnessMs &&
     resetPassage(window, now) === undefined &&
     (window.resetsAt === undefined || window.resetsAt > now)
   ) {
     return {
-      source: 'provider-api',
+      source: window.usedSource,
       observedAt: windowObservedAt(window),
+      ...(window.usedSource === 'provider-unofficial' && isModelPoolKey(window.modelScope) &&
+        { modelScope: window.modelScope }),
       ...(window.resetsAt !== undefined && {
         resetsAt: window.resetsAt,
         resetSource: window.resetSource,
@@ -182,10 +166,10 @@ function explicitOrAuthoritativeExhaustion(
   return undefined;
 }
 
-function unofficialPoolState(
+function hasUnofficialPoolNearLimit(
   window: PlanLimitWindow,
   ctx: PlanLimitStateContext,
-): 'limit-reached' | 'near-limit' | undefined {
+): boolean {
   if (
     window.usedSource !== 'provider-unofficial' ||
     !isModelPoolKey(window.modelScope) ||
@@ -194,12 +178,9 @@ function unofficialPoolState(
     resetPassage(window, ctx.now) !== undefined ||
     (window.resetsAt !== undefined && window.resetsAt <= ctx.now)
   ) {
-    return undefined;
+    return false;
   }
-  const percent = usedPercent(window.used);
-  if (percent === undefined) return undefined;
-  if (percent >= 100) return 'limit-reached';
-  return percent >= 90 ? 'near-limit' : undefined;
+  return (usedPercent(window.used) ?? 0) >= 90;
 }
 
 /**
@@ -257,7 +238,7 @@ export function resetPassage(
  * 4. `estimate-only` — the used value is `estimated`.
  * 5. `aged` — observed longer ago than `freshnessMs`, or the provider status
  *    is `stale`.
- * 6. Fresh unofficial pool observations reach the pool thresholds at 90/100%.
+ * 6. Fresh unofficial pool observations are near limit at 90%.
  * 7. `not-confirmed` — the last reset is unknown, so freshness cannot be
  *    established.
  * 8. `near-limit` — at or above `nearLimitPercent`; otherwise `ok`.
@@ -266,7 +247,7 @@ export function classifyWindow(
   window: PlanLimitWindow,
   ctx: PlanLimitStateContext,
 ): PlanWindowState {
-  if (explicitOrAuthoritativeExhaustion(window, ctx.now, ctx) !== undefined) {
+  if (activeWindowExhaustion(window, ctx.now, ctx) !== undefined) {
     return 'limit-reached';
   }
   if (resetPassage(window, ctx.now) !== undefined) return 'reset-usage-unknown';
@@ -277,8 +258,7 @@ export function classifyWindow(
 
   const age = ctx.now - windowObservedAt(window);
   if (ctx.status === 'stale' || !(age <= ctx.freshnessMs)) return 'aged';
-  const unofficial = unofficialPoolState(window, ctx);
-  if (unofficial !== undefined) return unofficial;
+  if (hasUnofficialPoolNearLimit(window, ctx)) return 'near-limit';
   // A fresh authoritative response reports the usage for its current window.
   // Some APIs (notably Claude's /usage response) expose only the *next*
   // reset, so requiring a historical reset timestamp incorrectly makes every

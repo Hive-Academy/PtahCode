@@ -39,6 +39,8 @@ import {
   type PlanWindowKey,
 } from '@ptah-extension/shared';
 
+export const MAX_ERROR_DERIVED_RESET_MS = 8 * 24 * 60 * 60_000;
+
 /** Codex wording. Shared with `sdk-error-summary.ts`, whose output it drives. */
 export const USAGE_LIMIT_REGEX = /usage limit/i;
 
@@ -49,9 +51,11 @@ export const RETRY_AT_REGEX = /try again at\s+([^\n.)]+)/i;
 const CLAUDE_LIMIT_REGEX =
   /([^\n]{0,60})\blimit reached\b[^\n]{0,40}?\bresets\s+([^\n]{1,80})/i;
 
-/** Antigravity: the duration after "reset after", on the same line. */
+/** Antigravity: the duration after "reset after" or "resets in", on the same line. */
 const ANTIGRAVITY_LIMIT_REGEX =
-  /RESOURCE_EXHAUSTED\b[^\n]{0,500}?\breset after\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
+  /(?=[^\n]{0,500}\bRESOURCE_?EXHAUSTED\b)[^\n]{0,500}?\b(?:reset after|resets in)\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
+
+const ANTIGRAVITY_QUOTA_NOTICE = /third-party quota reached\. please switch to gemini models or upgrade your subscription to increase your limits\. resets in\s+((?:\d+d)?\s*(?:\d+h)?\s*(?:\d+m)?\s*(?:\d+(?:\.\d+)?s)?)/i;
 const ANTIGRAVITY_QUOTA_REGEX =
   /\bRESOURCE_EXHAUSTED\b[^\n]{0,500}\bquota exceeded\b/i;
 
@@ -163,7 +167,8 @@ const matchCodex: PatternMatcher = (text, observedAt, tz) => {
 };
 
 const matchAntigravity: PatternMatcher = (text, observedAt) => {
-  const duration = ANTIGRAVITY_LIMIT_REGEX.exec(text)?.[1].trim();
+  const match = ANTIGRAVITY_QUOTA_NOTICE.exec(text) ?? ANTIGRAVITY_LIMIT_REGEX.exec(text);
+  const duration = match?.[1].trim();
   if (!duration && !ANTIGRAVITY_QUOTA_REGEX.test(text)) return null;
   return quota('antigravity-resource-exhausted', {
     resetsAt: duration ? resolveRelativeReset(duration, observedAt) : undefined,
@@ -234,10 +239,24 @@ export function classifyLaneLimit(
     if (text.length === 0 || MODEL_CAPACITY_REGEX.test(text)) continue;
     for (const matcher of matchers) {
       const result = matcher(text, input.observedAt, input.tz);
-      if (result) return result;
+      if (result) return capReset(result, input.observedAt);
     }
   }
   return null;
+}
+
+function capReset(result: LaneLimitClassification, observedAt: number): LaneLimitClassification {
+  return result.resetsAt === undefined ? result : {
+    ...result, resetsAt: Math.min(result.resetsAt, observedAt + MAX_ERROR_DERIVED_RESET_MS),
+  };
+}
+
+/** Classify a standalone provider notice in successful turn output. */
+export function classifyAntigravityQuotaNotice(text: string, observedAt: number): LaneLimitClassification | null {
+  const match = ANTIGRAVITY_QUOTA_NOTICE.exec(text);
+  if (!match?.[1].trim() || !/^\s*(?:⚠️?\s*)?$/.test(text.slice(0, match.index)) || MODEL_CAPACITY_REGEX.test(text)) return null;
+  const result = matchAntigravity(text, observedAt, undefined);
+  return result ? capReset(result, observedAt) : null;
 }
 
 /** Pool providers use owner marks; legacy providers can name a window. */

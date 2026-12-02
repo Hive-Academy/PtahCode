@@ -5,6 +5,8 @@
  */
 import {
   classifyLaneLimit,
+  classifyAntigravityQuotaNotice,
+  MAX_ERROR_DERIVED_RESET_MS,
   laneLimitEvidence,
   laneLimitWording,
   laneWindowDescriptor,
@@ -22,6 +24,12 @@ function classify(cliOrProvider: string, ...texts: string[]) {
 }
 
 describe('classifyLaneLimit', () => {
+  it('anchors successful output notices and caps error-derived resets', () => {
+    const notice = 'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 9999d.';
+    expect(classifyAntigravityQuotaNotice(`The log said: ${notice}`, NOON)).toBeNull();
+    expect(classifyAntigravityQuotaNotice(` ⚠️ ${notice}`, NOON)?.resetsAt).toBe(NOON + MAX_ERROR_DERIVED_RESET_MS);
+    expect(classify('antigravity', `The log said: ${notice}`)?.resetsAt).toBe(NOON + MAX_ERROR_DERIVED_RESET_MS);
+  });
   describe('F34 — Claude "limit reached ∙ resets <clock>"', () => {
     it('names the 5-hour window and resolves the reset to the next 2am', () => {
       expect(classify('ptah-cli', '5-hour limit reached ∙ resets 2am')).toEqual(
@@ -108,6 +116,15 @@ describe('classifyLaneLimit', () => {
       ).toEqual({
         failureKind: 'quota',
         resetsAt: NOON + (144 * 3600 + 24 * 60 + 50) * 1000,
+        resetSource: 'error-derived',
+        pattern: 'antigravity-resource-exhausted',
+      });
+    });
+
+    it('recognizes the agy 1.5.21 third-party quota wording', () => {
+      expect(classify('antigravity', 'transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 124h20m32s.: RESOURCE_EXHAUSTED (code 429)')).toEqual({
+        failureKind: 'quota',
+        resetsAt: NOON + (124 * 3600 + 20 * 60 + 32) * 1000,
         resetSource: 'error-derived',
         pattern: 'antigravity-resource-exhausted',
       });

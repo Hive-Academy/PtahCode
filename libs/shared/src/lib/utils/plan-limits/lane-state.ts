@@ -15,7 +15,7 @@ import type {
   QuotaOwnerRef,
 } from '../../types/plan-limit.types';
 import type { ProviderAccountUsageStatus } from '../../types/rpc/rpc-providers.types';
-import { modelPoolKeyForModel, modelPoolKeys, normalizeModelPoolWindow } from './model-pools';
+import { modelPoolKeyForModel, modelPoolKeyForScope, modelPoolKeys, normalizeModelPoolWindow } from './model-pools';
 import {
   activeEstimatedExhaustion,
   activeWindowExhaustion,
@@ -154,6 +154,10 @@ export function applicableLimits(
   const normalized = {
     ...owner,
     windows: owner.windows.map((window) => normalizeModelPoolWindow(providerId, window)),
+    ownerEvidence: owner.ownerEvidence.map((mark) => {
+      const modelScope = modelPoolKeyForScope(providerId, mark.modelScope);
+      return modelScope === undefined ? mark : { ...mark, modelScope };
+    }),
   };
   const hasPoolEvidence =
     normalized.windows.some((window) => poolKeys.includes(windowModelScope(window) ?? '')) ||
@@ -161,7 +165,7 @@ export function applicableLimits(
   if (!hasPoolEvidence) return limitsForScope(normalized, modelScope);
 
   const scope = normaliseScope(modelScope);
-  const poolKey = poolKeys.find((key) => key === scope) ??
+  const poolKey = modelPoolKeyForScope(providerId, scope) ??
     modelPoolKeyForModel(providerId, scope);
   if (poolKey !== undefined) return limitsForScope(normalized, modelScope, poolKey);
 
