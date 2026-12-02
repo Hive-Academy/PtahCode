@@ -66,6 +66,12 @@ intersection) justifies. Tracked as a fast-follow rather than a release blocker;
 coordinator for an explicit decision before push given it leaves the re-review at
 CHANGES_REQUESTED.
 
+Coordinator agreed with this disposition and authorized pushing with it deferred. Tracked as
+follow-up issue [#1635](https://github.com/Hive-Academy/PtahCode/issues/1635) (legacy-casing
+workspace-root rows unreadable after the case-fold fix), alongside
+[#1632](https://github.com/Hive-Academy/PtahCode/issues/1632) (minor findings from the same
+review).
+
 ## Changed-project scope for inner-loop verification
 
 `git diff --name-only origin/main...HEAD` (post-merge) touches only the PR's own projects, not
