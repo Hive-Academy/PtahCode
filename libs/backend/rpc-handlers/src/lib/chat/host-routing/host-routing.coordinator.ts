@@ -172,6 +172,8 @@ export interface CandidateApiBuilder {
 @injectable()
 export class HostRoutingCoordinator {
   private readonly tabs = new Map<string, TabRoutingState>();
+  // Physical dispatches survive revision changes, resets and tab eviction.
+  private readonly outstandingPreflights = new Map<string, Set<Promise<void>>>();
   /** SDK session id → tab id. */
   private readonly aliases = new Map<string, string>();
   private readonly releases: Array<() => void> = [];
@@ -303,7 +305,11 @@ export class HostRoutingCoordinator {
       this.syncConfig();
       const state = this.tabs.get(tabId);
       if (!state || !this.setting.isEnabled()) return;
-      if (trigger.kind === 'task') state.workspaceRoot ??= trigger.root;
+      const root = state.workspaceRoot;
+      if (trigger.kind === 'task' && !root) {
+        this.discarded(tabId, 'gate-0.1', 'root-unknown');
+        return;
+      }
       const revision = state.revision;
       const configGeneration = this.setting.getConfigurationGeneration();
       const runner = state.gate ??= new Gate01Runner({
@@ -340,7 +346,6 @@ export class HostRoutingCoordinator {
         },
       });
       runner.admit(async () => {
-        const root = state.workspaceRoot;
         const taskId = trigger.kind === 'task' ? trigger.taskId : this.linkedTask(tabId, state, sessionId) ?? null;
         const load = async (candidate: string) => {
           if (!root) return null;
@@ -360,7 +365,7 @@ export class HostRoutingCoordinator {
           }
         };
         const carrier = (name: string) => resolve(
-          (trigger.kind === 'task' ? trigger.root : root) ?? '',
+          root ?? '',
           ...SPEC_ROOT_SEGMENTS, taskId ?? '', name,
         );
         // T2 contract (R2-6): containment is checked against the canonical session root, so a
@@ -372,8 +377,8 @@ export class HostRoutingCoordinator {
           this.discarded(tabId, 'gate-0.1', 'root-mismatch');
           return null;
         }
-        if (trigger.kind === 'task' && trigger.triggerFile) {
-          const resolved = await resolveSpecFile(root ?? trigger.root, resolve(trigger.root, trigger.triggerFile));
+        if (trigger.kind === 'task' && trigger.triggerFile && root) {
+          const resolved = await resolveSpecFile(root, resolve(trigger.root, trigger.triggerFile));
           if ('reason' in resolved) {
             this.discarded(tabId, 'gate-0.1', resolved.reason);
             return null;
@@ -403,7 +408,7 @@ export class HostRoutingCoordinator {
           hash: planHash(normalized),
           job: { args: { stage: 'gate-0.1', request: normalized.slice(0, 8000), taskType, depth: labels.depth.value, phases }, taskId, scopeRevision: revision },
         };
-      }, state.inFlight !== null);
+      }, this.outstandingPreflights.has(tabId));
     } catch (error) {
       this.reportFailure(tabId, 'gate-0.1', error);
     }
@@ -662,10 +667,16 @@ export class HostRoutingCoordinator {
           gateSequence,
         },
       );
+    const outstanding = this.outstandingPreflights.get(tabId) ?? new Set<Promise<void>>();
+    this.outstandingPreflights.set(tabId, outstanding);
     const promise: Promise<void> = this.requestPreflight(request, source).then(
       (result) => settle({ result }, promise),
       (error: unknown) => settle({ error }, promise),
-    );
+    ).finally(() => {
+      outstanding.delete(promise);
+      if (outstanding.size === 0) this.outstandingPreflights.delete(tabId);
+    });
+    outstanding.add(promise);
     state.inFlight = { revision, promise };
   }
 

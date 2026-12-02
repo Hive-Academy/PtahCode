@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
  * small fakes with the same subscribe shape.
  */
 import 'reflect-metadata';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 // The real lm-tools barrel loads ESM-only workspace-intelligence modules that
@@ -58,7 +58,10 @@ import {
   type SessionEndCallback,
   type SessionIdResolvedPayload,
 } from '@ptah-extension/agent-sdk';
-import { renderTaskMd, type CliDetectionResult } from '@ptah-extension/shared';
+import {
+  BATCHES_FILE, CARRIER_FILE, IMPLEMENTATION_PLAN_FILE, LEGACY_BATCHES_FILE,
+  renderTaskMd, type CliDetectionResult,
+} from '@ptah-extension/shared';
 import { TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
 import type { StoredOrganization } from '@ptah-extension/session-organization';
 
@@ -191,11 +194,11 @@ class FakeTurnEvents {
     return () => this.listeners.delete(listener);
   }
 
-  emit(sessionId: string, lastAssistantMessage: string | null): void {
+  emit(sessionId: string, lastAssistantMessage: string | null, cwd = '/ws'): void {
     for (const listener of this.listeners) {
       listener({
         sessionId,
-        cwd: '/ws',
+        cwd,
         lastAssistantMessage,
         backgroundTasks: [],
         sessionCrons: [],
@@ -453,43 +456,43 @@ describe('HostRoutingCoordinator', () => {
     const relative = join('.ptah', 'specs', taskId);
     try {
       await mkdir(join(root, relative), { recursive: true });
-      await writeFile(join(root, relative, 'task.md'), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Plan' }));
-      await writeFile(join(root, relative, 'batches.md'), '# Batches');
-      await writeFile(join(root, relative, 'tasks.md'), '# Tasks');
+      await writeFile(join(root, relative, CARRIER_FILE), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Plan' }));
+      await writeFile(join(root, relative, BATCHES_FILE), '# Batches');
+      await writeFile(join(root, relative, LEGACY_BATCHES_FILE), '# Tasks');
       let currentTask = taskId;
       const h = harness({ gate: true, linkedTask: () => currentTask });
       h.turn('fix the bug');
       await flush();
-      h.postTool(root, join(relative, 'batches.md'));
+      h.postTool(root, join(relative, BATCHES_FILE));
       await waitFor(() => h.logger.debug.mock.calls.some(([, event]) => event.reason === 'plan-missing'));
       expect(h.logger.debug).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
         stage: 'gate-0.1', reason: 'plan-missing',
       }));
-      await writeFile(join(root, relative, 'implementation-plan.md'), '| Batch | Work |\n| --- | --- |\n| B6 | review |');
-      h.postTool(root, join(relative, 'implementation-plan.md'));
+      await writeFile(join(root, relative, IMPLEMENTATION_PLAN_FILE), '| Batch | Work |\n| --- | --- |\n| B6 | review |');
+      h.postTool(root, join(relative, IMPLEMENTATION_PLAN_FILE));
       h.postTool(root, join(relative, 'notes.md'));
-      h.postTool(root, `${relative}/../${taskId}/batches.md`);
-      h.postTool(root, join(relative, 'batches.md'), { toolName: 'Bash' });
-      h.postTool(root, join(relative, 'batches.md'), { success: false });
-      h.postTool(root, join(relative, 'batches.md'), { sessionId: 'unknown' });
+      h.postTool(root, `${relative}/../${taskId}/${BATCHES_FILE}`);
+      h.postTool(root, join(relative, BATCHES_FILE), { toolName: 'Bash' });
+      h.postTool(root, join(relative, BATCHES_FILE), { success: false });
+      h.postTool(root, join(relative, BATCHES_FILE), { sessionId: 'unknown' });
       await flush();
       expect(h.decideHostGate).not.toHaveBeenCalled();
 
       const otherRoot = join(root, 'other-workspace');
-      h.postTool(otherRoot, join(relative, 'batches.md'));
+      h.postTool(otherRoot, join(relative, BATCHES_FILE));
       await waitFor(() => h.logger.debug.mock.calls.some(([, event]) => event.reason === 'path-rejected'));
       expect(h.decideHostGate).not.toHaveBeenCalled();
 
       const publish = jest.fn();
       h.decideHostGate.mockResolvedValueOnce({ result: gateResult('route-1'), routeId: 'route-1', publish });
-      h.postTool(root, join(relative, 'batches.md'), { agentId: 'subagent' });
+      h.postTool(root, join(relative, BATCHES_FILE), { agentId: 'subagent' });
       await waitFor(() => publish.mock.calls.length > 0);
       expect(h.decideHostGate).toHaveBeenCalledWith(expect.objectContaining({
         taskType: 'FEATURE', depth: 'Minimal', phases: [{ id: 'B6', kind: 'review' }],
       }), expect.any(Object), { modelBudget: 1 });
       expect(publish).toHaveBeenCalledWith(SDK);
       h.taskTransitions.notify({ workspaceRoot: root, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
-      h.postTool(root, join(relative, 'tasks.md'), { toolName: 'Edit' });
+      h.postTool(root, join(relative, LEGACY_BATCHES_FILE), { toolName: 'Edit' });
       await waitFor(() => h.logger.debug.mock.calls.filter(([, event]) => event.reason === 'duplicate').length === 2);
       expect(h.decideHostGate).toHaveBeenCalledTimes(1);
       expect(h.logger.debug).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
@@ -510,7 +513,10 @@ describe('HostRoutingCoordinator', () => {
     }
   });
 
-  it('discards a T2 transition written under a root other than the session root as root-mismatch', async () => {
+  it.each([
+    ['before the first turn ends', 'root-unknown'],
+    ['after the session cwd is learned', 'root-mismatch'],
+  ])('discards a T2 transition from another worktree %s and accepts a canonical session root alias', async (when, reason) => {
     const sessionRoot = await mkdtemp(join(tmpdir(), 'b6-session-'));
     const taskRoot = await mkdtemp(join(tmpdir(), 'b6-taskroot-'));
     const taskId = 'TASK_2026_2379_60cb';
@@ -518,23 +524,24 @@ describe('HostRoutingCoordinator', () => {
     try {
       for (const root of [sessionRoot, taskRoot]) {
         await mkdir(join(root, relative), { recursive: true });
-        await writeFile(join(root, relative, 'task.md'), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Plan' }));
-        await writeFile(join(root, relative, 'implementation-plan.md'), '| Batch | Work |\n| --- | --- |\n| B6 | review |');
+        await writeFile(join(root, relative, CARRIER_FILE), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Plan' }));
+        await writeFile(join(root, relative, IMPLEMENTATION_PLAN_FILE), '| Batch | Work |\n| --- | --- |\n| B6 | review |');
       }
       const h = harness({ gate: true });
       h.turn('fix the bug');
       await flush();
-      h.postTool(sessionRoot, join(relative, 'notes.md'));
-      await flush();
+      if (reason === 'root-mismatch') h.events.emit(SDK, null, sessionRoot);
 
       h.taskTransitions.notify({ workspaceRoot: taskRoot, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
-      await waitFor(() => h.logger.debug.mock.calls.some(([, event]) => event.reason === 'root-mismatch'));
+      await waitFor(() => h.logger.debug.mock.calls.some(([, event]) => event.reason === reason));
       expect(h.decideHostGate).not.toHaveBeenCalled();
 
-      // Control: the same transition under the session root starts the gate.
+      h.events.emit(SDK, null, sessionRoot);
+      const alias = join(taskRoot, 'session-alias');
+      await symlink(sessionRoot, alias, 'junction');
       const publish = jest.fn();
       h.decideHostGate.mockResolvedValueOnce({ result: gateResult('route-2'), routeId: 'route-2', publish });
-      h.taskTransitions.notify({ workspaceRoot: sessionRoot, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
+      h.taskTransitions.notify({ workspaceRoot: alias, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
       await waitFor(() => publish.mock.calls.length > 0);
       expect(h.decideHostGate).toHaveBeenCalledTimes(1);
     } finally {
@@ -708,7 +715,7 @@ describe('HostRoutingCoordinator', () => {
     const root = await mkdtemp(join(tmpdir(), 'b6-trigger-'));
     const taskId = 'TASK_2026_2379_60cb';
     const taskDir = join(root, '.ptah', 'specs', taskId);
-    const planPath = join(taskDir, 'implementation-plan.md');
+    const planPath = join(taskDir, IMPLEMENTATION_PLAN_FILE);
     const originalResolve = gatePlan.resolveSpecFile;
     const allowRead = deferred<void>();
     const containment = jest.spyOn(gatePlan, 'resolveSpecFile').mockImplementation(async (workspace, file) => {
@@ -719,9 +726,10 @@ describe('HostRoutingCoordinator', () => {
     try {
       await mkdir(taskDir, { recursive: true });
       await writeFile(planPath, '## Batch B6: fix the issue');
-      await writeFile(join(taskDir, 'task.md'), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Plan' }));
+      await writeFile(join(taskDir, CARRIER_FILE), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Plan' }));
       h.turn('fix the bug');
       await flush();
+      h.events.emit(SDK, null, root);
 
       const preflightResult = alreadyInFlight ? h.deferDecide() : undefined;
       if (preflightResult) {
@@ -780,6 +788,48 @@ describe('HostRoutingCoordinator', () => {
     expect(h.queue.take(SDK)).toContain('routeId:"route-1"');
     expect(h.decide).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['newer pre-flight settles first', 'configuration resets'])(
+    'keeps Gate 0.1 at budget zero while an older pre-flight is outstanding when %s',
+    async (scenario) => {
+      const h = harness({ gate: true });
+      h.turn('fix the bug');
+      await flush();
+      const first = h.deferDecide();
+      h.nextAnswer({ e: 'yes', s: 'yes' });
+      h.turn('implement the scoped fix');
+      await flush();
+      expect(h.decide).toHaveBeenCalledTimes(1);
+
+      if (scenario === 'newer pre-flight settles first') {
+        const second = h.deferDecide();
+        h.nextAnswer({ e: 'yes', r: 'continuation', m: 'yes', s: 'yes' });
+        h.turn('rewrite the whole pipeline instead');
+        await flush();
+        expect(h.decide).toHaveBeenCalledTimes(2);
+        second.resolve(preflight());
+        await flush();
+      } else {
+        h.toggle(false);
+        h.toggle(true);
+      }
+
+      const publish = jest.fn();
+      h.decideHostGate.mockResolvedValueOnce({ result: gateResult('route-1'), routeId: 'route-1', publish });
+      h.approve('## Batch B6: fix the issue');
+      await waitFor(() => publish.mock.calls.length > 0);
+      expect(h.decideHostGate).toHaveBeenNthCalledWith(1, expect.any(Object), expect.any(Object), { modelBudget: 0 });
+
+      first.resolve(preflight());
+      await flush();
+      h.decideHostGate.mockResolvedValueOnce({
+        result: gateResult('route-2'), routeId: 'route-2', publish,
+      });
+      h.approve('## Batch B6: review the fix');
+      await waitFor(() => publish.mock.calls.length === 2);
+      expect(h.decideHostGate).toHaveBeenNthCalledWith(2, expect.any(Object), expect.any(Object), { modelBudget: 1 });
+    },
+  );
 
   it('defers a pre-flight while a gate invocation or its undrained reminder holds the window', async () => {
     const h = harness({ gate: true });
