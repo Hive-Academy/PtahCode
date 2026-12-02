@@ -8,6 +8,7 @@ import type { ReviewQueueAttempt } from '../review-queue.service';
 import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
 import { reviewStatusConclusion, type ReviewOutcome, type ReviewSeverity, type ReviewStatusCoverage } from './review-status-conclusion';
 
+const HEAD_MOVED = 'Review superseded by a newer head';
 const RETRY_MS = 60_000;
 /** A token that lacks permission stays that way until the operator changes it, so retry rarely. */
 const BLOCKED_RETRY_MS = 30 * 60_000;
@@ -70,10 +71,10 @@ export class ReviewStatusCoordinatorService {
       const repo = { owner, name };
       // The due row is a snapshot. Read the row again in the serialized section, so that a
       // stale snapshot cannot publish an older state after a newer state of the same attempt.
-      await this.serialize(repo, attempt.headSha, async () => {
-        const latest = await this.repository.getStatusSync(due.attemptId);
-        if (!latest?.syncPending) return;
-        await this.publish(latest, { repo, prNumber: attempt.prNumber, headSha: attempt.headSha,
+      await this.serialize(repo, attempt.prNumber, async () => {
+        const latest = await this.repository.getStatusSync(due.attemptId, due.generation, due.targetHeadSha);
+        if (!latest?.syncPending || (latest.retryAt !== null && Date.parse(latest.retryAt) > Date.now())) return;
+        await this.publish(latest, { repo, prNumber: attempt.prNumber, headSha: latest.targetHeadSha,
           attemptId: attempt.attemptId, machineId: latest.machineId });
       });
     }
@@ -83,12 +84,21 @@ export class ReviewStatusCoordinatorService {
     for (const record of await this.repository.getMachineStatusSync(this.machineId)) {
       const attempt = await this.repository.getAttempt(record.attemptId);
       if (!attempt) continue;
-      if (attempt.state === 'queued' || attempt.state === 'running') continue;
       const [owner, name] = attempt.repoId.split('/');
       if (!owner || !name) continue;
-      await this.update({ repo: { owner, name }, prNumber: attempt.prNumber, headSha: attempt.headSha,
-        attemptId: attempt.attemptId, trigger: 'poll', queuedAt: attempt.queuedAt }, 'error',
-      'Review result unavailable after restart or head change');
+      const repo = { owner, name };
+      if (record.targetHeadSha !== attempt.headSha || record.generation !== (attempt.generation ?? 0)) {
+        await this.serialize(repo, attempt.prNumber, async () => {
+          const latest = await this.repository.getStatusSync(record.attemptId, record.generation, record.targetHeadSha);
+          if (latest?.state !== 'pending') return;
+          await this.publish(latest, { repo, prNumber: attempt.prNumber, headSha: latest.targetHeadSha,
+            attemptId: attempt.attemptId, machineId: latest.machineId });
+        });
+      } else if (attempt.state !== 'queued' && attempt.state !== 'running') {
+        await this.update({ repo, prNumber: attempt.prNumber, headSha: attempt.headSha,
+          attemptId: attempt.attemptId, trigger: 'poll', queuedAt: attempt.queuedAt, generation: attempt.generation }, 'error',
+        'Review result unavailable after restart or head change');
+      }
     }
   }
 
@@ -100,10 +110,13 @@ export class ReviewStatusCoordinatorService {
 
   /** Reads, saves and publishes in one serialized section, so that writes of one attempt cannot interleave. */
   private async update(attempt: ReviewQueueAttempt, state: ReviewStatusSyncRecord['state'], description: string): Promise<void> {
-    await this.serialize(attempt.repo, attempt.headSha, async () => {
-      const previous = await this.repository.getStatusSync(attempt.attemptId);
+    await this.serialize(attempt.repo, attempt.prNumber, async () => {
+      const generation = attempt.generation ?? 0;
+      if (!await this.matchesGeneration(attempt.attemptId, generation, attempt.headSha)) return;
+      const previous = await this.repository.getStatusSync(attempt.attemptId, generation, attempt.headSha);
       if (previous?.state === state && previous.description === description && !previous.syncPending) return;
-      const record: ReviewStatusSyncRecord = { attemptId: attempt.attemptId, machineId: previous?.machineId ?? this.machineId,
+      const record: ReviewStatusSyncRecord = { attemptId: attempt.attemptId, generation, targetHeadSha: attempt.headSha,
+        machineId: previous?.machineId ?? this.machineId,
         state, description, externalId: previous?.externalId ?? null, syncPending: true, retryAt: null,
         errorSummary: null, syncedState: previous?.syncedState ?? null, syncedDescription: previous?.syncedDescription ?? null };
       await this.repository.saveStatusSync(record);
@@ -112,8 +125,8 @@ export class ReviewStatusCoordinatorService {
     });
   }
 
-  private async serialize(repo: ReviewStatusTarget['repo'], headSha: string, work: () => Promise<void>): Promise<void> {
-    const key = `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}/${headSha}`;
+  private async serialize(repo: ReviewStatusTarget['repo'], prNumber: number, work: () => Promise<void>): Promise<void> {
+    const key = `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}/${prNumber}`;
     const prior = this.writes.get(key) ?? Promise.resolve();
     // The work starts after the prior write settles. The caller of the prior write owns its error.
     const current = prior.then(work, work);
@@ -122,11 +135,23 @@ export class ReviewStatusCoordinatorService {
     finally { if (this.writes.get(key) === current) this.writes.delete(key); }
   }
 
+  private async matchesGeneration(attemptId: string, generation: number, headSha: string): Promise<boolean> {
+    const current = await this.repository.getAttempt(attemptId);
+    return current !== null && (current.generation ?? 0) === generation && current.headSha === headSha;
+  }
+
   /** Publishes one status row. Call it only from a serialized section. */
   private async publish(record: ReviewStatusSyncRecord, target: ReviewStatusTarget): Promise<void> {
-    if (await this.repository.getCurrentAttemptId(target.repo, target.prNumber, target.headSha) !== target.attemptId) {
-      try { await this.repository.saveStatusSync({ ...record, syncPending: false, retryAt: null, errorSummary: 'Superseded attempt' }); }
-      catch (_error: unknown) { this.logger.error('Review status supersession persistence failed', new Error('Review status supersession persistence failed')); }
+    const generationMatches = await this.matchesGeneration(record.attemptId, record.generation, target.headSha);
+    const currentId = await this.repository.getCurrentAttemptId(target.repo, target.prNumber, target.headSha);
+    if (!generationMatches && currentId === null && record.syncedState === 'pending' &&
+        (record.state === 'pending' || record.description === HEAD_MOVED)) {
+      record = { ...record, state: 'error', description: HEAD_MOVED };
+    } else if (!generationMatches || currentId !== target.attemptId) {
+      try {
+        await this.repository.saveStatusSync({ ...record, state: generationMatches ? record.state : 'error',
+          syncPending: false, retryAt: null, errorSummary: 'Superseded attempt' });
+      } catch { this.logger.error('Review status supersession persistence failed', new Error('Review status supersession persistence failed')); }
       return;
     }
     const repoKey = `${target.repo.owner.toLowerCase()}/${target.repo.name.toLowerCase()}`;
@@ -136,7 +161,7 @@ export class ReviewStatusCoordinatorService {
       // for the block window, without another request and without another log line.
       try { await this.repository.saveStatusSync({ ...record, syncPending: true,
         retryAt: new Date(block.until).toISOString(), errorSummary: block.summary }); }
-      catch (_error: unknown) { this.logger.error('Review status retry persistence failed', new Error('Review status retry persistence failed')); }
+      catch { this.logger.error('Review status retry persistence failed', new Error('Review status retry persistence failed')); }
       return;
     }
     const progress = /^Reviewing… (\d+)\/(\d+) lenses$/.exec(record.description);
@@ -150,11 +175,13 @@ export class ReviewStatusCoordinatorService {
     try {
       const receipt = await this.port.upsertStatus(update, record.externalId ? { target, provider: 'commit_status', externalId: record.externalId } : null);
       this.blocked.delete(repoKey);
-      await this.repository.saveStatusSync({ ...record, externalId: receipt.externalId, syncPending: false,
+      const stillCurrent = record.state !== 'pending' ||
+        await this.matchesGeneration(record.attemptId, record.generation, target.headSha);
+      await this.repository.saveStatusSync({ ...record, externalId: receipt.externalId, syncPending: !stillCurrent,
         retryAt: null, errorSummary: null, syncedState: record.state, syncedDescription: record.description });
-      if (record.state === 'pending' && record.description !== 'Review queued') {
+      if (stillCurrent && record.state === 'pending' && record.description !== 'Review queued') {
         try { await this.port.updateProgressComment?.(target, record.description); }
-        catch (_error: unknown) { this.logger.error('Review progress comment failed', new Error('Review progress comment failed')); }
+        catch { this.logger.error('Review progress comment failed', new Error('Review progress comment failed')); }
       }
     } catch (error: unknown) {
       const summary = sanitizeReviewFailureMessage(error instanceof Error ? error.message : 'GitHub status write failed');
@@ -173,7 +200,7 @@ export class ReviewStatusCoordinatorService {
       this.prune(now);
       try { await this.repository.saveStatusSync({ ...record, syncPending: true,
         retryAt: new Date(retryAt).toISOString(), errorSummary: summary }); }
-      catch (_error: unknown) { this.logger.error('Review status retry persistence failed', new Error('Review status retry persistence failed')); }
+      catch { this.logger.error('Review status retry persistence failed', new Error('Review status retry persistence failed')); }
       const logKey = `${repoKey}|${summary}`;
       if (now - (this.lastLogged.get(logKey) ?? -Infinity) >= LOG_QUIET_MS) {
         this.lastLogged.set(logKey, now);

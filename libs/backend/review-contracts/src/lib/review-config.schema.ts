@@ -80,6 +80,9 @@ export const RepositorySettingsSchema = z
   .strict();
 export type RepositorySettings = z.infer<typeof RepositorySettingsSchema>;
 
+export const DEFAULT_MAX_CONCURRENT_PRS = 2;
+export const MaxConcurrentPrsSchema = z.number().int().min(1).max(8);
+
 export const OperatorSettingsSchema = z
   .object({
     repositories: z
@@ -101,6 +104,7 @@ export const OperatorSettingsSchema = z
           values.length,
         'Duplicate maintainer login',
       ),
+    maxConcurrentPrs: MaxConcurrentPrsSchema.optional(),
     pollMinutes: z.number().int().min(1).max(1440),
     globalPublicationPaused: z.boolean(),
     laneCapPerPr: z.number().int().min(1).max(6).default(6),

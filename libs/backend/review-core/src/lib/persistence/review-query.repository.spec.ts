@@ -16,7 +16,7 @@ describe('ReviewQueryRepository', () => {
       const migration = MIGRATIONS.find((entry) => entry.version === 65);
       if (!migration?.sql) throw new Error('Review migration missing');
       db.exec(migration.sql);
-      for (const version of [67, 68]) {
+      for (const version of [67, 68, 74, 83]) {
         const addition = MIGRATIONS.find((entry) => entry.version === version);
         if (!addition?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(addition.sql);
@@ -129,7 +129,7 @@ describe('ReviewQueryRepository', () => {
     const db = new Database(':memory:');
     try {
       db.pragma('foreign_keys = ON');
-      for (const version of [65, 67, 68]) {
+      for (const version of [65, 67, 68, 74, 83]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(migration.sql);
@@ -191,7 +191,7 @@ describe('ReviewQueryRepository', () => {
       const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
       const db = new Database(':memory:');
       db.pragma('foreign_keys = ON');
-      for (const version of [65, 66, 67, 68, 69]) {
+      for (const version of [65, 66, 67, 68, 69, 74, 83]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(migration.sql);
@@ -202,6 +202,38 @@ describe('ReviewQueryRepository', () => {
       Object.defineProperty(connection, 'db', { value: db });
       return { db, repository: new SqliteReviewRepository(connection, logger), query: new ReviewQueryRepository(connection) };
     }
+
+    it('ranks eligible PRs globally, shows the latest retarget, and omits delayed or blocked intents from the rank', async () => {
+      const { db, repository, query } = setup();
+      const shifted = { ...target, headSha: 'b'.repeat(40) };
+      const other = { repo: { owner: 'Elsewhere', name: 'Repo' }, prNumber: target.prNumber, headSha: target.headSha };
+      const now = Date.now();
+      try {
+        const first = await repository.enqueueDiscovered(target, at(0));
+        const second = await repository.enqueueDiscovered(other, at(1));
+        const manual = await repository.enqueueManual(target, 'manual', at(2));
+        await repository.enqueueDiscovered(shifted, at(3));
+        expect(await query.getRun(first.attemptId)).toMatchObject({
+          headSha: shifted.headSha, firstQueuedAt: at(0), queuePosition: 1, autoRetry: { count: 0, dueAt: null },
+          lastResteer: { generation: 1, fromHeadSha: target.headSha, toHeadSha: shifted.headSha,
+            requestedAt: at(3), appliedAt: at(3), phase: 'queued', outcome: 'applied' },
+        });
+        expect(await query.getRun(manual.attemptId)).toMatchObject({ queuePosition: null });
+        const scoped = await query.listRuns({ repo: other.repo });
+        expect(scoped.runs[0]).toMatchObject({ attemptId: second.attemptId, queuePosition: 2 });
+        const claim = await repository.claimNext('host', new Date(now).toISOString(), new Date(now + 30_000).toISOString());
+        if (!claim) throw new Error('Expected a review claim');
+        expect(await query.getRun(manual.attemptId)).toMatchObject({ queuePosition: null });
+        expect(await query.getRun(second.attemptId)).toMatchObject({ queuePosition: 1 });
+        await repository.requeue(first.attemptId, claim.lease.owner, new Date(now + 1).toISOString(), {
+          generation: 1, failure: { stage: 'context', code: 'git-timeout', message: 'Git timed out' },
+        });
+        expect(await query.getRun(first.attemptId)).toMatchObject({
+          queuePosition: null, autoRetry: { count: 1, dueAt: new Date(now + 600_001).toISOString() },
+        });
+        expect(await query.getRun(manual.attemptId)).toMatchObject({ queuePosition: 1 });
+      } finally { db.close(); }
+    });
 
     async function claimed(repository: SqliteReviewRepository, leaseEnd = at(100_000)): Promise<string> {
       const attempt = await repository.enqueueDiscovered(target, at(0));
