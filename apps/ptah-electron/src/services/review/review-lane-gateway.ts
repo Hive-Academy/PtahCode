@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, PTAH_CLI_ROLE_DELIVERY, checkLaneDeliverable, findBlockedLaneModel,
+  antigravityModelPool, AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, PTAH_CLI_ROLE_DELIVERY, checkLaneDeliverable, findBlockedLaneModel,
 } from '@ptah-extension/cli-agent-runtime';
 import { ElectronFileSystemProvider } from '@ptah-extension/platform-electron';
 import { laneFamilyOf, type CliDetectionResult } from '@ptah-extension/shared';
@@ -174,6 +174,34 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
     return findBlockedLaneModel(model) !== undefined;
   }
 
+  /** Check the actual model pool, and try a live-reported Gemini model when agy's third-party pool is full. */
+  async resolveAvailableModel(laneId: string, model: string | null, signal?: AbortSignal): Promise<string | null | undefined> {
+    const row = (await this.buildLanes()).find((entry) => idOf(entry) === laneId);
+    if (!row) return undefined;
+    const requested = model ?? this.spawnEnvironment.resolveModel(row.cli, undefined).model;
+    const scope = (name: string | undefined): string | undefined => row.cli === 'antigravity'
+      ? antigravityModelPool(name)
+      : undefined;
+    const check = async (name: string | undefined) => (await this.limits.lookup(
+      [{ ...row, model: name, modelScope: scope(name) }], { signal },
+    ))[0]?.state.state !== 'at-limit';
+    if (await check(requested)) return model;
+    if (row.cli !== 'antigravity' || scope(requested) !== 'claude-gpt') return undefined;
+    const listing = this.getModelListing?.();
+    if (!listing) return undefined;
+    try {
+      const catalogSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000);
+      const entries = await untilAborted(() => listing.list(row, catalogSignal), catalogSignal);
+      for (const entry of entries) {
+        if (entry.provenance === 'reported' && ReviewModelIdSchema.safeParse(entry.id).success && antigravityModelPool(entry.id) === 'gemini' && !findBlockedLaneModel(entry.id) && await check(entry.id)) return entry.id;
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return undefined;
+    }
+    return undefined;
+  }
+
   /**
    * Starts the lane and resolves with its usage once it ended. Every failure before the agent exists
    * rejects with `spawned: false`; every failure after it rejects with `spawned: true` and the usage read
@@ -189,7 +217,9 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         if (input.signal.aborted) throw new Error('Review lane cancelled');
         const lane = (await this.buildLanes()).find((entry) => idOf(entry) === parsed.laneId);
         if (!lane) throw new Error('Review lane unavailable');
-        const [limit] = await this.limits.lookup([lane], { signal: input.signal });
+        const model = parsed.model ?? this.spawnEnvironment.resolveModel(lane.cli, undefined).model;
+        const modelScope = lane.cli === 'antigravity' ? antigravityModelPool(model) : undefined;
+        const [limit] = await this.limits.lookup([{ ...lane, model, modelScope }], { signal: input.signal });
         if (limit?.state.state === 'at-limit') throw new Error('Review lane is at its limit');
         // A fresh directory per spawn: no earlier lane can have planted a symlink
         // in it, and concurrent lanes in one attempt never share the file.
@@ -280,15 +310,14 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         // caller-scoped getStatus API would reject this internal lane.
         const status = this.manager.findAgentInfo(agentId);
         if (!status) throw new Error('status-failed: missing agent');
-        if (status.status === 'completed' || status.status === 'failed' || status.status === 'stopped') {
-          if (status.stopReason === 'usage-limit' || status.stopReason === 'auth') {
+        if (status.status === 'completed' || status.status === 'failed' || status.status === 'stopped' || status.status === 'timeout') {
+          if (status.stopReason === 'usage-limit' || status.stopReason === 'auth' || status.failureKind === 'quota') {
             const reset = status.stopResetAt === undefined ? undefined : new Date(status.stopResetAt);
             const detail = reset && Number.isFinite(reset.getTime()) ? ` (resets at ${reset.toISOString()})` : '';
-            throw new Error(`status-failed: ${status.stopReason}${detail}`);
+            throw new Error(`status-failed: ${status.stopReason === 'auth' ? 'auth' : 'usage-limit'}${detail}`);
           }
         }
         if (status.status === 'completed') {
-          if (status.failureKind === 'quota') throw new Error('status-failed: usage-limit');
           const hasDeliverable = async (): Promise<boolean> => {
             const check = await checkLaneDeliverable(fileSystem, {
               id: agentId, deliverables: [LANE_OUTPUT], workingDirectory: status.workingDirectory, taskFolder: status.taskFolder,

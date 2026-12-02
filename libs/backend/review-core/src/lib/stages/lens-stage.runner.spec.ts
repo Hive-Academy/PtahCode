@@ -265,7 +265,7 @@ describe('observed lane cooldown across review attempts', () => {
     ['a nonfinite reset', 'usage-limit (resets at NaN)', 60],
     ['a garbled but parseable future date', 'usage-limit (resets at 2027)', 60],
     ['a past reset', 'usage-limit (resets at 2026-11-30T23:00:00.000Z)', 60],
-    ['a far-future reset', 'usage-limit (resets at 2026-12-10T00:00:00.000Z)', 24 * 60],
+    ['a far-future reset', 'usage-limit (resets at 2026-12-10T00:00:00.000Z)', 8 * 24 * 60],
   ])('skips %s until the cooldown expires', async (_label, stop, minutes) => {
     const startedAt = Date.parse('2026-12-01T00:00:00.000Z');
     let now = startedAt;
