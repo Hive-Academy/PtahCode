@@ -1,4 +1,6 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { PTAH_CLOCK } from '@ptah-extension/ui';
 import { ReviewRunSchema } from '@ptah-extension/review-contracts';
 import { ReviewRunsStore } from '../review-runs.store';
 import { ReviewRunDetailComponent } from './review-run-detail.component';
@@ -21,10 +23,16 @@ describe('review failure display', () => {
   });
 
   it('shows the stage, message, and code in run details', async () => {
-    await TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { rerunState: () => 'idle', hasToken: () => false, settings: () => null } }] }).compileComponents();
+    await TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [
+      { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } },
+      { provide: ReviewRunsStore, useValue: { rerunState: () => 'idle', hasToken: () => false, settings: () => null } },
+    ] }).compileComponents();
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);
     fixture.componentRef.setInput('run', run);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Failed in context: Checkout unavailable (checkout-missing)');
+    // Design 5.2: stage label in the callout title, code label + safe message + raw code in the body.
+    const text = fixture.nativeElement.textContent.replace(/\s+/g, ' ');
+    expect(text).toContain('Failed in Context');
+    expect(text).toContain('Checkout missing. Checkout unavailable (checkout-missing)');
   });
 });

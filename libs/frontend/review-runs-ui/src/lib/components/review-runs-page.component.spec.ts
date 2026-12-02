@@ -1,11 +1,16 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ClaudeRpcService } from '@ptah-extension/core';
+import { PTAH_CLOCK } from '@ptah-extension/ui';
 import type { ReviewFinding, ReviewRun } from '@ptah-extension/review-contracts';
 import { ReviewRunsStore } from '../review-runs.store';
 import { ReviewRunsPageComponent } from './review-runs-page.component';
 import { ReviewSettingsDrawerComponent } from './review-settings-drawer.component';
+
+// The run detail renders countdowns, which read the app-wide clock.
+const clockProvider = { provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } };
 
 const run: ReviewRun = {
   repo: { owner: 'Hive-Academy', name: 'PtahCode' }, prNumber: 428,
@@ -39,6 +44,46 @@ function runRows(element: HTMLElement): NodeListOf<HTMLButtonElement> {
 }
 
 describe('ReviewRunsPageComponent', () => {
+  it('moves the repository filter between the select and leading pane at 1800px', async () => {
+    const initialWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+    const call = jest.fn().mockImplementation((method: string) => Promise.resolve({ isSuccess: () => true,
+      data: method === 'review:listRepositories' ? [{ owner: 'Hive-Academy', name: 'PtahCode', enabled: true, dryRun: true, publicationPaused: false }]
+        : method === 'review:listRuns' ? { runs: [run], nextCursor: null, poll: { status: null, error: null, lastSuccessAt: null, lastErrorAt: null } }
+        : { settings: null, hasToken: false } }));
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
+    const fixture = TestBed.createComponent(ReviewRunsPageComponent);
+    try {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const layout = fixture.nativeElement.querySelector('[data-testid="inbox-layout"] > div') as HTMLElement;
+      expect(layout.style.getPropertyValue('--ptah-list-width')).toBe('320px');
+      expect(fixture.nativeElement.querySelector('[data-testid="inbox-layout-leading"]')).toBeNull();
+      const select = fixture.nativeElement.querySelector('#review-repo-filter') as HTMLSelectElement;
+      select.value = 'Hive-Academy/PtahCode';
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      expect(fixture.componentInstance.store.repoFilter()).toBe('Hive-Academy/PtahCode');
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1800 });
+      window.dispatchEvent(new Event('resize'));
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#review-repo-filter')).toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="inbox-layout-leading"]')).not.toBeNull();
+      const buttons = fixture.nativeElement.querySelectorAll('[aria-label="Repositories"] button') as NodeListOf<HTMLButtonElement>;
+      buttons[0].click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.store.repoFilter()).toBe('all');
+      buttons[1].click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.store.repoFilter()).toBe('Hive-Academy/PtahCode');
+    } finally {
+      fixture.destroy();
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: initialWidth });
+      window.dispatchEvent(new Event('resize'));
+    }
+  });
+
   it('filters the visible list through the selects and the search box', async () => {
     const call = jest.fn().mockImplementation((method: string) => Promise.resolve({
       isSuccess: () => true,
@@ -51,7 +96,7 @@ describe('ReviewRunsPageComponent', () => {
             completedAt: null, deadlineAt: '2026-11-03T11:00:00.000Z', coverage: [], stages: [],
           }], nextCursor: null, poll: { status: null, error: null, lastSuccessAt: null, lastErrorAt: null } },
     }));
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -87,7 +132,7 @@ describe('ReviewRunsPageComponent', () => {
             : { runs: [run], nextCursor: 'cursor-1', poll: { status: null, error: null, lastSuccessAt: null, lastErrorAt: null } }
           : { settings: null, hasToken: false },
     }));
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -118,7 +163,7 @@ describe('ReviewRunsPageComponent', () => {
             : method === 'review:refresh' ? { ok: true } : { settings: null, hasToken: false },
       });
     });
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -140,7 +185,7 @@ describe('ReviewRunsPageComponent', () => {
       data: method === 'review:listRepositories' ? [] : method === 'review:listRuns'
         ? { runs: [], nextCursor: null, poll: { status: 'failed', error: 'github-poll-failed', lastSuccessAt: null, lastErrorAt: null } }
         : { settings: null, hasToken: false } }));
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -163,7 +208,7 @@ describe('ReviewRunsPageComponent', () => {
       data: method === 'review:listRepositories' ? [] : method === 'review:listRuns'
         ? { runs: [], nextCursor: null, poll: { status: null, error: null, lastSuccessAt: null, lastErrorAt: null } }
         : method === 'review:setPublicationPause' ? { ok: true } : { settings: null, hasToken: false } }));
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -214,12 +259,12 @@ describe('ReviewRunsPageComponent', () => {
               : method === 'review:getSettings' ? { settings: null, hasToken: false, tokenStorage: 'encrypted', lanes: { pool: [], pins: {} } }
                 : null,
     }));
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Select a run to see its findings.');
+    expect(fixture.nativeElement.textContent).toContain('Select a run to see its stats, lanes and failure causes.');
     (runRows(fixture.nativeElement)[0] as HTMLButtonElement).click();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -246,7 +291,7 @@ describe('ReviewRunsPageComponent', () => {
                 : null,
       });
     });
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -287,7 +332,7 @@ describe('ReviewRunsPageComponent', () => {
             : method === 'review:listLanes' ? listing
               : method === 'review:getBotIdentity' ? null : null,
     }));
-    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }] });
+    TestBed.configureTestingModule({ imports: [ReviewRunsPageComponent], providers: [{ provide: ClaudeRpcService, useValue: { call } }, clockProvider] });
     const fixture = TestBed.createComponent(ReviewRunsPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();

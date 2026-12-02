@@ -20,6 +20,7 @@ import { ReviewRunsListComponent } from './review-runs-list.component';
 import { ReviewRunDetailComponent } from './review-run-detail.component';
 import { ReviewSettingsDrawerComponent } from './review-settings-drawer.component';
 import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component';
+import { reviewPaneTier } from './review-pane-tier';
 
 /**
  * Reviews page shell (approved option A): header, banners and the shared
@@ -48,7 +49,7 @@ import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component'
   host: { class: 'block h-full w-full' },
   template: `
     <main
-      class="mx-auto flex h-full w-full max-w-[1600px] min-h-0 flex-col gap-4 p-4 min-[768px]:p-6"
+      class="mx-auto flex h-full w-full max-w-[1920px] min-h-0 flex-col gap-4 p-4 min-[1024px]:p-6"
     >
       <ptah-review-page-header
         [paused]="store.settings()?.globalPublicationPaused ?? false"
@@ -106,9 +107,9 @@ import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component'
         listLabel="Runs"
         detailLabel="Review run detail"
         leadingLabel="Repositories"
-        [hasLeading]="true"
-        [leadingWidth]="240"
-        [listWidth]="340"
+        [hasLeading]="tier.hasLeading()"
+        [leadingWidth]="208"
+        [listWidth]="tier.listWidth()"
         [detailOpen]="store.selectedRun() !== null"
       >
         <ng-container inboxLeading>
@@ -130,7 +131,8 @@ import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component'
                 {{ store.queuedCount() }} queued
               </span>
             </div>
-            <div class="mb-3 min-[1200px]:hidden">
+            @if (!tier.hasLeading()) {
+            <div class="mb-3">
               <label class="sr-only" for="review-repo-filter">Repository</label>
               <select
                 id="review-repo-filter"
@@ -149,6 +151,7 @@ import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component'
                 }
               </select>
             </div>
+            }
             <div class="mb-3">
               <label class="sr-only" for="review-state-filter">State</label>
               <select
@@ -242,7 +245,7 @@ import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component'
         } @else {
           <ptah-state-panel
             state="empty"
-            body="Select a run to see its findings."
+            body="Select a run to see its stats, lanes and failure causes."
           />
         }
       </ptah-inbox-layout>
@@ -281,6 +284,7 @@ import { ReviewConfirmDialogComponent } from './review-confirm-dialog.component'
 })
 export class ReviewRunsPageComponent implements OnInit {
   readonly store = inject(ReviewRunsStore);
+  readonly tier = reviewPaneTier();
   readonly settingsOpen = signal(false);
   readonly pauseOffConfirmation = signal(false);
   readonly statuses = ReviewStateSchema.options;

@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { PTAH_CLOCK } from '@ptah-extension/ui';
 import { ReviewRunsStore } from '../review-runs.store';
 import { TestBed } from '@angular/core/testing';
 import type { ReviewFinding, ReviewRun } from '@ptah-extension/review-contracts';
@@ -27,7 +28,7 @@ const finding: ReviewFinding = {
 };
 
 describe('ReviewRunDetailComponent', () => {
-  beforeEach(() => TestBed.configureTestingModule({ providers: [{ provide: ReviewFindingsStore, useValue: {
+  beforeEach(() => TestBed.configureTestingModule({ providers: [{ provide: PTAH_CLOCK, useValue: { now: signal(Date.now()), acquire: () => () => undefined } }, { provide: ReviewFindingsStore, useValue: {
     triage: signal({}), openError: signal(null), copyError: signal(null), copied: signal(false),
     openEvidence: jest.fn(), respond: jest.fn(), sendToLane: jest.fn(),
   } }] }));
@@ -93,8 +94,8 @@ describe('ReviewRunDetailComponent', () => {
       { name: 'verification', status: 'succeeded', family: 'gemini', scope: null, durationMs: 300, error: null, artifactPath: null },
     ] });
     fixture.detectChanges();
-    expect(text('review-detail-lens-count')).toBe('1 of 2 lenses completed');
-    const meter = host.querySelector('ptah-meter [role="progressbar"]');
+    expect(host.querySelector('[data-testid="review-detail-lens-count"] .stat-value > span.tabular-nums')?.textContent).toBe('1 of 2 lenses completed');
+    const meter = host.querySelector('ptah-ring [role="meter"]');
     expect(meter?.getAttribute('aria-label')).toBe('Completed lenses');
     expect(meter?.getAttribute('aria-valuenow')).toBe('1');
     expect(meter?.getAttribute('aria-valuemax')).toBe('2');
@@ -130,7 +131,7 @@ describe('ReviewRunDetailComponent', () => {
     const host: HTMLElement = fixture.nativeElement;
     const cards = host.querySelectorAll('[data-testid="review-detail-stages"] li');
     expect(cards).toHaveLength(1);
-    expect(cards[0].firstElementChild?.textContent?.trim()).toBe('Earlier lens try (security-privacy)');
+    expect(cards[0].querySelector('h4')?.textContent?.trim()).toBe('Earlier lens try (security-privacy)');
     expect(cards[0].textContent).toContain('status-failed: usage-limit');
     expect(host.querySelector('[data-testid="review-detail-lens-count"]')?.textContent).toContain('1 of 1 lenses completed');
   });
@@ -199,6 +200,53 @@ describe('ReviewRunDetailComponent', () => {
     retry?.click();
     expect(retryFindings).toHaveBeenCalledTimes(1);
   });
+  describe('detail composition', () => {
+    const render = (overrides: Partial<ReviewRun> = {}): HTMLElement => {
+      TestBed.configureTestingModule({ providers: [{ provide: ReviewRunsStore, useValue: {
+        rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn(),
+      } }] });
+      const fixture = TestBed.createComponent(ReviewRunDetailComponent);
+      fixture.componentRef.setInput('run', { ...run, ...overrides });
+      fixture.detectChanges();
+      return fixture.nativeElement;
+    };
+
+    it('names the failed stage in the callout heading', () => {
+      const host = render({ status: 'failed', failure: { stage: 'context', code: 'checkout-missing', message: 'Checkout unavailable' } });
+      const heading = host.querySelector('ptah-review-failure-callout h3');
+      expect(heading?.textContent?.trim()).toBe('Failed in Context');
+      expect(heading?.closest('[role="alert"]')?.textContent).toContain('Checkout unavailable');
+      expect(heading?.closest('[role="alert"]')?.textContent).toContain('(checkout-missing)');
+    });
+
+    it('shows the cause summary for a stopped lens', () => {
+      const host = render({ stages: [{
+        ...run.stages[0], scope: 'security-privacy', stop: { cause: 'usage-limit', resetAt: '2999-01-01T00:00:00Z', limitCheckSkipped: false },
+      }] });
+      expect(host.querySelector('[data-testid="review-cause-summary"]')?.textContent).toContain('Usage limit');
+      expect(host.querySelector('[data-testid="review-detail-lenses"]')?.textContent).toContain('Usage limit');
+    });
+
+    it('omits status sync for older runs', () => {
+      expect(render().querySelector('[data-testid="review-status-sync"]')).toBeNull();
+    });
+
+    it('shows failed status sync', () => {
+      const host = render({ statusSync: {
+        state: 'failure', description: 'Review complete', syncedState: null, pending: false,
+        retryAt: null, error: 'Refused', kind: 'auth',
+      } });
+      expect(host.querySelector('[data-testid="review-status-sync"]')?.textContent).toContain('GitHub status could not be written');
+    });
+
+    it('shows a model substitution on the stage card', () => {
+      const host = render({ stages: [{
+        ...run.stages[1], lane: 'codex', model: 'gpt-5', ranModels: ['gpt-5.1'],
+      }] });
+      expect(host.querySelector('[data-testid="review-detail-stages"]')?.textContent).toContain('Model substituted');
+    });
+  });
+
   describe('lane lines (Req 4.7, 4.8)', () => {
     const storeStub = () => ({ provide: ReviewRunsStore, useValue: { rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } });
     const render = (value: ReviewRun, findings: readonly ReviewFinding[] = []) => {
@@ -331,7 +379,10 @@ describe('ReviewRunDetailComponent', () => {
         { name: 'lenses', status: 'succeeded', family: 'codex', scope: 'security-privacy', durationMs: 100, error: null, artifactPath: null,
           usage: total({ totalTokens: 10345, costUsd: 1.25, runs: 2 }) },
       ] });
-      expect(visible(element.querySelector('[data-testid="review-detail-usage"]'))).toBe('Usage: 12,345 tokens · $1.50');
+      const summary = element.querySelector('[data-testid="review-detail-usage"]');
+      expect(visible(summary?.querySelector('[data-testid="review-tile-tokens"] span.tabular-nums') ?? null)).toBe('12,345');
+      expect(summary?.querySelector('[data-testid="review-tile-tokens"] [data-testid="stat-unit"]')?.textContent).toBe('tokens');
+      expect(visible(summary?.querySelector('[data-testid="review-tile-cost"] span.tabular-nums') ?? null)).toBe('$1.50');
       const stages = Array.from(element.querySelectorAll('[data-testid="review-stage-usage"]')).map(visible);
       expect(stages).toEqual(['2,000 tokens · $0.2500', '10,345 tokens · $1.25 · 2 runs']);
     });
@@ -339,17 +390,17 @@ describe('ReviewRunDetailComponent', () => {
     it('marks a partial cost beside an exact token total, with a title and a screen reader sentence', () => {
       const element = render({ ...run, usage: total({ totalTokens: 1500, costUsd: 2, costPartial: true }) });
       const line = element.querySelector('[data-testid="review-detail-usage"]');
-      expect(line?.textContent).toContain('1,500 tokens');
-      expect(line?.textContent).not.toContain('≥ 1,500');
-      expect(line?.textContent).toContain('≥ $2.00');
-      expect(line?.querySelector('[title="At least $2.00; some costs were not reported"]')).not.toBeNull();
-      expect(line?.querySelector('.sr-only')?.textContent).toBe('At least $2.00; some costs were not reported');
+      expect(line?.querySelector('[data-testid="review-tile-tokens"] .sr-only')?.textContent).toBe('1,500 tokens');
+      expect(line?.querySelector('[data-testid="review-tile-tokens"] span.tabular-nums')?.textContent).toBe('1,500');
+      expect(line?.querySelector('[data-testid="review-tile-cost"] span.tabular-nums')?.textContent).toMatch(/≥\s*\$2\.00/);
+      expect(line?.querySelector('[role="tooltip"]')?.textContent?.trim()).toBe('At least $2.00; some costs were not reported');
+      expect(line?.querySelector('[data-testid="review-tile-cost"] .sr-only')?.textContent).toBe('At least $2.00; some costs were not reported');
     });
 
     it('shows unknown values as a dash, never 0', () => {
       const element = render({ ...run, usage: total({ totalTokens: null, costUsd: null }) });
       const line = element.querySelector('[data-testid="review-detail-usage"]');
-      expect(visible(line)).toBe('Usage: — · —');
+      expect(Array.from(line?.querySelectorAll('span.tabular-nums') ?? []).map(visible)).toEqual(['—', '—']);
       expect(line?.textContent).not.toContain('$0');
       expect(Array.from(line?.querySelectorAll('.sr-only') ?? []).map((node) => node.textContent)).toEqual(['Token usage unknown', 'Cost unknown']);
     });
@@ -357,8 +408,8 @@ describe('ReviewRunDetailComponent', () => {
     it('renders an older run without usage: a dash total and no stage usage lines', () => {
       const element = render(run);
       const line = element.querySelector('[data-testid="review-detail-usage"]');
-      expect(visible(line)).toBe('Usage: —');
-      expect(line?.querySelector('.sr-only')?.textContent).toBe('unknown');
+      expect(Array.from(line?.querySelectorAll('span.tabular-nums') ?? []).map(visible)).toEqual(['—', '—']);
+      expect(Array.from(line?.querySelectorAll('.sr-only') ?? []).map(node => node.textContent)).toEqual(['Token usage unknown', 'Cost unknown']);
       expect(element.querySelector('[data-testid="review-stage-usage"]')).toBeNull();
     });
   });

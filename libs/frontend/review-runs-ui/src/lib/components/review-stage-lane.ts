@@ -33,3 +33,21 @@ export function fallbackNotes(stage: StageRecord): string[] {
       : `Fallback: pool entry ${entry.lane} skipped (${reason}). ${ranOn}`;
   });
 }
+
+export interface StageModelNote {
+  label: string;
+  tone: 'info';
+  detail: string;
+}
+
+export function stageModelNote(stage: StageRecord): StageModelNote | null {
+  const models = stage?.ranModels ?? [];
+  if (!models.length) return null;
+  const requested = stage.model;
+  if (!requested) return { label: `Lane default ran ${models.join(', ')}`, tone: 'info', detail: '' };
+  if (models.includes(requested)) {
+    const others = models.filter((model) => model !== requested);
+    return others.length ? { label: `Also ran ${others.join(', ')}`, tone: 'info', detail: '' } : null;
+  }
+  return { label: 'Model substituted', tone: 'info', detail: `Requested ${requested}, ran ${models.join(', ')}.` };
+}
