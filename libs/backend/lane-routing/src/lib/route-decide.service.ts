@@ -249,7 +249,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     });
     if (!parsed.success || parsed.data.stage !== 'gate-0.1') return null;
     try {
-      const { result, plans, routeId } = await this.runGate(
+      const { result, plans, routeId, routedEfforts } = await this.runGate(
         parsed.data, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
       );
       if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
@@ -262,7 +262,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         const row = result.roster.find((entry) => entry.phaseId === phaseId);
         return { phaseId, kind, laneLabel: row?.status === 'chosen' ? row.executor.id : null };
       });
-      this.routeRecords.store(routeId, result.roster, null, { sessionId: input.sessionId, calibration: input.calibration });
+      this.routeRecords.store(routeId, result.roster, null, { sessionId: input.sessionId, calibration: input.calibration, routedEfforts });
       return { routeId, phases, lanes: [...lanes] };
     } catch (error: unknown) {
       // degradation-audit: reported - a failed roster ranking is logged; the reminder then states that no roster is available.
@@ -289,7 +289,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     if (args.stage !== 'gate-0.1') throw new Error('expected a gate for spawn ranking');
 
     // Rank independently of the pin so a held pin retains the best eligible alternative.
-    const { result, plans, gathered, routeId } = await this.runGate(
+    const { result, plans, gathered, routeId, routedEfforts } = await this.runGate(
       args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true, input.earlierAuthors,
     );
     const row = result.roster[0];
@@ -320,7 +320,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       proposalDepth: preflight?.depth.modelProposal?.option ?? null,
       proposalConfidence: proposalConfidence(preflight),
     } : input.calibration;
-    this.routeRecords.store(routeId, [record], null, { calibration });
+    const heldEffort = scored?.routedEffort;
+    this.routeRecords.store(routeId, [record], null, {
+      calibration,
+      routedEfforts: held
+        ? new Map(heldEffort === undefined ? [] : [[phaseId, heldEffort]])
+        : routedEfforts,
+    });
     const facts = this.routeRecords.spawnFacts(routeId, phaseId);
     if (facts === null) throw new Error('missing stored spawn route');
 
@@ -392,12 +398,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     ioDeadline: RouteDeadline,
     sessionKey?: string,
   ): Promise<GateResult> {
-    const { result, routeId, caller, gathered, optionPicks } = await this.runGate(
+    const { result, routeId, caller, gathered, optionPicks, routedEfforts } = await this.runGate(
       args, source, started, ioDeadline, this.openCaller(ioDeadline), false,
     );
     const preflight = sessionKey === undefined ? null
       : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
     this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
+      routedEfforts,
       calibration: {
         taskType: args.taskType, depth: args.depth,
         proposalTaskType: preflight?.taskType.modelProposal?.option ?? null,
@@ -432,6 +439,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     plans: ReadonlyMap<string, PhasePlan>;
     gathered: GatheredCall;
     optionPicks: RotationState;
+    routedEfforts: ReadonlyMap<string, string>;
   }> {
     const choice = this.deps.performanceRouting?.isEnabled() ?? false;
     const routeId = (this.deps.newRouteId ?? randomUUID)();
@@ -578,7 +586,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       caller, started,
       (pass1Run.outcome?.outcomeFigures ?? 0) + (pass2Run.outcome?.outcomeFigures ?? 0),
     )));
-    return { result: validated.data, routeId, caller, plans, gathered, optionPicks };
+    const routedEfforts = new Map<string, string>();
+    for (const [phaseId, resolution] of resolutions) {
+      if (resolution.kind !== 'chosen') continue;
+      const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
+        .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
+      if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
+    }
+    return { result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts };
   }
 
   private async openCaller(deadline: RouteDeadline): Promise<OpenedCaller> {

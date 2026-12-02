@@ -134,6 +134,7 @@ export interface ResolvedMatrixCell {
    * "no profile" (`compile-reasons.ts`).
    */
   readonly noProfile: boolean;
+  readonly pairProfile?: boolean;
 }
 
 export interface CapabilityMatrixSnapshot {
@@ -291,17 +292,9 @@ export class CapabilityMatrixStore {
       outcomeFigures,
       resolve: (family, model, taskKind) =>
         resolveIndexed(layers, family, model, taskKind, nowMs),
-      ...(choice
-        ? {
-            evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles),
-            resolvePair: (
-              family: string,
-              model: string,
-              taskKind: OutcomeTaskKind,
-              effort: ModelEffort,
-            ) => resolveIndexed(layers, family, model, taskKind, nowMs, effort),
-          }
-        : {}),
+      resolvePair: (family, model, taskKind, effort) =>
+        resolveIndexed(layers, family, model, taskKind, nowMs, effort),
+      ...(choice ? { evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles) } : {}),
     };
     await this.writeViewIfChanged(layers, nowMs);
     return snapshot;
@@ -557,6 +550,8 @@ function resolveIndexed(
     cell,
     score: cell.kind === 'value' ? cell.score : NEUTRAL_SCORE,
     noProfile: cell.kind === 'unknown',
+    ...(pairKey !== undefined && (user !== undefined ? userIndex : seedIndex)
+      .byKey.get(pairKey)?.cells[taskKind].kind === 'value' ? { pairProfile: true } : {}),
   };
 }
 

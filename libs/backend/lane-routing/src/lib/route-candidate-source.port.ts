@@ -1,6 +1,25 @@
-import type { CliDetectionResult, LaneLimitState } from '@ptah-extension/shared';
+import type {
+  CliDetectionResult,
+  LaneLimitState,
+  LaneStateContext,
+  PlanLimitOwnerSnapshot,
+  QuotaOwnerRef,
+} from '@ptah-extension/shared';
 import type { LimitEvidence } from './contracts/route-decide-result.schema';
 import type { RoutingCandidate } from './ranking/candidate.types';
+
+export interface RouteLimitEvidence extends LimitEvidence {
+  readonly modelLimits?: {
+    readonly owner: QuotaOwnerRef;
+    readonly snapshot: PlanLimitOwnerSnapshot;
+    readonly context: LaneStateContext;
+    readonly pools: readonly {
+      readonly key: string;
+      readonly label: string;
+      readonly state: LaneLimitState;
+    }[];
+  };
+}
 
 interface LimitReadOptions {
   readonly deadlineMs?: number;
@@ -23,7 +42,7 @@ export interface RouteCandidateSource {
   limitEvidence?(
     rows: readonly CliDetectionResult[],
     options?: LimitReadOptions,
-  ): Promise<ReadonlyMap<string, LimitEvidence> | null>;
+  ): Promise<ReadonlyMap<string, RouteLimitEvidence> | null>;
   roles(): Promise<readonly string[]>;
   /** Null means the effective list cannot be read. Called only at gate stage. */
   tools?(candidate: RoutingCandidate, phase: {

@@ -7,13 +7,19 @@
  * An unregistered service throws {@link RoutingUnavailableError} (F9)
  * before any agent I/O.
  */
-import type {
-  CliDetectionResult,
-  LaneLimitState,
+import {
+  applicableLimits,
+  classifyOwnerModelLimits,
+  FRESHNESS_MS,
+  MODEL_POOLS,
+  modelPoolKeys,
+  NEAR_LIMIT_PERCENT,
+  type CliDetectionResult,
+  type LaneLimitState,
 } from '@ptah-extension/shared';
 import {
   LANE_ROUTING_TOKENS,
-  type LimitEvidence,
+  type RouteLimitEvidence,
   type RouteCandidateSource,
   type RouteDecideArgs,
   type RouteDecideResult,
@@ -97,14 +103,29 @@ export function buildRouteCandidateSource(
   const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows, options) => {
     const listed = await agent.limits?.(rows, { ...options, allowCliFallback: true });
     if (listed === undefined) return null;
-    const map = new Map<string, LimitEvidence>();
+    const map = new Map<string, RouteLimitEvidence>();
     const checkedAt = now();
     for (const entry of listed) {
+      const { owner, snapshot } = entry;
+      const context = { now: checkedAt, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS };
+      const modelLimits = owner && snapshot && applicableLimits(snapshot, undefined).poolAlternatives?.length
+        ? {
+            owner,
+            snapshot,
+            context,
+            pools: modelPoolKeys(owner.providerId).map((key) => ({
+              key,
+              label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
+              state: classifyOwnerModelLimits(owner, snapshot, key, context).state,
+            })),
+          }
+        : undefined;
       map.set(limitKey(entry.row), {
         state: effectiveLaneState(entry, checkedAt),
         lookup: entry.lookup,
         status: entry.snapshot?.status ?? null,
         readAt: entry.snapshot?.readAt ?? null,
+        ...(modelLimits === undefined ? {} : { modelLimits }),
       });
     }
     return map;

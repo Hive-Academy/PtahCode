@@ -173,7 +173,7 @@ function single<T>(items: readonly T[]): T | null {
   return null;
 }
 
-function resolvePin(
+export function resolvePin(
   candidates: readonly RoutingCandidate[],
   executor: string,
 ): RoutingCandidate | null {

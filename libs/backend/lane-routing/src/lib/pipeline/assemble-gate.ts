@@ -129,9 +129,7 @@ export function assembleGateResult(
         `phase ${plan.phaseId} is missing a score for ${resolution.candidate.id}`,
       );
     }
-    const effort = gathered.matrix.evidence === undefined
-      ? plan.policy.effort
-      : selected.effort ?? plan.policy.effort;
+    const effort = selected.effort ?? plan.policy.effort;
     const effortCheck = effortCheckOf(resolution.candidate, selected.model, effort, gathered);
     const draft: ChosenDraft = {
       kind: 'chosen',
@@ -720,6 +718,14 @@ function chosenEntry(
       : {}),
     ...(gathered.nowMs !== undefined ? { nowMs: gathered.nowMs } : {}),
   });
+  const listStatus = draft.resolution.candidate.kind === 'lane'
+    ? gathered.models.get(draft.resolution.candidate.id)?.status
+    : undefined;
+  let detail = selected.poolSubstitution;
+  if (selected.provenance === 'lane-default' && listStatus !== undefined) {
+    if (listStatus !== 'ok') detail = `model list ${listStatus}`;
+    else if (!selected.noProfile) detail = 'no concrete model profile';
+  }
   return {
     phaseId: draft.phaseId,
     status: 'chosen',
@@ -735,7 +741,7 @@ function chosenEntry(
     confidence,
     fallbackCause: draft.resolution.cause,
     modelProposal: draft.resolution.proposal,
-    reason: withPolicyReason(reason, plan, tier),
+    reason: withPolicyReason(detail === undefined ? reason : `${reason}; ${detail}`, plan, tier),
     candidates: buildCandidateTrace(draft, gathered),
     explanation,
   };

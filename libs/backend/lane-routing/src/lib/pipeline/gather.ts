@@ -16,7 +16,6 @@ import {
 } from '../contracts/phase-definition-resolver';
 import type { RouteDecideArgs } from '../contracts/route-decide-args.schema';
 import type {
-  LimitEvidence,
   ModelListStatus,
 } from '../contracts/route-decide-result.schema';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
@@ -50,7 +49,7 @@ import {
 } from '../ranking/rotation.store';
 import type { FallbackModel, ListedModel } from '../ranking/score';
 import { MISSING_INPUTS, type MissingInput } from '../reasons/compile-reasons';
-import type { RouteCandidateSource } from '../route-candidate-source.port';
+import type { RouteCandidateSource, RouteLimitEvidence } from '../route-candidate-source.port';
 import { GATHER_BUDGET_MS, LIMIT_SETTLEMENT_MARGIN_MS, NEUTRAL_SCORE } from '../routing-constants';
 import {
   readCandidateToolsIncremental,
@@ -367,11 +366,11 @@ async function readLimits(
   deadline?: RouteDeadline,
 ): Promise<{
   readonly map: ReadonlyMap<string, LaneLimitState> | null;
-  readonly evidence: ReadonlyMap<string, LimitEvidence> | null;
+  readonly evidence: ReadonlyMap<string, RouteLimitEvidence> | null;
   readonly failed: boolean;
 }> {
   const map = new Map<string, LaneLimitState>();
-  const evidence = new Map<string, LimitEvidence>();
+  const evidence = new Map<string, RouteLimitEvidence>();
   const remaining = deadline?.remainingMs() ?? Infinity;
   const deadlineMs = Number.isFinite(remaining) ? remaining - LIMIT_SETTLEMENT_MARGIN_MS : undefined;
   const readEvidence = source.limitEvidence;

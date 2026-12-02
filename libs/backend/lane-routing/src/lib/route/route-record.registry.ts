@@ -18,12 +18,13 @@ export class RouteRecordRegistry implements RouteRecordReader {
     roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
       'status' | 'phaseId' | 'executor' | 'model' | 'effort' | 'source' | 'modelProposal'>)[],
     decisionModel: string | null,
-    options?: { readonly sessionId?: string; readonly calibration: RouteCalibration | null },
+    options?: { readonly sessionId?: string; readonly calibration: RouteCalibration | null; readonly routedEfforts?: ReadonlyMap<string, string> },
   ): void {
     const phases = new Map<string, RouteSpawnFacts>();
     const modelId = decisionModel?.slice(0, MAX_DECISION_MODEL_ID_LENGTH) ?? null;
     for (const entry of roster) {
       if (entry.status !== 'chosen') continue;
+      const routedEffort = options?.routedEfforts?.get(entry.phaseId);
       phases.set(entry.phaseId, {
         routeId,
         calibration: options?.calibration ?? null,
@@ -31,6 +32,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
         laneId: entry.executor.id,
         model: entry.model,
         effort: entry.effort,
+        ...(routedEffort === undefined ? {} : { routedEffort }),
         source: entry.source,
         decisionModel: entry.modelProposal === null ? null : modelId,
         proposalConfidence: entry.modelProposal?.confidence ?? null,

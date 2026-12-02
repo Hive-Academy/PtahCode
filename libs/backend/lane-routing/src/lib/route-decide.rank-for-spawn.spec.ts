@@ -3,10 +3,12 @@ import type { CliDetectionResult, RouteCalibration } from '@ptah-extension/share
 import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-model/decision-caller';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
+import { deriveChoiceEvidence } from './matrix/choice-evidence';
 import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
 import { emptyRotationState } from './ranking/rotation.store';
 import type { RouteCandidateSource } from './route-candidate-source.port';
+import { antigravityLimits, ANTIGRAVITY_MODELS } from './pipeline/model-pool.test-support';
 import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import { GATHER_BUDGET_MS } from './routing-constants';
 import { RouteDecideService, type RouteDecideDependencies } from './route-decide.service';
@@ -48,6 +50,141 @@ function fixture(atLimit: string[] = [], disabled?: string, dependencies?: Parti
 }
 
 describe('rankForSpawn', () => {
+  function modelFixture(models: readonly string[] = ANTIGRAVITY_MODELS.map(({ id }) => id)) {
+    return fixture([], undefined, {
+      listing: { list: async () => models.map((id) => ({ id, provenance: 'reported' as const })) },
+      matrix: { load: async () => ({
+        outcomeFigures: EMPTY_OUTCOME_FIGURES, reasons: [],
+        resolve: (family, model, taskKind) => {
+          const score = model === 'claude-sonnet-4-6' ? 93 : model === 'gemini-3-pro' ? 72 : 60;
+          return {
+            family, model, taskKind, score, profileModel: model, noProfile: false,
+            cell: { kind: 'value', score, source: 'seed', asOf: '2026-10-04', stale: false },
+          };
+        },
+      }) },
+    });
+  }
+
+  const systemRow = (cli: CliDetectionResult['cli']): CliDetectionResult => ({
+    cli, installed: true, messagingMode: 'none',
+  });
+
+  it('promotes concrete Codex with reported provenance and no policy-only routed effort', async () => {
+    const { service, source } = modelFixture(['gpt-5.4']);
+    const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
+    const result = await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source, rows: async () => [systemRow('codex')],
+    });
+    expect(result).toMatchObject({ kind: 'chosen', facts: { model: 'gpt-5.4', effort: 'medium' } });
+    if (result.kind !== 'chosen') throw new Error('expected a spawn lane');
+    expect(result.facts).not.toHaveProperty('routedEffort');
+    expect(store.mock.calls[0][1][0]).toMatchObject({ provenance: 'reported' });
+  });
+
+  it.each([
+    [[], 'model list empty'],
+    [['gpt-5.4'], 'no concrete model profile'],
+  ] as const)('explains a lane-default fallback for listing %j', async (models, reason) => {
+    const { service, source } = fixture([], undefined, {
+      listing: { list: async () => models.map((id) => ({ id, provenance: 'reported' as const })) },
+      matrix: { load: async () => ({
+        reasons: [], outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => ({
+          family, model, taskKind, profileModel: FAMILY_PROFILE_MODEL, score: 64, noProfile: false,
+          cell: { kind: 'value', score: 64, source: 'seed', asOf: '2026-10-04', stale: false },
+        }),
+      }) },
+    });
+    const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
+    expect(await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source, rows: async () => [systemRow('codex')],
+    })).toMatchObject({ kind: 'chosen', facts: { model: 'lane-default' } });
+    expect(store.mock.calls[0][1][0]).toMatchObject({ reason: expect.stringContaining(reason) });
+  });
+
+  it.each([false, true])('carries the supported pair effort in gate and spawn facts with performance routing %s', async (enabled) => {
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => enabled },
+      listing: { list: async () => [{
+        id: 'gpt-5.4', provenance: 'reported',
+        efforts: { provenance: 'native', supported: ['high'], default: null },
+      }] },
+      matrix: {
+        load: async () => ({
+          reasons: [], outcomeFigures: EMPTY_OUTCOME_FIGURES,
+          ...(enabled ? { evidence: deriveChoiceEvidence([], 0, []) } : {}),
+          resolve: (family, model, taskKind) => ({
+            family, model, taskKind, profileModel: FAMILY_PROFILE_MODEL,
+            cell: { kind: 'unknown' }, score: 50, noProfile: true,
+          }),
+          resolvePair: (family, model, taskKind, effort) => ({
+            family, model, taskKind, profileModel: model,
+            ...(effort === 'high' && model === 'gpt-5.4' ? {
+              cell: { kind: 'value' as const, score: 76, source: 'seed' as const, asOf: '2026-10-04', stale: false },
+              score: 76, noProfile: false, pairProfile: true,
+            } : { cell: { kind: 'unknown' as const }, score: 50, noProfile: true }),
+          }),
+        }),
+      },
+    });
+    const candidates = { ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false };
+    const expected = { model: 'gpt-5.4', effort: enabled ? 'high' : 'medium', routedEffort: 'high' };
+    expect(await service.rankForSpawn({ task: 'Implement routing' }, candidates))
+      .toMatchObject({ kind: 'chosen', facts: expected });
+    const gate = await service.decide({
+      stage: 'gate-0.1', request: 'Implement routing', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }],
+    }, candidates);
+    if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected a stored gate roster');
+    expect(gate.roster[0]).toMatchObject({ status: 'chosen', model: expected.model, provenance: 'reported', effort: expected.effort });
+    expect(service.spawnFacts(gate.routeId, 'build')).toMatchObject(expected);
+  });
+
+  it('ranks the free Gemini model with its own score and names both pools', async () => {
+    const { service, source } = modelFixture();
+    const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
+    const result = await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source,
+      rows: async () => [systemRow('antigravity')],
+      limitEvidence: async () => new Map([['antigravity', antigravityLimits(0)]]),
+    });
+    expect(result).toMatchObject({ kind: 'chosen', facts: { model: 'gemini-3-pro' } });
+    expect(store.mock.calls[0][1][0]).toMatchObject({
+      score: 72,
+      reason: expect.stringMatching(/Claude and GPT.*Gemini/),
+      candidates: [expect.objectContaining({ candidate: 'antigravity', total: 77, parts: expect.objectContaining({ limit: 0 }) })],
+    });
+  });
+
+  it.each([95, 100])('excludes the full Claude pool if Gemini is %s%% used', async (percent) => {
+    const { service, source } = modelFixture();
+    expect(await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source,
+      rows: async () => [systemRow('antigravity')],
+      limitEvidence: async () => new Map([['antigravity', antigravityLimits(percent)]]),
+    })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('at-limit') });
+  });
+
+  it('excludes a same-owner no-meter pool mark and scores a clean no-meter lane with zero limit adjustment', async () => {
+    const { service, source } = modelFixture(['claude-sonnet-4-6']);
+    const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
+    const result = await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source,
+      rows: async () => [systemRow('antigravity'), systemRow('copilot')],
+      limitEvidence: async (rows) => rows[0].cli === 'antigravity'
+        ? new Map([['antigravity', antigravityLimits(0, true)]])
+        : new Map([['copilot', { state: 'unknown', lookup: 'ok', status: 'no-usage-source', readAt: null }]]),
+    });
+    expect(result).toMatchObject({ kind: 'chosen', facts: { laneId: 'copilot' } });
+    expect(store.mock.calls[0][1][0]).toMatchObject({
+      candidates: expect.arrayContaining([
+        expect.objectContaining({ candidate: 'antigravity', disposition: 'excluded', rule: 'at-limit' }),
+        expect.objectContaining({ candidate: 'copilot', parts: expect.objectContaining({ limit: 0 }) }),
+      ]),
+    });
+  });
+
   it('excludes earlier author families forwarded from verified route history', async () => {
     const { service, source } = fixture();
     const result = await service.rankForSpawn({

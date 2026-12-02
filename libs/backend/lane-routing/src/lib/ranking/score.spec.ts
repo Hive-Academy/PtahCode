@@ -254,23 +254,24 @@ describe('score', () => {
     expect(result.score).toBe(70);
   });
 
-  it('does not promote a listed model B-1 above the family cell', () => {
+  it('promotes a weaker own-profile Codex model with its listing provenance in legacy mode', () => {
     const result = score(
       {
         candidate: lane('codex'),
-        models: [listed('gpt-5.4')],
+        models: [listed('family-profile-only'), listed('gpt-5.4')],
       },
       'implement',
-      codexMatrix({ 'gpt-5.4': FAMILY + CLOSENESS_BAND - 1 }),
+      codexMatrix({ 'gpt-5.4': FAMILY - 20 }),
     );
 
-    expect(result.model).toBe(LANE_DEFAULT_MODEL);
-    expect(result.provenance).toBe('lane-default');
-    expect(result.score).toBe(FAMILY);
-    expect(result.profileModel).toBe(FAMILY_PROFILE_MODEL);
+    expect(result.model).toBe('gpt-5.4');
+    expect(result.provenance).toBe('reported');
+    expect(result.score).toBe(FAMILY - 20);
+    expect(result.profileModel).toBe('gpt-5.4');
+    expect(result.routedEffort).toBeUndefined();
   });
 
-  it('keeps the system CLI family cell despite a strong reported model', () => {
+  it('promotes the strongest evidence-backed system CLI model and carries listing provenance', () => {
     const result = score(
       {
         candidate: lane('codex'),
@@ -283,9 +284,26 @@ describe('score', () => {
       }),
     );
 
-    expect(result.model).toBe(LANE_DEFAULT_MODEL);
-    expect(result.provenance).toBe('lane-default');
-    expect(result.score).toBe(FAMILY);
+    expect(result.model).toBe('higher');
+    expect(result.provenance).toBe('fallback');
+    expect(result.score).toBe(FAMILY + CLOSENESS_BAND + 10);
+  });
+
+  it.each(['timeout', 'empty', 'error'] as const)('uses the configured fallback for a %s model listing', (modelListStatus) => {
+    const result = score({
+      candidate: lane('codex'), models: [listed('gpt-5.4')], modelListStatus,
+      configuredModel: { id: 'gpt-5.2', provenance: 'configured' },
+    }, 'implement', codexMatrix({ 'gpt-5.4': 90 }));
+    expect(result).toMatchObject({ model: 'gpt-5.2', provenance: 'configured' });
+    expect(result.routedEffort).toBeUndefined();
+  });
+
+  it('uses lane-default when a usable listing has no concrete model profile', () => {
+    const result = score({
+      candidate: lane('codex'), models: [listed('gpt-5.4'), { ...listed('auto'), auto: true }], modelListStatus: 'ok',
+    }, 'implement', codexMatrix({ auto: 90 }));
+    expect(result).toMatchObject({ model: LANE_DEFAULT_MODEL, provenance: 'lane-default' });
+    expect(result.routedEffort).toBeUndefined();
   });
 
   it('keeps Ptah CLI fallback promotion behavior', () => {

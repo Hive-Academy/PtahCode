@@ -518,6 +518,7 @@ export interface RouteSpawnFacts {
   readonly laneId: string;
   readonly model: string;
   readonly effort: string;
+  readonly routedEffort?: string;
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;

@@ -10,6 +10,7 @@ import {
 import type {
   CliDetectionResult,
   LaneLimitState,
+  PlanLimitWindow,
 } from '@ptah-extension/shared';
 import type { AgentNamespace } from '../types';
 import {
@@ -317,6 +318,31 @@ describe('buildRouteNamespace', () => {
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true });
+  });
+
+  it('forwards separate unofficial Antigravity pool summaries and lookup status', async () => {
+    const row = cliRow('antigravity');
+    const owner = { key: 'antigravity-owner', providerId: 'antigravity', identityKind: 'account', label: 'Owner' } as const;
+    const window = (group: string, percent: number): PlanLimitWindow => ({
+      key: 'five_hour', kind: 'five_hour', label: '5-hour', group,
+      used: { kind: 'percent', percent }, usedSource: 'provider-unofficial',
+      observedAt: 1000, lastResetAt: 500, resetsAt: 2000, resetSource: 'provider-unofficial',
+    });
+    const limits: NonNullable<AgentNamespace['limits']> = async () => [{
+      ...limitEntry(row, 'at-limit'), owner,
+      snapshot: {
+        owner, status: 'available', readAt: 1000, windowSetEstablished: true,
+        windows: [window('Claude and GPT models', 100), window('Gemini Models', 0)], ownerEvidence: [],
+      },
+    }];
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+    expect((await source.limitEvidence?.([row]))?.get('antigravity')).toMatchObject({
+      lookup: 'ok', status: 'available', readAt: 1000,
+      modelLimits: { pools: [
+        { key: 'antigravity/claude-gpt', label: 'Claude and GPT', state: 'at-limit' },
+        { key: 'antigravity/gemini', label: 'Gemini', state: 'confirmed-room' },
+      ] },
+    });
   });
 
   it('uses CLI-only evidence to classify grok at 100% of its weekly window', async () => {

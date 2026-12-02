@@ -135,7 +135,7 @@ export type {
   LaneModelEntry,
   LaneModelListing,
 } from './lib/lane-model-listing.port';
-export type { RouteCandidateSource } from './lib/route-candidate-source.port';
+export type { RouteCandidateSource, RouteLimitEvidence } from './lib/route-candidate-source.port';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
 export {
   classifyByRules,

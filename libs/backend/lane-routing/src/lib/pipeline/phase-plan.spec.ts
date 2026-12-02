@@ -8,6 +8,7 @@ import {
 import { isSendable, resolvePhase } from './phase-resolve';
 import { TASK_TYPES, type RoutingRule } from '@ptah-extension/shared';
 import type { GatheredCall } from './gather';
+import { antigravityLimits, ANTIGRAVITY_MODELS } from './model-pool.test-support';
 import { candidatesFor, earlierAuthorsOf, planRoutePhases, type GateArgs } from './phase-plan';
 
 it('collects chosen earlier authors in roster order, including previous reviews', () => {
@@ -838,6 +839,65 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     };
   }
 
+  describe('Antigravity model pools', () => {
+    function planWithPool(geminiPercent: number, model?: string, reviewerConflict = false): PhasePlan {
+      const args: GateArgs = {
+        stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+        phases: [{ id: 'build', kind: reviewerConflict ? 'review' : 'implement' }],
+        ...(model === undefined ? {} : { pins: [{ phaseId: 'build', executor: 'antigravity', model }] }),
+      };
+      const limitEvidence = antigravityLimits(geminiPercent);
+      const gathered = makeGathered(
+        [makeLane('antigravity', { limitState: limitEvidence.state, limitEvidence, modelLimits: limitEvidence.modelLimits })],
+        { 'antigravity:claude-sonnet-4-6': 93, 'antigravity:gemini-3-pro': 72 },
+        { models: new Map([['antigravity', { status: 'ok', models: ANTIGRAVITY_MODELS }]]) },
+      );
+      const authors = reviewerConflict ? [{ phaseId: 'earlier', kind: 'implement' as const, family: 'antigravity' }] : [];
+      return planRoutePhases(args.phases, args, gathered, gathered.rotation, false, authors, () => undefined,
+        false, undefined, undefined, true).plans[0];
+    }
+
+    it('classifies explicit Claude and Gemini models against the same snapshot', () => {
+      expect(planWithPool(0, 'claude-sonnet-4-6').constraint.excluded)
+        .toContainEqual(expect.objectContaining({ candidate: 'antigravity', rule: 'at-limit' }));
+      const gemini = planWithPool(0, 'gemini-3-pro');
+      expect(gemini.ranked[0]).toMatchObject({
+        candidate: { limitState: 'confirmed-room' },
+        scored: { model: 'gemini-3-pro', score: 72, total: 77, parts: { limit: 0 } },
+      });
+    });
+
+    it('discards the pinned model when the pinned reviewer is an earlier author', () => {
+      const plan = planWithPool(0, 'claude-sonnet-4-6', true);
+      expect(plan.constraint.excluded)
+        .toContainEqual(expect.objectContaining({ candidate: 'antigravity', rule: 'reviewer-family' }));
+      expect(plan.inventory?.[0]).toMatchObject({ limitState: 'confirmed-room' });
+    });
+
+    it('recomputes the score on the free sibling and drops the full Claude alternate', () => {
+      const plan = planWithPool(0);
+      expect(plan.ranked[0].scored).toMatchObject({
+        model: 'gemini-3-pro', score: 72, total: 77,
+        poolSubstitution: expect.stringMatching(/Claude and GPT.*Gemini/),
+      });
+      expect(laneQuestion(plan).options.map(({ model }) => model)).toEqual(['gemini-3-pro']);
+    });
+
+    it('keeps a directly selected near-limit model eligible with the I5 penalty', () => {
+      expect(planWithPool(95, 'gemini-3-pro').ranked[0]).toMatchObject({
+        candidate: { limitState: 'near-limit' },
+        scored: { model: 'gemini-3-pro', total: 67, parts: { limit: -10 } },
+      });
+    });
+
+    it.each([95, 100])('excludes the full primary when the sibling is %s%% used', (used) => {
+      const plan = planWithPool(used);
+      expect(plan.constraint.excluded)
+        .toContainEqual(expect.objectContaining({ candidate: 'antigravity', rule: 'at-limit' }));
+      expect(laneQuestion(plan).options).toEqual([]);
+    });
+  });
+
   it('uses additive total for the model-offer band so preferred or confirmed-room picks are not dropped (finding #3)', () => {
     const lanes = [makeLane('codex'), makeLane('grok'), makeLane('opencode')];
     const gathered = makeGathered(lanes, {
@@ -1246,10 +1306,10 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     // Deadline fallback takes precedence over alternates-only suppression.
     const altGathered = makeGathered(
       [makeLane('codex')],
-      { codex: 70, 'codex:alt-1': 69 },
+      { codex: 70, 'codex:main': 70, 'codex:alt-1': 69 },
       {
         models: new Map([
-          ['codex', { models: [{ id: 'alt-1', provenance: 'reported' }], status: 'ok' }],
+          ['codex', { models: [{ id: 'main', provenance: 'reported' }, { id: 'alt-1', provenance: 'reported' }], status: 'ok' }],
         ]),
       },
     );

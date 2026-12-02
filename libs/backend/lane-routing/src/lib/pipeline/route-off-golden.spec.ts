@@ -1,19 +1,16 @@
 /**
  * Off-mode golden (TASK_2026_2328_5bd6, batch B1).
  *
- * Pins today's exact gate result of `RouteDecideService` on unchanged code.
- * The service is built with today's dependencies only: no
- * `performanceRouting` dependency exists yet, and the listing fixtures carry
- * no `efforts`. Later batches must keep these results identical when
- * performance routing is off. The fixture was generated once from unchanged
- * code; this spec never writes it.
+ * Pins gate results with performance routing off. H1 gives unknown lanes
+ * with no usage source a zero quota adjustment. H3 lifts the system CLI
+ * promotion veto in the legacy scorer. The focused score spec pins Codex
+ * promotion and this fixture retains Codex without a usable model profile.
+ * This spec reads the golden fixture without rewriting it.
  *
  * The model cases pin the decision-model path (answer `o1`, neutral matrix).
- * The ranking cases make the decision model time out so the deterministic
- * ranking path decides: a promoted listed model on a ptah-cli lane (system
- * CLI lanes are never promoted today), the configured-model fallback, and
- * local learned deltas with an exploration bonus. The guards keep a future
- * regeneration from silently producing an all-neutral fixture.
+ * The ranking cases force a decision-model timeout and pin deterministic
+ * Ptah CLI promotion, configured fallback, local learned deltas, and
+ * exploration bonuses.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -376,15 +373,6 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
       ],
     }),
     matrix: outcomeMatrix([
-      // Would promote on a ptah-cli lane; codex is a system CLI lane, so
-      // today it must keep `lane-default` and its baseline total.
-      ...deliveredRuns({
-        prefix: 'codex-promotable',
-        laneId: 'codex',
-        family: 'codex',
-        model: 'gpt-5.2-codex',
-        count: 5,
-      }),
       // Beats the family cell by more than CLOSENESS_BAND, so the ptah-cli
       // lane gets a promoted listed model.
       ...deliveredRuns({
@@ -423,8 +411,6 @@ const GOLDEN_CASES: readonly GoldenCase[] = [
         total: 57,
         parts: { learned: 12, exploration: 0, sampleCount: 3 },
       });
-      // System CLI lanes are not promoted today: codex keeps the baseline
-      // total even though its listed model would clear the band (60 > 50).
       expect(candidateRow(result, 'codex')).toMatchObject({
         total: 50,
         parts: { learned: 5, exploration: 5, sampleCount: 0 },

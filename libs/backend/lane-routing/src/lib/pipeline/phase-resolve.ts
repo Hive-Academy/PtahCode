@@ -110,11 +110,12 @@ export function resolvePhase(
       entry.option.laneId === option.laneId &&
       entry.option.model === option.model,
   );
+  if (option.model !== row.scored.model && alternate === undefined) return fallback('bad-output');
   const modelRefined = row.candidate.id !== pick.id || alternate !== undefined;
   return {
     kind: 'chosen',
     source: 'model',
-    candidate: row.candidate,
+    candidate: alternate?.scored.candidate ?? row.candidate,
     ...(alternate !== undefined ? { selectedScore: alternate.scored } : {}),
     cause: null,
     proposal: null,
