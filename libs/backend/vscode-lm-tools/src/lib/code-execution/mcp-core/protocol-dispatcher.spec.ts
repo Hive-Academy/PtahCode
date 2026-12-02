@@ -21,7 +21,6 @@
  */
 
 import 'reflect-metadata';
-import { prepareCompletion } from './completion-delivery';
 
 import * as fs from 'fs';
 import * as os from 'os';
@@ -336,105 +335,6 @@ describe('terminal lane read acknowledgment', () => {
     expect(wasTerminalReadAcknowledged(key)).toBe(true);
   });
 
-  it('wait on a terminal lane acknowledges its observed transition', async () => {
-    const waitForAgents = jest.fn().mockResolvedValue({
-      mode: 'all',
-      timedOut: false,
-      cancelled: false,
-      waitedMs: 0,
-      entries: [{ agentId: agent.agentId, state: 'exited', info: agent }],
-    });
-    const read = jest.fn().mockResolvedValue({
-      agentId: agent.agentId,
-      stdout: '',
-      stderr: '',
-      lineCount: 0,
-      totalLines: 0,
-      omittedLines: 0,
-      stdoutTotalLines: 0,
-      stderrTotalLines: 0,
-      truncated: false,
-    });
-    const resolveCallerParentId = jest
-      .fn()
-      .mockReturnValue('dispatcher-parent');
-    const deps = buildDeps({
-      ptahAPI: buildPtahAPIStub({
-        agent: { waitForAgents, read, resolveCallerParentId },
-      }),
-    });
-    await handleMCPRequest(
-      makeRequest({
-        method: 'tools/call',
-        _callerSessionId: 'wait-tab-alias',
-        params: {
-          name: 'ptah_agent_wait',
-          arguments: { agentIds: [agent.agentId], timeoutSec: 0 },
-        },
-      }),
-      deps,
-    );
-    expect(resolveCallerParentId).toHaveBeenCalledWith('wait-tab-alias');
-    expect(wasTerminalReadAcknowledged(key)).toBe(true);
-  });
-
-  it('does not tombstone an HTTP completion when wait has an internal caller session', async () => {
-    const owner = {
-      transport: 'http' as const,
-      principal: 'a'.repeat(32),
-      exclusive: true,
-    };
-    const box = new ExternalCompletionOutbox(
-      Object.assign(Object.create(Logger.prototype), {
-        info: jest.fn(),
-      }) as Logger,
-    );
-    const waitForAgents = jest.fn().mockResolvedValue({
-      mode: 'all',
-      timedOut: false,
-      cancelled: false,
-      waitedMs: 0,
-      entries: [{ agentId: agent.agentId, state: 'exited', info: agent }],
-    });
-    const deps = buildDeps({
-      ptahAPI: buildPtahAPIStub({
-        agent: {
-          waitForAgents,
-          read: jest.fn().mockResolvedValue({ stdout: '', stderr: '' }),
-        },
-      }),
-    });
-    const response = await handleMCPRequest(
-      makeRequest({
-        method: 'tools/call',
-        _callerSessionId: 'internal-parent',
-        _externalOwner: owner,
-        params: {
-          name: 'ptah_agent_wait',
-          arguments: { agentIds: [agent.agentId], timeoutSec: 0 },
-        },
-      }),
-      deps,
-    );
-    const prepared = prepareCompletion(
-      response,
-      'tools/call',
-      owner,
-      box,
-      'http',
-    );
-    prepared.success();
-    box.record({
-      completionId: `${agent.agentId}:${agent.completedAt}`,
-      agentId: agent.agentId,
-      owner,
-      body: 'late',
-      completedAt: agent.completedAt ?? '',
-      recordedAt: Date.now(),
-    });
-    expect(box.pendingCount(owner)).toBe(1);
-  });
-
   it.each(['status', 'resolver', 'cancellation'] as const)(
     'read returns output when %s fails',
     async (failure) => {
@@ -486,60 +386,6 @@ describe('terminal lane read acknowledgment', () => {
       );
       expect(response.result).toBeDefined();
       expect(JSON.stringify(response.result)).toContain('output');
-    },
-  );
-
-  it.each(['resolver', 'cancellation'] as const)(
-    'wait processes entries when %s fails',
-    async (failure) => {
-      const info = { ...agent, agentId: `wait-failure-${failure}` };
-      const waitForAgents = jest.fn().mockResolvedValue({
-        mode: 'all',
-        timedOut: false,
-        cancelled: false,
-        waitedMs: 0,
-        entries: [{ agentId: info.agentId, state: 'exited', info }],
-      });
-      const read = jest.fn().mockResolvedValue({
-        agentId: info.agentId,
-        stdout: 'wait output',
-        stderr: '',
-        lineCount: 1,
-        totalLines: 1,
-        omittedLines: 0,
-        stdoutTotalLines: 1,
-        stderrTotalLines: 0,
-        truncated: false,
-      });
-      const resolveCallerParentId = jest.fn().mockImplementation(() => {
-        if (failure === 'resolver') throw new Error('resolver failed');
-        return 'dispatcher-parent';
-      });
-      if (failure === 'cancellation')
-        await reconcilePendingCompletionRead(
-          `${info.agentId}:${info.completedAt}`,
-          async () => {
-            throw new Error('cancel failed');
-          },
-        );
-      const deps = buildDeps({
-        ptahAPI: buildPtahAPIStub({
-          agent: { waitForAgents, read, resolveCallerParentId },
-        }),
-      });
-      const response = await handleMCPRequest(
-        makeRequest({
-          method: 'tools/call',
-          _callerSessionId: 'tab-alias',
-          params: {
-            name: 'ptah_agent_wait',
-            arguments: { agentIds: [info.agentId], timeoutSec: 0 },
-          },
-        }),
-        deps,
-      );
-      expect(response.result).toBeDefined();
-      expect(read).toHaveBeenCalled();
     },
   );
 });
@@ -1767,7 +1613,6 @@ describe('protocol-handlers › tools/list eager _meta marking', () => {
       'ptah_agent_message_status',
       'ptah_route_decide',
       'ptah_outcome_report',
-      'ptah_agent_wait',
     ]) {
       expect(isEager(tools.find((tool) => tool.name === name))).toBe(false);
     }
@@ -8827,7 +8672,7 @@ describe('protocol-handlers › agent status throttle and read window (TASK_2026
   const unchangedLine = (iso: string, status: string) =>
     `Status unchanged since ${iso} (${status}). Wait for <agent-lane-completed> instead of polling.`;
 
-  it('directs an ownerless lane to wait or keep checking status', async () => {
+  it('directs an ownerless lane to a bounded status re-check', async () => {
     const status = jest
       .fn()
       .mockResolvedValue(runningAgent({ parentSessionId: undefined }));
@@ -8836,7 +8681,9 @@ describe('protocol-handlers › agent status throttle and read window (TASK_2026
     h.clock.now = T0 + 1_000;
     expect(
       textOf(await h.call('ownerless-2', { _callerAgentId: 'child-1' })),
-    ).toContain('Use ptah_agent_wait or continue status checks.');
+    ).toContain(
+      'Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.',
+    );
   });
 
   it('answers a repeat status call for the same agent within 60 s with one line, and the full body again after 60 s', async () => {
@@ -9479,14 +9326,14 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       const apps = await list('apps');
       expect(await list('coding')).toEqual(coding);
       expect(await list('admin')).toEqual(coding);
-      // +3: agent_wait, run_check and HTTP-only run_check_wait. +1:
+      // +2: run_check and HTTP-only run_check_wait. +1:
       // ptah_session_handoff, always-on (TASK_2026_655). +1:
       // ptah_agent_message_control (P1-E). +1: ptah_agent_message_ack (P2-G).
       // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_*
       // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
       // ptah_grep); the five write tools are hidden from a
       // caller whose credential has no `cronWriteApproval`.
-      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
+      expect(coding).toHaveLength(hasIDECapabilities ? 80 : 77);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );

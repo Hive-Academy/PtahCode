@@ -118,6 +118,30 @@ describe('list-only CLI fallback and no-source CLIs', () => {
   });
 });
 describe('LaneLimitLookupService', () => {
+  it('honors remembered pool evidence until reset', async () => {
+    const now = Date.now();
+    const h = createHarness(async () => ({ ...snapshot(ANTIGRAVITY), ownerEvidence: [{ source: 'error-derived', observedAt: now, resetsAt: now + 60000, modelScope: 'claude-gpt' }] }));
+    const [claude, gemini] = await h.service.lookup([{ cli: 'antigravity', model: 'claude-opus-5-5-medium' }, { cli: 'antigravity', model: 'gemini-4-neon-high' }]);
+    expect(claude.state.state).toBe('at-limit');
+    expect(gemini.state.state).not.toBe('at-limit');
+  });
+
+  it('applies Antigravity grouped limits and remembered evidence to the matching pool', async () => {
+    const now = Date.now();
+    const windows: PlanLimitWindow[] = [{ key: 'other:agy-weekly', kind: 'weekly', label: 'Weekly', group: 'Claude and GPT models', used: { kind: 'percent', percent: 100 }, usedSource: 'provider-unofficial', resetsAt: now + 60000, observedAt: now }];
+    const h = createHarness(async () => snapshot(ANTIGRAVITY, windows));
+    const [claude, gemini] = await h.service.lookup([{ cli: 'antigravity', model: 'claude-opus-5-5-medium' }, { cli: 'antigravity', model: 'gemini-4-neon-high' }]);
+    expect(claude.state.state).toBe('at-limit');
+    expect(gemini.state.state).not.toBe('at-limit');
+  });
+  it('ignores unknown Antigravity groups for mapped pools', async () => {
+    const now = Date.now();
+    const windows: PlanLimitWindow[] = [{ key: 'other:agy-weekly', kind: 'weekly', label: 'Weekly', group: 'Image models', used: { kind: 'percent', percent: 100 }, usedSource: 'provider-unofficial', resetsAt: now + 60000, observedAt: now }];
+    const h = createHarness(async () => snapshot(ANTIGRAVITY, windows));
+    const [claude, gemini] = await h.service.lookup([{ cli: 'antigravity', model: 'claude-opus-5-5-medium' }, { cli: 'antigravity', model: 'gemini-4-neon-high' }]);
+    expect(claude.state.state).not.toBe('at-limit');
+    expect(gemini.state.state).not.toBe('at-limit');
+  });
   it('uses the real Grok owner for session reads and recorded limits', async () => {
     const grok = owner('grok', 'cli-store', 'a11c');
     const h = createHarness(async (target) => ({
@@ -135,21 +159,21 @@ describe('LaneLimitLookupService', () => {
     expect(result.snapshot).toMatchObject({ owner: grok, status: 'no-usage-source' });
   });
 
-  it('lists the Kimi CLI-store owner before a run without calling a usage reader', async () => {
+  it('reads the Kimi CLI-store owner through the plan-usage reader before a run', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     h.rules.resolveOwnerForLane.mockResolvedValue(KIMI);
 
     const [result] = await h.service.lookup([{ cli: 'kimi' }]);
 
     expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('kimi', undefined);
-    expect(result).toMatchObject({
-      lookup: 'ok',
-      owner: KIMI,
-      snapshot: { owner: KIMI, status: 'no-usage-source', windows: [] },
-    });
+    expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledWith(
+      { providerId: 'kimi', ownerRef: KIMI },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(result).toMatchObject({ lookup: 'ok', owner: KIMI });
+    expect(result.snapshot?.status).toBe('available');
     expect(h.rules.ownerForPtahCliKey).not.toHaveBeenCalled();
     expect(h.rules.lastLaneOwner).not.toHaveBeenCalled();
-    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
   });
   afterEach(() => {
     jest.useRealTimers();

@@ -37,8 +37,11 @@ export function renderSessionChildContract(
     `You work on branch ${input.branch} in the git worktree ${input.worktreePath}. ` +
       'Stay inside that worktree.',
     'You run unattended in your own tab; the user may also type there. ' +
-      'AskUserQuestion and plan mode are unavailable: decide, note the ' +
-      'assumption, and continue.',
+      'AskUserQuestion and plan approval (ExitPlanMode) are shown in the ' +
+      `tab of the parent session ${input.parentLabel}, named with this ` +
+      'session, and wait there for the user to answer; you can also enter ' +
+      'plan mode. If the parent is not live, AskUserQuestion is refused and ' +
+      'you must decide yourself, note the assumption, and continue.',
     PTAH_MCP_TOOL_GUIDANCE,
     'Report progress, decisions and blockers to the parent with ' +
       'ptah_agent_report. If a report is refused because the parent is not ' +

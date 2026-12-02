@@ -1,3 +1,5 @@
+import { GitHubReviewError } from '@ptah-extension/review-github';
+import { RepoIdentitySchema } from '@ptah-extension/review-contracts';
 import { Logger } from '@ptah-extension/vscode-core';
 import { CandidateFindingSchema, type IGitHubReviewPort } from '@ptah-extension/review-contracts';
 import { ReviewOrchestratorService, ReviewPollDisabledError } from './review-orchestrator.service';
@@ -77,6 +79,7 @@ function fixture(withStatuses = false) {
   const logger = Object.create(Logger.prototype) as Logger;
   jest.spyOn(logger, 'error').mockImplementation(() => undefined);
   jest.spyOn(logger, 'info').mockImplementation(() => undefined);
+  jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
   const worktree = Object.create(ReviewWorktreeService.prototype) as ReviewWorktreeService;
   const releaseSource = jest.spyOn(worktree, 'releaseSource').mockResolvedValue(true);
   const listAttemptSources = jest.spyOn(worktree, 'listAttemptSources').mockResolvedValue([]);
@@ -100,6 +103,141 @@ function fixture(withStatuses = false) {
 }
 
 describe('ReviewOrchestratorService', () => {
+  it('passes strict repository identities during thread sync', async () => {
+    const f = fixture();
+    jest.mocked(f.github.listOpenPulls).mockImplementation(async (repo) => {
+      RepoIdentitySchema.parse(repo);
+      return { items: [{ number: 1 }] as never, nextPage: null, etag: null, notModified: false };
+    });
+    jest.mocked(f.github.listOwnReviewsAndThreads).mockImplementation(async (repo) => {
+      RepoIdentitySchema.parse(repo);
+      return { items: [{ threads: [{ body: '<!-- ptah-review:finding:01ARZ3NDEKTSV4RRFFQ69G5FAV -->', resolved: true }] }] as never,
+        nextPage: null, etag: null, notModified: false };
+    });
+    jest.mocked(f.repository.syncFindingResolution).mockImplementation(async (repo) => {
+      RepoIdentitySchema.parse(repo);
+      return true;
+    });
+    expect(await f.coordinator.syncThreads()).toBe(1);
+    expect(f.repository.syncFindingResolution).toHaveBeenCalled();
+    expect(f.github.listOwnReviewsAndThreads).toHaveBeenCalled();
+    expect(f.logger.error).not.toHaveBeenCalled();
+  });
+  describe('guard failures', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('retries a transient network error and continues on the second pull', async () => {
+      const f = fixture();
+      const controller = new AbortController();
+      jest.mocked(f.github.getPull).mockRejectedValueOnce(new GitHubReviewError('http', 'GitHub request failed'));
+      f.contextRun.mockImplementationOnce(async () => { controller.abort(); return contextValue; });
+      const run = f.coordinator.drain('worker', Date.now() + 60_000, controller.signal);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(f.github.getPull).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1000);
+      await run;
+      expect(f.github.getPull).toHaveBeenCalledTimes(2);
+      expect(f.contextRun).toHaveBeenCalledTimes(1);
+      expect(f.logger.warn).toHaveBeenCalledTimes(1);
+      expect(f.logger.warn).toHaveBeenCalledWith('Review guard retry 1: http');
+      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['timeout', new GitHubReviewError('timeout', 'GitHub request timed out'), 'GitHub request timed out'],
+      ['http 503', new GitHubReviewError('http', 'GitHub request failed', undefined, 503), 'GitHub request failed'],
+    ])('exhausts two transient %s errors and records the last failure', async (_label, error, message) => {
+      const f = fixture();
+      const first = new GitHubReviewError('http', 'first failure');
+      jest.mocked(f.github.getPull).mockRejectedValueOnce(first).mockRejectedValueOnce(error);
+      const run = f.coordinator.drain('worker', Date.now() + 60_000);
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1000);
+      await run;
+      expect(f.github.getPull).toHaveBeenCalledTimes(2);
+      expect(f.logger.warn).toHaveBeenCalledTimes(1);
+      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'other', code: 'github-http', message });
+      expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'failed');
+    });
+
+    it.each([
+      [new GitHubReviewError('rate-limit', 'limited'), 'github-rate-limit'],
+      [new GitHubReviewError('authentication', 'authentication failed'), 'github-auth'],
+      [new GitHubReviewError('permission', 'permission denied'), 'github-auth'],
+      [new GitHubReviewError('http', 'not found', undefined, 404), 'github-http'],
+    ])('does not retry non-transient %s', async (error, code) => {
+      const f = fixture();
+      jest.mocked(f.github.getPull).mockRejectedValueOnce(error);
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      expect(f.github.getPull).toHaveBeenCalledTimes(1);
+      expect(f.logger.warn).not.toHaveBeenCalled();
+      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'other', code, message: error.message });
+    });
+
+    it('stops retrying when aborted during backoff', async () => {
+      const f = fixture();
+      const controller = new AbortController();
+      jest.mocked(f.github.getPull).mockRejectedValue(new GitHubReviewError('http', 'GitHub request failed'));
+      const run = f.coordinator.drain('worker', Date.now() + 60_000, controller.signal);
+      await jest.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await run;
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(f.github.getPull).toHaveBeenCalledTimes(1);
+      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+      // Shutdown leaves the partial attempt for resume rather than releasing it.
+      expect(f.release).not.toHaveBeenCalled();
+    });
+
+    it('stops an in-flight pull on abort without saving a failure', async () => {
+      const f = fixture();
+      const controller = new AbortController();
+      jest.mocked(f.github.getPull).mockImplementationOnce((_repo, _number, signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new GitHubReviewError('timeout', 'GitHub request aborted')));
+      }));
+      const run = f.coordinator.drain('worker', Date.now() + 60_000, controller.signal);
+      await jest.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await run;
+      expect(f.github.getPull).toHaveBeenCalledTimes(1);
+      expect(f.github.getPull).toHaveBeenCalledWith(claim.repo, claim.prNumber, controller.signal);
+      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+    });
+
+    it('records a guard failure after triage as other', async () => {
+      const f = fixture();
+      const pull = jest.mocked(f.github.getPull);
+      const normal = await pull(claim.repo, claim.prNumber);
+      pull.mockClear().mockResolvedValueOnce(normal).mockResolvedValueOnce(normal)
+        .mockRejectedValueOnce(new GitHubReviewError('http', 'not found', undefined, 404));
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      expect(f.triageRun).toHaveBeenCalled();
+      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'other', code: 'github-http', message: 'not found' });
+    });
+
+    it('restores the lanes stage after a successful guard', async () => {
+      const f = fixture();
+      f.lensRun.mockRejectedValueOnce(new Error('lane failed'));
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'lanes', code: 'lane-failed', message: 'lane failed' });
+    });
+
+    it.each(['UND_ERR_CONNECT_TIMEOUT', 'unsafe https://example.test/path'])('logs only a safe cause code: %s', async (causeCode) => {
+      const f = fixture();
+      const error = Object.assign(new GitHubReviewError('http', 'not found', undefined, 404), {
+        cause: Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('secret https://example.test/private'), { code: causeCode }) }),
+      });
+      jest.mocked(f.github.getPull).mockRejectedValueOnce(error);
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      const calls = jest.mocked(f.logger.error).mock.calls;
+      const context = calls[0][1];
+      if (causeCode === 'UND_ERR_CONNECT_TIMEOUT') expect(context).toEqual(expect.objectContaining({ causeCode }));
+      else expect(context).toEqual(expect.objectContaining({ causeCode: 'TypeError' }));
+      expect(JSON.stringify(calls)).not.toContain('https://example.test');
+      expect(JSON.stringify(calls)).not.toContain('secret');
+    });
+  });
   it('releases the source after lease release even when status completion throws', async () => {
     const f = fixture(true);
     f.finished.mockRejectedValueOnce(new Error('status unavailable'));

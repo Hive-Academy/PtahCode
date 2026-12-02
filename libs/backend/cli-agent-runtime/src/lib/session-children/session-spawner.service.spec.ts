@@ -1740,6 +1740,8 @@ describe('SessionSpawnerService.start — success', () => {
       writableRoot: WORKTREE,
       denyWindowMs: 30_000,
       ownerLabel: 'child session parser fix',
+      parentRoutingId: PARENT,
+      childLabel: `parser fix (${BRANCH})`,
     });
     expect(h.registrar.retainRoot).toHaveBeenCalledWith(WORKTREE);
 

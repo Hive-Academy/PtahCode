@@ -1583,6 +1583,20 @@ describe('CLI fallback service opt-in', () => {
   });
 });
 
+describe('Kimi reader registration', () => {
+  it('dispatches kimi targets to a registered reader that refuses a foreign CLI-store owner', async () => {
+    const h = harness();
+    const target = { providerId: 'kimi', ownerRef: quotaOwnerRefFromKey(
+      cliStoreOwnerKey('kimi', 'synthetic-not-this-machine')) };
+    const snapshot = await h.service.getOwnerSnapshot(target);
+    // The registered reader's owner guard ran (an unregistered provider reads
+    // provider-unsupported); the guard answers before any process could start.
+    expect(snapshot.status).toBe('service-unavailable');
+    expect(snapshot.windowSetEstablished).toBe(false);
+    expect(snapshot.windows).toEqual([]);
+  });
+});
+
 describe('service disposal of fallback runs', () => {
   it('reaps a running child', async () => {
     const h = harness();

@@ -37,6 +37,7 @@ import {
 import type { Logger } from '@ptah-extension/vscode-core';
 
 import {
+  DEFAULT_SESSION_MAX_TURNS,
   SdkQueryOptionsBuilder,
   withPhaseDelivery,
   getActiveProviderId,
@@ -1605,6 +1606,20 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     });
     expect(options.systemPrompt).toContain('WORKSPACE STYLE');
     expect(options.settings).not.toContain('outputStyle');
+  });
+
+  // TASK_2026_2378 D1: the turn cap is its own setting; maxTokens never feeds it.
+  it.each([
+    [{}, DEFAULT_SESSION_MAX_TURNS],
+    [{ maxTokens: 200_000 }, DEFAULT_SESSION_MAX_TURNS],
+    [{ maxTurns: 42, maxTokens: 200_000 }, 42],
+  ])('caps turns from maxTurns, not maxTokens (%#)', async (extra, expected) => {
+    const input = fullPromptInput();
+    const { options } = await makeBuilderForPrepend(emptyInjector()).build({
+      ...input,
+      sessionConfig: { ...input.sessionConfig, ...extra },
+    });
+    expect(options.maxTurns).toBe(expected);
   });
 
   it.each([

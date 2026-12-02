@@ -1989,6 +1989,23 @@ describe('AnalyzeSkillsPage', () => {
       section: 'setup',
     });
 
+    // 4b. #1586: the retired kimi-code id names its replacement instead of "no longer offered".
+    setupStateResponse = {
+      kind: 'invalid',
+      source: 'setup',
+      provider: 'kimi-code',
+      model: 'm1',
+      cause: 'provider-unknown',
+    };
+    fixture.componentInstance.retry();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(
+      element.querySelector('[data-testid="setup-model-blocked"]')?.textContent,
+    ).toContain(
+      'Setup uses kimi-code, a retired provider id. Its replacement, Kimi Code, runs only as a chat provider, which Setup cannot use. Choose another provider.',
+    );
+
     // 5. Blocked Re-run (provider-unavailable -> Retry re-runs F27 guard + request)
     setupStateResponse = {
       kind: 'unavailable',

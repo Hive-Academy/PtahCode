@@ -71,6 +71,7 @@ import {
 } from './readers/codex-plan-usage.reader';
 import { disposeFallbackRuns } from './readers/fallback-usage.runner';
 import { createAntigravityCliUsageReader } from './readers/antigravity-cli-usage.source';
+import { createKimiCliUsageReader } from './readers/kimi-cli-usage.source';
 import { createOllamaCloudPlanUsageReader } from './readers/ollama-cloud-plan-usage.reader';
 import { createOpenCodeLocalUsageReader } from './readers/opencode-local-usage.reader';
 import { createOpenCodeGoPlanUsageReader } from './readers/opencode-go-plan-usage.reader';
@@ -95,6 +96,7 @@ const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   'openai-codex': 'provider-api',
   'ollama-cloud': 'provider-api',
   antigravity: 'cli-command',
+  kimi: 'provider-cli',
   opencode: 'local-state',
   'opencode-go': 'provider-api',
   'opencode-zen': 'local-state',
@@ -254,6 +256,7 @@ export class PlanUsageService {
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
       antigravity: createAntigravityCliUsageReader(logger, now),
+      kimi: createKimiCliUsageReader(logger, now),
       opencode: createOpenCodeLocalUsageReader(logger, now),
       'opencode-go': createOpenCodeGoPlanUsageReader(now),
       'opencode-zen': createOpenCodeLocalUsageReader(logger, now),

@@ -29,6 +29,7 @@ import {
   CONNECTED_OVERLAY_POLICY,
   registerConnectedChild,
 } from '../../overlays/shared/overlay-positions';
+import { PtahOverlayFirstPaintDirective } from '../../overlays/shared/overlay-first-paint';
 import { PtahFieldControlRef } from '../../surfaces/field-control-ref';
 import { PtahSelectIconDirective } from './rich-select-icon.directive';
 import {
@@ -65,7 +66,7 @@ const PANEL_MOVES = new Map<string, ActiveMove>([
 @Component({
   selector: 'ptah-select',
   standalone: true,
-  imports: [NgTemplateOutlet, CdkConnectedOverlay],
+  imports: [NgTemplateOutlet, CdkConnectedOverlay, PtahOverlayFirstPaintDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   providers: [
     { provide: PtahFieldControlRef, useExisting: forwardRef(() => PtahRichSelectComponent) },
@@ -136,6 +137,7 @@ export class PtahRichSelectComponent<T = unknown>
   protected readonly overlayPolicy = CONNECTED_OVERLAY_POLICY;
   protected readonly overlayPositions = connectedPopoverPositions('bottom-start', 6);
   private originResize?: ResizeObserver;
+  private panelResize?: ResizeObserver;
   private unregisterChild?: () => void;
   private owned?: OwnedOverlayRegistration;
   private stopScroll?: () => void;
@@ -368,9 +370,17 @@ export class PtahRichSelectComponent<T = unknown>
     }
     afterNextRender(() => {
       if (!this.open()) return;
-      this.owned?.attachPanel(this.panelRef()?.nativeElement ?? null);
+      const panel = this.panelRef()?.nativeElement ?? null;
+      this.owned?.attachPanel(panel);
       this.searchRef()?.nativeElement.focus();
       this.scrollActive();
+      // The panel's own content (async icons, measured group heights) can still
+      // grow or shrink after this first layout. Reposition on that change too,
+      // not only on the origin's size or the viewport's scroll.
+      if (panel && typeof ResizeObserver !== 'undefined') {
+        this.panelResize = new ResizeObserver(() => ref.updatePosition());
+        this.panelResize.observe(panel, { box: 'border-box' });
+      }
     }, { injector: this.injector });
   }
 
@@ -380,12 +390,15 @@ export class PtahRichSelectComponent<T = unknown>
     this.unregisterChild = undefined;
     this.originResize?.disconnect();
     this.originResize = undefined;
+    this.panelResize?.disconnect();
+    this.panelResize = undefined;
     this.close(false);
   }
 
   ngOnDestroy(): void {
     clearTimeout(this.typeTimer);
     this.originResize?.disconnect();
+    this.panelResize?.disconnect();
     this.releaseOverlayWatch();
     this.unregisterChild?.();
   }

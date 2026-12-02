@@ -285,7 +285,7 @@ export interface EffectiveLanePolicy {
 }
 
 export interface LaneSpawnPolicyRefusal {
-  readonly code: 'UNSUPPORTED_LANE_POLICY';
+  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT';
   readonly field: 'permission' | 'network' | 'combination';
   readonly cli: CliType | 'ptah-cli';
   readonly requested: EffectiveLanePolicy;

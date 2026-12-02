@@ -74,6 +74,7 @@ import {
   OUTCOME_ROUTING_SOURCES,
   OUTCOME_TASK_KINDS,
   classifyLaneState,
+  laneDeliverablesPlanRefusal,
   laneFamilyOf,
 } from '@ptah-extension/shared';
 
@@ -360,6 +361,25 @@ function assertEffort(effort: unknown): void {
   }
 }
 
+/**
+ * `permission: 'plan'` combined with declared `deliverables` at the
+ * `execute_code` boundary: the same refusal and message the MCP spawn
+ * schema applies (`laneDeliverablesPlanRefusal`), so both surfaces refuse
+ * the same combination identically. This only sees the raw spawn request;
+ * a lane whose EFFECTIVE permission resolves to `plan` through a saved
+ * default or a parent ceiling is caught later, once resolved, by the same
+ * shared function in `AgentProcessManager`'s spawn pipeline.
+ */
+function assertPlanDeliverables(request: UntypedSpawnRequest): void {
+  const refusal = laneDeliverablesPlanRefusal({
+    permission: request.permission,
+    deliverables: request.deliverables,
+  });
+  if (refusal !== undefined) {
+    throw new Error(`ptah.agent.spawn: ${refusal} The agent was not spawned.`);
+  }
+}
+
 function assertOutcomeField(
   field: 'taskKind' | 'routingSource',
   value: unknown,
@@ -377,7 +397,7 @@ function assertOutcomeField(
  * Build the agent namespace for ptah.agent.*
  */
 const NO_PARENT_NOTICE =
-  'External completion: check the next tool result for a Completion ID block, or call ptah_agent_wait to wait. Use ptah_agent_status / ptah_agent_read.';
+  'External completion: check the next tool result for a Completion ID block, or re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.';
 
 const resolvedSkillsSchema = z.array(
   z
@@ -444,6 +464,7 @@ export function buildAgentNamespace(
       try {
         if (request.phase) parsePhaseDispatch(request.phase);
         assertEffort(request.effort);
+        assertPlanDeliverables(request);
         assertOutcomeField('taskKind', request.taskKind, OUTCOME_TASK_KINDS);
         assertOutcomeField(
           'routingSource',
@@ -519,7 +540,7 @@ export function buildAgentNamespace(
             parentSessionId: undefined,
             notice: getAuthenticatedExternalOwner()?.exclusive
               ? NO_PARENT_NOTICE
-              : 'No parent session or exclusive external owner: completion delivery is unavailable. Use ptah_agent_wait / ptah_agent_status / ptah_agent_read.',
+              : 'No parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.',
           };
         };
         let roleDefinition: AgentRoleDefinition | undefined;
@@ -848,6 +869,12 @@ export function buildAgentNamespace(
     },
 
     read: async (agentId, tail?, offset?) => {
+      // getStatus() already refuses an agent that exists but belongs to
+      // another workspace (and an unknown id) with the same clear message.
+      // readOutput() itself has no such check: without this, a caller
+      // recommended to fall back to a read (there is no completion push)
+      // could read another workspace's stdout/stderr.
+      agentProcessManager.getStatus(agentId);
       return agentProcessManager.readOutput(agentId, tail, offset);
     },
 

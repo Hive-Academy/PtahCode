@@ -596,7 +596,7 @@ WAITING (event-driven, no polling; a wait cannot outlast execute_code's own time
 - waitForAgents(agentIds, 'any'|'all', timeoutMs) - Block until any/all lanes end
   returns: { mode, timedOut, waitedMs, entries: [{ agentId, state, info? }] }
   state: 'exited'|'running'|'not_found'|'other_workspace'. A timeout is a partial
-  result, not an error. Outside execute_code, prefer the ptah_agent_wait tool.
+  result, not an error. Outside execute_code, use ptah_agent_status / ptah_agent_read with a bounded re-check instead.
 
 EXAMPLE:
   const [agent] = (await ptah.agent.list()).filter((a) => a.installed);

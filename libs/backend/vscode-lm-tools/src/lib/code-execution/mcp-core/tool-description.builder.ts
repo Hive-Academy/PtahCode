@@ -648,7 +648,7 @@ export function buildInspectTool(): MCPToolDefinition {
               op: { type: 'string', enum: ['read', 'grep', 'list', 'git'] },
               file: { type: 'string' }, name: { type: 'string' }, startLine: { type: 'integer', minimum: 1 }, endLine: { type: 'integer', minimum: 1 }, maxLines: { type: 'integer', minimum: 1 },
               pattern: { type: 'string' }, path: { type: 'string' }, glob: { type: 'string' }, maxMatches: { type: 'integer', minimum: 1 }, includeIgnored: { type: 'boolean' }, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, context: { type: 'integer', minimum: 0, maximum: 5 }, limit: { type: 'integer', minimum: 1 },
-              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: '^(?!-)[A-Za-z0-9._/-]{1,200}$' },
+              action: { type: 'string', enum: ['status', 'diff_stat', 'log', 'branch'] }, base: { type: 'string', pattern: '^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$' },
             }, required: ['op'], additionalProperties: true,
           },
         },
@@ -814,7 +814,7 @@ export function buildAgentSpawnTool({
     description:
       `Spawn an independent headless lane for a task. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: the cli enum lists supported adapters, not installed agents; choose a listed system CLI or ptahCliId. ` +
       'Declare every required file in deliverables so completion verifies it was written. Spawn is asynchronous: continue work, then use the completion signal or ' +
-      `${transport === 'stdio' ? 'agent_wait' : 'ptah_agent_wait'}; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
+      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
       'Resume with resume_session_id. modelTier selects capability tier; model is a CLI-specific model ID. Follow the agent-lanes skill for the full lane contract.',
     inputSchema: {
       type: 'object',
@@ -880,7 +880,10 @@ export function buildAgentSpawnTool({
         permission: {
           type: 'string',
           enum: ['plan', 'ask', 'auto-edit', 'yolo'],
-          description: 'Requested permission mode; unsupported modes are refused.',
+          description:
+            'Requested permission mode; unsupported modes are refused. Omit it to inherit the ' +
+            'calling session\'s own level, including full auto. While that session runs full auto ' +
+            '(yolo), "ask" is refused: nobody is watching for the lane prompt it would raise.',
         },
         network: {
           type: 'string',

@@ -756,16 +756,18 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     expect(h.owners.ownerForCliStore).not.toHaveBeenCalled();
   });
 
-  it('lists the main Kimi CLI-store account with no usage source (TASK_2026_2350_e21a)', async () => {
+  it('lists the main Kimi CLI-store account as a usage read target (TASK_2026_2350_e21a)', async () => {
     const h = createHarness(THIRD_PARTY('kimi-cli'));
     h.owners.ownerForCliStore.mockReturnValue(KIMI);
 
     const [first] = await h.service.discoverTargets({});
 
-    expect(first).toMatchObject({
-      kind: 'known',
-      origin: 'selected-provider',
-      snapshot: { owner: KIMI, status: 'no-usage-source', windows: [] },
+    expect(first).toEqual(
+      expect.objectContaining({ kind: 'read', origin: 'selected-provider' }),
+    );
+    expect(first?.kind === 'read' && first.target).toEqual({
+      providerId: 'kimi',
+      ownerRef: KIMI,
     });
     expect(h.owners.ownerForCliStore).toHaveBeenCalledWith('kimi');
     expect(ownerKeyOf(first)).toBe(KIMI.key);

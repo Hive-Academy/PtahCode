@@ -17,6 +17,7 @@ import { OverlayModule, ConnectedPosition } from '@angular/cdk/overlay';
 import { ActiveDescendantKeyManager } from '@angular/cdk/a11y';
 import { NgTemplateOutlet } from '@angular/common';
 import { OptionComponent } from '../option/option.component';
+import { PtahOverlayFirstPaintDirective } from '../../overlays/shared/overlay-first-paint';
 import { AUTOCOMPLETE_POSITIONS } from '../../overlays/shared/overlay-positions';
 
 /**
@@ -55,7 +56,7 @@ import { AUTOCOMPLETE_POSITIONS } from '../../overlays/shared/overlay-positions'
   selector: 'ptah-autocomplete',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [OverlayModule, OptionComponent, NgTemplateOutlet],
+  imports: [OverlayModule, OptionComponent, NgTemplateOutlet, PtahOverlayFirstPaintDirective],
   template: `
     <div cdkOverlayOrigin #inputOrigin="cdkOverlayOrigin">
       <ng-content select="[autocompleteInput]" />

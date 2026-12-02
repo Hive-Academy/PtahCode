@@ -1,5 +1,27 @@
 import type { ProvidersConnection } from '@ptah-extension/core';
+import { isProviderSessionProviderId } from '@ptah-extension/shared';
 import type { NativeTab } from '@ptah-extension/ui';
+
+/**
+ * The CLI whose login a CLI-auth connection uses. A provider-session connection (Kimi Code,
+ * GitHub Copilot, Antigravity) signs in through its own CLI, not the Claude CLI (#1587).
+ */
+export function cliLoginName(connection: Pick<ProvidersConnection, 'id' | 'name'>): string {
+  return isProviderSessionProviderId(connection.id) ? `${connection.name} CLI` : 'Claude CLI';
+}
+
+/**
+ * Models & Tiers note for a connection with no tier mapping. A provider-session CLI runs on the
+ * model chosen in its own CLI; Ptah has no model control for it yet (#1587).
+ */
+export function nativeModelsNote(connection: Pick<ProvidersConnection, 'id' | 'name'>): string {
+  if (isProviderSessionProviderId(connection.id)) {
+    return `${connection.name} uses the model selected in the ${connection.name} CLI. Ptah cannot map model ` +
+      `tiers for this connection yet.`;
+  }
+  return `${connection.name} uses Claude's own model defaults, so there are no tiers to map here. Choose the ` +
+    `main agent's model on the Main agent card.`;
+}
 
 /**
  * What a connection is, for the connection drawer (design-spec §2.3). Derived only from

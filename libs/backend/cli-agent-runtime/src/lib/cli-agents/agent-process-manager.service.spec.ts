@@ -127,6 +127,7 @@ import {
   countNewlines,
 } from './agent-process-manager-helpers';
 import { CliDetectionService } from './cli-detection.service';
+import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
 import { AgentMessageRouter } from './agent-message-router.service';
 import { createLaneBudget } from './lane-budget-deadline';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
@@ -1118,6 +1119,53 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.readOutput(ticket.agentId).stderr).toContain('launch failed');
       expect(exited).toHaveBeenCalledTimes(1);
       expect(laneCompletion.signal).toHaveBeenCalledTimes(1);
+      expect(() => manager.beginSpawn(request)).not.toThrow();
+    });
+
+    it.each([
+      ['directly', () => new CodexLaneResumeIdentityError()],
+      [
+        'through its cause chain',
+        () => new Error('spawn failed', { cause: new CodexLaneResumeIdentityError() }),
+      ],
+    ])(
+      'sends a failed completion for a resume identity refusal after the spawn replied (%s)',
+      async (_label, makeError) => {
+        const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+        const ticket = manager.beginSpawn(request);
+        const refusal = makeError();
+        sdkAdapter.runSdk.mockRejectedValueOnce(refusal);
+        manager.markSpawnReplied(ticket);
+        const exited = jest.fn();
+        manager.events.on('agent:exited', exited);
+        await expect(manager.executeSpawn(ticket, request)).rejects.toBe(refusal);
+        expect(manager.findAgentInfo(ticket.agentId)?.status).toBe('failed');
+        expect(exited).toHaveBeenCalledTimes(1);
+        // The caller already got an acknowledgement (not the refusal itself),
+        // so a push-only parent needs this completion signal to learn the
+        // lane never ran a turn.
+        expect(laneCompletion.signal).toHaveBeenCalledTimes(1);
+        expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+          status: 'failed',
+          agentId: ticket.agentId,
+        });
+        expect(() => manager.beginSpawn(request)).not.toThrow();
+      },
+    );
+
+    it('sends no completion for a resume identity refusal before the spawn replied', async () => {
+      const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
+      const ticket = manager.beginSpawn(request);
+      const refusal = new CodexLaneResumeIdentityError();
+      sdkAdapter.runSdk.mockRejectedValueOnce(refusal);
+      const exited = jest.fn();
+      manager.events.on('agent:exited', exited);
+      // No markSpawnReplied(ticket): the caller's ptah_agent_spawn call is
+      // still pending and will receive this rejection directly.
+      await expect(manager.executeSpawn(ticket, request)).rejects.toBe(refusal);
+      expect(manager.findAgentInfo(ticket.agentId)).toBeUndefined();
+      expect(exited).not.toHaveBeenCalled();
+      expect(laneCompletion.signal).not.toHaveBeenCalled();
       expect(() => manager.beginSpawn(request)).not.toThrow();
     });
 
@@ -2494,6 +2542,33 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(lastRunSdkCall()).toMatchObject({ permission, permissionSource: 'spawn' });
       },
     );
+
+    it('refuses deliverables when a saved default resolves the effective permission to plan', async () => {
+      // The spawn request itself never says `permission: 'plan'` — only a
+      // saved lane default does. The MCP schema and execute_code refusals
+      // only see the raw request, so this is the one place that catches it.
+      useAdapter('codex');
+      setupVscodeConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
+      await expect(manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        deliverables: ['report.md'],
+      })).rejects.toThrow(/permission "plan" refuses writes/);
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+    });
+
+    it('allows deliverables when the effective permission resolves to something other than plan', async () => {
+      useAdapter('codex');
+      setupVscodeConfig({ cliLaneDefaults: { codex: { permission: 'auto-edit', network: 'deny' } } });
+      await expect(manager.spawn({
+        task: 'Task',
+        cli: 'codex',
+        workingDirectory: '/workspace/root',
+        deliverables: ['report.md'],
+      })).resolves.toBeDefined();
+      expect(sdkAdapter.runSdk).toHaveBeenCalled();
+    });
 
     it('resolves the lane manifest with the spawn permission (M1)', async () => {
       useAdapter('claude');
@@ -4212,6 +4287,19 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
 
     it('carries the declared deliverables onto the record', async () => {
+      // The default fixture manifest supports only 'plan', which refuses
+      // writes; give it a writable mode too so a declared deliverable can
+      // resolve to something other than 'plan' by default.
+      const base = sdkAdapter.capabilities();
+      Object.assign(sdkAdapter, {
+        capabilities: jest.fn().mockReturnValue({
+          ...base,
+          permissionModes: {
+            ...base.permissionModes,
+            'auto-edit': { state: 'supported', nativeMode: 'workspace-write', networkModes: ['allow'] },
+          },
+        }),
+      });
       await manager.spawn({
         task: 'Task',
         cli: 'codex',
@@ -4816,6 +4904,31 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(emptyId)).toHaveProperty('modelScope', null);
     });
 
+    it('does not classify a quota notice quoted in successful output', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, { onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; } });
+      laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+      const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+      emit?.({ type: 'text', content: 'The log said: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h0m0s.' });
+      sdkControls.resolve(0);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'completed' });
+      expect(manager.getStatus(agentId)).toMatchObject({ failureKind: undefined });
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it('records an exit-zero Antigravity quota message for its model pool', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, { onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; } });
+      laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+      const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+      emit?.({ type: 'text', content: '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 123h26m56s.\n' });
+      sdkControls.resolve(0);
+      await settle();
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', failureKind: 'quota', stopReason: 'usage-limit', stopResetAt: expect.any(Number) });
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(antigravityAccount, expect.objectContaining({ modelScope: 'claude-gpt', resetsAt: expect.any(Number) }));
+    });
+
     it('classifies a quota failure from the output tail and files owner evidence (F35)', async () => {
       laneOwners.ownerForLane.mockReturnValue(codexAccount);
       const agentId = await spawnLane('codex');
@@ -4998,7 +5111,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       expect(planLimits.recordSuccess).toHaveBeenCalledWith({
         ownerKey: antigravityStore.key,
-        modelScopes: ['claude-sonnet-4.5'],
+        // Its pool too: Antigravity quota evidence is filed per pool.
+        modelScopes: ['claude-sonnet-4.5', 'claude-gpt'],
         billing: 'plan',
         observedAt: expect.any(Number),
       });

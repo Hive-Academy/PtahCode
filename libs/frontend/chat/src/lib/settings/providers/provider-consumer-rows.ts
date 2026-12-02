@@ -1,6 +1,8 @@
 import {
   PROVIDER_SESSION_PROVIDER_IDS,
   getAnthropicProvider,
+  retiredProviderSuccessor,
+  unknownSetupProviderDetail,
   type ProviderModelTier,
   type SetupPairState,
 } from '@ptah-extension/shared';
@@ -71,7 +73,8 @@ export function formatProviderDisplayName(id: string): string {
 /**
  * Providers the Memory curator cannot run on. The backend refuses `openai-codex` for SDK-internal queries such as
  * curation (`libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts:165-167`, `codexNativeRuntimeRequired`):
- * Codex runs only through its native runtime. The picker hides it and readiness blocks a save.
+ * Codex runs only through its native runtime. The picker lists it disabled ("not supported here") and readiness
+ * blocks a save.
  */
 export const CURATOR_UNSUPPORTED_PROVIDER_IDS = [
   'openai-codex',
@@ -124,7 +127,7 @@ export interface BackgroundConsumerRow {
   readonly loaded: boolean;
   /** Which state-service section a retry re-reads. */
   readonly retryKey: 'setup' | 'memory' | 'enhancement';
-  /** Provider ids this role cannot run on: hidden in its picker and blocked by `providerReadiness`. */
+  /** Provider ids this role cannot run on: listed disabled in its picker and blocked by `providerReadiness`. */
   readonly unsupportedProviders: readonly string[];
 }
 
@@ -429,7 +432,7 @@ export function setupModelIssue(state: SetupPairState | undefined): {
     cause === 'provider-missing'
       ? 'has no provider selected'
       : cause === 'provider-unknown'
-        ? `uses ${name}, a provider that is no longer offered`
+        ? unknownSetupProviderDetail(provider, name)
         : `uses ${name}, which Setup cannot run. Choose Claude or another Anthropic-compatible provider`;
   return {
     message: `${subject} ${problem}.`,
@@ -474,6 +477,7 @@ export function providerReadiness(
   providers: readonly ProviderRouteStatus[],
   hasActiveProvider: boolean,
   unsupportedProviders: readonly string[] = [],
+  roleName = 'This role',
 ): ProviderReadiness | null {
   if (!provider) {
     return hasActiveProvider
@@ -486,9 +490,21 @@ export function providerReadiness(
         };
   }
   const name = formatProviderDisplayName(provider);
+  // A retired id (#1586) has no connection to set up: name its replacement and offer no setup action.
+  const successor = retiredProviderSuccessor(provider);
+  if (successor) {
+    return {
+      message: successor.providerSession
+        ? `${provider} is a retired provider id. ${roleName} cannot run on its replacement, ${successor.name}. Choose another provider.`
+        : `${provider} is a retired provider id. Choose ${successor.name} or another provider.`,
+      setupProviderId: null,
+      providerDisplayName: name,
+      blocking: true,
+    };
+  }
   if (unsupportedProviders.includes(provider)) {
     return {
-      message: `Memory curation cannot run on ${name}. Choose another provider.`,
+      message: `${roleName} cannot run on ${name}. Choose another provider.`,
       setupProviderId: null,
       providerDisplayName: name,
       blocking: true,

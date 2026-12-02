@@ -50,7 +50,6 @@ export {
   buildMcpAgentReportTool,
   buildMcpAgentStopTool,
   buildMcpAgentListTool,
-  buildMcpAgentWaitTool,
   buildMcpRunCheckTool,
   buildMcpRouteDecideTool,
   buildMcpOutcomeReportTool,

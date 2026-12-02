@@ -45,6 +45,7 @@ import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
 import { laneAccountFields } from '../lane-resume-gate';
 import type { LaneOwnerResolver } from './lane-owner.resolver';
 import { planOwnerRead, snapshotWithoutRead } from './plan-owner-read';
+import { antigravityGroupPool, antigravityModelPool } from './antigravity-pool';
 
 /**
  * The route fingerprint a lane's owner is remembered under: `undefined` for
@@ -140,7 +141,7 @@ type LaneOutcome =
   | { readonly kind: 'read'; readonly read: LaneRead }
   | { readonly kind: 'missed'; readonly failure: LaneLookupFailure };
 
-const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok', 'kimi']);
+const NO_USAGE_SOURCE_CLIS: ReadonlySet<CliType> = new Set(['copilot', 'cursor', 'pi', 'grok']);
 
 const TIMED_OUT: LaneOutcome = { kind: 'missed', failure: 'timed-out' };
 const CANCELLED: LaneOutcome = { kind: 'missed', failure: 'failed' };
@@ -309,13 +310,22 @@ export class LaneLimitLookupService {
       };
     }
     const { owner, snapshot } = outcome.read;
+    const scopedSnapshot = row.cli === 'antigravity' && snapshot
+      ? { ...snapshot, windows: snapshot.windows.map((window) => {
+          const modelScope = antigravityGroupPool(window.group);
+          return modelScope ? { ...window, modelScope } : window.group ? { ...window, modelScope: `unmapped:${window.group}` } : window;
+        }) }
+      : snapshot;
+    const modelScope = row.cli === 'antigravity'
+      ? antigravityModelPool(row.model ?? row.modelScope)
+      : row.modelScope;
     return {
       row,
       lookup: owner ? 'ok' : 'no-owner',
       ...(owner && { owner }),
       ...(snapshot && { snapshot }),
       state: classifyLaneState(
-        snapshot ? applicableLimits(snapshot, row.modelScope) : undefined,
+        scopedSnapshot ? applicableLimits(scopedSnapshot, modelScope) : undefined,
         ctx,
       ),
     };

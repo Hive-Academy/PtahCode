@@ -19,7 +19,8 @@ after `/session-handoff` (for example a context-usage figure) is context only, n
   running to the new session: from then on their `ptah_agent_report`, `<agent-lane-completed>`
   signal and completion notice go to the new session, which can also use `ptah_session_status`
   and `ptah_session_read` on the children. Waiting here only spends paid turns in this full
-  context; `ptah_agent_wait` returns after at most 45 s per call. Never poll.
+  context; re-check with `ptah_agent_status` / `ptah_agent_read` at most 5 times, each at
+  least 60 s apart, instead. Never poll.
 - Subagents (Task tool) are the exception: they live inside this session and end with it. Let a
   foreground subagent finish its step, or record it as lost.
 - Record and continue: anything still running, or waiting on a permission or other outside input

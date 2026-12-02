@@ -61,6 +61,7 @@ import {
   type SpawnCheckProcess,
 } from '../mcp-core/run-check.tool';
 import { RunCheckArgsSchema } from '../mcp-core/wait-tools-args.schema';
+import { getRequestAbortSignal } from '../mcp-core/mcp-request-context';
 
 function makeLogger(): Logger {
   return {
@@ -161,7 +162,7 @@ describe('StdioMcpServerService', () => {
   });
 
   describe('handleToolsList', () => {
-    it('returns exactly the 13 MVP tool definitions with MCP-wire names', () => {
+    it('returns exactly the 12 MVP tool definitions with MCP-wire names', () => {
       const { svc } = makeService();
       const req = makeRequest({ method: 'tools/list' });
       const resp = svc.handleToolsList(req);
@@ -175,13 +176,12 @@ describe('StdioMcpServerService', () => {
         'agent_report',
         'agent_stop',
         'agent_list',
-        'agent_wait',
         'run_check',
         'route_decide',
         'outcome_report',
         'session_submit',
       ]);
-      expect(tools).toHaveLength(13);
+      expect(tools).toHaveLength(12);
       expect(tools.every((t) => !t.name.startsWith('ptah_'))).toBe(true);
       expect(
         (
@@ -202,12 +202,12 @@ describe('StdioMcpServerService', () => {
       expect(tools.map((t) => t.name)).toEqual(['agent_spawn', 'agent_list']);
     });
 
-    it('ignores an empty allowedTools array (returns all 13 tools)', () => {
+    it('ignores an empty allowedTools array (returns all 12 tools)', () => {
       const { svc } = makeService();
       const req = makeRequest({ method: 'tools/list' });
       const resp = svc.handleToolsList(req, []);
       const tools = (resp.result as { tools: { name: string }[] }).tools;
-      expect(tools).toHaveLength(13);
+      expect(tools).toHaveLength(12);
     });
 
     it('declares each served tool’s result ceiling in _meta (review r3: R3-06)', () => {
@@ -233,7 +233,6 @@ describe('StdioMcpServerService', () => {
         agent_report: 8000,
         agent_stop: 8000,
         agent_list: 8000,
-        agent_wait: 8000,
         run_check: 8000,
         route_decide: 64000,
         outcome_report: 8000,
@@ -1176,47 +1175,24 @@ describe('StdioTransport', () => {
  * call in flight and kills every live `run_check` tree (Task 10.2).
  */
 describe('StdioMcpServerService request abort and dispose', () => {
-  /** An `agent_wait` whose manager only returns when its signal fires. */
+  /**
+   * An `agent_list` whose manager only returns when the call's abort signal
+   * fires. The service binds that signal into the request context.
+   */
   function waitUntilAborted(): {
     agentApi: Partial<PtahAPI['agent']>;
     seen: () => AbortSignal | undefined;
   } {
     let seen: AbortSignal | undefined;
-    const waitForAgents = jest.fn(
-      (
-        ids: readonly string[],
-        mode: 'all' | 'any',
-        _timeoutMs: number,
-        signal?: AbortSignal,
-      ) =>
+    const list = jest.fn(
+      () =>
         new Promise((resolve) => {
-          seen = signal;
-          signal?.addEventListener(
-            'abort',
-            () =>
-              resolve({
-                mode,
-                timedOut: false,
-                cancelled: true,
-                waitedMs: 1,
-                entries: ids.map((agentId) => ({
-                  agentId,
-                  state: 'running',
-                  info: {
-                    agentId,
-                    cli: 'codex',
-                    status: 'running',
-                    task: 't',
-                    startedAt: '2026-05-24T00:00:00Z',
-                  },
-                })),
-              }),
-            { once: true },
-          );
+          seen = getRequestAbortSignal();
+          seen?.addEventListener('abort', () => resolve([]), { once: true });
         }),
     );
     return {
-      agentApi: { waitForAgents } as unknown as Partial<PtahAPI['agent']>,
+      agentApi: { list } as unknown as Partial<PtahAPI['agent']>,
       seen: () => seen,
     };
   }
@@ -1224,7 +1200,7 @@ describe('StdioMcpServerService request abort and dispose', () => {
   function waitCall(id: string | number): MCPRequest {
     return makeRequest({
       id,
-      params: { name: 'agent_wait', arguments: { agentIds: ['a-1'] } },
+      params: { name: 'agent_list', arguments: {} },
     });
   }
 
@@ -1236,7 +1212,7 @@ describe('StdioMcpServerService request abort and dispose', () => {
     expect(seen()).toBeInstanceOf(AbortSignal);
   }
 
-  it('aborts the agent_wait whose id the peer cancels, not the session-submit handler', async () => {
+  it('aborts the call whose id the peer cancels, not the session-submit handler', async () => {
     const wait = waitUntilAborted();
     const { svc } = makeService(wait.agentApi);
     const handler: jest.Mocked<ISessionSubmitHandler> = {
@@ -1339,10 +1315,7 @@ describe('StdioMcpServerService request abort and dispose', () => {
     await svc.handleCancelled({ requestId: 'dup-1' });
     expect(firstSignal?.aborted).toBe(true);
     const resp = await first;
-    expect(
-      (resp.result as { structuredContent: { cancelled: boolean } })
-        .structuredContent.cancelled,
-    ).toBe(true);
+    expect(svc.wasCancelledByPeer(resp)).toBe(true);
   });
 
   it('accepts an id again once the call that used it has settled', async () => {

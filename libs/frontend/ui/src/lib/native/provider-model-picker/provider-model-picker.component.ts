@@ -101,6 +101,8 @@ export interface ProviderIdentityOption {
 interface ProviderOption {
   readonly id: string;
   readonly name: string;
+  /** Shown but not selectable: a provider this consumer cannot run on. */
+  readonly disabled?: boolean;
 }
 
 const INHERIT_PROVIDER_LABEL = 'Active provider (default)';
@@ -229,6 +231,7 @@ function buildDefaultModelLabel(
                   <option
                     [value]="opt.id"
                     [selected]="opt.id === selectedProvider()"
+                    [disabled]="opt.disabled === true"
                   >
                     {{ opt.name }}
                   </option>
@@ -492,12 +495,14 @@ export class ProviderModelPickerComponent implements OnDestroy {
   });
 
   /**
-   * Provider ids this consumer cannot run on. They are dropped from the
-   * registry and supplied options, so they cannot be chosen. The one
-   * exception is the provider currently pinned by the inputs: hiding it
-   * would make the control misreport its own configuration, so it stays,
-   * labelled with {@link EXCLUDED_PROVIDER_SUFFIX}. The host is responsible
-   * for blocking a save of that value. Default `[]` excludes nothing.
+   * Provider ids this consumer cannot run on. They stay listed, labelled
+   * with {@link EXCLUDED_PROVIDER_SUFFIX} and disabled, so a connected
+   * provider the role cannot use is explained instead of silently missing.
+   * The provider currently pinned by the inputs stays shown as the selected
+   * value, also disabled, so the control reports its own configuration but
+   * the value cannot be chosen again. A selection of an excluded id is
+   * refused. The host is responsible for blocking a save of a pinned value.
+   * Default `[]` excludes nothing.
    */
   readonly excludedProviders = input<readonly string[]>([]);
 
@@ -555,10 +560,11 @@ export class ProviderModelPickerComponent implements OnDestroy {
       for (const opt of all) {
         if (!excluded.includes(opt.id)) {
           options.push(opt);
-        } else if (opt.id === pinned) {
+        } else {
           options.push({
             id: opt.id,
             name: `${opt.name}${EXCLUDED_PROVIDER_SUFFIX}`,
+            disabled: true,
           });
         }
       }
@@ -568,6 +574,7 @@ export class ProviderModelPickerComponent implements OnDestroy {
           name: this.unavailableProvider()
             ? (getAnthropicProvider(pinned)?.name ?? pinned) + ' (unavailable)'
             : excluded.includes(pinned) ? pinned + EXCLUDED_PROVIDER_SUFFIX : pinned,
+          ...(excluded.includes(pinned) ? { disabled: true } : {}),
         });
       }
       return options;
@@ -639,7 +646,11 @@ export class ProviderModelPickerComponent implements OnDestroy {
   protected readonly richProviderOptions = computed<readonly PtahSelectOption<string>[]>(
     () => [
       { value: '', label: this.inheritProviderLabel() },
-      ...this.providerOptions().map(({ id, name }) => ({ value: id, label: name })),
+      ...this.providerOptions().map(({ id, name, disabled }) => ({
+        value: id,
+        label: name,
+        disabled: disabled === true,
+      })),
     ],
   );
 
@@ -809,10 +820,14 @@ export class ProviderModelPickerComponent implements OnDestroy {
       return;
     }
     this.selectProvider(select.value);
+    // A refused selection (an excluded provider) leaves the native control on the kept value.
+    if (select.value !== this.selectedProvider()) select.value = this.selectedProvider();
   }
 
   protected selectProvider(value: string): void {
     if (this.disabled() || value === this._provider()) return;
+    // An excluded provider is display-only: a synthetic change must not emit it.
+    if (value !== '' && this.excludedProviders().includes(value)) return;
     this._provider.set(value);
     // A model id from the previous provider is meaningless here.
     this._model.set('');

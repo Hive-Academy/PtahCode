@@ -8,6 +8,7 @@
  * - Graceful shutdown on extension deactivation
  * - Cross-platform process termination (SIGTERM/taskkill)
  */
+import { antigravityGroupPool, antigravityModelPool } from './limits/antigravity-pool';
 import { randomUUID } from 'node:crypto';
 import type { ExternalCompletionRecorder } from './external-delivery';
 import { SpawnStepTiming } from './spawn-step-timing';
@@ -42,6 +43,7 @@ import {
   formatAgentActionNotice,
   formatLaneToolGateUnavailable,
   isLiveAgentStatus,
+  laneDeliverablesPlanRefusal,
   type AgentActionNotice,
 } from '@ptah-extension/shared';
 import type {
@@ -190,6 +192,7 @@ import {
 } from './lane-model-log';
 import {
   classifyLaneLimit,
+  classifyAntigravityQuotaNotice,
   laneLimitEvidence,
   laneLimitWording,
   type LaneLimitClassification,
@@ -201,7 +204,23 @@ import {
 import { matchesAuthFailure } from './limits/lane-auth-classifier';
 import { matchesApiRateLimit } from './limits/lane-rate-limit-classifier';
 import { laneRouteFingerprint } from './limits/lane-limit-lookup.service';
+import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
 const DEFAULT_AGENT_READ_TAIL_LINES = 200;
+/** How deep {@link isPreTurnRefusal} follows an error's `cause` chain. */
+const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
+/**
+ * True when a spawn failed on a refusal raised before the lane ran any turn,
+ * itself or through its `cause` chain.
+ */
+function isPreTurnRefusal(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < PRE_TURN_REFUSAL_CAUSE_DEPTH; depth++) {
+    if (current instanceof CodexLaneResumeIdentityError) return true;
+    if (!(current instanceof Error)) return false;
+    current = current.cause;
+  }
+  return false;
+}
 /** How much of a failed lane's output tail the limit classifier reads. */
 const LIMIT_CLASSIFIER_TAIL_CHARS = 16 * 1024;
 /** Error segments the classifier reads, newest first, and each one's cap. */
@@ -859,6 +878,16 @@ export class AgentProcessManager {
     tracked.info = { ...tracked.info, status: 'failed', completedAt, lastActivityAt: completedAt };
     tracked.stderrBuffer = error instanceof Error ? error.message : String(error);
     tracked.hasExited = true;
+    // The spawn already replied with an acknowledgement (the caller's
+    // ptah_agent_spawn result carries no error), so a push-only parent has
+    // no other way to learn this lane never ran a turn. Signal the failed
+    // terminal completion through the normal path.
+    if (isPreTurnRefusal(error)) {
+      this.logger.warn(
+        '[AgentProcessManager] Spawn refused before its first turn; signaling a failed completion',
+        { agentId: ticket.agentId, error: tracked.stderrBuffer },
+      );
+    }
     this.signalLaneCompletion(tracked);
     this.events.emit('agent:exited', tracked.info);
     this.scheduleCleanup(ticket.agentId);
@@ -928,6 +957,20 @@ export class AgentProcessManager {
       adapter,
       request,
     );
+    // The resolved EFFECTIVE permission, not just the raw request: a parent
+    // ceiling, a saved lane default, or the legacy Codex sandbox setting can
+    // resolve to 'plan' even when the request itself never said so. The MCP
+    // schema and execute_code boundaries already refuse an explicit
+    // `permission: 'plan'` request with deliverables; this is the
+    // authoritative check that also catches a plan resolved indirectly,
+    // before any adapter process or SDK handle starts.
+    const effectiveDeliverablesRefusal = laneDeliverablesPlanRefusal({
+      permission: effectivePolicy.requested?.permission,
+      deliverables: request.deliverables,
+    });
+    if (effectiveDeliverablesRefusal !== undefined) {
+      throw new Error(effectiveDeliverablesRefusal);
+    }
 
     this.logger.info('[AgentProcessManager] Adapter resolved', {
       cli,
@@ -4289,7 +4332,7 @@ export class AgentProcessManager {
       this.releaseLaneGuard(agentId);
     }
     if (tracked.info.status === 'running') {
-      const status: AgentStatus = code === 0 ? 'completed' : 'failed';
+      let status: AgentStatus = code === 0 ? 'completed' : 'failed';
       const observedAt = Date.now();
       const isCopilot = tracked.info.cli === 'copilot';
       const copilotLimit = isCopilot
@@ -4306,11 +4349,15 @@ export class AgentProcessManager {
               STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
             )
           : failureTexts;
-      const limit = this.classifyLaneFailure(
-        tracked,
-        observedAt,
-        structuredLimitTexts,
+      const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
+        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
+            .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
+            .map((segment) => segment.content).join(''), observedAt)
+        : null;
+      const limit = agyNotice ?? this.classifyLaneFailure(
+        tracked, observedAt, structuredLimitTexts,
       );
+      if (limit) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4340,11 +4387,12 @@ export class AgentProcessManager {
         stopReason === 'usage-limit' && owner
           ? this.planLimits.snapshotFor?.(owner.key)
           : undefined;
+      const resetPool = tracked.info.cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
       const registeredResets = [
         snapshot?.cooldown?.until,
-        ...(snapshot?.ownerEvidence.map((entry) => entry.resetsAt) ?? []),
+        ...(snapshot?.ownerEvidence.filter((entry) => tracked.info.cli !== 'antigravity' || !entry.modelScope || entry.modelScope === resetPool).map((entry) => entry.resetsAt) ?? []),
         ...(snapshot?.windows
-          .filter((window) => window.exhaustion)
+          .filter((window) => window.exhaustion && (tracked.info.cli !== 'antigravity' || !(window.modelScope ?? antigravityGroupPool(window.group)) || (window.modelScope ?? antigravityGroupPool(window.group)) === resetPool))
           .map((window) => window.exhaustion?.resetsAt ?? window.resetsAt) ??
           []),
       ].filter(
@@ -4386,7 +4434,7 @@ export class AgentProcessManager {
       tracked.rateLimitMatched = rateLimited;
       this.recordLaneLimits(
         tracked,
-        code === 0 && !structuredLimitTexts.length ? null : limit,
+        code === 0 && !structuredLimitTexts.length && !agyNotice ? null : limit,
         observedAt,
         copilotLimit,
       );
@@ -4656,12 +4704,25 @@ export class AgentProcessManager {
             ? (this.laneOwners.ownerForLane('opencode', 'opencode/') ??
               runOwner)
             : runOwner;
-        const evidence = laneLimitEvidence(limit, observedAt);
+        const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+        // Without a known pool, do not apply an Antigravity hit to every model.
+        if (cli === 'antigravity' && !pool) return;
+        const evidence = laneLimitEvidence(pool ? { ...limit, modelScope: pool } : limit, observedAt);
         if (evidence.kind === 'window') {
           this.planLimits.recordWindowEvidence(owner, evidence.window);
         } else {
           this.planLimits.recordOwnerEvidence(owner, evidence.evidence);
         }
+        return;
+      }
+      const reset = tracked.info.stopResetAt;
+      const pool = cli === 'antigravity' ? antigravityModelPool(tracked.info.model) : undefined;
+      if (tracked.info.stopReason === 'usage-limit' && reset !== undefined &&
+          reset > observedAt && (cli !== 'antigravity' || pool !== undefined)) {
+        this.planLimits.recordOwnerEvidence(runOwner, {
+          observedAt, source: 'error-derived', resetsAt: reset, resetSource: 'error-derived',
+          ...(pool && { modelScope: pool }),
+        });
         return;
       }
       const billing = LANE_SUCCESS_BILLING[cli];
@@ -4674,9 +4735,15 @@ export class AgentProcessManager {
       ) {
         return;
       }
+      // Antigravity quota evidence is filed per pool (`claude-gpt`, `gemini`),
+      // so a success also clears its pool, besides its own model scope.
+      const successScopes = [modelScope, pool].filter(
+        (scope, index, all): scope is string =>
+          scope !== undefined && all.indexOf(scope) === index,
+      );
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
-        modelScopes: modelScope ? [modelScope] : [],
+        modelScopes: successScopes,
         billing,
         observedAt,
       });

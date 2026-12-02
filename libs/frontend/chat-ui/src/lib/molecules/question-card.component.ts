@@ -74,6 +74,17 @@ import type {
           <span class="ptah-badge-text">{{ lane }}</span>
         </span>
         }
+        @if (childLabelText(); as childLabel) {
+        <span
+          ptahBadge size="xs" tone="accent" appearance="outline"
+          class="px-1.5 max-w-[12rem] flex-shrink-0"
+          data-testid="child-label"
+          [attr.title]="'From child session: ' + childLabel"
+        >
+          <span class="sr-only">From child session: </span>
+          <span class="ptah-badge-text">{{ childLabel }}</span>
+        </span>
+        }
         <span
           ptahBadge size="xs"
           [tone]="timeRemaining() >= 0 && timeRemaining() <= 10 ? 'err' : 'warn'"
@@ -310,6 +321,15 @@ export class QuestionCardComponent {
    */
   readonly laneLabel = input<string | null | undefined>(undefined);
   protected readonly laneLabelText = computed(() => this.laneLabel()?.trim() || null);
+
+  /**
+   * Display label of the child session that asked, when this question was
+   * routed to its parent's tab. Read from the request itself (set by the
+   * backend), not an external input: the card always names its own asker.
+   */
+  protected readonly childLabelText = computed(
+    () => this.request().childLabel?.trim() || null,
+  );
 
   /** Emits when user submits their answers */
   readonly answered = output<AskUserQuestionResponse>();
