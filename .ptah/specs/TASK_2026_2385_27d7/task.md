@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2385_27d7
-status: backlog
+status: in_review
 type: FEATURE
 title: "Make the harvest learning loop feed skills, memory and the router"
 depends_on: []
