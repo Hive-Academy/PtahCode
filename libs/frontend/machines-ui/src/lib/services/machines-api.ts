@@ -1,10 +1,16 @@
 import { Injectable, inject } from '@angular/core';
-import { ClaudeRpcService, type RpcResult } from '@ptah-extension/core';
+import { ClaudeRpcService, RpcResult } from '@ptah-extension/core';
+import { MACHINES_RPC_PARAMS_SCHEMAS } from '@ptah-extension/shared';
 import type {
   MachineResult,
+  MachinesHostKeyObserveParams,
+  MachinesHostKeyObserveResult,
+  MachinesRpcMethodRegistry,
   MachinesListResult,
   MachinesPermissionRespondParams,
   MachinesPermissionRespondResult,
+  MachinesProfileApplyParams,
+  MachinesProfileApplyResult,
   MachinesReadinessResult,
   MachinesRemoveResult,
   MachinesSessionAttachResult,
@@ -41,19 +47,20 @@ export class MachinesApi {
     return this.rpc.call('machines:add', { alias });
   }
 
-  public pair(
-    machineId: string,
-    code: string,
-  ): Promise<RpcResult<MachineResult>> {
-    return this.rpc.call('machines:pair', { machineId, code });
+  public pair(params: MachinesRpcMethodRegistry['machines:pair']['params']) {
+    return this.securityCall('machines:pair', params);
   }
 
-  public pairViaSsh(machineId: string): Promise<RpcResult<MachineResult>> {
-    return this.rpc.call('machines:pairViaSsh', { machineId });
+  public pairViaSsh(
+    params: MachinesRpcMethodRegistry['machines:pairViaSsh']['params'],
+  ) {
+    return this.securityCall('machines:pairViaSsh', params);
   }
 
-  public remove(machineId: string): Promise<RpcResult<MachinesRemoveResult>> {
-    return this.rpc.call('machines:remove', { machineId });
+  public remove(
+    params: MachinesRpcMethodRegistry['machines:remove']['params'],
+  ): Promise<RpcResult<MachinesRemoveResult>> {
+    return this.securityCall('machines:remove', params);
   }
 
   public retry(machineId: string): Promise<RpcResult<MachineResult>> {
@@ -135,5 +142,87 @@ export class MachinesApi {
     params: MachinesPermissionRespondParams,
   ): Promise<RpcResult<MachinesPermissionRespondResult>> {
     return this.rpc.call('machines:permission.respond', params);
+  }
+
+  public draftCreate(
+    params: MachinesRpcMethodRegistry['machines:draft.create']['params'],
+  ) {
+    return this.securityCall('machines:draft.create', params);
+  }
+
+  public draftUpdate(
+    params: MachinesRpcMethodRegistry['machines:draft.update']['params'],
+  ) {
+    return this.securityCall('machines:draft.update', params);
+  }
+
+  public draftCancel(
+    params: MachinesRpcMethodRegistry['machines:draft.cancel']['params'],
+  ) {
+    return this.securityCall('machines:draft.cancel', params);
+  }
+
+  public draftSave(
+    params: MachinesRpcMethodRegistry['machines:draft.save']['params'],
+  ) {
+    return this.securityCall('machines:draft.save', params);
+  }
+
+  public hostKeyObserve(
+    params: MachinesHostKeyObserveParams,
+  ): Promise<RpcResult<MachinesHostKeyObserveResult>> {
+    return this.securityCall('machines:hostKey.observe', params);
+  }
+
+  public hostKeyConfirm(
+    params: MachinesRpcMethodRegistry['machines:hostKey.confirm']['params'],
+  ) {
+    return this.securityCall('machines:hostKey.confirm', params);
+  }
+
+  public tunnelInstall(
+    params: MachinesRpcMethodRegistry['machines:tunnel.install']['params'],
+  ) {
+    return this.securityCall('machines:tunnel.install', params);
+  }
+
+  public tunnelCleanup(
+    params: MachinesRpcMethodRegistry['machines:tunnel.cleanup']['params'],
+  ) {
+    return this.securityCall('machines:tunnel.cleanup', params);
+  }
+
+  public inventory(
+    params: MachinesRpcMethodRegistry['machines:inventory']['params'],
+  ) {
+    return this.securityCall('machines:inventory', params);
+  }
+
+  public storagePreflight(
+    params: MachinesRpcMethodRegistry['machines:storage.preflight']['params'],
+  ) {
+    return this.securityCall('machines:storage.preflight', params);
+  }
+
+  public profileApply(
+    params: MachinesProfileApplyParams,
+  ): Promise<RpcResult<MachinesProfileApplyResult>> {
+    return this.securityCall('machines:profile.apply', params);
+  }
+
+  private securityCall<M extends keyof typeof MACHINES_RPC_PARAMS_SCHEMAS>(
+    method: M,
+    params: MachinesRpcMethodRegistry[M]['params'],
+  ): Promise<RpcResult<MachinesRpcMethodRegistry[M]['result']>> {
+    if (!MACHINES_RPC_PARAMS_SCHEMAS[method].safeParse(params).success) {
+      return Promise.resolve(
+        new RpcResult<MachinesRpcMethodRegistry[M]['result']>(
+          false,
+          undefined,
+          'The machine request is invalid.',
+        ),
+      );
+    }
+    return this.rpc.call(method, params);
   }
 }

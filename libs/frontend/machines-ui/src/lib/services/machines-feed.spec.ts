@@ -129,3 +129,48 @@ describe('parseMachinesState', () => {
     ).toEqual({ machineId: 'm', state: 'offline' });
   });
 });
+
+describe('revisioned machine state', () => {
+  const security = {
+    revision: 9,
+    profileState: 'configured',
+    profile: { preset: 'strict', overrides: {} },
+    pairing: 'paired',
+    trust: 'changed',
+    tunnel: 'verified',
+    keyring: 'available',
+    credentialStorage: 'keyring',
+  };
+  const state = { machineId: 'm', state: 'offline', security };
+
+  it('delivers security and connectivity independently and releases the listener', () => {
+    const feed = new MachinesFeed();
+    const listener = jest.fn();
+    const stop = feed.onState(listener);
+    const envelope = { type: MESSAGE_TYPES.MACHINES_STATE, payload: state };
+    feed.handleMessage(envelope);
+    stop();
+    feed.handleMessage(envelope);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith(state);
+  });
+
+  it.each([
+    { ...state, security: { ...security, revision: -1 } },
+    { ...state, security: { ...security, revision: 1.5 } },
+    { ...state, security: { ...security, tunnel: 'unknown' } },
+    { ...state, security: { ...security, profile: undefined } },
+    { ...state, security: { ...security, token: 'unexpected' } },
+    { ...state, security: null },
+    {
+      ...state,
+      versions: { local: { ptahVersion: '1', protocol: { min: 4, max: 1 } } },
+    },
+  ])('rejects the entire malformed revisioned push %#', (payload) => {
+    const feed = new MachinesFeed();
+    const listener = jest.fn();
+    feed.onState(listener);
+    feed.handleMessage({ type: MESSAGE_TYPES.MACHINES_STATE, payload });
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

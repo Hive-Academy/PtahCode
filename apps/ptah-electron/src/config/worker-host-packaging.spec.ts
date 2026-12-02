@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
 import { parse } from 'yaml';
 
 const root = join(__dirname, '..', '..', '..', '..');
@@ -28,9 +28,13 @@ const project = JSON.parse(readFileSync(join(app, 'project.json'), 'utf8')) as {
 };
 const builderText = readFileSync(join(app, 'electron-builder.yml'), 'utf8');
 const builder = parse(builderText) as {
+  productName: string;
+  extraResources?: Array<{ from: string; to: string }>;
   linux?: {
     extraResources?: Array<{ from: string; to: string; filter?: string[] }>;
+    target?: string[];
   };
+  deb?: { fpm?: string[] };
   fuses?: Record<string, unknown>;
 };
 const launcherPath = join(app, 'worker-host', 'ptah-worker');
@@ -71,7 +75,12 @@ it('ships the executable launcher and systemd template outside app.asar', () => 
   expect(builder.linux?.extraResources).toContainEqual({
     from: '../../../apps/ptah-electron/worker-host',
     to: 'bin',
-    filter: ['ptah-worker', 'ptah-worker.service'],
+    filter: [
+      'ptah-worker',
+      'ptah-worker.service',
+      'ptah-tunnel-key',
+      'tunnel-key-core.cjs',
+    ],
   });
   // Windows does not preserve POSIX executable bits in stat(), but Git's
   // tracked mode is the bit that Linux packaging receives on checkout.
@@ -122,4 +131,61 @@ it('ships the executable launcher and systemd template outside app.asar', () => 
   expect(project.targets['validate-deps']?.dependsOn).toContain(
     'build-worker-host',
   );
+});
+
+it('maps the tunnel-key helper and core into the root-owned Debian resource tree', () => {
+  expect(builder.linux?.target).toContain('deb');
+  expect(builder.deb?.fpm).toEqual(['--deb-user', 'root', '--deb-group', 'root']);
+
+  const stage = builder.linux?.extraResources?.find(({ to }) => to === 'bin');
+  if (!stage) throw new Error('Missing Linux worker resource mapping');
+
+  const projectDir = join(root, 'dist', 'apps', 'ptah-electron');
+  const sourceDir = resolve(projectDir, stage.from);
+  const installedDir = posix.join(
+    '/opt',
+    builder.productName,
+    'resources',
+    stage.to,
+  );
+  expect(installedDir).toBe('/opt/Ptah/resources/bin');
+  expect(lstatSync(sourceDir).isDirectory()).toBe(true);
+
+  // Git records the modes of the staged inputs independent of checkout umask
+  // and Windows mode emulation. Linux packaging uses a POSIX checkout.
+  for (const [file, mode] of [
+    ['ptah-tunnel-key', '100755'],
+    ['tunnel-key-core.cjs', '100644'],
+  ]) {
+    expect(stage.filter).toContain(file);
+    const source = join(sourceDir, file);
+    const stat = lstatSync(source);
+    expect(stat.isFile()).toBe(true);
+    const trackedMode = execFileSync(
+      'git',
+      ['ls-files', '--stage', '--', source],
+      { cwd: root, encoding: 'utf8' },
+    );
+    expect(trackedMode).toMatch(new RegExp(`^${mode} [0-9a-f]{40} 0\\t`));
+  }
+
+  const helper = join(sourceDir, 'ptah-tunnel-key');
+  if (process.platform !== 'win32') {
+    expect(statSync(helper).mode & 0o111).not.toBe(0);
+  }
+  expect(readFileSync(helper, 'utf8')).toContain(
+    '/opt/Ptah/ptah-desktop /opt/Ptah/resources/bin/tunnel-key-core.cjs "$@"',
+  );
+});
+
+it('stages the controller candidate reporter outside the worker bin directory', () => {
+  const reporter = 'ssh-host-key-candidate.cjs';
+  const from = '../../../apps/ptah-electron/src/activation/' + reporter;
+  expect(builder.extraResources).toContainEqual({ from, to: reporter });
+  expect(
+    lstatSync(resolve(root, 'dist', 'apps', 'ptah-electron', from)).isFile(),
+  ).toBe(true);
+  for (const resource of builder.linux?.extraResources ?? []) {
+    expect(resource.filter).not.toContain(reporter);
+  }
 });
