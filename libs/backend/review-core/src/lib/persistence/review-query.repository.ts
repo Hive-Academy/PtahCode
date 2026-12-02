@@ -8,6 +8,7 @@ import {
 } from '@ptah-extension/review-contracts';
 import { classifyReviewStageStop } from '../lanes/review-stop-cause';
 import { readReviewStatusSync, redactReviewText } from './review-status-sync-read';
+import { ELIGIBLE_REVIEW_QUEUE } from './sqlite-review.repository';
 import { readStageLaneRecords } from './review-stage-lane-record';
 import { aggregateReviewUsage, type StoredLaneRun } from '../usage/review-usage-total';
 
@@ -28,7 +29,11 @@ const rowSchema = z.object({ attempt_id: z.string(), owner: z.string(), name: z.
   started_at: z.number().nullable(), ended_at: z.number().nullable(), deadline_at: z.number().nullable(),
   config_snapshot_hash: z.string().nullable(), result_status: z.enum(['succeeded', 'partial', 'failed', 'superseded']).nullable(),
   failure_stage: z.string().nullable().optional(), failure_code: z.string().nullable().optional(), failure_message: z.string().nullable().optional(),
-  failure_count: z.number().nullable().optional(), next_eligible_at: z.number().nullable().optional() });
+  failure_count: z.number().nullable().optional(), next_eligible_at: z.number().nullable().optional(),
+  first_queued_at: z.number(), due_at: z.number().nullable(), auto_requeue_count: z.number(),
+  queue_position: z.number().nullable(), target_head_sha: z.string().nullable(),
+  resteer_generation: z.number().nullable(), from_head_sha: z.string().nullable(), to_head_sha: z.string().nullable(),
+  requested_at: z.number().nullable(), applied_at: z.number().nullable(), phase: z.string().nullable(), outcome: z.string().nullable() });
 const stageSchema = z.object({ stage: z.string(), ordinal: z.number(), state: z.string(), outcome: z.string().nullable(), family: z.string().nullable(), scope: z.string().nullable(),
   started_at: z.number().nullable(), ended_at: z.number().nullable(), error_summary: z.string().nullable(), artifact_path: z.string().nullable() });
 const coverageSchema = z.object({ coverage: z.array(z.string().min(1).max(256)).max(100) });
@@ -39,9 +44,21 @@ const pollRowSchema = z.object({ poll_status: z.enum(['succeeded', 'failed']).nu
 const usageOf = (runs: readonly StoredLaneRun[]): ReviewUsageTotal | undefined => aggregateReviewUsage(runs) ?? undefined;
 const iso = (value: number): string => new Date(value).toISOString();
 const redact = redactReviewText;
-const SELECT = `SELECT a.*, r.owner, r.name, h.failure_count, h.next_eligible_at FROM review_attempts a
+const SELECT = `WITH eligible AS (
+  SELECT a.attempt_id, a.first_queued_at, ROW_NUMBER() OVER (
+    PARTITION BY a.repo_id, a.pr_number ORDER BY a.first_queued_at, a.attempt_id
+  ) AS intent_order FROM review_attempts a WHERE ${ELIGIBLE_REVIEW_QUEUE}
+), queue_positions AS (
+  SELECT attempt_id, ROW_NUMBER() OVER (ORDER BY first_queued_at, attempt_id) AS queue_position
+  FROM eligible WHERE intent_order = 1
+)
+SELECT a.*, r.owner, r.name, h.failure_count, h.next_eligible_at, q.queue_position, e.generation AS resteer_generation,
+  e.from_head_sha, e.to_head_sha, e.requested_at, e.applied_at, e.phase, e.outcome
+FROM review_attempts a
   JOIN review_repositories r ON r.repo_id = a.repo_id
-  LEFT JOIN review_heads h ON h.repo_id = a.repo_id AND h.pr_number = a.pr_number AND h.head_sha = a.head_sha`;
+  LEFT JOIN review_heads h ON h.repo_id = a.repo_id AND h.pr_number = a.pr_number AND h.head_sha = a.head_sha
+  LEFT JOIN queue_positions q ON q.attempt_id = a.attempt_id
+  LEFT JOIN review_resteer_events e ON e.attempt_id = a.attempt_id AND e.generation = a.target_generation`;
 
 @injectable()
 export class ReviewQueryRepository implements IReviewQueryRepository {
@@ -89,6 +106,14 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
       prNumber: row.pr_number, headSha: row.head_sha, attemptId: row.attempt_id,
       trigger: row.trigger === 'automatic' ? 'poll' : 'manual',
       configHash: row.config_snapshot_hash,
+      firstQueuedAt: iso(row.first_queued_at), queuePosition: row.queue_position,
+      targetHeadSha: row.state === 'queued' || row.state === 'running' ? row.target_head_sha ?? undefined : undefined,
+      autoRetry: { count: row.auto_requeue_count, dueAt: row.due_at === null ? null : iso(row.due_at) },
+      lastResteer: row.requested_at === null ? undefined : {
+        generation: row.resteer_generation, fromHeadSha: row.from_head_sha, toHeadSha: row.to_head_sha,
+        requestedAt: iso(row.requested_at), appliedAt: row.applied_at === null ? null : iso(row.applied_at),
+        phase: row.phase, outcome: row.outcome,
+      },
       status, createdAt: iso(row.queued_at), startedAt: row.started_at === null ? null : iso(row.started_at),
       failure: row.failure_stage && row.failure_code && row.failure_message ? { stage: row.failure_stage, code: row.failure_code, message: row.failure_message } : null,
       headRetry: row.failure_count == null ? null : { failureCount: row.failure_count,
@@ -108,6 +133,7 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
       AND (? IS NULL OR a.state = ? OR a.result_status = ?)
       AND (? IS NULL OR a.queued_at < ? OR (a.queued_at = ? AND a.attempt_id < ?))
       ORDER BY a.queued_at DESC, a.attempt_id DESC LIMIT ?`).all(
+      { now: Date.now() },
       input.repo?.owner ?? null, input.repo?.owner ?? null, input.repo?.name ?? null,
       input.state ?? null, storageState, input.state ?? null,
       cursorTime, cursorTime, cursorTime, cursor?.[1] ?? null,
@@ -130,7 +156,7 @@ export class ReviewQueryRepository implements IReviewQueryRepository {
 
   async getRun(attemptId: string): Promise<ReviewRun | null> {
     const id = ReviewRpcSchemas['review:getRun'].params.parse({ attemptId }).attemptId;
-    const row = this.sqlite.db.prepare(`${SELECT} WHERE a.attempt_id = ?`).get(id);
+    const row = this.sqlite.db.prepare(`${SELECT} WHERE a.attempt_id = ?`).get({ now: Date.now() }, id);
     return row ? this.mapRun(row) : null;
   }
 

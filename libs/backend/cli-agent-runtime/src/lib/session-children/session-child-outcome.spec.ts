@@ -142,6 +142,29 @@ describe('childOutcomeOf (TASK_2026_932)', () => {
     },
   );
 
+  it.each([
+    ['ended', true],
+    ['ended', false],
+    ['failed', false],
+  ] as const)(
+    'maps %s + max-turns (delivered %s) to failed with the turn-limit reason',
+    (terminalStatus, delivered) => {
+      expect(
+        childOutcomeOf({
+          terminalStatus,
+          endedAt: ENDED_AT,
+          endCause: 'max-turns',
+          lastCompletion: { delivered },
+        }),
+      ).toEqual({
+        kind: 'failed',
+        reason: 'the query reached its turn limit (max turns)',
+        cause: 'max-turns',
+        endedAt: ENDED_AT,
+      });
+    },
+  );
+
   it('maps ended with no recorded cause to unknown and never guesses from text', () => {
     expect(
       childOutcomeOf({

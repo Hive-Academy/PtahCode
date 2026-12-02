@@ -24,9 +24,11 @@ const retryIso = (value: number | null): string | null => {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 };
 
-/** Database errors propagate like the other review_status_sync reads; a malformed row reads as absent. */
+/** Reads the row for the attempt's current generation and head, like getStatusSync. Database errors propagate like
+ * the other review_status_sync reads; a malformed row reads as absent. */
 export function readReviewStatusSync(db: SqliteDatabase, attemptId: string): ReviewStatusSync | undefined {
-  const parsed = statusRow.safeParse(db.prepare('SELECT * FROM review_status_sync WHERE attempt_id = ?').get(attemptId));
+  const parsed = statusRow.safeParse(db.prepare(`SELECT s.* FROM review_status_sync s JOIN review_attempts a ON a.attempt_id = s.attempt_id
+    WHERE s.attempt_id = ? AND s.generation = a.generation AND s.target_head_sha = a.head_sha`).get(attemptId));
   if (!parsed.success) return undefined;
   const row = parsed.data;
   const synced = ReviewStatusSyncStateSchema.safeParse(row.synced_state);

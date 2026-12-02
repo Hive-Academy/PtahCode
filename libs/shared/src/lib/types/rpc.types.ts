@@ -4337,6 +4337,17 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'machines:session.continue': true,
   'machines:session.stop': true,
   'machines:permission.respond': true,
+  'machines:draft.create': true,
+  'machines:draft.update': true,
+  'machines:draft.cancel': true,
+  'machines:draft.save': true,
+  'machines:hostKey.observe': true,
+  'machines:hostKey.confirm': true,
+  'machines:tunnel.install': true,
+  'machines:tunnel.cleanup': true,
+  'machines:inventory': true,
+  'machines:storage.preflight': true,
+  'machines:profile.apply': true,
 };
 
 /**

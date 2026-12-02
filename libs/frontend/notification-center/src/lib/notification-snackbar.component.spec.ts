@@ -57,6 +57,24 @@ describe('NotificationSnackbarComponent', () => {
     expect(card?.textContent).toContain('Permission required');
   });
 
+  it('shows the workspace name, not Session unavailable, for a git-status notice (#1602)', () => {
+    notifications.upsert({
+      ...item('git-status-unavailable:/repo', 'warning'),
+      source: 'git', workspaceName: 'host-routing-hooks',
+      title: 'Git status is unavailable (git timed out)',
+      actions: [{ id: 'retry', label: 'Retry' }],
+    });
+    const fixture = TestBed.createComponent(NotificationSnackbarComponent);
+    fixture.detectChanges();
+    const card = (fixture.nativeElement as HTMLElement).querySelector('.snackbar-card');
+    expect(card?.textContent).not.toContain('Session unavailable');
+    expect(card?.querySelector('p[title="host-routing-hooks"]')?.textContent).toBe('host-routing-hooks');
+    // The aria-label must not repeat the workspace name ("for X in X").
+    expect(card?.getAttribute('aria-label')).toBe(
+      'Git status is unavailable (git timed out) for host-routing-hooks',
+    );
+  });
+
   it('dispatches an action and dismisses only the presentation', async () => {
     notifications.upsert(item('request', 'permission'));
     const fixture = TestBed.createComponent(NotificationSnackbarComponent);

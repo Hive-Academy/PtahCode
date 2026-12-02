@@ -1,5 +1,6 @@
 import {
   CandidateFindingSchema,
+  DEFAULT_MAX_CONCURRENT_PRS,
   IdentityVerdictSchema,
   LensOutputSchema,
   OperatorSettingsSchema,
@@ -90,6 +91,11 @@ describe('review contracts', () => {
       fallbackFamilies: [],
     };
     expect(OperatorSettingsSchema.parse(settings).laneCapPerPr).toBe(6);
+    const legacy = OperatorSettingsSchema.parse(settings);
+    expect(legacy).not.toHaveProperty('maxConcurrentPrs');
+    expect(legacy.maxConcurrentPrs ?? DEFAULT_MAX_CONCURRENT_PRS).toBe(2);
+    for (const cap of [1, 8]) expect(OperatorSettingsSchema.parse({ ...settings, maxConcurrentPrs: cap }).maxConcurrentPrs).toBe(cap);
+    for (const cap of [0, 1.5, 9]) expect(OperatorSettingsSchema.safeParse({ ...settings, maxConcurrentPrs: cap }).success).toBe(false);
     expect(
       OperatorSettingsSchema.safeParse({
         ...settings,
@@ -364,6 +370,16 @@ describe('review usage totals', () => {
   it('parses old stage records and runs without usage', () => {
     expect(StageRecordSchema.parse(stage)).toEqual(stage);
     expect(ReviewRunSchema.parse(run)).toEqual(run);
+  });
+
+  it('accepts additive queue state and a fixed-shape re-steer summary', () => {
+    const summary = { generation: 1, fromHeadSha: sha, toHeadSha: 'b'.repeat(40),
+      requestedAt: run.createdAt, appliedAt: null, phase: 'queued', outcome: 'requested' };
+    const queued = { ...run, firstQueuedAt: run.createdAt, queuePosition: null, targetHeadSha: summary.toHeadSha,
+      autoRetry: { count: 1, dueAt: run.createdAt }, lastResteer: summary };
+    expect(ReviewRunSchema.parse(queued)).toEqual(queued);
+    expect(ReviewRunSchema.safeParse({ ...queued, queuePosition: 0 }).success).toBe(false);
+    expect(ReviewRunSchema.safeParse({ ...queued, lastResteer: { ...summary, prompt: 'private' } }).success).toBe(false);
   });
 
   it('parses stage and run usage, and accepts null', () => {

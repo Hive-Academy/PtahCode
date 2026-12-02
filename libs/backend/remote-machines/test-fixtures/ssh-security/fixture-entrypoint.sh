@@ -1,0 +1,63 @@
+#!/bin/sh
+set -eu
+
+role=$1
+root=$2
+install -d -m 0755 /run/sshd /etc/ssh/sshd_config.d
+install -d -m 0700 /root/.ssh
+
+for account in operator unrelated; do
+    # Debian already ships an `operator` system group; reuse a group that exists.
+    getent group "$account" >/dev/null || groupadd "$account"
+    useradd --create-home --shell /bin/sh -g "$account" "$account"
+    install -d -m 0700 -o "$account" -g "$account" "/home/$account/.ssh"
+done
+
+# install_key <account> <public-key-name>
+install_key() {
+    install -m 0600 -o "$1" -g "$1" "$root/$2.pub" "/home/$1/.ssh/authorized_keys"
+}
+
+case "$role" in
+    target)
+        install_key operator operator
+        install_key unrelated unrelated
+        printf '%s\n' 'operator ALL=(root) NOPASSWD: /opt/Ptah/resources/bin/ptah-tunnel-key install, /opt/Ptah/resources/bin/ptah-tunnel-key remove' >/etc/sudoers.d/ptah-fixture
+        chmod 0440 /etc/sudoers.d/ptah-fixture
+        ssh-keygen -q -t ed25519 -N '' -f /run/changed_host_key
+        ;;
+    bastion)
+        install_key operator bastion
+        ;;
+    *) exit 64 ;;
+esac
+
+# Keep the stock config path, daemon argv and pid-file path for the packaged helper.
+rm -f /etc/ssh/ssh_host_*
+ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+cat > /etc/ssh/sshd_config <<'CONFIG'
+Include /etc/ssh/sshd_config.d/*.conf
+HostKey /etc/ssh/ssh_host_ed25519_key
+UsePAM yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowTcpForwarding yes
+AllowStreamLocalForwarding yes
+Subsystem sftp /usr/lib/openssh/sftp-server
+CONFIG
+/usr/sbin/sshd -t
+
+if [ "$role" = target ]; then
+    node <<'NODE' &
+const net = require('node:net');
+const marker = (socket) => socket.end('fixture destination\n');
+net.createServer(marker).listen(41874, '127.0.0.1');
+net.createServer(marker).listen(41873, '127.0.0.2');
+net.createServer(marker).listen('/run/fixture-stream.sock', () => {
+  require('node:fs').chmodSync('/run/fixture-stream.sock', 0o777);
+});
+NODE
+fi
+
+exec /usr/sbin/sshd -D -e

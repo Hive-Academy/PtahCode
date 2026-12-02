@@ -16,8 +16,26 @@
  * so a later edit cannot quietly put it back.
  */
 
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import 'reflect-metadata';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { container as rootContainer } from 'tsyringe';
+import {
+  MachineConnection,
+  MachineRegistry,
+  MachineSecurityStore,
+  MachineTokenStore,
+  MachinesService,
+} from '@ptah-extension/remote-machines';
+import type { MachineSummary } from '@ptah-extension/shared';
+import {
+  SUPPORTED_PROTOCOL_RANGE,
+  WorkerClient,
+} from '@ptah-extension/worker-protocol';
+import { BootCoordinator } from './boot-coordinator';
+import { reconnectRemoteMachines } from './wire-runtime';
 
 const RAW_SOURCE = readFileSync(join(__dirname, 'wire-runtime.ts'), 'utf8');
 const RAW_BOOTER_SOURCE = readFileSync(
@@ -53,6 +71,9 @@ function stripComments(raw: string): string {
 const SOURCE = stripComments(RAW_SOURCE);
 const BOOTER_SOURCE = stripComments(RAW_BOOTER_SOURCE);
 const POST_WINDOW_SOURCE = stripComments(RAW_POST_WINDOW_SOURCE);
+const SHUTDOWN_SOURCE = stripComments(
+  readFileSync(join(__dirname, 'shutdown.ts'), 'utf8'),
+);
 
 /** Index of a substring, asserting it exists so a rename fails loudly. */
 function at(needle: string, source: string = SOURCE): number {
@@ -60,6 +81,325 @@ function at(needle: string, source: string = SOURCE): number {
   expect(index).toBeGreaterThanOrEqual(0);
   return index;
 }
+
+describe('Electron Machines startup', () => {
+  function start(
+    machines: Pick<MachinesService, 'list' | 'retry' | 'dispose'>,
+  ) {
+    const container = rootContainer.createChildContainer();
+    container.register(MachinesService, { useValue: machines });
+    const coordinator = new BootCoordinator();
+    const logger = { warn: jest.fn() };
+    const reconnect = reconnectRemoteMachines(container, coordinator, logger);
+    return { coordinator, logger, reconnect };
+  }
+
+  it('dispatches after RPC registration without blocking pre-window boot and disposes before persistence shuts down', () => {
+    const preWindow = SOURCE.slice(
+      at('export async function wireRuntimePreWindow('),
+    );
+    const registration = at('registerRpcSurface(', preWindow);
+    const reconnect = at('void reconnectRemoteMachines(', preWindow);
+    expect(registration).toBeLessThan(reconnect);
+    expect(reconnect).toBeLessThan(
+      at("bootStep('RPC surface registered')", preWindow),
+    );
+
+    const beforePersistence = at(
+      'function disposeBeforePersistence(',
+      SHUTDOWN_SOURCE,
+    );
+    const dispose = at('refs.remoteMachines?.dispose()', SHUTDOWN_SOURCE);
+    const afterPersistence = at(
+      'async function disposeAfterPersistence(',
+      SHUTDOWN_SOURCE,
+    );
+    expect(dispose).toBeGreaterThan(beforePersistence);
+    expect(dispose).toBeLessThan(afterPersistence);
+  });
+
+  it('uses the legacy credential and publishes Connected only after verified SSH, authentication and persisted identity', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ptah-machines-boot-'));
+    const registry = new MachineRegistry(join(directory, 'machines.json'));
+    const security = new MachineSecurityStore(
+      join(directory, 'machine-security.json'),
+    );
+    const endpoint = {
+      host: 'host.test',
+      port: 22,
+      user: 'operator',
+      pinRef: 'test-pin',
+    };
+    const fingerprint = 'SHA256:' + 'A'.repeat(43);
+    const legacyEntries = [
+      { machineId: 'gatsby', alias: 'gatsby', workerMachineId: 'worker-a' },
+      { machineId: 'horus', alias: 'horus' },
+      { machineId: 'chappie', alias: 'chappie' },
+    ];
+    const tokens = new Map(
+      legacyEntries.map(({ machineId }) => [
+        `remote-machine:${machineId}:token`,
+        'legacy-bearer',
+      ]),
+    );
+    const get = jest.fn(async (key: string) => tokens.get(key));
+    const deleteSecret = jest.fn();
+    const store = jest.fn();
+    const verifyWorkerHost = jest.fn(async () => 'worker-a');
+    const sshCommand = jest.fn();
+    const close = jest.fn();
+    const calls = new Map<string, jest.SpyInstance>();
+    const connected = new Map<string, string | undefined>();
+    const writtenIds = new Map<string, string | undefined>();
+    const service = new MachinesService({
+      registry,
+      security,
+      tokens: new MachineTokenStore({
+        get,
+        delete: deleteSecret,
+        store,
+        onDidChange: () => ({ dispose: jest.fn() }),
+      }),
+      trust: {
+        observe: jest.fn(async () => ({
+          observationId: 'test-observation',
+          fingerprint,
+          host: endpoint.host,
+          port: endpoint.port,
+        })),
+        confirm: jest.fn(async () => ({
+          status: 'pending-first-connect' as const,
+          fingerprint,
+        })),
+        async useApproved({ alias }, _observationId, verify) {
+          const result = await verify(
+            {
+              route: { ...endpoint, alias, proxyJump: null },
+              hostKeyAlias: endpoint.pinRef,
+              knownHostsFile: join(directory, 'known_hosts'),
+              args: ['-o', 'StrictHostKeyChecking=yes'],
+            },
+            new AbortController().signal,
+          );
+          if (result.status === 'failed') throw new Error(result.reason);
+          return {
+            pin: {
+              endpoint: { ...endpoint, alias },
+              fingerprint,
+              verifiedBy: 'auto-pin',
+            },
+            value: result.value,
+          };
+        },
+        pinned: jest.fn(),
+        retire: jest.fn(),
+      },
+      tunnel: {
+        install: jest.fn(),
+        confirmInstall: jest.fn(),
+        cleanup: jest.fn(),
+        identityFile: jest.fn(),
+      },
+      webviewManager: { broadcastMessage: jest.fn(async () => undefined) },
+      ptahVersion: 'test',
+      sshCommand,
+      verifyWorkerHost,
+      createConnection: (options) => {
+        const client = new WorkerClient({
+          createSocket: () => {
+            throw new Error('Unexpected real socket');
+          },
+        });
+        jest.spyOn(client, 'connect').mockResolvedValue(undefined);
+        jest.spyOn(client, 'close').mockImplementation(close);
+        const call = jest
+          .spyOn(client, 'call')
+          .mockResolvedValueOnce({
+            protocol: SUPPORTED_PROTOCOL_RANGE.max,
+            worker: {
+              machineId: 'worker-a',
+              displayName: 'host',
+              ptahVersion: 'test',
+            },
+          })
+          .mockResolvedValueOnce({
+            role: 'client',
+            tokenId: 'legacy-grant',
+            grant: { machineId: 'worker-a', workspaceIds: [] },
+          });
+        calls.set(options.machineId, call);
+        return new MachineConnection({
+          ...options,
+          createClient: () => client,
+          onState: (state) => {
+            if (state.state === 'connected') {
+              connected.set(
+                options.machineId,
+                writtenIds.get(options.machineId),
+              );
+            }
+            options.onState?.(state);
+          },
+        });
+      },
+    });
+    const unpaired = { machineId: 'unpaired', alias: 'unpaired' };
+    const pending = { machineId: 'pending', alias: 'pending' };
+    const journal = { pending: { slot: 'retained-slot' } };
+    const write = registry.write.bind(registry);
+    const list = jest.spyOn(service, 'list');
+    const retry = jest.spyOn(service, 'retry');
+    try {
+      await registry.write({ machines: [...legacyEntries, unpaired, pending] });
+      await security.update(pending.machineId, () => ({
+        profile: { preset: 'trusted-lan', overrides: {} },
+        credential: journal,
+      }));
+      jest.spyOn(registry, 'write').mockImplementation(async (data) => {
+        await write(data);
+        for (const entry of data.machines) {
+          writtenIds.set(entry.machineId, entry.workerMachineId);
+        }
+      });
+      const { coordinator, logger, reconnect } = start(service);
+      await reconnect;
+      expect(list.mock.invocationCallOrder[0]).toBeLessThan(
+        retry.mock.invocationCallOrder[0],
+      );
+      expect(retry.mock.calls).toEqual(
+        [...legacyEntries, unpaired].map(({ machineId }) => [machineId]),
+      );
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(verifyWorkerHost).toHaveBeenCalledTimes(1);
+      expect(verifyWorkerHost.mock.invocationCallOrder[0]).toBeLessThan(
+        calls.get('gatsby')?.mock.invocationCallOrder[0] ?? -1,
+      );
+      for (const { machineId } of legacyEntries) {
+        expect(get).toHaveBeenCalledWith(`remote-machine:${machineId}:token`);
+        expect(calls.get(machineId)?.mock.calls).toEqual([
+          ['hello', expect.any(Object)],
+          ['auth', { token: 'legacy-bearer' }],
+        ]);
+        expect((await security.read(machineId))?.pin?.fingerprint).toBe(
+          fingerprint,
+        );
+      }
+      expect(connected).toEqual(
+        new Map(legacyEntries.map(({ machineId }) => [machineId, 'worker-a'])),
+      );
+      expect((await registry.read()).machines).toEqual([
+        ...legacyEntries.map((entry) => ({
+          ...entry,
+          workerMachineId: 'worker-a',
+        })),
+        unpaired,
+        pending,
+      ]);
+      // Boot recovers the staged slot: the journal is cleared and re-pairing is required.
+      expect((await security.read(pending.machineId))?.credential).toEqual({
+        remoteRevocation: 'unknown',
+      });
+      expect(calls.get('unpaired')).not.toHaveBeenCalled();
+      // Only the staged pending slot is deleted. Committed tokens stay.
+      expect(deleteSecret.mock.calls).toEqual([
+        ['remote-machine-pending:pending:retained-slot'],
+      ]);
+      expect(store).not.toHaveBeenCalled();
+      expect(sshCommand).not.toHaveBeenCalled();
+      coordinator.abort();
+      coordinator.refs.remoteMachines?.dispose();
+      expect(close).toHaveBeenCalledTimes(legacyEntries.length);
+    } finally {
+      service.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('continues other retries after a sanitized failure and leaves pending cleanup alone', async () => {
+    const summary = (machineId: string): MachineSummary => ({
+      machineId,
+      alias: machineId,
+      displayName: machineId,
+      state: 'offline',
+    });
+    const pending = {
+      ...summary('pending'),
+      security: {
+        revision: 1,
+        profileState: 'configured',
+        pairing: 'paired',
+        trust: 'verified',
+        tunnel: 'cleanup-pending',
+        cleanupOperationId: 'retained-operation',
+        keyring: 'available',
+        credentialStorage: 'keyring',
+      },
+    } satisfies MachineSummary;
+    const retry = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('raw SSH diagnostics'));
+    const { reconnect, logger } = start({
+      list: async () => ({
+        machines: [summary('offline'), pending, summary('other')],
+      }),
+      retry,
+      dispose: jest.fn(),
+    });
+    await reconnect;
+    expect(retry.mock.calls).toEqual([['offline'], ['other']]);
+    expect(logger.warn.mock.calls).toEqual([
+      [
+        '[Ptah Electron] Remote machine connection failed',
+        { machineId: 'offline' },
+      ],
+    ]);
+    expect(pending.security.cleanupOperationId).toBe('retained-operation');
+  });
+
+  it('logs a sanitized list failure without rejecting boot', async () => {
+    const retry = jest.fn();
+    const { reconnect, logger } = start({
+      list: jest.fn().mockRejectedValue(new Error('raw SSH diagnostics')),
+      retry,
+      dispose: jest.fn(),
+    });
+    await expect(reconnect).resolves.toBeUndefined();
+    expect(retry).not.toHaveBeenCalled();
+    expect(logger.warn.mock.calls).toEqual([
+      ['[Ptah Electron] Remote machines startup failed'],
+    ]);
+  });
+
+  it('captures disposal before list settles and dispatches no retries after abort', async () => {
+    let finishList!: (result: { machines: MachineSummary[] }) => void;
+    const list = new Promise<{ machines: MachineSummary[] }>((resolve) => {
+      finishList = resolve;
+    });
+    const retry = jest.fn();
+    const dispose = jest.fn();
+    const { coordinator, reconnect, logger } = start({
+      list: () => list,
+      retry,
+      dispose,
+    });
+    coordinator.abort();
+    coordinator.refs.remoteMachines?.dispose();
+    finishList({
+      machines: [
+        {
+          machineId: 'legacy',
+          alias: 'legacy',
+          displayName: 'legacy',
+          state: 'offline',
+        },
+      ],
+    });
+    await reconnect;
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+});
 
 describe('wireRuntimePreWindow — boot ordering (B1)', () => {
   it('brings MCP up BEFORE the heavy boot that issues the first LLM query', () => {

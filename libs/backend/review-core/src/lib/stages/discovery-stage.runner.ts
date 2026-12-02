@@ -16,11 +16,13 @@ export class DiscoveryStageRunner {
     @inject(REVIEW_CORE_TOKENS.ENVIRONMENT) private readonly environment: ReviewStageEnvironment,
   ) {}
 
-  async run(repo: RepoIdentity): Promise<number> {
+  async run(repo: RepoIdentity, signal?: AbortSignal): Promise<number> {
     let page = 1;
     let count = 0;
     do {
+      signal?.throwIfAborted();
       const result = await this.github.listOpenPulls(repo, undefined, page);
+      signal?.throwIfAborted();
       const settings = await this.environment.settings();
       // Unreadable settings queue the attempt as dry-run (fail safe).
       const parsed = OperatorSettingsSchema.safeParse(settings);
@@ -29,6 +31,7 @@ export class DiscoveryStageRunner {
         entry.name.toLowerCase() === repo.name.toLowerCase())?.dryRun ?? true;
       for (const pull of result.items) {
         const baseConfig = await this.environment.baseConfig(repo, pull.baseSha);
+        signal?.throwIfAborted();
         const decision = this.policy.eligibility({ owner: repo.owner, name: repo.name,
           authorLogin: pull.authorLogin, state: pull.state, draft: pull.draft, headIsFork: pull.headIsFork,
           headRepoId: pull.headRepoId, baseRepoId: pull.baseRepoId, settings, baseConfig });

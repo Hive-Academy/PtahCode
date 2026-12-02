@@ -2,6 +2,7 @@ import { ulid } from 'ulid';
 import { z } from 'zod';
 import { ReviewFindingSchema, type ReviewFinding } from '@ptah-extension/review-contracts';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import { assertPublicationCurrent, type PublicationFence } from '../publication/publication-outbox.repository';
 import type { VerificationResult } from './verification-stage.runner';
 
 const ATTEMPT_SQL = `SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ?`;
@@ -30,11 +31,12 @@ const attemptRow = z.object({
 const existingRow = z.object({ finding_id: z.string().length(26) }).strict();
 
 /** Accepted verdicts that satisfy the full review finding contract. */
-export function verifiedReviewFindings(verdicts: readonly VerificationResult[]): ReviewFinding[] {
+export function verifiedReviewFindings(verdicts: readonly VerificationResult[], headSha?: string): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   for (const item of verdicts) {
     if (item.verification !== 'cross-family' && item.verification !== 'same-family-weaker') continue;
     if (item.result.status !== 'completed' || !('verdict' in item.result.output) || item.result.output.verdict !== 'accepted') continue;
+    if (headSha !== undefined && item.result.output.headSha !== headSha) continue;
     const parsed = ReviewFindingSchema.safeParse({ ...item.finding, verification: item.verification });
     if (!parsed.success) throw new Error('Verified finding failed review schema validation');
     findings.push(parsed.data);
@@ -43,15 +45,16 @@ export function verifiedReviewFindings(verdicts: readonly VerificationResult[]):
 }
 
 /** Writes each verified finding and links it to the attempt. SQL text is static. */
-export function persistVerifiedFindings(db: SqliteDatabase, attemptId: string, findings: readonly ReviewFinding[], now = Date.now()): void {
+export function persistVerifiedFindings(db: SqliteDatabase, attemptId: string, findings: readonly ReviewFinding[], now = Date.now(), fence?: PublicationFence): void {
   if (findings.length === 0) return;
-  const attempt = attemptRow.safeParse(db.prepare(ATTEMPT_SQL).get(attemptId));
-  if (!attempt.success) throw new Error('Review attempt unavailable for finding persistence');
   const existing = db.prepare(EXISTING_SQL);
   const insertFinding = db.prepare(INSERT_FINDING_SQL);
   const updateFinding = db.prepare(UPDATE_FINDING_SQL);
   const insertEvent = db.prepare(INSERT_EVENT_SQL);
   db.transaction(() => {
+    if (fence) assertPublicationCurrent(db, fence);
+    const attempt = attemptRow.safeParse(db.prepare(ATTEMPT_SQL).get(attemptId));
+    if (!attempt.success) throw new Error('Review attempt unavailable for finding persistence');
     findings.forEach((finding, index) => {
       const payload = JSON.stringify(finding);
       const at = now + index;

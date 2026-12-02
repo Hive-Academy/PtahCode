@@ -15,6 +15,8 @@
 
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { app } from 'electron';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import {
   PLATFORM_TOKENS,
@@ -83,9 +85,12 @@ import { UPDATE_MANAGER_TOKEN } from '../services/update/update-tokens';
 import { GitRootWatcherPool } from '../services/git-root-watcher-pool';
 import {
   MachineRegistry,
+  MachineSecurityStore,
   MachineTokenStore,
   MachinesRpcHandlers,
   MachinesService,
+  SshHostTrust,
+  SshTunnelKeyProvisioner,
   type MachinesBroadcaster,
 } from '@ptah-extension/remote-machines';
 
@@ -230,11 +235,44 @@ export function registerPhase4Handlers(
     useValue: new GitRootWatcherPool(logger),
   });
   container.registerSingleton(GitWatchRpcHandlers);
+  const controllerRoot = join(homedir(), '.ptah');
+  container.register(MachineSecurityStore, {
+    useFactory: instanceCachingFactory(
+      () =>
+        new MachineSecurityStore(join(controllerRoot, 'machine-security.json')),
+    ),
+  });
+  container.register(SshHostTrust, {
+    useFactory: instanceCachingFactory(
+      () =>
+        new SshHostTrust(join(controllerRoot, 'ssh-host-trust'), {
+          executable: process.execPath,
+          script: app.isPackaged
+            ? resolve(process.resourcesPath, 'ssh-host-key-candidate.cjs')
+            : resolve(
+                process.cwd(),
+                'apps/ptah-electron/src/activation/ssh-host-key-candidate.cjs',
+              ),
+        }),
+    ),
+  });
+  container.register(SshTunnelKeyProvisioner, {
+    useFactory: instanceCachingFactory(
+      (provider) =>
+        new SshTunnelKeyProvisioner(
+          provider.resolve(MachineSecurityStore),
+          join(controllerRoot, 'tunnel-identities'),
+        ),
+    ),
+  });
   container.register(MachinesService, {
     useFactory: instanceCachingFactory(
       (provider) =>
         new MachinesService({
           registry: new MachineRegistry(),
+          security: provider.resolve(MachineSecurityStore),
+          trust: provider.resolve(SshHostTrust),
+          tunnel: provider.resolve(SshTunnelKeyProvisioner),
           tokens: new MachineTokenStore(
             provider.resolve<ISecretStorage>(PLATFORM_TOKENS.SECRET_STORAGE),
           ),
@@ -242,6 +280,7 @@ export function registerPhase4Handlers(
             TOKENS.WEBVIEW_MANAGER,
           ),
           ptahVersion: app.getVersion(),
+          logger: { error: (message) => logger.error(message) },
         }),
     ),
   });

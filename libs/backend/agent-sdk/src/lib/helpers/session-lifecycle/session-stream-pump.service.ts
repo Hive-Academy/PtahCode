@@ -439,6 +439,7 @@ export class SessionStreamPump {
       clientMessageId?: string;
       queueIntent?: AIMessageOptions['queueIntent'];
       beforeEnqueue?: () => void;
+      resolveContent?: AIMessageOptions['resolveContent'];
       background?: boolean;
       automaticContinuation?: QueuedUserTurn['automaticContinuation'];
     },
@@ -549,6 +550,13 @@ export class SessionStreamPump {
       this.assertAdmissible(sessionId, session);
       options?.beforeEnqueue?.();
       markActive();
+    }
+    // The message was built across an await; take the sender's current text
+    // here, synchronously before the push (TASK_2026_2378 D18).
+    const admitted = options?.resolveContent?.() ?? content;
+    if (admitted !== content) {
+      sdkUserMessage = this.messageFactory.withText(sdkUserMessage, admitted);
+      content = admitted;
     }
     const followUp: QueuedFollowUpSnapshot | undefined = options?.queueIntent
       ? {

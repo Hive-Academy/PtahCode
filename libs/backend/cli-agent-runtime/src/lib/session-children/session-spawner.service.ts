@@ -188,6 +188,40 @@ export const SESSION_READ_MAX_TAIL_KIB = 256;
 /** JSONL bytes read per KiB of transcript returned: the JSONL is far more verbose. */
 const TRANSCRIPT_BYTES_PER_OUTPUT_KIB = 4 * 1024;
 
+/** Which caller settled a turn: a `Stop`/`StopFailure` hook or the query's `result`. */
+type SettleSource = 'hook' | 'result';
+
+/**
+ * The last turn this runtime settled: its correlation id, its 1-based turn
+ * number, and which source's outcome is currently recorded for it. A later
+ * call for the SAME `revision` from a source not yet `seen` is a dedupe-hit
+ * (TASK_2026_2378 D9); a repeat from an already-seen source is a NEW turn,
+ * because each source fires at most once per turn (a hook per turn, a
+ * `result` per query) — this keeps a later turn that fails before its first
+ * assistant chunk (and so still carries the previous turn's id) from being
+ * swallowed. `finalizedBy: 'result'` means the authoritative outcome already
+ * landed (or is in flight) for that turn, so a slower hook-sourced write must
+ * not overwrite it, regardless of which async chain's notifier call resolves
+ * first (TASK_2026_2378 D10).
+ */
+interface SettledTurn {
+  readonly revision: number;
+  readonly turn: number;
+  readonly finalizedBy: SettleSource;
+  readonly seen: Readonly<Record<SettleSource, boolean>>;
+  /** The outcome currently authoritative for the turn. */
+  readonly status: SessionChildSettle['status'];
+  readonly cause?: SessionEndCause;
+  /**
+   * The delivery in flight or landed for the turn; a correction chains after
+   * it. Whether it is still pending is tracked per promise in
+   * `SessionSpawnerService.pendingDeliveries`, not on this object, because
+   * entries are replaced by spread while the delivery runs (TASK_2026_2378
+   * D15).
+   */
+  readonly delivery?: Promise<void>;
+}
+
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
   readonly worktree: ChildWorktree;
@@ -223,9 +257,62 @@ interface ChildRuntime {
   graceTimer?: ReturnType<typeof setTimeout>;
   /** Timestamp of the last settled turn event, for dedupe. */
   lastSettleTimestamp?: number;
+  /**
+   * Every turn-revision-keyed event this runtime has settled (see
+   * {@link SettledTurn}), keyed by turn number. The hook path and the
+   * result-subtype path can both settle one turn; the second is a
+   * dedupe-hit (TASK_2026_2378 D9/D10). A `Map`, not a single slot, so a
+   * still-in-flight correction for an older turn survives a newer turn
+   * settling first (TASK_2026_2378 D11, review-codex-3.md finding 3) —
+   * entries older than the immediately-previous turn are pruned once a new
+   * turn's entry is written.
+   */
+  settledTurns: Map<number, SettledTurn>;
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+}
+
+/**
+ * Correct a held envelope's cause everywhere it was already baked into
+ * rendered text, not just the `cause` field (TASK_2026_2378 D11,
+ * review-codex-3.md finding 4: a shallow `{ ...envelope, cause }` patch left
+ * `.text` and `.completion.parentSignal` showing the OLD cause, so the
+ * parent's eventual view of a held completion still contradicted the
+ * corrected `cause` field). `buildSessionChildCompletionEnvelope`
+ * (`lane-completion-notifier.service.ts`) bakes `Cause: ${cause}.` into both
+ * strings independently at construction, so both need the same replacement.
+ *
+ * KNOWN LIMITATION: this can only correct a cause that was already rendered.
+ * If the original envelope had no `cause` at all (a plain `'completed'` whose
+ * `deliverSettle` correction has `cause` but no earlier `Cause:` line to
+ * replace), the text is left unchanged and only the `cause` field is patched
+ * — `correctSettledCause`'s own `last.cause === cause` guard already prevents
+ * calling this for a true no-op, but it does not prevent this gap for a
+ * cause appearing for the first time. Splicing in a fresh `Cause:` line for
+ * that case is not implemented; it has not been exercised by the status-FLIP
+ * path (a full re-delivery, not a cause-only correction) in practice.
+ */
+function correctEnvelopeCause(
+  envelope: SessionChildCompletionEnvelope,
+  cause: SessionEndCause,
+): SessionChildCompletionEnvelope {
+  const oldCause = envelope.cause;
+  const replaceCause = (text: string): string =>
+    oldCause ? text.replace(`Cause: ${oldCause}.`, `Cause: ${cause}.`) : text;
+  return {
+    ...envelope,
+    cause,
+    text: replaceCause(envelope.text),
+    ...(envelope.completion
+      ? {
+          completion: {
+            ...envelope.completion,
+            parentSignal: replaceCause(envelope.completion.parentSignal),
+          },
+        }
+      : {}),
+  };
 }
 
 interface ResumeProbe {
@@ -289,6 +376,8 @@ interface StartEligibilityPass {
 @injectable()
 export class SessionSpawnerService implements ISessionSpawner {
   private readonly runtimes = new Map<string, ChildRuntime>();
+  /** `SettledTurn.delivery` promises that have not settled yet. */
+  private readonly pendingDeliveries = new WeakSet<Promise<void>>();
   private readonly retiring = new Set<string>();
   /** The start promise of each pending (`starting`) child id. */
   private readonly pendingStarts = new Map<
@@ -1196,6 +1285,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       capReached: false,
       succeeding: false,
       stopping: false,
+      settledTurns: new Map(),
     };
     try {
       await this.setStartup(
@@ -1984,6 +2074,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           turn: held.envelope.turn,
           verdict: held.envelope.verdict,
           delivered: true,
+          ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
         },
       });
       this.log(
@@ -2033,7 +2124,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     const child = this.liveChildForEvent(event.sessionId, event.cwd);
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
-    if (!runtime || runtime.lastSettleTimestamp === event.timestamp) return;
+    if (!runtime) return;
+    // A real correlation id always wins over the timestamp guard: a second
+    // event for the SAME turn id must reach `settle()`'s own dedupe even
+    // when both events land in the same millisecond (TASK_2026_2378 D11,
+    // review-codex-3.md finding 2). Only an event with no id at all (never
+    // observed any open turn) still relies on the timestamp.
+    if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
+      return;
     runtime.observedTurnResult = true;
     if (event.backgroundTasks.length > 0) {
       this.log(
@@ -2053,6 +2151,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       'completed',
       event.lastAssistantMessage,
       event.timestamp,
+      { turnRevision: event.turnRevision },
     );
   }
 
@@ -2061,7 +2160,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     const child = this.liveChildForEvent(event.sessionId, event.cwd);
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
-    if (!runtime || runtime.lastSettleTimestamp === event.timestamp) return;
+    if (!runtime) return;
+    // See the matching comment in `onTurnEnded` (TASK_2026_2378 D11,
+    // review-codex-3.md finding 2).
+    if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
+      return;
     const providerEnd: unknown = this.lifecycle.find(event.sessionId)
       ?.abortController?.signal.reason;
     if (
@@ -2079,6 +2182,13 @@ export class SessionSpawnerService implements ISessionSpawner {
       'failed',
       event.lastAssistantMessage,
       event.timestamp,
+      {
+        turnRevision: event.turnRevision,
+        cause:
+          event.terminalReason === 'max_turns' ? 'max-turns' : 'provider-error',
+        // A `turnFailed` without a source predates D10; it is a hook's.
+        source: event.source ?? 'hook',
+      },
     );
   }
 
@@ -2568,16 +2678,160 @@ export class SessionSpawnerService implements ISessionSpawner {
     status: SessionChildSettle['status'],
     recap: string | null | undefined,
     timestampMs: number,
+    options?: {
+      turnRevision?: number;
+      cause?: SessionEndCause;
+      source?: SettleSource;
+    },
   ): Promise<void> {
+    const source = options?.source ?? 'hook';
+    const cause = options?.cause;
+    const runtime = this.runtimes.get(childSessionId);
+    // Scan this runtime's small, pruned turn map for the entry a matching
+    // `turnRevision` belongs to (TASK_2026_2378 D11, review-codex-3.md
+    // finding 1/3: the revision is now a stable per-turn id allocated by
+    // `SessionTurnStateRegistry.openTurn`, not a snapshot of raw revision
+    // state, so at most 2-3 entries are ever live — a linear scan is
+    // intentional, not a missing index).
+    let matchedTurn: number | undefined;
+    let settled: SettledTurn | undefined;
+    if (runtime && options?.turnRevision !== undefined) {
+      for (const [t, st] of runtime.settledTurns) {
+        if (st.revision === options.turnRevision) {
+          matchedTurn = t;
+          settled = st;
+          break;
+        }
+      }
+    }
+    // Synchronous, before any await (TASK_2026_2378 D9/D10): the other
+    // source settling the same turn is a dedupe-hit, never a new turn.
+    if (runtime && settled && matchedTurn !== undefined && !settled.seen[source]) {
+      const seen = { ...settled.seen, [source]: true };
+      if (source === 'hook' && settled.finalizedBy === 'result') {
+        // The authoritative result already settled this turn; a slower hook
+        // must not override it.
+        runtime.settledTurns.set(matchedTurn, { ...settled, seen });
+        return;
+      }
+      if (source === 'result' && status !== settled.status) {
+        // A real status flip (a plain `Stop` settled 'completed', then the
+        // query's `result` says `error_max_turns`): re-deliver the SAME turn
+        // as a correction, chained after the original delivery, so the
+        // parent and `lastCompletion` both end on the authoritative outcome.
+        const previous = settled.delivery;
+        const delivery = (async () => {
+          await previous;
+          await this.deliverSettle(
+            childSessionId,
+            settled.turn,
+            status,
+            recap,
+            timestampMs,
+            cause,
+            'result',
+            true,
+          );
+        })();
+        const entry: SettledTurn = {
+          ...settled,
+          seen,
+          finalizedBy: 'result',
+          status,
+          ...(cause ? { cause } : {}),
+          delivery,
+        };
+        runtime.settledTurns.set(matchedTurn, entry);
+        this.trackDelivery(delivery);
+        await delivery;
+        return;
+      }
+      // Same status: at most a cause refinement (e.g. `provider-error` ->
+      // `max-turns` while already 'failed'), patched in place.
+      runtime.settledTurns.set(matchedTurn, {
+        ...settled,
+        seen,
+        ...(source === 'result' ? { finalizedBy: 'result' as const } : {}),
+        ...(cause ? { cause } : {}),
+      });
+      if (cause) this.correctSettledCause(childSessionId, settled.turn, cause);
+      return;
+    }
     const current = this.registry.get(childSessionId);
     if (!current) return;
     const turn = current.turnsSettled + 1;
+    this.registry.update(childSessionId, { turnsSettled: turn });
+    const delivery = this.deliverSettle(
+      childSessionId,
+      turn,
+      status,
+      recap,
+      timestampMs,
+      cause,
+      source,
+      false,
+    );
+    if (runtime && options?.turnRevision !== undefined) {
+      // Same tick as the `turnsSettled` write, before the notifier resolves,
+      // so a racing second source already sees this turn as settled.
+      const entry: SettledTurn = {
+        revision: options.turnRevision,
+        turn,
+        finalizedBy: source,
+        seen: { hook: source === 'hook', result: source === 'result' },
+        status,
+        ...(cause ? { cause } : {}),
+        delivery,
+      };
+      runtime.settledTurns.set(turn, entry);
+      this.trackDelivery(delivery);
+      // Keep the current turn and the immediately-previous one, and never
+      // evict an entry whose delivery has not resolved yet (TASK_2026_2378
+      // D13): its pending correction still needs the entry. Pending state is
+      // read from the promise, so an entry replaced by spread while its
+      // delivery ran is still reclaimed once that delivery resolves (D15).
+      for (const [key, st] of runtime.settledTurns) {
+        if (
+          key < turn - 1 &&
+          !(st.delivery && this.pendingDeliveries.has(st.delivery))
+        ) {
+          runtime.settledTurns.delete(key);
+        }
+      }
+    }
+    await delivery;
+  }
+
+  /**
+   * Build the subject, signal the parent and record the delivery for one
+   * settled `turn`. `correction` re-signals a turn the parent already heard
+   * about with a different outcome (TASK_2026_2378 D10).
+   */
+  private trackDelivery(delivery: Promise<void>): void {
+    this.pendingDeliveries.add(delivery);
+    // Both outcomes clear the mark; `settle` awaits `delivery` and owns any
+    // rejection.
+    void delivery.then(
+      () => this.pendingDeliveries.delete(delivery),
+      () => this.pendingDeliveries.delete(delivery),
+    );
+  }
+
+  private async deliverSettle(
+    childSessionId: string,
+    turn: number,
+    status: SessionChildSettle['status'],
+    recap: string | null | undefined,
+    timestampMs: number,
+    cause: SessionEndCause | undefined,
+    source: SettleSource,
+    correction: boolean,
+  ): Promise<void> {
     const lastRecap = recap?.trim();
-    const child =
-      this.registry.update(childSessionId, {
-        turnsSettled: turn,
-        ...(lastRecap ? { lastRecap } : {}),
-      }) ?? current;
+    const child = lastRecap
+      ? this.registry.update(childSessionId, { lastRecap })
+      : this.registry.get(childSessionId);
+    if (!child) return;
     let delivery: SessionChildCompletionDelivery;
     try {
       delivery = await this.notifier.signalSessionChild(
@@ -2616,7 +2870,19 @@ export class SessionSpawnerService implements ISessionSpawner {
             : {}),
           ...(child.toolProfileApplied ? { toolProfileApplied: true } : {}),
         },
-        { turn, status, completedAt: new Date(timestampMs).toISOString() },
+        {
+          turn,
+          status,
+          completedAt: new Date(timestampMs).toISOString(),
+          ...(cause ? { cause } : {}),
+          latestCause: () => {
+            const settled = this.runtimes
+              .get(childSessionId)
+              ?.settledTurns.get(turn);
+            return settled?.status === status ? settled.cause : undefined;
+          },
+          ...(correction ? { correction: true } : {}),
+        },
       );
     } catch (error: unknown) {
       // degradation-audit: reported - the notifier result-shapes its own
@@ -2639,14 +2905,94 @@ export class SessionSpawnerService implements ISessionSpawner {
         },
       };
     }
-    this.recordDelivery(childSessionId, turn, delivery);
+    this.recordDelivery(childSessionId, turn, delivery, source, status);
   }
 
+  /**
+   * A same-status dedupe-hit with a more specific cause than what was
+   * recorded (TASK_2026_2378 D7): correct the cause of `turn` in place on
+   * `lastCompletion` and on a held envelope. Never re-notifies the parent and
+   * never touches `status`/`verdict` — a status FLIP is a full corrective
+   * re-delivery in `settle` instead (D10). When the original delivery is
+   * still in flight there is nothing to patch yet; `recordDelivery` applies
+   * the corrected cause from `settledTurn` when that delivery lands.
+   */
+  private correctSettledCause(
+    childSessionId: string,
+    turn: number,
+    cause: SessionEndCause,
+  ): void {
+    const current = this.registry.get(childSessionId);
+    const last = current?.lastCompletion;
+    if (!last || last.turn !== turn || last.cause === cause) return;
+    const held = current?.heldCompletion;
+    this.registry.update(childSessionId, {
+      lastCompletion: { ...last, cause },
+      ...(held && held.envelope.turn === turn
+        ? {
+            heldCompletion: {
+              ...held,
+              envelope: correctEnvelopeCause(held.envelope, cause),
+            },
+          }
+        : {}),
+    });
+    this.log(`${childSessionId} turn ${turn} cause corrected to ${cause}`);
+  }
+
+  /**
+   * Store the outcome of one delivery. A hook-sourced write landing after the
+   * turn's `result` took precedence (TASK_2026_2378 D10) is skipped when it
+   * carries a different status, and adopts the result's cause otherwise.
+   */
   private recordDelivery(
     childSessionId: string,
     turn: number,
     delivery: SessionChildCompletionDelivery,
+    source: SettleSource,
+    status: SessionChildSettle['status'],
   ): void {
+    // Monotonic ownership (TASK_2026_2378 D11, review-codex-3.md finding 3):
+    // a delivery for a turn OLDER than the turn already recorded on
+    // `lastCompletion` is stale — it lost the race to a newer turn's own
+    // delivery landing first — and must never overwrite that newer turn's
+    // `lastCompletion` or held envelope. This is enforced against the
+    // REGISTRY's already-written state, not runtime bookkeeping, so it
+    // still holds even if the `settledTurns` map lookup below ever misses.
+    const lastWrittenTurn = this.registry.get(childSessionId)?.lastCompletion
+      ?.turn;
+    if (lastWrittenTurn !== undefined && lastWrittenTurn > turn) {
+      this.log(
+        `${childSessionId} turn ${turn} delivery stale (already at turn ${lastWrittenTurn}); dropping`,
+      );
+      return;
+    }
+    const settled = this.runtimes.get(childSessionId)?.settledTurns.get(turn);
+    if (
+      source === 'hook' &&
+      settled?.turn === turn &&
+      settled.finalizedBy === 'result'
+    ) {
+      if (settled.status !== status) return;
+      if (
+        settled.cause &&
+        'envelope' in delivery &&
+        delivery.envelope.cause !== settled.cause
+      ) {
+        // Rebuild the envelope with the SAME function a fresh delivery uses
+        // to bake a cause into `.text`/`.completion.parentSignal`, instead of
+        // patching only the `cause` field (TASK_2026_2378 D13,
+        // review-codex-4.md finding 2: a held failure whose notifier call
+        // returns AFTER the authoritative result corrected its cause had no
+        // same-turn `lastCompletion` yet for `correctSettledCause` to patch,
+        // so the parent would otherwise see rendered text for the old cause
+        // next to a `cause` field already holding the new one).
+        delivery = {
+          ...delivery,
+          envelope: correctEnvelopeCause(delivery.envelope, settled.cause),
+        };
+      }
+    }
     if (delivery.delivered) {
       this.registry.update(childSessionId, {
         heldCompletion: undefined,
@@ -2654,6 +3000,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           turn,
           verdict: delivery.envelope.verdict,
           delivered: true,
+          ...(delivery.envelope.cause ? { cause: delivery.envelope.cause } : {}),
         },
       });
       this.log(
@@ -2676,6 +3023,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         verdict: delivery.envelope.verdict,
         delivered: false,
         refusal,
+        ...(delivery.envelope.cause ? { cause: delivery.envelope.cause } : {}),
       },
     });
     this.log(
@@ -3574,6 +3922,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       stopping: false,
       capReached: false,
       succeeding: false,
+      settledTurns: new Map(),
     };
     runtime.succeeding = true;
     let adopted: string[] = [];

@@ -10,11 +10,17 @@ jest.mock('@ptah-extension/vscode-core', () => ({
     }
   },
 }));
-import { MACHINES_RPC_METHOD_NAMES } from '@ptah-extension/shared';
+import {
+  MACHINES_RPC_METHOD_NAMES,
+  MACHINES_RPC_PARAMS_SCHEMAS,
+  type MachineSecurityProfile,
+  type MachinesRpcMethodName,
+} from '@ptah-extension/shared';
 import { WorkerClientError } from '@ptah-extension/worker-protocol';
 import { MachinesRpcHandlers, mapMachineError } from './machines-rpc.handlers';
 import { SshWorkerCommandError } from './ssh-worker-commands';
-import { MachinesService } from './machines-service';
+import { MachineServiceError, type MachinesService } from './machines-service';
+import { SshHostTrustError } from './ssh-host-trust';
 import type { RpcHandler } from '@ptah-extension/vscode-core';
 
 describe('MachinesRpcHandlers', () => {
@@ -62,93 +68,445 @@ describe('MachinesRpcHandlers', () => {
   });
 });
 
-describe('renderer result hygiene', () => {
-  it('keeps a known token out of every successful method result', async () => {
-    const token = 'known-secret-token';
-    const registered = new Map<string, (params: unknown) => Promise<unknown>>();
-    const rpc = {
-      registerMethod: (
-        name: string,
-        handler: (params: unknown) => Promise<unknown>,
-      ) => {
-        registered.set(name, handler);
-      },
-    } as unknown as RpcHandler;
-    const machine = {
-      machineId: 'm',
-      alias: 'host',
-      displayName: 'host',
-      state: 'connected',
+const profile = {
+  preset: 'trusted-lan',
+  overrides: {},
+} satisfies MachineSecurityProfile;
+const ref = { draftId: 'draft-1', revision: 0 };
+const target = { machineId: 'm', revision: 0 };
+const draft = { ...ref, alias: 'host', profile };
+const selection = { mode: 'selected', workspaceIds: ['ws_0123456789ab'] };
+const fingerprint = 'SHA256:' + 'A'.repeat(43);
+const machine = {
+  machineId: 'm',
+  alias: 'host',
+  displayName: 'host',
+  state: 'unpaired',
+  security: {
+    revision: 0,
+    profile,
+    profileState: 'configured',
+    pairing: 'unpaired',
+    trust: 'verified',
+    tunnel: 'normal',
+    keyring: 'unknown',
+    credentialStorage: 'none',
+  },
+};
+const checks = {
+  workerForward: true,
+  shellDenied: true,
+  commandDenied: true,
+  subsystemDenied: true,
+  reverseForwardDenied: true,
+  otherDestinationDenied: true,
+};
+
+function register(service: object) {
+  const registered = new Map<string, (params: unknown) => Promise<unknown>>();
+  const rpc = {
+    registerMethod: (
+      name: string,
+      handler: (params: unknown) => Promise<unknown>,
+    ) => {
+      registered.set(name, handler);
+    },
+  } as unknown as RpcHandler;
+  new MachinesRpcHandlers(rpc, service as MachinesService).register();
+  return {
+    names: [...registered.keys()],
+    invoke: (name: MachinesRpcMethodName, params: unknown) => {
+      const handler = registered.get(name);
+      if (!handler) throw new Error(`Missing ${name}`);
+      return handler(params);
+    },
+  };
+}
+
+describe('validated machine dispatch', () => {
+  it('passes the proposed observation profile and maps paste mismatch to a public outcome', async () => {
+    const proposedProfile = {
+      preset: 'strict',
+      overrides: {},
+    } satisfies MachineSecurityProfile;
+    const observed = {
+      status: 'observed',
+      observationId: 'check',
+      fingerprint,
+      host: 'host',
+      port: 22,
+    };
+    const hostKeyObserve = jest.fn(async () => observed);
+    const saveProfile = jest.fn(async () => ({ machine }));
+    const { invoke } = register({ hostKeyObserve, saveProfile });
+
+    const observe = { ...target, proposedProfile };
+    await expect(invoke('machines:hostKey.observe', observe)).resolves.toEqual(
+      observed,
+    );
+    expect(hostKeyObserve).toHaveBeenCalledWith(observe);
+
+    const apply = {
+      ...target,
+      profile: proposedProfile,
+      observationId: observed.observationId,
+      expectedFingerprint: fingerprint,
+    };
+    await expect(invoke('machines:profile.apply', apply)).resolves.toEqual({
+      status: 'applied',
+      machine,
+    });
+    expect(saveProfile).toHaveBeenCalledWith(
+      target.machineId,
+      target.revision,
+      proposedProfile,
+      observed.observationId,
+      fingerprint,
+    );
+    saveProfile.mockRejectedValueOnce(
+      new SshHostTrustError('fingerprint-mismatch'),
+    );
+    await expect(invoke('machines:profile.apply', apply)).resolves.toEqual({
+      status: 'fingerprint-mismatch',
+    });
+    await expect(
+      invoke('machines:profile.apply', { ...apply, profile }),
+    ).rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+    expect(saveProfile).toHaveBeenCalledTimes(2);
+  });
+
+  it('dispatches every registered method and returns its public result', async () => {
+    const secret = 'private-material';
+    const removed = { status: 'removed' };
+    const attached = { mode: 'log', epoch: 'e', fromSeq: 0, headSeq: 0 };
+    const preflight = {
+      keyring: 'available',
+      credentialStorage: 'none',
+      decision: 'allowed',
+    };
+    const observed = {
+      status: 'observed',
+      observationId: 'check',
+      fingerprint,
+      host: 'host',
+      port: 22,
+    };
+    const callResults = {
+      'workspaces.list': [],
+      'sessions.list': [],
+      'session.start': { sessionId: 's', turnId: 't' },
+      'session.continue': { turnId: 't' },
+      'session.stop': { stopped: true },
+      'permission.respond': { applied: true },
     };
     const service = {
-      list: async () => ({ machines: [machine] }),
-      sshAliases: async () => ({ aliases: ['host'] }),
-      add: async () => ({ machine }),
-      pair: async () => ({ machine }),
-      pairViaSsh: async () => ({ machine }),
-      retry: async () => ({ machine }),
-      remove: async () => ({ removed: true, revokedOnWorker: true }),
-      readiness: async () => ({
+      list: jest.fn(async () => ({ machines: [machine] })),
+      sshAliases: jest.fn(async () => ({ aliases: ['host'] })),
+      add: jest.fn(async () => ({ machine })),
+      pair: jest.fn(async () => ({ machine })),
+      pairViaSsh: jest.fn(async () => ({ machine })),
+      retry: jest.fn(async () => ({ machine })),
+      remove: jest.fn(async () => ({
+        removed: true,
+        credentialExisted: true,
+        revokeAttempted: true,
+        revokedOnWorker: true,
+        cleanup: { status: 'not-needed' },
+      })),
+      readiness: jest.fn(async () => ({
         machineId: 'm',
         remote: null,
         local: { ready: true, checks: [] },
-      }),
-      call: async (id: string, method: string) =>
-        method === 'workspaces.list' || method === 'sessions.list'
-          ? []
-          : method === 'session.start'
-            ? { sessionId: 's', turnId: 't' }
-            : method === 'session.continue'
-              ? { turnId: 't' }
-              : method === 'session.stop'
-                ? { stopped: true }
-                : { applied: true },
-      attach: async () => ({ mode: 'log', epoch: 'e', fromSeq: 0, headSeq: 0 }),
-      detach: async () => ({ detached: true }),
-    } as unknown as MachinesService;
-    new MachinesRpcHandlers(rpc, service).register();
-    const params: Record<string, unknown> = {
-      'machines:list': {},
-      'machines:sshAliases': {},
-      'machines:add': { alias: 'host' },
-      'machines:pair': { machineId: 'm', code: 'code' },
-      'machines:pairViaSsh': { machineId: 'm' },
-      'machines:remove': { machineId: 'm' },
-      'machines:retry': { machineId: 'm' },
-      'machines:readiness': { machineId: 'm' },
-      'machines:workspaces': { machineId: 'm' },
-      'machines:sessions': { machineId: 'm', workspaceId: 'w' },
-      'machines:session.attach': { machineId: 'm', sessionId: 's' },
-      'machines:session.detach': { machineId: 'm', sessionId: 's' },
-      'machines:session.replay': {
-        machineId: 'm',
-        sessionId: 's',
-        afterSeq: 0,
-      },
-      'machines:session.start': {
-        machineId: 'm',
-        workspaceId: 'w',
-        prompt: 'hello',
-      },
-      'machines:session.continue': {
-        machineId: 'm',
-        sessionId: 's',
-        prompt: 'hello',
-      },
-      'machines:session.stop': { machineId: 'm', sessionId: 's' },
-      'machines:permission.respond': {
-        machineId: 'm',
-        sessionId: 's',
-        requestId: 'r',
-        decision: 'deny',
-      },
+      })),
+      call: jest.fn(
+        async (_id: string, method: keyof typeof callResults) =>
+          callResults[method],
+      ),
+      attach: jest.fn(async () => attached),
+      detach: jest.fn(async () => ({ detached: true })),
+      draftCreate: jest.fn(async () => draft),
+      draftUpdate: jest.fn(async () => ({ ...draft, revision: 1 })),
+      draftCancel: jest.fn(async () => ({ ...removed, stderr: secret })),
+      draftSave: jest.fn(async () => ({ status: 'saved', draft })),
+      hostKeyObserve: jest.fn(async () => observed),
+      hostKeyConfirm: jest.fn(async () => ({
+        status: 'verified',
+        fingerprint,
+      })),
+      tunnelInstall: jest.fn(async () => ({
+        status: 'verified',
+        intent: { operationId: 'op', publicKey: 'public' },
+        identityFile: secret,
+        checks,
+      })),
+      tunnelCleanup: jest.fn(async () => ({ ...removed, stderr: secret })),
+      inventory: jest.fn(async () => ({ ...ref, status: 'unavailable' })),
+      storagePreflight: jest.fn(async () => preflight),
+      saveProfile: jest.fn(async () => ({ machine })),
     };
+    const { names, invoke } = register(service);
+    const pairs = {
+      'machines:list': [{}, { machines: [machine] }],
+      'machines:sshAliases': [{}, { aliases: ['host'] }],
+      'machines:add': [{ alias: 'host' }, { machine }],
+      'machines:pair': [
+        { ...target, code: 'test-code', selection },
+        { status: 'paired', machine },
+      ],
+      'machines:pairViaSsh': [
+        { ...target, selection },
+        { status: 'paired', machine },
+      ],
+      'machines:remove': [
+        { ...target, mode: 'standard' },
+        {
+          status: 'removed',
+          hadCredential: true,
+          revokedOnWorker: true,
+          revokeAttempted: true,
+          remoteRevocation: 'revoked',
+          tunnelCleanup: { status: 'not-needed' },
+        },
+      ],
+      'machines:retry': [{ machineId: 'm' }, { machine }],
+      'machines:readiness': [
+        { machineId: 'm' },
+        { machineId: 'm', remote: null, local: { ready: true, checks: [] } },
+      ],
+      'machines:workspaces': [{ machineId: 'm' }, { workspaces: [] }],
+      'machines:sessions': [
+        { machineId: 'm', workspaceId: 'w' },
+        { sessions: [] },
+      ],
+      'machines:session.attach': [{ machineId: 'm', sessionId: 's' }, attached],
+      'machines:session.detach': [
+        { machineId: 'm', sessionId: 's' },
+        { detached: true },
+      ],
+      'machines:session.replay': [
+        { machineId: 'm', sessionId: 's', afterSeq: 7 },
+        attached,
+      ],
+      'machines:session.start': [
+        { machineId: 'm', workspaceId: 'w', prompt: 'hello' },
+        callResults['session.start'],
+      ],
+      'machines:session.continue': [
+        { machineId: 'm', sessionId: 's', prompt: 'hello' },
+        callResults['session.continue'],
+      ],
+      'machines:session.stop': [
+        { machineId: 'm', sessionId: 's' },
+        callResults['session.stop'],
+      ],
+      'machines:permission.respond': [
+        {
+          machineId: 'm',
+          sessionId: 's',
+          requestId: 'r',
+          decision: 'deny',
+        },
+        callResults['permission.respond'],
+      ],
+      'machines:draft.create': [{ alias: 'host', profile }, draft],
+      'machines:draft.update': [
+        { ...ref, alias: 'host', profile },
+        { ...draft, revision: 1 },
+      ],
+      'machines:draft.cancel': [ref, removed],
+      'machines:draft.save': [ref, { status: 'saved', draft }],
+      'machines:hostKey.observe': [ref, observed],
+      'machines:hostKey.confirm': [
+        {
+          target: ref,
+          observationId: 'check',
+          expectedFingerprint: fingerprint,
+        },
+        { status: 'verified', fingerprint },
+      ],
+      'machines:tunnel.install': [
+        { ...ref, operationId: 'op' },
+        { status: 'verified', operationId: 'op', checks },
+      ],
+      'machines:tunnel.cleanup': [{ target: ref, operationId: 'op' }, removed],
+      'machines:inventory': [ref, { ...ref, status: 'unavailable' }],
+      'machines:storage.preflight': [ref, preflight],
+      'machines:profile.apply': [
+        { ...target, profile },
+        { status: 'applied', machine },
+      ],
+    } satisfies Record<MachinesRpcMethodName, [object, unknown]>;
+    expect(names).toEqual(Object.keys(pairs));
     for (const name of MACHINES_RPC_METHOD_NAMES) {
-      const handler = registered.get(name);
-      if (!handler) throw new Error(`Missing ${name}`);
-      const result = await handler(params[name]);
-      expect(JSON.stringify(result)).not.toContain(token);
+      const [params, expected] = pairs[name];
+      expect(MACHINES_RPC_PARAMS_SCHEMAS[name].parse(params)).toEqual(params);
+      await expect(
+        invoke(name, { ...params, stderr: secret }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: 'Invalid machine parameters',
+      });
+      const result = await invoke(name, params);
+      expect(result).toEqual(expected);
+      expect(JSON.stringify(result)).not.toContain(secret);
     }
+    expect(service.add).toHaveBeenCalledTimes(1);
+    expect(service.pair).toHaveBeenCalledWith('m', 'test-code', {
+      revision: 0,
+      selection,
+    });
+    expect(service.pairViaSsh).toHaveBeenCalledWith('m', {
+      revision: 0,
+      selection,
+    });
+    expect(service.tunnelInstall).toHaveBeenCalledWith(ref, 'op');
+    expect(service.tunnelCleanup).toHaveBeenCalledWith(ref, 'op');
+    expect(service.attach.mock.calls).toEqual([
+      ['m', 's'],
+      ['m', 's', 7],
+    ]);
+    expect(service.call.mock.calls).toEqual([
+      ['m', 'workspaces.list', {}],
+      ['m', 'sessions.list', { workspaceId: 'w' }],
+      ['m', 'session.start', { workspaceId: 'w', prompt: 'hello' }],
+      ['m', 'session.continue', { sessionId: 's', prompt: 'hello' }],
+      ['m', 'session.stop', { sessionId: 's' }],
+      [
+        'm',
+        'permission.respond',
+        { sessionId: 's', requestId: 'r', decision: 'deny' },
+      ],
+    ]);
+  });
+
+  it('rejects absent or malformed selection before either pairing operation', async () => {
+    const service = { pair: jest.fn(), pairViaSsh: jest.fn() };
+    const { invoke } = register(service);
+    for (const invalid of [
+      undefined,
+      { mode: 'selected', workspaceIds: [] },
+      { mode: 'all' },
+    ]) {
+      await expect(
+        invoke('machines:pair', {
+          ...target,
+          code: 'sensitive-code',
+          selection: invalid,
+        }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: 'Invalid machine parameters',
+      });
+      await expect(
+        invoke('machines:pairViaSsh', { ...target, selection: invalid }),
+      ).rejects.toMatchObject({
+        errorCode: 'INVALID_PARAMS',
+        message: 'Invalid machine parameters',
+      });
+    }
+    expect(service.pair).not.toHaveBeenCalled();
+    expect(service.pairViaSsh).not.toHaveBeenCalled();
+  });
+
+  it('projects the cleanup gate and exposes only the public ID of an unrevoked grant', async () => {
+    const pair = jest
+      .fn()
+      .mockRejectedValueOnce(
+        new MachineServiceError(
+          'MACHINE_UNREACHABLE',
+          'sensitive diagnostic',
+          undefined,
+          { reason: 'cleanup-pending' },
+        ),
+      )
+      .mockRejectedValueOnce(
+        new MachineServiceError(
+          'MACHINE_PAIRING_REJECTED',
+          'sensitive diagnostic',
+          {
+            status: 'rejected-grant',
+            reason: 'worker-mismatch',
+            expectedWorkspaceIds: selection.workspaceIds,
+            grantedWorkspaceIds: [],
+            compensation: {
+              remoteRevocation: {
+                status: 'cleanup-failed',
+                tokenId: 'public-id',
+              },
+              localCleanup: 'removed',
+            },
+          },
+        ),
+      );
+    const { invoke } = register({ pairViaSsh: pair });
+    await expect(
+      invoke('machines:pairViaSsh', { ...target, selection }),
+    ).resolves.toEqual({ status: 'cleanup-pending' });
+    await expect(
+      invoke('machines:pairViaSsh', { ...target, selection }),
+    ).resolves.toEqual({
+      status: 'rejected-grant',
+      reason: 'worker-mismatch',
+      expectedWorkspaceIds: selection.workspaceIds,
+      grantedWorkspaceIds: [],
+      compensation: {
+        remoteRevocation: { status: 'failed', tokenId: 'public-id' },
+        localCleanup: 'removed',
+      },
+    });
+  });
+
+  it('preserves compensation when a pairing generation goes stale after issuance', async () => {
+    const pairViaSsh = jest.fn().mockRejectedValue(
+      new MachineServiceError('MACHINE_PAIRING_REJECTED', 'internal message', {
+        status: 'stale',
+        compensation: {
+          remoteRevocation: { status: 'cleanup-failed', tokenId: 'public-id' },
+          localCleanup: 'failed',
+        },
+      }),
+    );
+    const { invoke } = register({ pairViaSsh });
+    await expect(
+      invoke('machines:pairViaSsh', { ...target, selection }),
+    ).resolves.toEqual({
+      status: 'stale',
+      compensation: {
+        remoteRevocation: { status: 'failed', tokenId: 'public-id' },
+        localCleanup: 'failed',
+      },
+    });
+  });
+
+  it('keeps trust-gated removal separate from explicit local removal', async () => {
+    const remove = jest
+      .fn()
+      .mockRejectedValueOnce(new SshHostTrustError('host-key-changed'))
+      .mockResolvedValueOnce({
+        removed: true,
+        credentialExisted: true,
+        revokeAttempted: false,
+        revokedOnWorker: false,
+        cleanup: { status: 'pending', operationId: 'op' },
+      });
+    const { invoke } = register({ remove });
+    await expect(
+      invoke('machines:remove', { ...target, mode: 'standard' }),
+    ).resolves.toEqual({ status: 'trust-required' });
+    await expect(
+      invoke('machines:remove', { ...target, mode: 'local-only' }),
+    ).resolves.toEqual({
+      status: 'removed',
+      hadCredential: true,
+      revokeAttempted: false,
+      revokedOnWorker: false,
+      remoteRevocation: 'not-attempted',
+      tunnelCleanup: { status: 'pending', operationId: 'op' },
+    });
+    expect(remove.mock.calls).toEqual([
+      ['m', 'standard', 0],
+      ['m', 'local-only', 0],
+    ]);
   });
 });
 
@@ -164,20 +522,25 @@ it('uses fixed text for worker errors and maps SSH failures', () => {
   );
   expect(ssh).toMatchObject({ errorCode: 'MACHINE_VERSION_MISMATCH' });
   expect(ssh.message).not.toContain(secret);
+  const trust = mapMachineError(
+    new SshWorkerCommandError('trust-required', secret),
+  );
+  expect(trust).toMatchObject({ errorCode: 'MACHINE_TRUST_REQUIRED' });
+  expect(trust.message).not.toContain(secret);
 });
 
 it('logs an unknown machine error while returning fixed user text', () => {
   const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   try {
     const mapped = mapMachineError(new Error('Invalid workspace option'));
-    expect(log).toHaveBeenCalledWith(
-      'Unexpected machines RPC error:',
-      'Invalid workspace option',
-    );
+    expect(log).toHaveBeenCalledWith('Unexpected machines RPC error.');
     expect(mapped).toMatchObject({ errorCode: 'MACHINE_UNREACHABLE' });
     expect(mapped.message).not.toContain('Invalid workspace option');
     mapMachineError(new Error('token=private-value'));
-    expect(JSON.stringify(log.mock.calls)).not.toContain('private-value');
+    mapMachineError(new Error('SSH stderr with raw code or private-key bytes'));
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(
+      /private-value|raw code|private-key|Invalid workspace option/,
+    );
   } finally {
     log.mockRestore();
   }

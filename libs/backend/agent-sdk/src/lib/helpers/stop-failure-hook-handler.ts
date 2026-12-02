@@ -90,6 +90,10 @@ export class StopFailureHookHandler {
                 }
 
                 const stopCause = sdkAdapterEvents.takeStopCause(resolvedSessionId);
+                // The turn's stable id; survives the stream's `result`
+                // settling it (TASK_2026_2378 D9). `0` with no registry.
+                const turnRevision =
+                  turnState?.openTurn(resolvedSessionId) ?? 0;
                 sdkAdapterEvents.emitTurnFailed({
                   sessionId: resolvedSessionId,
                   cwd: resolvedCwd,
@@ -98,6 +102,8 @@ export class StopFailureHookHandler {
                   errorDetails: input.error_details ?? null,
                   terminalReason,
                   ...(stopCause ? { stopCause } : {}),
+                  turnRevision,
+                  source: 'hook',
                   timestamp: Date.now(),
                 });
               } catch (error: unknown) {

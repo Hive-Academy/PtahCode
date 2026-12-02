@@ -1,11 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
 import { ulid } from 'ulid';
 import { z } from 'zod';
-import { RepoIdentitySchema, ShaSchema, type RepoIdentity } from '@ptah-extension/review-contracts';
+import { DEFAULT_MAX_CONCURRENT_PRS, MaxConcurrentPrsSchema, RepoIdentitySchema, ShaSchema, type RepoIdentity } from '@ptah-extension/review-contracts';
 import { PERSISTENCE_TOKENS, SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import type { ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead } from '../review-queue.service';
+import type {
+  ReviewQueueAttempt, ReviewQueueClaim, ReviewQueueHead, ReviewReleaseStatus, ReviewReleaseOptions,
+  ReviewRequeueOptions, ReviewRequeueResult,
+} from '../review-queue.service';
 import type { IReviewRepository, ReviewAttemptRecord, ReviewStageRecord, ReviewStatusSyncRecord } from './review-repository.interface';
+import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
 import { NON_RETRYABLE_REVIEW_FAILURE_CODES } from '../review-failure-retry';
 import type { ReviewLaneUse } from '../lanes/review-lane.runner';
 import type { ReviewLaneRunUsage } from '../lanes/review-lane-usage';
@@ -17,7 +22,10 @@ const UPSERT_CHECKPOINT = `INSERT INTO review_stages (attempt_id, stage, ordinal
 const attemptRow = z.object({ attempt_id: z.string(), repo_id: z.string(), pr_number: z.number(), head_sha: z.string(),
   attempt_number: z.number(), trigger: z.enum(['automatic', 'manual']), state: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted']),
   queued_at: z.number(), started_at: z.number().nullable(), ended_at: z.number().nullable(), lease_owner: z.string().nullable(), lease_expires_at: z.number().nullable(),
-  owner: z.string(), name: z.string(), dry_run: z.number().int() });
+  owner: z.string(), name: z.string(), dry_run: z.number().int(),
+  first_queued_at: z.number(), due_at: z.number().nullable(), auto_requeue_count: z.number(),
+  generation: z.number(), target_generation: z.number(), target_head_sha: z.string().nullable(),
+  failure_code: z.string().nullable(), retry_disposition: z.literal('terminal').nullable() });
 const stageRow = z.object({ attempt_id: z.string(), stage: z.string(), ordinal: z.number(),
   state: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted', 'skipped']),
   started_at: z.number().nullable(), ended_at: z.number().nullable(), outcome: z.string().nullable(), error_summary: z.string().nullable(),
@@ -27,12 +35,25 @@ const iso = (value: number | null): string | null => value === null ? null : new
 const ms = (value: string): number => { const result = Date.parse(value); if (!Number.isFinite(result)) throw new Error('Invalid review timestamp'); return result; };
 const repoId = (head: ReviewQueueHead): string => `${head.repo.owner.toLowerCase()}/${head.repo.name.toLowerCase()}`;
 const SELECT_ATTEMPT = `SELECT a.*, r.owner, r.name FROM review_attempts a JOIN review_repositories r ON r.repo_id = a.repo_id`;
-export const statusRow = z.object({ attempt_id: z.string(), machine_id: z.string(), state: z.enum(['pending', 'success', 'failure', 'error']),
+// Both the claim and the position query use this eligible queue, independent of available capacity.
+export const ELIGIBLE_REVIEW_QUEUE = `a.state = 'queued' AND a.retry_disposition IS NULL
+  AND (a.due_at IS NULL OR a.due_at <= @now) AND a.generation = a.target_generation
+  AND EXISTS (SELECT 1 FROM review_heads h WHERE h.repo_id = a.repo_id AND h.pr_number = a.pr_number
+    AND h.head_sha = a.head_sha AND h.state = 'active' AND h.draft = 0)
+  AND NOT EXISTS (SELECT 1 FROM review_attempts running WHERE running.repo_id = a.repo_id
+    AND running.pr_number = a.pr_number AND running.state = 'running')`;
+
+const OWNED_GENERATION = `a.attempt_id = @attemptId AND a.state = 'running' AND a.lease_owner = @owner
+  AND a.lease_expires_at > @now AND a.generation = a.target_generation
+  AND (@generation IS NULL OR a.generation = @generation)`;
+const AUTO_REQUEUE_DELAYS_MS = [600_000, 1_800_000];
+
+export const statusRow = z.object({ attempt_id: z.string(), generation: z.number(), target_head_sha: z.string(), machine_id: z.string(), state: z.enum(['pending', 'success', 'failure', 'error']),
   description: z.string(), external_id: z.string().nullable(), sync_pending: z.number(), retry_at: z.number().nullable(), error_summary: z.string().nullable(),
   synced_state: z.string().nullable(), synced_description: z.string().nullable() });
 function mapStatus(row: unknown): ReviewStatusSyncRecord {
   const s = statusRow.parse(row);
-  return { attemptId: s.attempt_id, machineId: s.machine_id, state: s.state, description: s.description, externalId: s.external_id,
+  return { attemptId: s.attempt_id, generation: s.generation, targetHeadSha: s.target_head_sha, machineId: s.machine_id, state: s.state, description: s.description, externalId: s.external_id,
     syncPending: s.sync_pending === 1, retryAt: iso(s.retry_at), errorSummary: s.error_summary,
     syncedState: s.synced_state, syncedDescription: s.synced_description };
 }
@@ -44,8 +65,10 @@ export class SqliteReviewRepository implements IReviewRepository {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
   ) {}
 
-  async getStatusSync(attemptId: string): Promise<ReviewStatusSyncRecord | null> {
-    const row = this.sqlite.db.prepare('SELECT * FROM review_status_sync WHERE attempt_id = ?').get(attemptId);
+  async getStatusSync(attemptId: string, generation?: number, targetHeadSha?: string): Promise<ReviewStatusSyncRecord | null> {
+    const row = this.sqlite.db.prepare(`SELECT s.* FROM review_status_sync s JOIN review_attempts a ON a.attempt_id = s.attempt_id
+      WHERE s.attempt_id = ? AND s.generation = COALESCE(?, a.generation) AND s.target_head_sha = COALESCE(?, a.head_sha)`)
+      .get(attemptId, generation ?? null, targetHeadSha ?? null);
     return row ? mapStatus(row) : null;
   }
 
@@ -54,19 +77,21 @@ export class SqliteReviewRepository implements IReviewRepository {
     if (!Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error('Invalid PR number');
     const sha = ShaSchema.parse(headSha);
     const row = this.sqlite.db.prepare(`SELECT attempt_id FROM review_attempts
-      WHERE repo_id = ? AND pr_number = ? AND head_sha = ?
-      ORDER BY attempt_number DESC LIMIT 1`).get(`${valid.owner.toLowerCase()}/${valid.name.toLowerCase()}`, prNumber, sha);
+      WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND (state <> 'queued' OR retry_disposition IS NULL)
+      ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
+        CASE WHEN state = 'queued' THEN first_queued_at END,
+        CASE WHEN state = 'queued' THEN attempt_id END, attempt_number DESC LIMIT 1`).get(`${valid.owner.toLowerCase()}/${valid.name.toLowerCase()}`, prNumber, sha);
     return row ? z.object({ attempt_id: z.string() }).parse(row).attempt_id : null;
   }
 
   async saveStatusSync(record: ReviewStatusSyncRecord): Promise<void> {
-    this.sqlite.db.prepare(`INSERT INTO review_status_sync (attempt_id, machine_id, state, description, external_id, sync_pending, retry_at,
-      error_summary, synced_state, synced_description, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(attempt_id) DO UPDATE SET state = excluded.state, description = excluded.description,
+    this.sqlite.db.prepare(`INSERT INTO review_status_sync (attempt_id, generation, target_head_sha, machine_id, state, description, external_id, sync_pending, retry_at,
+      error_summary, synced_state, synced_description, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(attempt_id, generation, target_head_sha) DO UPDATE SET state = excluded.state, description = excluded.description,
       external_id = excluded.external_id,
       sync_pending = excluded.sync_pending, retry_at = excluded.retry_at, error_summary = excluded.error_summary,
       synced_state = excluded.synced_state, synced_description = excluded.synced_description, updated_at = excluded.updated_at`)
-      .run(record.attemptId, record.machineId, record.state, record.description, record.externalId, Number(record.syncPending),
+      .run(record.attemptId, record.generation, record.targetHeadSha, record.machineId, record.state, record.description, record.externalId, Number(record.syncPending),
         record.retryAt ? ms(record.retryAt) : null, record.errorSummary, record.syncedState, record.syncedDescription, Date.now());
   }
 
@@ -76,8 +101,7 @@ export class SqliteReviewRepository implements IReviewRepository {
   }
 
   async getMachineStatusSync(machineId: string): Promise<ReviewStatusSyncRecord[]> {
-    return this.sqlite.db.prepare(`SELECT s.* FROM review_status_sync s JOIN review_attempts a ON a.attempt_id = s.attempt_id
-      WHERE s.machine_id = ? AND s.state = 'pending'`).all(machineId).map(mapStatus);
+    return this.sqlite.db.prepare(`SELECT * FROM review_status_sync WHERE machine_id = ? AND state = 'pending'`).all(machineId).map(mapStatus);
   }
 
   async syncFindingResolution(repo: RepoIdentity, prNumber: number, findingId: string, resolved: boolean): Promise<boolean> {
@@ -144,7 +168,7 @@ export class SqliteReviewRepository implements IReviewRepository {
   private queueAttempt(row: unknown): ReviewQueueAttempt {
     const a = attemptRow.parse(row);
     return { attemptId: a.attempt_id, repo: RepoIdentitySchema.parse({ owner: a.owner, name: a.name }), prNumber: a.pr_number,
-      headSha: a.head_sha, trigger: a.trigger === 'automatic' ? 'poll' : 'manual', queuedAt: new Date(a.queued_at).toISOString(), dryRun: a.dry_run === 1 };
+      headSha: a.head_sha, generation: a.generation, firstQueuedAt: new Date(a.first_queued_at).toISOString(), trigger: a.trigger === 'automatic' ? 'poll' : 'manual', queuedAt: new Date(a.queued_at).toISOString(), dryRun: a.dry_run === 1 };
   }
 
   async enqueueDiscovered(head: ReviewQueueHead, queuedAt: string, dryRun = true): Promise<ReviewQueueAttempt> {
@@ -176,6 +200,32 @@ export class SqliteReviewRepository implements IReviewRepository {
     })();
   }
 
+  private nextAttemptNumber(repo: string, prNumber: number, sha: string): number {
+    return countRow.parse(this.sqlite.db.prepare(`SELECT COALESCE(MAX(attempt_number), -1) + 1 AS count
+      FROM review_attempts WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`).get(repo, prNumber, sha)).count;
+  }
+
+  /** Caller owns the write transaction and has already inserted the target head. */
+  private applyQueuedTarget(attempt: z.infer<typeof attemptRow>, sha: string, at: number): void {
+    const db = this.sqlite.db;
+    const generation = attempt.target_generation > attempt.generation && attempt.target_head_sha === sha
+      ? attempt.target_generation : attempt.target_generation + 1;
+    db.prepare(`INSERT INTO review_resteer_events (attempt_id, generation, from_head_sha, to_head_sha, requested_at, applied_at, phase, outcome)
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', 'applied')
+      ON CONFLICT(attempt_id, generation) DO UPDATE SET applied_at = excluded.applied_at, outcome = excluded.outcome`)
+      .run(attempt.attempt_id, generation, attempt.head_sha, sha, at, at);
+    db.prepare(`UPDATE review_attempts SET head_sha = ?, attempt_number = ?, generation = ?, target_generation = ?,
+      target_head_sha = NULL WHERE attempt_id = ? AND state = 'queued'`)
+      .run(sha, this.nextAttemptNumber(attempt.repo_id, attempt.pr_number, sha), generation, generation, attempt.attempt_id);
+    // Lane accounting is historical. Applied-head stage results and reusable checkpoints are invalidated together.
+    // Old-head artifact rows reference those stages (ON DELETE RESTRICT) and describe stale output.
+    db.prepare(`DELETE FROM review_artifacts WHERE attempt_id = ? AND stage NOT LIKE 'checkpoint:lane:%'`).run(attempt.attempt_id);
+    db.prepare(`DELETE FROM review_stages WHERE attempt_id = ? AND stage NOT LIKE 'checkpoint:lane:%'`).run(attempt.attempt_id);
+    db.prepare(`UPDATE review_status_sync SET sync_pending = 1, retry_at = NULL WHERE attempt_id = ?
+      AND generation = ? AND state = 'pending'`).run(attempt.attempt_id, attempt.generation);
+    if (attempt.auto_requeue_count > 0) this.updateHeadRetry(attempt.attempt_id, attempt.auto_requeue_count, attempt.due_at);
+  }
+
   private enqueue(head: ReviewQueueHead, trigger: 'automatic' | 'manual', id: string | null, queuedAt: string, dryRun = true): ReviewQueueAttempt {
     const db = this.sqlite.db;
     const at = ms(queuedAt);
@@ -183,102 +233,193 @@ export class SqliteReviewRepository implements IReviewRepository {
       const repo = repoId(head);
       db.prepare(`INSERT INTO review_repositories (repo_id, owner, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(repo_id) DO NOTHING`).run(repo, head.repo.owner, head.repo.name, at, at);
-      const current = z.object({ head_sha: z.string(), draft: z.number() }).safeParse(db.prepare(`SELECT head_sha, draft FROM review_heads WHERE repo_id = ? AND pr_number = ? AND state = 'active'`).get(repo, head.prNumber));
+      const current = z.object({ head_sha: z.string(), draft: z.number() }).safeParse(db.prepare(`SELECT head_sha, draft FROM review_heads
+        WHERE repo_id = ? AND pr_number = ? AND state = 'active'`).get(repo, head.prNumber));
       const headChanged = current.success && current.data.head_sha !== head.headSha;
       const becameEligible = current.success && current.data.draft === 1;
-      if (headChanged) {
-        db.prepare(`UPDATE review_heads SET state = 'superseded', superseded_at = ? WHERE repo_id = ? AND pr_number = ? AND state = 'active'`).run(at, repo, head.prNumber);
-        db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?, error_summary = 'Head superseded' WHERE attempt_id IN
-          (SELECT attempt_id FROM review_attempts WHERE repo_id = ? AND pr_number = ? AND state = 'running') AND state = 'running'`).run(at, repo, head.prNumber);
-        db.prepare(`UPDATE review_attempts SET state = 'cancelled', result_status = 'superseded', ended_at = ?, lease_owner = NULL, lease_expires_at = NULL
-          WHERE repo_id = ? AND pr_number = ? AND state IN ('queued', 'running')`).run(at, repo, head.prNumber);
-      }
+      const pending = db.prepare(`${SELECT_ATTEMPT} WHERE a.repo_id = ? AND a.pr_number = ? AND a.state IN ('queued', 'running')
+        ORDER BY a.first_queued_at, a.attempt_id`).all(repo, head.prNumber).map(row => attemptRow.parse(row));
+      if (headChanged) db.prepare(`UPDATE review_heads SET state = 'superseded', superseded_at = ?
+        WHERE repo_id = ? AND pr_number = ? AND state = 'active'`).run(at, repo, head.prNumber);
       db.prepare(`INSERT INTO review_heads (repo_id, pr_number, head_sha, state, discovered_at) VALUES (?, ?, ?, 'active', ?)
-        ON CONFLICT(repo_id, pr_number, head_sha) DO UPDATE SET state = 'active', draft = 0, trust_reason = NULL, superseded_at = NULL`).run(repo, head.prNumber, head.headSha, at);
-      const existing = trigger === 'automatic' ? db.prepare(`${SELECT_ATTEMPT} WHERE a.repo_id = ? AND a.pr_number = ? AND a.head_sha = ? AND a.trigger = 'automatic'
-        ORDER BY a.attempt_number DESC LIMIT 1`).get(repo, head.prNumber, head.headSha) : undefined;
-      if (existing && !headChanged && !becameEligible) {
-        const previous = attemptRow.parse(existing);
-        if (previous.state === 'queued' || previous.state === 'running' || previous.state === 'completed') return this.queueAttempt(existing);
-        const retry = z.object({ failure_count: z.number(), next_eligible_at: z.number().nullable() }).parse(
-          db.prepare(`SELECT failure_count, next_eligible_at FROM review_heads WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`)
-            .get(repo, head.prNumber, head.headSha));
-        if (retry.failure_count >= 3 || (retry.next_eligible_at !== null && at < retry.next_eligible_at))
-          return { ...this.queueAttempt(existing), skipped: true };
+        ON CONFLICT(repo_id, pr_number, head_sha) DO UPDATE SET state = 'active', draft = 0, trust_reason = NULL, superseded_at = NULL`)
+        .run(repo, head.prNumber, head.headSha, at);
+      if (headChanged) {
+        for (const attempt of pending) {
+          if (attempt.state === 'queued') {
+            if (attempt.retry_disposition === null) this.applyQueuedTarget(attempt, head.headSha, at);
+            continue;
+          }
+          const generation = attempt.target_generation + 1;
+          db.prepare(`INSERT INTO review_resteer_events (attempt_id, generation, from_head_sha, to_head_sha, requested_at, phase, outcome)
+            VALUES (?, ?, ?, ?, ?, COALESCE((SELECT CASE WHEN stage LIKE 'lens:%' OR stage = 'triage' THEN 'lanes'
+              WHEN stage IN ('discovery', 'context', 'lanes', 'verification', 'publication') THEN stage ELSE 'discovery' END
+              FROM review_stages WHERE attempt_id = ? AND state = 'running' ORDER BY started_at DESC LIMIT 1), 'discovery'), 'superseded')`)
+            .run(attempt.attempt_id, generation, attempt.head_sha, head.headSha, at, attempt.attempt_id);
+          db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?, error_summary = 'Head superseded'
+            WHERE attempt_id = ? AND state = 'running'`).run(at, attempt.attempt_id);
+          db.prepare(`UPDATE review_attempts SET state = 'cancelled', result_status = 'superseded', ended_at = ?,
+            lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL, target_generation = ?, target_head_sha = ?
+            WHERE attempt_id = ?`).run(at, generation, head.headSha, attempt.attempt_id);
+        }
       }
-      const number = countRow.parse(db.prepare(`SELECT COALESCE(MAX(attempt_number), -1) + 1 AS count FROM review_attempts WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`)
-        .get(repo, head.prNumber, head.headSha)).count;
+
+      if (trigger === 'automatic') {
+        const active = pending.find(a => a.retry_disposition === null && (a.state === 'queued' || !headChanged));
+        if (active) {
+          const row = db.prepare(`${SELECT_ATTEMPT} WHERE a.attempt_id = ?`).get(active.attempt_id);
+          const result = this.queueAttempt(row);
+          return active.state === 'running' || (!headChanged && active.trigger === 'manual') ? { ...result, skipped: true } : result;
+        }
+        const terminal = db.prepare(`${SELECT_ATTEMPT} WHERE a.repo_id = ? AND a.pr_number = ? AND a.head_sha = ?
+          AND a.retry_disposition = 'terminal' ORDER BY a.attempt_number DESC LIMIT 1`).get(repo, head.prNumber, head.headSha);
+        if (terminal) return { ...this.queueAttempt(terminal), skipped: true };
+
+        const existing = !headChanged && !becameEligible ? db.prepare(`${SELECT_ATTEMPT} WHERE a.repo_id = ? AND a.pr_number = ?
+          AND a.head_sha = ? AND a.trigger = 'automatic' ORDER BY a.attempt_number DESC LIMIT 1`).get(repo, head.prNumber, head.headSha) : undefined;
+        if (existing) {
+          const previous = attemptRow.parse(existing);
+          const retry = z.object({ failure_count: z.number(), next_eligible_at: z.number().nullable() }).parse(
+            db.prepare(`SELECT failure_count, next_eligible_at FROM review_heads WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`)
+              .get(repo, head.prNumber, head.headSha));
+          if (previous.state === 'completed' || retry.failure_count >= 3 || (retry.next_eligible_at !== null && at < retry.next_eligible_at))
+            return { ...this.queueAttempt(existing), skipped: true };
+        }
+      }
+
+      const slot = pending.find(a => a.retry_disposition === null && (a.state === 'queued' || headChanged))?.first_queued_at ?? at;
+      const number = this.nextAttemptNumber(repo, head.prNumber, head.headSha);
       const attemptId = id ?? ulid(at);
-      db.prepare(`INSERT INTO review_attempts (attempt_id, repo_id, pr_number, head_sha, attempt_number, trigger, state, queued_at, dry_run)
-        VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(attemptId, repo, head.prNumber, head.headSha, number, trigger, at, Number(dryRun));
+      db.prepare(`INSERT INTO review_attempts (attempt_id, repo_id, pr_number, head_sha, attempt_number, trigger,
+        state, queued_at, first_queued_at, dry_run) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`)
+        .run(attemptId, repo, head.prNumber, head.headSha, number, trigger, at, slot, Number(dryRun));
       return this.queueAttempt(db.prepare(`${SELECT_ATTEMPT} WHERE a.attempt_id = ?`).get(attemptId));
     })();
   }
 
-  async claimNext(owner: string, now: string, expiresAt: string): Promise<ReviewQueueClaim | null> {
+  async claimNext(owner: string, now: string, expiresAt: string, maxConcurrentPrs = DEFAULT_MAX_CONCURRENT_PRS): Promise<ReviewQueueClaim | null> {
     const db = this.sqlite.db;
+    const at = ms(now);
+    const token = `${owner}:${randomUUID()}`;
+    const cap = MaxConcurrentPrsSchema.parse(maxConcurrentPrs);
     return db.transaction(() => {
-      const row = db.prepare(`${SELECT_ATTEMPT} WHERE a.state = 'queued' AND EXISTS
-        (SELECT 1 FROM review_heads h WHERE h.repo_id = a.repo_id AND h.pr_number = a.pr_number AND h.head_sha = a.head_sha AND h.state = 'active'
-          AND (a.trigger = 'manual' OR (h.failure_count < 3 AND (h.next_eligible_at IS NULL OR h.next_eligible_at <= ?))))
-        AND NOT EXISTS (SELECT 1 FROM review_attempts running WHERE running.repo_id = a.repo_id AND running.pr_number = a.pr_number AND running.state = 'running')
-        ORDER BY a.queued_at DESC, a.attempt_id DESC LIMIT 1`).get(ms(now));
-      if (!row) return null;
-      const a = attemptRow.parse(row);
-      db.prepare(`UPDATE review_attempts SET state = 'running', started_at = ?, lease_owner = ?, lease_expires_at = ?, heartbeat_at = ? WHERE attempt_id = ?`)
-        .run(ms(now), owner, ms(expiresAt), ms(now), a.attempt_id);
-      return { ...this.queueAttempt(row), lease: { owner, expiresAt } };
+      // Select and acquire in the same write statement, including leases owned by other processes.
+      const claimed = db.prepare(`UPDATE review_attempts SET state = 'running', started_at = @now,
+        lease_owner = @token, lease_expires_at = @expires, heartbeat_at = @now, due_at = NULL
+        WHERE attempt_id = (SELECT a.attempt_id FROM review_attempts a WHERE ${ELIGIBLE_REVIEW_QUEUE}
+          AND (SELECT COUNT(*) FROM review_attempts WHERE state = 'running' AND lease_expires_at > @now) < @cap
+          ORDER BY a.first_queued_at, a.attempt_id LIMIT 1)
+        RETURNING attempt_id`).get({ now: at, token, expires: ms(expiresAt), cap });
+      if (!claimed) return null;
+      const { attempt_id } = z.object({ attempt_id: z.string() }).parse(claimed);
+      const row = db.prepare(`${SELECT_ATTEMPT} WHERE a.attempt_id = ?`).get(attempt_id);
+      return { ...this.queueAttempt(row), lease: { owner: token, expiresAt } };
     })();
   }
 
   async heartbeat(attemptId: string, owner: string, now: string, expiresAt: string): Promise<boolean> {
     const db = this.sqlite.db;
-    return db.transaction(() => db.prepare(`UPDATE review_attempts SET heartbeat_at = ?, lease_expires_at = ?
+    return db.prepare(`UPDATE review_attempts SET heartbeat_at = ?, lease_expires_at = ?
       WHERE attempt_id = ? AND state = 'running' AND lease_owner = ? AND lease_expires_at > ?`)
-      .run(ms(now), ms(expiresAt), attemptId, owner, ms(now)).changes === 1)();
+      .run(ms(now), ms(expiresAt), attemptId, owner, ms(now)).changes === 1;
   }
 
-  async release(attemptId: string, owner: string, status: 'succeeded' | 'partial' | 'failed' | 'superseded', now: string): Promise<boolean> {
+  async release(attemptId: string, owner: string, status: ReviewReleaseStatus, now: string, options?: ReviewReleaseOptions): Promise<boolean> {
     const db = this.sqlite.db;
-    const state = status === 'succeeded' || status === 'partial' ? 'completed' : status === 'failed' ? 'failed' : 'cancelled';
+    const at = ms(now);
+    const state = status === 'failed' ? 'failed' : status === 'superseded' ? 'cancelled' : 'completed';
+    const failure = status === 'failed' ? options?.failure : undefined;
     return db.transaction(() => {
-      const updated = db.prepare(`UPDATE review_attempts SET state = ?, result_status = ?, ended_at = ?, lease_owner = NULL, lease_expires_at = NULL
-      WHERE attempt_id = ? AND state = 'running' AND lease_owner = ? AND lease_expires_at > ?`)
-      .run(state, status, ms(now), attemptId, owner, ms(now)).changes === 1;
-      if (updated && status === 'failed') {
+      const row = db.prepare(`UPDATE review_attempts AS a SET state = @state, result_status = @status, ended_at = @now,
+        lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL, due_at = NULL,
+        failure_stage = CASE WHEN @state <> 'completed' THEN COALESCE(@stage, failure_stage) END,
+        failure_code = CASE WHEN @state <> 'completed' THEN COALESCE(@code, failure_code) END,
+        failure_message = CASE WHEN @state <> 'completed' THEN COALESCE(@message, failure_message) END
+        WHERE ${OWNED_GENERATION} RETURNING trigger, failure_code`)
+        .get({ attemptId, owner, now: at, generation: options?.generation ?? null, state, status,
+          stage: failure?.stage ?? null, code: failure?.code ?? null,
+          message: failure ? sanitizeReviewFailureMessage(failure.message) : null });
+      if (!row) return false;
+      if (status !== 'failed') return true;
+
+      const failed = z.object({ trigger: z.string(), failure_code: z.string().nullable() }).parse(row);
+      if (options?.terminalFailure || (failed.trigger === 'automatic' &&
+        NON_RETRYABLE_REVIEW_FAILURE_CODES.some(code => code === failed.failure_code))) {
+        db.prepare("UPDATE review_attempts SET retry_disposition = 'terminal' WHERE attempt_id = ?").run(attemptId);
+        this.updateHeadRetry(attemptId, 3, null);
+      } else if (failed.trigger === 'automatic') {
+        // Legacy orchestrators still discover a replacement attempt after a failed release.
         db.prepare(`UPDATE review_heads SET failure_count = failure_count + 1,
           next_eligible_at = CASE failure_count WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? ELSE NULL END
-          WHERE (repo_id, pr_number, head_sha) IN
-            (SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ? AND trigger = 'automatic')`)
-          .run(ms(now) + 600_000, ms(now) + 1_800_000, ms(now) + 7_200_000, attemptId);
-        // The orchestrator saves the failure before release. A failure that every attempt repeats stops automatic retries.
-        const failure = z.object({ failure_code: z.string().nullable() }).safeParse(
-          db.prepare(`SELECT failure_code FROM review_attempts WHERE attempt_id = ?`).get(attemptId));
-        if (failure.success && NON_RETRYABLE_REVIEW_FAILURE_CODES.some((code) => code === failure.data.failure_code)) {
-          db.prepare(`UPDATE review_heads SET failure_count = MAX(failure_count, 3), next_eligible_at = NULL
-            WHERE (repo_id, pr_number, head_sha) IN
-              (SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ? AND trigger = 'automatic')`).run(attemptId);
-        }
+          WHERE (repo_id, pr_number, head_sha) IN (SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ?)`)
+          .run(at + 600_000, at + 1_800_000, at + 7_200_000, attemptId);
       }
-      return updated;
+      return true;
     })();
+  }
+
+  async requeue(attemptId: string, owner: string, now: string, options: ReviewRequeueOptions): Promise<ReviewRequeueResult> {
+    const db = this.sqlite.db;
+    const at = ms(now);
+    const limit = z.number().int().min(0).max(AUTO_REQUEUE_DELAYS_MS.length)
+      .parse(options.maxAutomaticRequeues ?? AUTO_REQUEUE_DELAYS_MS.length);
+    const rateLimitDue = options.rateLimitDueAt ? ms(options.rateLimitDueAt) : at;
+    const { failure, generation } = options;
+    return db.transaction(() => {
+      const row = db.prepare(`UPDATE review_attempts AS a SET
+        state = CASE WHEN auto_requeue_count < @limit THEN 'queued' ELSE 'failed' END,
+        result_status = CASE WHEN auto_requeue_count >= @limit THEN 'failed' END,
+        retry_disposition = CASE WHEN auto_requeue_count >= @limit THEN 'terminal' END,
+        due_at = CASE WHEN auto_requeue_count < @limit
+          THEN MAX(@rateLimitDue, CASE auto_requeue_count WHEN 0 THEN @firstDue ELSE @secondDue END) END,
+        auto_requeue_count = auto_requeue_count + (auto_requeue_count < @limit),
+        started_at = CASE WHEN auto_requeue_count >= @limit THEN started_at END,
+        ended_at = CASE WHEN auto_requeue_count >= @limit THEN @now END,
+        lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+        failure_stage = @stage, failure_code = @code, failure_message = @message
+        WHERE ${OWNED_GENERATION} RETURNING state, auto_requeue_count, due_at`)
+        .get({ attemptId, owner, now: at, generation, limit, rateLimitDue,
+          firstDue: at + AUTO_REQUEUE_DELAYS_MS[0], secondDue: at + AUTO_REQUEUE_DELAYS_MS[1],
+          stage: failure.stage, code: failure.code, message: sanitizeReviewFailureMessage(failure.message) });
+      if (!row) return 'stale';
+      const updated = z.object({ state: z.enum(['queued', 'failed']), auto_requeue_count: z.number(), due_at: z.number().nullable() }).parse(row);
+      db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?, error_summary = 'Attempt released for retry'
+        WHERE attempt_id = ? AND state = 'running'`).run(at, attemptId);
+      this.updateHeadRetry(attemptId, updated.state === 'failed' ? 3 : updated.auto_requeue_count, updated.due_at);
+      return updated.state === 'queued' ? 'requeued' : 'terminal';
+    })();
+  }
+
+  private updateHeadRetry(attemptId: string, count: number, dueAt: number | null): void {
+    this.sqlite.db.prepare(`UPDATE review_heads SET failure_count = MAX(failure_count, ?), next_eligible_at = ?
+      WHERE (repo_id, pr_number, head_sha) IN (SELECT repo_id, pr_number, head_sha FROM review_attempts WHERE attempt_id = ?)`)
+      .run(count, dueAt, attemptId);
   }
 
   async reconcileExpiredLeases(now: string): Promise<number> {
     const db = this.sqlite.db;
+    const at = ms(now);
     return db.transaction(() => {
-      const at = ms(now);
-      const count = countRow.parse(db.prepare(`SELECT COUNT(*) AS count FROM review_attempts WHERE state = 'running' AND lease_expires_at <= ?`).get(at)).count;
       db.prepare(`UPDATE review_stages SET state = 'interrupted', ended_at = ?, error_summary = 'Lease expired'
         WHERE state = 'running' AND attempt_id IN (SELECT attempt_id FROM review_attempts WHERE state = 'running' AND lease_expires_at <= ?)`).run(at, at);
-      db.prepare(`UPDATE review_attempts SET state = 'queued', started_at = NULL, ended_at = NULL, lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL
-        WHERE state = 'running' AND lease_expires_at <= ? AND EXISTS
-        (SELECT 1 FROM review_heads h WHERE h.repo_id = review_attempts.repo_id AND h.pr_number = review_attempts.pr_number
-          AND h.head_sha = review_attempts.head_sha AND h.state = 'active')`).run(at);
-      db.prepare(`UPDATE review_attempts SET state = 'cancelled', result_status = 'superseded', ended_at = ?, lease_owner = NULL, lease_expires_at = NULL
-        WHERE state = 'running' AND lease_expires_at <= ?`).run(at, at);
-      if (count) this.logger.info(`Reconciled ${count} expired review leases`);
-      return count;
+      const expired = db.prepare(`${SELECT_ATTEMPT} WHERE a.state = 'running' AND a.lease_expires_at <= ?`).all(at);
+      for (const row of expired) {
+        const attempt = attemptRow.parse(row);
+        const target = attempt.target_head_sha ?? attempt.head_sha;
+        const eligible = db.prepare(`SELECT 1 FROM review_heads
+          WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND state = 'active' AND draft = 0`)
+          .get(attempt.repo_id, attempt.pr_number, target);
+        if (!eligible) {
+          db.prepare(`UPDATE review_attempts SET state = 'cancelled', result_status = 'superseded', ended_at = ?,
+            lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE attempt_id = ?`).run(at, attempt.attempt_id);
+          continue;
+        }
+        db.prepare(`UPDATE review_attempts SET state = 'queued', started_at = NULL, ended_at = NULL,
+          lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL WHERE attempt_id = ?`).run(attempt.attempt_id);
+        if (attempt.target_generation > attempt.generation) this.applyQueuedTarget(attempt, target, at);
+      }
+      if (expired.length) this.logger.info(`Reconciled ${expired.length} expired review leases`);
+      return expired.length;
     })();
   }
 
@@ -287,7 +428,9 @@ export class SqliteReviewRepository implements IReviewRepository {
     if (!row) return null;
     const a = attemptRow.parse(row);
     return { attemptId: a.attempt_id, repoId: a.repo_id, prNumber: a.pr_number, headSha: a.head_sha, attemptNumber: a.attempt_number,
-      trigger: a.trigger, state: a.state, queuedAt: new Date(a.queued_at).toISOString(), startedAt: iso(a.started_at), endedAt: iso(a.ended_at) };
+      generation: a.generation, targetGeneration: a.target_generation, targetHeadSha: a.target_head_sha,
+      firstQueuedAt: new Date(a.first_queued_at).toISOString(), trigger: a.trigger, state: a.state,
+      queuedAt: new Date(a.queued_at).toISOString(), startedAt: iso(a.started_at), endedAt: iso(a.ended_at) };
   }
 
   async saveFailure(attemptId: string, failure: import('../review-failure').ReviewFailure): Promise<void> {

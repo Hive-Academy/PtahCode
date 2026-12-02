@@ -8,13 +8,13 @@ describe('classifyStatusSyncKind', () => {
 });
 
 describe('readReviewStatusSync', () => {
-  const base = { attempt_id: 'a', machine_id: 'm', state: 'pending', description: 'test', external_id: null,
+  const base = { attempt_id: 'a', generation: 0, target_head_sha: 'a'.repeat(40), machine_id: 'm', state: 'pending', description: 'test', external_id: null,
     sync_pending: 1, retry_at: null, error_summary: null, synced_state: null, synced_description: null };
   const read = (row: unknown) => {
     const get = jest.fn().mockReturnValue(row);
     const prepare = jest.fn().mockReturnValue({ get });
     const result = readReviewStatusSync({ prepare } as unknown as SqliteDatabase, 'a');
-    expect(prepare).toHaveBeenCalledWith('SELECT * FROM review_status_sync WHERE attempt_id = ?');
+    expect(prepare).toHaveBeenCalledWith(expect.stringMatching(/s\.generation = a\.generation AND s\.target_head_sha = a\.head_sha/));
     expect(get).toHaveBeenCalledWith('a');
     return result;
   };

@@ -157,4 +157,22 @@ export class SdkMessageFactory {
 
     return sdkMessage;
   }
+
+  /**
+   * `message` with its text replaced. `createUserMessage` puts the text first:
+   * the whole content without attachments, the leading text block with them.
+   */
+  withText(message: SDKUserMessage, text: string): SDKUserMessage {
+    const body = message.message.content as UserMessageContent;
+    const content: UserMessageContent =
+      typeof body === 'string'
+        ? text
+        : body.map((block, index) =>
+            index === 0 && block.type === 'text' ? { ...block, text } : block,
+          );
+    return {
+      ...message,
+      message: { ...message.message, content } as SDKUserMessage['message'],
+    };
+  }
 }

@@ -1,7 +1,8 @@
 import { inject, injectable } from 'tsyringe';
-import { RepoIdentitySchema, ShaSchema, type RepoIdentity } from '@ptah-extension/review-contracts';
+import { DEFAULT_MAX_CONCURRENT_PRS, MaxConcurrentPrsSchema, RepoIdentitySchema, ShaSchema, type RepoIdentity } from '@ptah-extension/review-contracts';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_CORE_TOKENS } from '../di/tokens';
+import type { ReviewFailure } from './review-failure';
 import { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
 
 export interface IReviewClock { now(): Date }
@@ -14,10 +15,13 @@ export interface ReviewQueueAttempt extends ReviewQueueHead {
   attemptId: string;
   trigger: 'poll' | 'manual';
   queuedAt: string;
+  firstQueuedAt?: string;
+  generation?: number;
   skipped?: boolean;
   dryRun?: boolean;
 }
 export interface ReviewQueueLease {
+  /** Unique claim token. Pass this value back to heartbeat, release, and requeue. */
   owner: string;
   expiresAt: string;
 }
@@ -25,21 +29,32 @@ export interface ReviewQueueClaim extends ReviewQueueAttempt {
   lease: ReviewQueueLease;
 }
 
-/**
- * SQLite implementation must make every method atomic. A PR has at most one
- * active attempt; superseded attempts remain in history. Discovery dedupes
- * (repo, PR, SHA, poll), while manual attempts always get a new attempt ID.
- * claimNext orders claimable heads by latest queuedAt and excludes active PRs.
- * Expired leases are reclaimable only after reconcileExpiredLeases records an
- * interrupted stage; heartbeat/release compare the current lease owner.
- */
+export type ReviewReleaseStatus = 'succeeded' | 'partial' | 'failed' | 'superseded';
+
+export interface ReviewReleaseOptions {
+  generation?: number;
+  terminalFailure?: boolean;
+  failure?: ReviewFailure;
+}
+
+export interface ReviewRequeueOptions {
+  generation: number;
+  failure: ReviewFailure;
+  rateLimitDueAt?: string;
+  maxAutomaticRequeues?: number;
+}
+
+export type ReviewRequeueResult = 'requeued' | 'terminal' | 'stale';
+
+/** Claims use FIFO slots, due times, and a database-wide cap with one running attempt per PR. */
 export interface IReviewQueueRepository {
   enqueueDiscovered(head: ReviewQueueHead, queuedAt: string, dryRun: boolean): Promise<ReviewQueueAttempt>;
   recordDraft(head: ReviewQueueHead, queuedAt: string): Promise<void>;
   enqueueManual(head: ReviewQueueHead, attemptId: string, queuedAt: string, dryRun?: boolean): Promise<ReviewQueueAttempt>;
-  claimNext(owner: string, now: string, expiresAt: string): Promise<ReviewQueueClaim | null>;
+  claimNext(owner: string, now: string, expiresAt: string, maxConcurrentPrs?: number): Promise<ReviewQueueClaim | null>;
   heartbeat(attemptId: string, owner: string, now: string, expiresAt: string): Promise<boolean>;
-  release(attemptId: string, owner: string, status: 'succeeded' | 'partial' | 'failed' | 'superseded', now: string): Promise<boolean>;
+  release(attemptId: string, owner: string, status: ReviewReleaseStatus, now: string, options?: ReviewReleaseOptions): Promise<boolean>;
+  requeue?(attemptId: string, owner: string, now: string, options: ReviewRequeueOptions): Promise<ReviewRequeueResult>;
   reconcileExpiredLeases(now: string): Promise<number>;
 }
 
@@ -52,7 +67,7 @@ export class ReviewQueueService {
     @inject(ReviewStatusCoordinatorService) private readonly statuses?: ReviewStatusCoordinatorService,
   ) {}
 
-  /** Called by polling; repository supersedes older active heads transactionally. */
+  /** Called by polling; updates the active head and queued intents transactionally. */
   async discover(head: ReviewQueueHead, dryRun = true): Promise<ReviewQueueAttempt> {
     this.validateHead(head);
     const attempt = await this.repository.enqueueDiscovered(head, this.clock.now().toISOString(), dryRun);
@@ -74,10 +89,10 @@ export class ReviewQueueService {
     return attempt;
   }
 
-  claim(owner: string, leaseMs: number): Promise<ReviewQueueClaim | null> {
+  claim(owner: string, leaseMs: number, maxConcurrentPrs = DEFAULT_MAX_CONCURRENT_PRS): Promise<ReviewQueueClaim | null> {
     this.validateLease(owner, leaseMs);
     const now = this.clock.now();
-    return this.repository.claimNext(owner, now.toISOString(), new Date(now.getTime() + leaseMs).toISOString());
+    return this.repository.claimNext(owner, now.toISOString(), new Date(now.getTime() + leaseMs).toISOString(), MaxConcurrentPrsSchema.parse(maxConcurrentPrs));
   }
 
   heartbeat(attemptId: string, owner: string, leaseMs: number): Promise<boolean> {
@@ -86,9 +101,15 @@ export class ReviewQueueService {
     return this.repository.heartbeat(attemptId, owner, now.toISOString(), new Date(now.getTime() + leaseMs).toISOString());
   }
 
-  release(attemptId: string, owner: string, status: 'succeeded' | 'partial' | 'failed' | 'superseded'): Promise<boolean> {
+  release(attemptId: string, owner: string, status: ReviewReleaseStatus, options?: ReviewReleaseOptions): Promise<boolean> {
     if (!owner.trim()) throw new Error('Missing review lease owner');
-    return this.repository.release(attemptId, owner, status, this.clock.now().toISOString());
+    return this.repository.release(attemptId, owner, status, this.clock.now().toISOString(), options);
+  }
+
+  requeue(attemptId: string, owner: string, options: ReviewRequeueOptions): Promise<ReviewRequeueResult> {
+    if (!owner.trim()) throw new Error('Missing review lease owner');
+    if (!this.repository.requeue) throw new Error('Review repository does not support automatic requeue');
+    return this.repository.requeue(attemptId, owner, this.clock.now().toISOString(), options);
   }
 
   /** Caller fetches current open heads; run independently of cron catch-up. */
