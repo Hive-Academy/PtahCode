@@ -1166,17 +1166,23 @@ export class LaneCompletionNotifier {
       });
     }
 
-    const final = withLatestCause(settle);
-    if (final.cause !== envelope.cause) {
-      envelope = buildSessionChildCompletionEnvelope(subject, final, checks);
-    }
+    // Called here and again by the adapter at its enqueue (D16, D18), so the
+    // envelope returned below is the one the parent queue accepted.
+    const admitText = (): string => {
+      const latest = withLatestCause(settle);
+      if (latest.cause !== envelope.cause) {
+        envelope = buildSessionChildCompletionEnvelope(subject, latest, checks);
+      }
+      return envelope.text;
+    };
     try {
-      await adapter.sendMessageToSession(parentSessionId, envelope.text, {
+      await adapter.sendMessageToSession(parentSessionId, admitText(), {
         origin: {
           kind: 'peer',
           from: `ptah-session:${subject.childSessionId}`,
           name: `session · ${subject.label}`,
         },
+        resolveContent: admitText,
       });
     } catch (error: unknown) {
       return this.refuseSessionChild('delivery-failed', envelope, {

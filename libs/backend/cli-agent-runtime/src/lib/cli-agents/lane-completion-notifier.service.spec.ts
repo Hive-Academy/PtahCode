@@ -1548,6 +1548,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
           from: `ptah-session:${CHILD}`,
           name: 'session · auth-fix',
         },
+        resolveContent: expect.any(Function),
       });
     });
 
@@ -1592,6 +1593,59 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(result).toMatchObject({
         delivered: true,
         envelope: { cause: 'max-turns' },
+      });
+    });
+
+    it('[review-codex-8.md] queues and records the cause current at the adapter enqueue', async () => {
+      const h = createHarness();
+      let releasePrepare: (() => void) | undefined;
+      const prepared = new Promise<void>((resolve) => {
+        releasePrepare = resolve;
+      });
+      const queued: string[] = [];
+      // Mirrors the SDK pump: awaits message construction, then takes the
+      // sender's current text immediately before the push (D18).
+      const sendMessageToSession = jest.fn(
+        async (
+          _id: unknown,
+          content: string,
+          options?: { resolveContent?: () => string },
+        ) => {
+          await prepared;
+          queued.push(options?.resolveContent?.() ?? content);
+        },
+      );
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession,
+      } as never;
+      const notifier = new LaneCompletionNotifier(h.logger,
+        { exists: h.exists, stat: h.stat } as never, adapter, () => null);
+      let current: SessionEndCause = 'provider-error';
+
+      const pending = notifier.signalSessionChild(
+        subject(),
+        settle({
+          status: 'failed',
+          cause: 'provider-error',
+          latestCause: () => current,
+        }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sendMessageToSession).toHaveBeenCalledTimes(1);
+      expect(sendMessageToSession.mock.calls[0][1]).toContain(
+        'Cause: provider-error.',
+      );
+      current = 'max-turns';
+      releasePrepare?.();
+      const result = await pending;
+
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toContain('Cause: max-turns.');
+      expect(queued[0]).not.toContain('provider-error');
+      expect(result).toMatchObject({
+        delivered: true,
+        envelope: { cause: 'max-turns', text: queued[0] },
       });
     });
 

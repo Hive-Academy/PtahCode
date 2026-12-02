@@ -156,6 +156,14 @@ export interface AIMessageOptions {
    * running turn.
    */
   readonly queueIntent?: 'next-turn';
+  /**
+   * In-process only. Returns the text to admit; the adapter calls it at its
+   * admission boundary, after any asynchronous preparation, so a sender whose
+   * text can still change while the send is prepared (a session child's
+   * settle cause, TASK_2026_2378 D18) queues the current text. `content` is
+   * the text known at call time; dedupe fingerprints stay keyed on it.
+   */
+  readonly resolveContent?: () => string;
 }
 
 /**

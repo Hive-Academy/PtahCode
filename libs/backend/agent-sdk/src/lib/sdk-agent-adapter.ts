@@ -2003,6 +2003,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         admission: options?.admission,
         clientMessageId: options?.clientMessageId,
         queueIntent: options?.queueIntent,
+        resolveContent: options?.resolveContent,
       },
     );
   }
