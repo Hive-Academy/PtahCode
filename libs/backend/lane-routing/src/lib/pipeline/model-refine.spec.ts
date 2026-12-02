@@ -60,6 +60,34 @@ const outcomes = (laneId: string, taskKind: LaneQuestion['taskKind']) => ({
   laneId, taskKind, delivered: 2, failed: 1,
 });
 
+it('rotates a width-four offer over six peers and keeps higher primaries when payload fit shrinks', async () => {
+  const peers = ['a', 'b', 'c', 'd', 'e', 'f'].map((laneId) => ({ ...lanes[0], laneId }));
+  const request = async (options: LaneQuestion['options'], lastOptionBoundaryId: string | null, maxRequestBytes: number) => {
+    const captured = capture();
+    const outcome = await runLaneRequest({
+      provider: 'ollama', request: 'ship',
+      phases: [{ ...phases[0], options, primaryCount: options.length, lastOptionBoundaryId }],
+      outcomes: () => null, maxRequestBytes, dispatch: captured.dispatch, logger,
+    });
+    return { offered: outcome.offered.get('build') ?? [], payload: captured.payloads[0] };
+  };
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  for (let round = 0; round < peers.length; round++) {
+    const { offered } = await request(peers, cursor, 100_000);
+    expect(offered).toHaveLength(4);
+    for (const entry of offered) seen.add(entry.laneId);
+    cursor = offered[0].laneId;
+  }
+  expect(seen.size).toBe(6);
+
+  const lowerFirst = [{ ...peers[0], score: 79 }, ...peers.slice(1)];
+  const wide = await request(lowerFirst, null, 100_000);
+  const narrow = await request(lowerFirst, null, requestBytes('nimble', wide.payload) - 1);
+  expect(narrow.offered).toHaveLength(3);
+  expect(narrow.offered.every((entry) => entry.score === 80)).toBe(true);
+});
+
 describe('runLaneRequest outcome figures', () => {
   it('drops alternates across phases before pruning primary lanes', async () => {
     const primary = [
@@ -248,7 +276,7 @@ describe('runLaneRequest outcome figures', () => {
     });
     expect(result.outcomeFigures).toBe(3);
     expect(Object.keys(narrow.payloads[0].state.pastOutcomes)).toEqual(
-      lanes.slice(0, 3).map((lane) => `${lane.laneId}/implement`),
+      ['codex/implement', 'fourth/implement', 'grok/implement'],
     );
   });
 
@@ -283,7 +311,7 @@ describe('runLaneRequest outcome figures', () => {
       maxRequestBytes: requestBytes('nimble', baseline.payloads[0]) - 1,
       dispatch: captured.dispatch, logger });
     expect(result.sent).toBe(true);
-    expect(result.offered.get('first')).toEqual(lanes.slice(0, 3));
+    expect(result.offered.get('first')).toEqual([lanes[0], lanes[3], lanes[1]]);
     expect(result.offered.get('second')).toEqual([lanes[0], lanes[1]]);
   });
 
@@ -332,12 +360,12 @@ describe('runLaneRequest outcome figures', () => {
   });
 
   it('tracks optionCapOffered and distinguishes option-cap, payload-fit, and below-band without pruning lanes on alternate drops', async () => {
-    const five = ['codex', 'grok', 'opencode', 'fourth', 'fifth'].map((laneId) => ({
+    const five = ['codex', 'grok', 'opencode', 'fourth', 'fifth'].map((laneId, index) => ({
       laneId,
       family: laneId,
       model: 'test-model',
       limitState: 'confirmed-room' as const,
-      score: 80,
+      score: 80 - index,
     }));
     const fivePhase: LaneQuestion = {
       phaseId: 'build',

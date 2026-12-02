@@ -35,7 +35,7 @@ import {
   type PhaseKind,
 } from '../ranking/hard-constraints';
 import { resolvePreferences } from '../ranking/preference-match';
-import { withPick } from '../ranking/rotation.store';
+import { lastCandidateId, optionRotationKey, withPick } from '../ranking/rotation.store';
 import {
   score,
   scoreResolvedCell,
@@ -125,6 +125,7 @@ export interface PhasePlan {
   readonly rankedByTotal?: readonly ScoredCandidate[];
   readonly alternates?: readonly AlternateOption[];
   readonly spread: SpreadResult | null;
+  readonly lastOptionBoundaryId?: string | null;
   /** Full candidate inventory for this phase before exclusions. */
   readonly inventory?: readonly RoutingCandidate[];
   /** First matching user routing rule for this phase, if any. */
@@ -337,6 +338,7 @@ export function planRoutePhases(
       ranked,
       rankedByTotal,
       alternates: constraint.pinAccepted ? [] : alternateOptions(ranked, taskKind, gathered, choice?.policyEffort),
+      lastOptionBoundaryId: lastCandidateId(rotation, optionRotationKey(phase.id, taskKind)),
       spread: spreadResult,
       inventory,
       ...(matchedRule !== undefined ? { matchedRule, ruleExclusionChangedChoice } : {}),
@@ -388,6 +390,7 @@ export function laneQuestion(plan: PhasePlan): LaneQuestion {
     taskKind: plan.taskKind,
     instructions: LANE_INSTRUCTIONS,
     primaryCount: primaries.length,
+    lastOptionBoundaryId: plan.lastOptionBoundaryId ?? null,
     options: [
       ...primaries.map(toOption),
       ...(plan.alternates ?? [])
@@ -502,16 +505,17 @@ function alternateOptions(
   return options;
 }
 
-export function implementersOf(
-  plans: readonly PhasePlan[],
+export function earlierAuthorsOf(
+  phaseId: string,
+  phases: readonly GatePhase[],
   resolutions: ReadonlyMap<string, PhaseResolution>,
 ): KnownPhaseExecutor[] {
   const known: KnownPhaseExecutor[] = [];
-  for (const plan of plans) {
-    if (plan.kind !== 'implement') continue;
-    const resolution = resolutions.get(plan.phaseId);
-    if (resolution === undefined || resolution.kind !== 'chosen') continue;
-    known.push({ phaseId: plan.phaseId, kind: 'implement', family: resolution.candidate.family });
+  for (const phase of phases) {
+    if (phase.id === phaseId) break;
+    const resolution = resolutions.get(phase.id);
+    if (resolution?.kind !== 'chosen') continue;
+    known.push({ phaseId: phase.id, kind: phase.kind, family: resolution.candidate.family });
   }
   return known;
 }

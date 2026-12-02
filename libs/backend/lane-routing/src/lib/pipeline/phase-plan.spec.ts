@@ -8,7 +8,27 @@ import {
 import { isSendable, resolvePhase } from './phase-resolve';
 import { TASK_TYPES, type RoutingRule } from '@ptah-extension/shared';
 import type { GatheredCall } from './gather';
-import { candidatesFor, planRoutePhases, type GateArgs } from './phase-plan';
+import { candidatesFor, earlierAuthorsOf, planRoutePhases, type GateArgs } from './phase-plan';
+
+it('collects chosen earlier authors in roster order, including previous reviews', () => {
+  const phases: GateArgs['phases'] = [
+    { id: 'plan', kind: 'plan' },
+    { id: 'earlier-review', kind: 'document-review' },
+    { id: 'review', kind: 'review' },
+    { id: 'later-implement', kind: 'implement' },
+  ];
+  const chosen = resolvePhase(plan([80]), {
+    mode: 'ranking', blockedCause: null, limited: new Set(), outcome: null,
+  });
+  if (chosen.kind !== 'chosen') throw new Error('expected an author');
+  const resolutions = new Map([
+    ['later-implement', chosen], ['earlier-review', chosen], ['plan', chosen],
+  ]);
+  expect(earlierAuthorsOf('review', phases, resolutions)).toEqual([
+    { phaseId: 'plan', kind: 'plan', family: chosen.candidate.family },
+    { phaseId: 'earlier-review', kind: 'document-review', family: chosen.candidate.family },
+  ]);
+});
 
 it('offers the new child session kind only when its caller is eligible', () => {
   const gathered: GatheredCall = {

@@ -424,11 +424,6 @@ export function scoreResolvedCell(
   const learned = blended
     ? 0
     : Math.max(-LEARNED_DELTA_CAP, Math.min(LEARNED_DELTA_CAP, delta)) + exploration;
-  const limitState = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
-  if (limitState === 'at-limit') throw new Error('at-limit candidates must be excluded before scoring');
-  if (!Object.hasOwn(LIMIT_ADJUST, limitState)) {
-    throw new Error(`invalid limit state for candidate ${candidate.id}`);
-  }
   if (override !== undefined && !Number.isFinite(override)) {
     throw new Error('score override must be finite');
   }
@@ -439,12 +434,25 @@ export function scoreResolvedCell(
     exploration,
     sampleCount,
     preference: preferenceBoost(preferenceRank),
-    limit: LIMIT_ADJUST[limitState],
+    limit: limitAdjustment(candidate),
     ...(override === undefined ? {} : { override }),
   };
   const total = prior + learned + (blended ? exploration : 0)
     + parts.preference + parts.limit + (override ?? 0);
   return { ...cell, parts, total };
+}
+
+export function limitAdjustment(candidate: RoutingCandidate): number {
+  const state = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
+  if (state === 'at-limit') throw new Error('at-limit candidates must be excluded before scoring');
+  if (!Object.hasOwn(LIMIT_ADJUST, state)) {
+    throw new Error(`invalid limit state for candidate ${candidate.id}`);
+  }
+  if (state === 'unknown' && candidate.kind === 'lane' &&
+      candidate.limitEvidence?.status === 'no-usage-source') {
+    return 0;
+  }
+  return LIMIT_ADJUST[state];
 }
 
 function scoreLayers({ cell, layers }: ScoreCell): ScoreLayers {

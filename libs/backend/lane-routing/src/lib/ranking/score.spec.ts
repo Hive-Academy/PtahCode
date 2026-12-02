@@ -114,6 +114,25 @@ function valueCell(
 }
 
 describe('additive score', () => {
+  it('ties room and no-usage-source with equal score inputs and rejects at-limit', () => {
+    const room = lane('codex');
+    const unknown = { ...room, limitState: 'unknown' } as const;
+    const noSource: LaneCandidate = {
+      ...unknown,
+      limitEvidence: { lookup: 'ok', state: 'unknown', status: 'no-usage-source', readAt: null },
+    };
+    const cell = codexMatrix({}).resolve('codex', LANE_DEFAULT_MODEL, 'implement');
+    const scoredRoom = scoreResolvedCell(room, cell, 1);
+    expect(scoreResolvedCell(noSource, cell, 1)).toEqual(scoredRoom);
+    expect(scoredRoom.parts.limit).toBe(0);
+    expect(scoreResolvedCell(unknown, cell, 1).parts.limit).toBe(-5);
+    expect(scoreResolvedCell({
+      ...unknown,
+      limitEvidence: { lookup: 'timeout', state: 'unknown', status: null, readAt: null },
+    }, cell, 1).parts.limit).toBe(-5);
+    expect(scoreResolvedCell({ ...noSource, limitState: 'near-limit' }, cell, 1).parts.limit).toBe(-10);
+    expect(() => scoreResolvedCell({ ...noSource, limitState: 'at-limit' }, cell, 1)).toThrow('at-limit');
+  });
   it.each([[0, 5], [2, 5], [3, 0]])(
     'applies exploration to %i local runs with bonus %i',
     (sampleCount, exploration) => {

@@ -53,6 +53,7 @@ import {
   type RouteRotation,
 } from './pipeline/gather';
 import {
+  cappedPrimaries,
   runFixedRequest,
   runLaneRequest,
   type ModelDispatch,
@@ -61,7 +62,7 @@ import {
 } from './pipeline/model-refine';
 import {
   dispatchMode,
-  implementersOf,
+  earlierAuthorsOf,
   isReviewPhase,
   laneQuestion,
   planRoutePhases,
@@ -74,6 +75,7 @@ import {
   type PhaseResolution,
 } from './pipeline/phase-plan';
 import { isSendable } from './pipeline/phase-resolve';
+import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 import { emptyOutcome } from './pipeline/model-call';
 import {
   capRouteDeadline,
@@ -84,6 +86,7 @@ import {
 import type { RoutingCandidate } from './ranking/candidate.types';
 import {
   emptyRotationState,
+  optionRotationKey,
   rotationKey,
   withPick,
   type RotationState,
@@ -287,7 +290,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
 
     // Rank independently of the pin so a held pin retains the best eligible alternative.
     const { result, plans, gathered, routeId } = await this.runGate(
-      args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true,
+      args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true, input.earlierAuthors,
     );
     const row = result.roster[0];
     const chosen = row?.status === 'chosen' ? row : undefined;
@@ -389,7 +392,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     ioDeadline: RouteDeadline,
     sessionKey?: string,
   ): Promise<GateResult> {
-    const { result, routeId, caller, gathered } = await this.runGate(
+    const { result, routeId, caller, gathered, optionPicks } = await this.runGate(
       args, source, started, ioDeadline, this.openCaller(ioDeadline), false,
     );
     const preflight = sessionKey === undefined ? null
@@ -403,7 +406,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       },
     });
     if (!gathered.rotationUnavailable) {
-      let picks = emptyRotationState();
+      let picks = optionPicks;
       for (const row of result.roster) {
         if (row.status === 'chosen') {
           picks = withPick(picks, rotationKey(row.phaseId, row.taskKind), row.executor.id);
@@ -421,12 +424,14 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     ioDeadline: RouteDeadline,
     opened: Promise<OpenedCaller>,
     laneOnly: boolean,
+    verifiedEarlierAuthors: readonly KnownPhaseExecutor[] = [],
   ): Promise<{
     result: GateResult;
     routeId: string;
     caller: OpenedCaller;
     plans: ReadonlyMap<string, PhasePlan>;
     gathered: GatheredCall;
+    optionPicks: RotationState;
   }> {
     const choice = this.deps.performanceRouting?.isEnabled() ?? false;
     const routeId = (this.deps.newRouteId ?? randomUUID)();
@@ -460,13 +465,12 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       }
     };
 
-    let cursor = gathered.rotation;
     const nonReview = phases.filter((phase) => !isReviewPhase(phase.kind));
     const pass1 = planRoutePhases(
       nonReview,
       effectiveArgs,
       gathered,
-      cursor,
+      gathered.rotation,
       true,
       [],
       remember,
@@ -475,7 +479,6 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       routingRules,
       laneOnly,
     );
-    cursor = pass1.cursor;
     const pass1Run = await this.runPass(
       pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
     );
@@ -484,23 +487,42 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     storePass(pass1.plans, pass1Run.context, plans, resolutions);
 
     const reviews = phases.filter((phase) => isReviewPhase(phase.kind));
-    const pass2 = planRoutePhases(
-      reviews,
+    const planReview = (phase: GateArgs['phases'][number]): PhasePlan => planRoutePhases(
+      [phase],
       effectiveArgs,
       gathered,
-      cursor,
+      pass1.cursor,
       false,
-      implementersOf(pass1.plans, resolutions),
+      [...verifiedEarlierAuthors, ...earlierAuthorsOf(phase.id, phases, resolutions)],
       remember,
       rotate,
       toolNamesByPhase,
       routingRules,
       laneOnly,
-    );
+    ).plans[0];
+    const reviewQuestions = reviews.map(planReview);
     const pass2Run = await this.runPass(
-      pass2.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
+      reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
     );
-    storePass(pass2.plans, pass2Run.context, plans, resolutions);
+    for (const phase of reviews) {
+      storePass([planReview(phase)], pass2Run.context, plans, resolutions);
+    }
+
+    let optionPicks = emptyRotationState();
+    for (const [questions, outcome] of [
+      [pass1.plans, pass1Run.outcome],
+      [reviewQuestions, pass2Run.outcome],
+    ] as const) {
+      if (!outcome?.sent) continue;
+      for (const plan of questions) {
+        const offered = outcome.offered.get(plan.phaseId);
+        if (offered === undefined) continue;
+        const { firstBoundaryId } = cappedPrimaries(laneQuestion(plan), offered.length);
+        if (firstBoundaryId !== undefined) {
+          optionPicks = withPick(optionPicks, optionRotationKey(plan.phaseId, plan.taskKind), firstBoundaryId);
+        }
+      }
+    }
 
     const tally = emptyTally();
     noteUsage(tally, pass1Run.outcome);
@@ -516,10 +538,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       routeId,
     );
     const costReasons = new Map<string, string>();
-    for (const [pass, run] of [[pass1, pass1Run], [pass2, pass2Run]] as const) {
+    for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
       const reason = run.outcome?.requestReason;
       if (reason === undefined) continue;
-      for (const plan of pass.plans) costReasons.set(plan.phaseId, reason);
+      for (const plan of pass) costReasons.set(plan.phaseId, reason);
     }
     const deadlineReads = gathered.deadlineReads;
     const phaseById = new Map(phases.map((phase) => [phase.id, phase]));
@@ -556,7 +578,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       caller, started,
       (pass1Run.outcome?.outcomeFigures ?? 0) + (pass2Run.outcome?.outcomeFigures ?? 0),
     )));
-    return { result: validated.data, routeId, caller, plans, gathered };
+    return { result: validated.data, routeId, caller, plans, gathered, optionPicks };
   }
 
   private async openCaller(deadline: RouteDeadline): Promise<OpenedCaller> {

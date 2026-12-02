@@ -48,6 +48,21 @@ function fixture(atLimit: string[] = [], disabled?: string, dependencies?: Parti
 }
 
 describe('rankForSpawn', () => {
+  it('excludes earlier author families forwarded from verified route history', async () => {
+    const { service, source } = fixture();
+    const result = await service.rankForSpawn({
+      task: 'Review the plan',
+      phaseKind: 'document-review',
+      earlierAuthors: [{ phaseId: 'plan', kind: 'plan', family: 'claude' }],
+    }, {
+      ...source,
+      rows: async () => [
+        { cli: 'claude', installed: true, messagingMode: 'none', family: 'claude' },
+        { cli: 'codex', installed: true, messagingMode: 'none', family: 'codex' },
+      ],
+    });
+    expect(result).toMatchObject({ kind: 'chosen', facts: { laneId: 'codex' } });
+  });
   afterEach(() => jest.restoreAllMocks());
 
   it('plans an implement phase from lanes only, applies preferred-order boosts and never opens a model or writes rotation', async () => {

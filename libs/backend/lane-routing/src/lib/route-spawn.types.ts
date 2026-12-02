@@ -5,6 +5,7 @@ import type {
   TaskType,
 } from '@ptah-extension/shared';
 import type { PHASE_KINDS } from './contracts/route-decide-args.schema';
+import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 
 export interface RankForSpawnInput {
   readonly task: string;
@@ -14,6 +15,8 @@ export interface RankForSpawnInput {
   readonly callerSessionId?: string;
   readonly calibration?: RouteCalibration | null;
   readonly deadlineAtMs?: number;
+  /** Earlier authors from host-verified route history. */
+  readonly earlierAuthors?: readonly KnownPhaseExecutor[];
 }
 
 type SpawnPick = {

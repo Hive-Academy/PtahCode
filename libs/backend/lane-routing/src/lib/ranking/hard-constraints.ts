@@ -9,14 +9,13 @@
  * `pruned` is a later ranking cut (Requirement 12.2), not
  * a hard constraint.
  *
- * Reviewer-family compares a `review` or `document-review` phase with the
- * implement phases named by `reviews`, or with every implement phase when
- * `reviews` is absent or empty. Pass `deferReviewerFamily` on the pass that
- * runs before those executors exist. An empty forbidden set excludes nobody.
+ * Reviewer-family compares review and document-review executors with the
+ * known authors from earlier roster phases. Pass `deferReviewerFamily` before
+ * those executors are known.
  *
- * A pin that breaks a rule, or that names no single candidate, makes the
- * phase `pin-unavailable`. Another candidate is never substituted. A pin
- * matches one candidate id, or a `cli` value that belongs to exactly one lane.
+ * A reviewer-family pin conflict falls back to eligible independent reviewers.
+ * Any other pin failure makes the phase `pin-unavailable`. A pin matches a
+ * candidate id or a `cli` value that belongs to exactly one lane.
  */
 import { PHASE_KINDS } from '../contracts/route-decide-args.schema';
 import { capabilitiesFromTools, type MachineCapability } from './capability';
@@ -44,7 +43,7 @@ export const HARD_CONSTRAINT_RULES = [
 
 export type HardConstraintRule = (typeof HARD_CONSTRAINT_RULES)[number];
 
-/** Phases whose lane must not share an implementer's family (Req 3.3). */
+/** Phases whose executor must differ from earlier authors. */
 export const REVIEW_PHASE_KINDS = [
   'review',
   'document-review',
@@ -62,7 +61,7 @@ export type PhaseExclusionReason = (typeof PHASE_EXCLUSION_REASONS)[number];
 export interface ConstraintPhase {
   readonly id: string;
   readonly kind: PhaseKind;
-  /** Implement phase ids this review covers. Empty means every implement phase. */
+  /** Phase ids this review covers, independent of the author-family constraint. */
   readonly reviews?: readonly string[];
   readonly requiredCapabilities?: readonly MachineCapability[];
 }
@@ -132,15 +131,7 @@ function forbiddenReviewerFamilies(
   if (deferReviewerFamily || !includesKind(REVIEW_PHASE_KINDS, phase.kind)) {
     return null;
   }
-  const implementers = knownExecutors.filter(
-    (executor) => executor.kind === 'implement',
-  );
-  const reviews = phase.reviews ?? [];
-  const relevant =
-    reviews.length > 0
-      ? implementers.filter((executor) => reviews.includes(executor.phaseId))
-      : implementers;
-  return new Set(relevant.map((executor) => executor.family));
+  return new Set(knownExecutors.map((executor) => executor.family));
 }
 
 function exclusionRule(
@@ -300,6 +291,9 @@ export function constrainPhase(
       );
     }
     const pinRule = exclusionRule(target, required, input.toolNames, forbiddenFamilies);
+    if (pinRule === 'reviewer-family') {
+      return constrainPhase({ ...input, pin: undefined });
+    }
     if (pinRule) {
       const classified = classify(
         input.candidates,
@@ -341,9 +335,6 @@ export function constrainPhase(
   );
 
   if (classified.eligible.length === 0) {
-    if (classified.excluded.some((entry) => entry.rule === 'missing-capability' || entry.rule === 'capability-unknown')) {
-      return unavailable(input.phase.id, 'missing-capability', classified.excluded, null);
-    }
     const blockedByFamily = classified.excluded.some(
       (entry) => entry.rule === 'reviewer-family',
     );
@@ -354,6 +345,9 @@ export function constrainPhase(
         classified.excluded,
         null,
       );
+    }
+    if (classified.excluded.some((entry) => entry.rule === 'missing-capability' || entry.rule === 'capability-unknown')) {
+      return unavailable(input.phase.id, 'missing-capability', classified.excluded, null);
     }
     return unavailable(
       input.phase.id,

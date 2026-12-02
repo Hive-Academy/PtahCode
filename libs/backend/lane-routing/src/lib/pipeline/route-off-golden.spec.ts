@@ -32,6 +32,7 @@ import type {
   LaneOutcomeSummary,
 } from '@ptah-extension/shared';
 
+import type { LimitEvidence } from '../contracts/route-decide-result.schema';
 import { passThroughGuard } from '../decision-model/__fixtures__/pass-through-guard';
 import type {
   ChosenEntry,
@@ -238,6 +239,7 @@ function outcomeMatrix(
 
 function goldenHarness(options: {
   readonly limits?: ReadonlyMap<string, LaneLimitState> | null;
+  readonly noUsageSourceIds?: readonly string[];
   readonly matrix?: RouteMatrix;
   readonly listing?: LaneModelListing;
   readonly modelUnavailable?: boolean;
@@ -252,6 +254,16 @@ function goldenHarness(options: {
     rows,
     limits: async () =>
       options.limits === undefined ? new Map() : options.limits,
+    ...(options.noUsageSourceIds === undefined ? {} : {
+      limitEvidence: async () => new Map<string, LimitEvidence>([
+        ...(options.noUsageSourceIds ?? []).map((id): [string, LimitEvidence] => [id, {
+          lookup: 'ok', state: 'unknown', status: 'no-usage-source', readAt: null,
+        }]),
+        ...Array.from(options.limits ?? [], ([id, state]): [string, LimitEvidence] => [
+          id, { lookup: 'ok', state, status: null, readAt: null },
+        ]),
+      ]),
+    }),
     roles: async () => [],
     tools: jest.fn(async (candidate) =>
       candidate.kind === 'subagent' ? ['ptah_browser_navigate'] : [],
@@ -302,6 +314,7 @@ interface GoldenPhase {
 interface GoldenCase {
   readonly name: GoldenCaseName;
   readonly phases: readonly GoldenPhase[];
+  readonly noUsageSourceIds?: readonly string[];
   readonly limits?: ReadonlyMap<string, LaneLimitState> | null;
   readonly matrix?: RouteMatrix;
   readonly listing?: LaneModelListing;
@@ -337,14 +350,17 @@ function candidateRow(
 const GOLDEN_CASES: readonly GoldenCase[] = [
   {
     name: 'implement-gate',
+    noUsageSourceIds: ['codex', 'grok', 'openrouter-main'],
     phases: [{ id: 'impl-1', kind: 'implement' }],
   },
   {
     name: 'review-gate',
+    noUsageSourceIds: ['codex', 'grok', 'openrouter-main'],
     phases: [{ id: 'rev-1', kind: 'review' }],
   },
   {
     name: 'grok-at-limit',
+    noUsageSourceIds: ['codex', 'openrouter-main'],
     limits: new Map<string, LaneLimitState>([['grok', 'at-limit']]),
     phases: [{ id: 'impl-1', kind: 'implement' }],
   },
@@ -538,6 +554,7 @@ describe('route off golden', () => {
       const fixture = await loadGoldenFixture();
       const run = goldenHarness({
         limits: goldenCase.limits,
+        noUsageSourceIds: goldenCase.noUsageSourceIds,
         matrix: goldenCase.matrix,
         listing: goldenCase.listing,
         modelUnavailable: goldenCase.modelUnavailable,
@@ -549,7 +566,24 @@ describe('route off golden', () => {
       // `routeId` arrives with performance routing; deleting it is a no-op
       // today and keeps later batches comparable against this fixture.
       delete (result as { routeId?: unknown }).routeId;
-      expect(result).toEqual(fixture[goldenCase.name]);
+      const projected = result.stage === 'gate-0.1' && goldenCase.noUsageSourceIds !== undefined
+        ? {
+            ...result,
+            roster: result.roster.map((row) => ({
+              ...row,
+              candidates: row.candidates?.map((trace) => {
+                const noUsageSource = goldenCase.noUsageSourceIds?.includes(trace.candidate);
+                const explicitLimit = goldenCase.limits?.get(trace.candidate);
+                if (!noUsageSource && explicitLimit === undefined) return trace;
+                const { limitEvidence, ...legacyTrace } = trace;
+                if (noUsageSource) expect(limitEvidence?.status).toBe('no-usage-source');
+                if (explicitLimit !== undefined) expect(limitEvidence?.state).toBe(explicitLimit);
+                return legacyTrace;
+              }),
+            })),
+          }
+        : result;
+      expect(projected).toEqual(fixture[goldenCase.name]);
       if (goldenCase.guard !== undefined && result.stage === 'gate-0.1') {
         goldenCase.guard(result);
       }
