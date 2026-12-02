@@ -311,6 +311,12 @@ export function buildSessionChildCompletionEnvelope(
       );
     }
   }
+  if (settle.cause) lines.push(`Cause: ${settle.cause}.`);
+  if (settle.correction) {
+    lines.push(
+      `Correction: this replaces the earlier signal for settled turn ${settle.turn}.`,
+    );
+  }
   if (subject.taskFolder) lines.push(`Task folder: ${subject.taskFolder}`);
   if (deliverables.length === 0) {
     lines.push('Deliverables: none were declared, so nothing was checked.');
@@ -332,6 +338,7 @@ export function buildSessionChildCompletionEnvelope(
     turn: settle.turn,
     verdict,
     text,
+    ...(settle.cause ? { cause: settle.cause } : {}),
     completion: buildSessionCompletionResult({
       executorId: 'session',
       phaseKind: subject.phaseKind ?? null,
@@ -763,7 +770,11 @@ export class LaneCompletionNotifier {
           },
         },
       );
-    } catch (_error: unknown) {
+    } catch (error: unknown) {
+      this.logger.warn(
+        '[LaneCompletionNotifier] Completion signal send to parent failed',
+        { agentId: signal.agentId, parentSessionId, error: String(error) },
+      );
       queueReviewCapture();
       return {
         ...this.refuse('delivery-failed', signal, {
@@ -1063,7 +1074,10 @@ export class LaneCompletionNotifier {
    *
    * One signal per `{childSessionId}:turn:{n}` — the spawner may observe the
    * same settle twice (turn-ended and session-end paths) and the second call
-   * is `already-signalled`. Deliverables are checked against the child's
+   * is `already-signalled`. A `settle.correction` re-signal of a turn whose
+   * outcome changed after it was signalled (TASK_2026_2378 D10) has its own
+   * `{childSessionId}:turn:{n}:correction` key, so it is delivered once.
+   * Deliverables are checked against the child's
    * `startedAt`, which is fixed for the child's life: a file written in an
    * earlier turn is still this run's work.
    *
@@ -1075,7 +1089,9 @@ export class LaneCompletionNotifier {
     subject: SessionChildCompletionSubject,
     settle: SessionChildSettle,
   ): Promise<SessionChildCompletionDelivery> {
-    const key = `${subject.childSessionId}:turn:${settle.turn}`;
+    const key =
+      `${subject.childSessionId}:turn:${settle.turn}` +
+      (settle.correction ? ':correction' : '');
     if (this.signalledKeys.includes(key)) {
       return { delivered: false, reason: 'already-signalled' };
     }

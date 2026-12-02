@@ -22,6 +22,7 @@ import type {
   LaneCompletionVerdict,
   PhaseKind,
   SessionChildOutcome,
+  SessionEndCause,
   PhaseDispatchV1,
   PhaseSkillV1,
 } from '@ptah-extension/shared';
@@ -67,6 +68,8 @@ export interface SessionChildLastCompletion {
   readonly delivered: boolean;
   /** Why the completion was not delivered. Present only when `delivered` is false. */
   readonly refusal?: string;
+  /** Why the turn ended, when known (e.g. `max-turns`). */
+  readonly cause?: SessionEndCause;
 }
 
 export interface SessionChildSnapshot {
@@ -505,6 +508,14 @@ export interface SessionChildSettle {
   readonly status: 'completed' | 'failed' | 'timeout' | 'handed-off';
   /** ISO timestamp the turn settled at. */
   readonly completedAt: string;
+  /** Why the turn ended, when known (e.g. `max-turns`). */
+  readonly cause?: SessionEndCause;
+  /**
+   * A corrective re-signal of a turn that was already signalled with a
+   * different outcome (TASK_2026_2378 D10). It has its own once-per-turn
+   * dedupe key, so it is not swallowed as `already-signalled`.
+   */
+  readonly correction?: boolean;
 }
 
 /** The rendered completion, delivered now or held for the parent's next call. */
@@ -516,6 +527,8 @@ export interface SessionChildCompletionEnvelope {
   /** Present when this host built the envelope. Older held rows omit it. */
   readonly completion?: ExecutorCompletionResultV1 & { readonly notice?: AgentActionNotice };
   readonly notice?: AgentActionNotice;
+  /** Why the turn ended, when known (e.g. `max-turns`). */
+  readonly cause?: SessionEndCause;
 }
 
 /** Why a child completion was not delivered (the lane refusal reasons, unchanged). */

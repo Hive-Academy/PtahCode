@@ -1631,6 +1631,36 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       expect(next.delivered).toBe(true);
       expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
     });
+
+    it('delivers one correction for an already-signalled turn and dedupes a repeat correction', async () => {
+      const h = createHarness();
+
+      const first = await h.notifier.signalSessionChild(subject(), settle());
+      const correction = await h.notifier.signalSessionChild(
+        subject(),
+        settle({ status: 'failed', cause: 'max-turns', correction: true }),
+      );
+      const repeatCorrection = await h.notifier.signalSessionChild(
+        subject(),
+        settle({ status: 'failed', cause: 'max-turns', correction: true }),
+      );
+
+      expect(first.delivered).toBe(true);
+      expect(correction.delivered).toBe(true);
+      if (correction.delivered) {
+        expect(correction.envelope).toMatchObject({
+          turn: 1,
+          verdict: 'failed',
+          cause: 'max-turns',
+        });
+        expect(correction.envelope.text).toContain('Correction:');
+      }
+      expect(repeatCorrection).toEqual({
+        delivered: false,
+        reason: 'already-signalled',
+      });
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('envelope', () => {

@@ -26,6 +26,8 @@ export type SessionEndCause =
   /** The provider input channel closed mid-turn; the turn was ended for recovery. */
   | 'provider-input-closed'
   | 'host-shutdown'
+  /** The SDK query ended on its turn cap (`result.subtype === 'error_max_turns'`). */
+  | 'max-turns'
   | 'unknown';
 
 /**

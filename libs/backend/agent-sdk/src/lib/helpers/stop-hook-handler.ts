@@ -102,6 +102,11 @@ export class StopHookHandler {
                   return { continue: true };
                 }
 
+                // The turn's stable id; survives the stream's `result`
+                // settling it (TASK_2026_2378 D9). `0` with no registry.
+                const turnRevision =
+                  turnState?.openTurn(resolvedSessionId) ?? 0;
+
                 sdkAdapterEvents.emitTurnEnded({
                   sessionId: resolvedSessionId,
                   cwd: resolvedCwd,
@@ -110,6 +115,7 @@ export class StopHookHandler {
                   sessionCrons,
                   terminalReason,
                   timestamp: Date.now(),
+                  turnRevision,
                 });
               } catch (error: unknown) {
                 this.logger.warn(
