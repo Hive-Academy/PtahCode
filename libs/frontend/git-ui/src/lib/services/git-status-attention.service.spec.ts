@@ -15,6 +15,7 @@ const key = (path: string) => attentionConditionKey(path, 'git-status-unavailabl
 describe('GitStatusAttentionService', () => {
   let path: ReturnType<typeof signal<string | null>>;
   let reason: ReturnType<typeof signal<GitStatusUnavailableReason | null>>;
+  let outage: ReturnType<typeof signal<number | null>>;
   let visible: ReturnType<typeof signal<boolean>>;
   let refresh: jest.Mock<Promise<void>, []>;
   let startListening: jest.Mock;
@@ -26,6 +27,7 @@ describe('GitStatusAttentionService', () => {
     jest.useFakeTimers();
     path = signal<string | null>('/ws/a');
     reason = signal<GitStatusUnavailableReason | null>(null);
+    outage = signal<number | null>(null);
     visible = signal(true);
     refresh = jest.fn(async () => undefined);
     startListening = jest.fn();
@@ -38,6 +40,7 @@ describe('GitStatusAttentionService', () => {
           useValue: {
             activeWorkspacePath: path,
             statusUnavailable: reason,
+            outageId: outage,
             refresh,
             startListening,
             stopListening,
@@ -102,6 +105,96 @@ describe('GitStatusAttentionService', () => {
     reason.set('error');
     TestBed.tick();
     expect(notices.recentNotices().map(item => item.key)).toEqual([key('/ws/b')]);
+  });
+
+  describe('switching back into a workspace (#1602)', () => {
+    const toasts = (root: string) => notices.snackbars().filter(item => item.key === key(root));
+    const show = (root: string, r: GitStatusUnavailableReason | null, id: number | null) => {
+      path.set(root);
+      reason.set(r);
+      outage.set(id);
+      TestBed.tick();
+    };
+
+    it('does not toast again for the same unresolved outage', () => {
+      visible.set(false);
+      show('/ws/a', 'timeout', 1);
+      expect(toasts('/ws/a')).toHaveLength(1);
+
+      for (let i = 0; i < 2; i++) {
+        show('/ws/b', 'error', 2);
+        expect(toasts('/ws/b')).toHaveLength(i === 0 ? 1 : 0);
+        show('/ws/a', 'timeout', 1);
+        expect(toasts('/ws/a')).toHaveLength(0);
+        expect(notices.recentNotices().map(item => item.key)).toEqual([key('/ws/a')]);
+      }
+
+      show('/ws/b', 'locked', 3);
+      expect(toasts('/ws/b')).toHaveLength(1);
+
+      show('/ws/a', null, null);
+      show('/ws/a', 'timeout', 4);
+      expect(toasts('/ws/a')).toHaveLength(1);
+    });
+
+    it('toasts a new outage that replaced a resolved one while the workspace was inactive', () => {
+      visible.set(false);
+      show('/ws/a', 'timeout', 1);
+      show('/ws/b', 'error', 2);
+      // A recovered and timed out again in the background: same reason, new outage.
+      show('/ws/a', 'timeout', 3);
+      expect(toasts('/ws/a')).toHaveLength(1);
+    });
+
+    it('toasts on return when the first failure was only seen with the dock visible', () => {
+      show('/ws/a', 'timeout', 1);
+      expect(toasts('/ws/a')).toHaveLength(0);
+      show('/ws/b', 'error', 2);
+      visible.set(false);
+      TestBed.tick();
+
+      show('/ws/a', 'timeout', 1);
+      expect(toasts('/ws/a')).toHaveLength(1);
+
+      show('/ws/b', 'error', 2);
+      show('/ws/a', 'timeout', 1);
+      expect(toasts('/ws/a')).toHaveLength(0);
+    });
+
+    it('does not record an outage whose warning expired while the dock was visible', () => {
+      show('/ws/a', 'timeout', 1);
+      jest.advanceTimersByTime(10_001);
+      visible.set(false);
+      TestBed.tick();
+      expect(toasts('/ws/a')).toHaveLength(0);
+
+      show('/ws/b', 'error', 2);
+      show('/ws/a', 'timeout', 1);
+      expect(toasts('/ws/a')).toHaveLength(1);
+    });
+
+    it('toasts a changed reason on the active workspace after the first warning expired', () => {
+      visible.set(false);
+      show('/ws/a', 'timeout', 1);
+      jest.advanceTimersByTime(10_001);
+      expect(toasts('/ws/a')).toHaveLength(0);
+
+      show('/ws/a', 'error', 2);
+      expect(toasts('/ws/a')).toHaveLength(1);
+
+      show('/ws/b', 'locked', 3);
+      show('/ws/a', 'error', 2);
+      expect(toasts('/ws/a')).toHaveLength(0);
+    });
+
+    it('shows the warning when the dock hides after returning with it visible', () => {
+      show('/ws/a', 'timeout', 1);
+      show('/ws/b', 'error', 2);
+      show('/ws/a', 'timeout', 1);
+      visible.set(false);
+      TestBed.tick();
+      expect(toasts('/ws/a')).toHaveLength(1);
+    });
   });
 
   it('registers Retry and reports completed only after status recovers', async () => {
