@@ -48,33 +48,65 @@ final ownership check after that resume completes therefore relies solely on `ta
 5. `chat:resume(S2, T1)` later finishes and calls `noteTabSession(S2, T1)`, rebinding the tab to
    `S2` — but `S1` was already (wrongly) activated/driving in that tab in the meantime.
 
-## Fix
+## Fix (revised after Codex review — see below)
 
-Move the tab-binding registration (`streamBroadcaster.invalidateStreamEndsForTab` +
-`followUpQueue.noteTabSession`) from inside `resumeSessionUnderIntent` (after `readForResume`)
-to the synchronous top of the public `resumeSession` method, right next to the existing
-`beginUserIntent(...)` call and before any `await`. This is the issue's proposed option 1:
-"Register the tab binding change at `chat:resume` entry, before its first await."
+The first attempt moved the tab-binding registration
+(`streamBroadcaster.invalidateStreamEndsForTab` + `followUpQueue.noteTabSession`) to the
+synchronous top of `resumeSession`, before any `await`. A cross-family Codex review (Serious
+finding, `review-codex.md`) correctly flagged that this makes a `chat:resume` that ultimately
+*fails* (account-gate refusal, missing folder, a `readForResume` exception) still commit the
+tab/queue ownership change, which it previously never did — a different regression (one tab
+could seize follow-up ownership for a session whose resume never actually succeeded, and an
+offline parent's stream-end could stay marked `tabRebound` from a resume that didn't pan out).
 
-Because this now runs synchronously as soon as the `chat:resume(S2, T1)` RPC handler starts
-(same turn as `beginUserIntent`), `end.tabRebound` is set well before `activateOfflineParent`'s
-final ownership check can run, regardless of how slow `readForResume` or the SDK resume are.
-No behavior other than the ordering changes: the same two idempotent, synchronous, in-memory
-calls run unconditionally on `params.tabId`, just earlier.
+The adopted fix instead reuses a signal that is **already** registered synchronously, with no
+such side effect: `beginUserIntent([sessionId, tabId])`, called at the very top of
+`resumeSession` before any `await` (unchanged, pre-existing code). `beginUserIntent` only ever
+sets a transient marker consumed by `hasUserIntent`, cleaned up in a `finally` (`intent.end()`)
+regardless of whether the call later succeeds or fails — so leaning on it has no failure-mode
+side effect.
 
-File: `libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts`.
+`activateOfflineParent`'s `preflight()` closure already checks `hasUserIntent(keys)` before
+starting the SDK resume, but only at discrete checkpoints *before* `activateSession` is called
+(`beforeRead` / `afterMetadata` / `afterFolder`) and via the `cancelled` callback passed into
+`activateSession`, which is itself only polled after `gateAccount` and after `beginDrive` — not
+again once the real SDK resume is in flight. The **final** post-resume ownership check (originally
+only `end.tabRebound || !isTabBoundToSession(...)`) never re-checked `hasUserIntent` at all.
+
+Fix: add the same `watch.userArrived || this.hasUserIntent(keys)` check to that final
+post-resume branch, before the existing `tabRebound` / `isTabBoundToSession` check (which stays,
+unchanged, as a second line of defense for the case where the other session's resume completed
+quickly enough to have already rebound the tab). Note `preflight()` itself cannot be reused
+verbatim here: its first branch, `hasLiveSessionStream(sessionId, end.tabId)`, becomes true as
+soon as `S1`'s resume has started streaming — calling the whole closure would short-circuit to
+`{ activated: true }` before ever reaching the `hasUserIntent` check.
+
+File: `libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts`. No change to
+`resumeSession` / `resumeSessionUnderIntent` remains in the final diff — the late
+`invalidateStreamEndsForTab` + `noteTabSession` call site (after `readForResume`) is unchanged.
 
 ## Test plan
 
-Add a focused unit/integration-style test in
-`libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.spec.ts` (or the closest
-existing spec for this service) that:
-- Starts `activateOfflineParent(S1)` for tab `T1` and lets it pass into the SDK resume stage
-  (stub `autoResumeIfInactive`/`sdkAdapter` to resolve only after a controlled gate).
-- While that SDK resume is still pending, calls `resumeSession({ sessionId: S2, tabId: T1 })`.
-- Resolves the SDK resume for `S1`.
-- Asserts `activateOfflineParent` returns `{ activated: false, reason: 'not-owned' }` (and that
-  the recovered `S1` session was ended), proving the rebind signal is visible in time.
+`chat-session-parent-delivery-activation.spec.ts` gained one new test, "declines when a
+concurrent chat:resume of another session starts before this SDK resume settles (#1580)":
+- Pauses `S1`'s SDK resume mid-flight (mocked `adapter.resumeSession`, gated on a deferred).
+- Starts `activateOfflineParent(S1)` for tab `T1`; waits until it is inside the paused resume.
+- Starts `resumeHistory(other)` for the same tab, with `historyRead.readForResume` deliberately
+  left pending (deferred), so the old tab-binding signal cannot have fired yet.
+- Releases `S1`'s resume (it settles first) and asserts the activation now resolves
+  `{ activated: false, reason: 'user-active' }` — not `{ activated: true }`.
+- Then resolves the pending history read and asserts the `other` resume still succeeds and ends
+  up bound to the tab, confirming the parent's decline didn't block the real request.
 
-This fails before the fix (old call site, after `readForResume`) and passes after (call site
-moved to the synchronous top of `resumeSession`).
+Verified by temporarily restoring `chat-session.service.ts` to the exact `origin/main` content
+(no fix) and running only this test: it fails with `{ activated: true }` (the bug). With the fix
+restored, the full spec (13 tests) passes.
+
+## Review
+
+Cross-family review by a Codex lane (`review-codex.md`) on the first attempt returned
+`VERDICT: CHANGES_REQUESTED` with one Serious finding (the failure-mode side effect described
+above) and one Moderate finding about `adoptFollowUps` ordering interacting with the new early
+write — both are moot under the revised fix, which makes no change to `resumeSession` /
+`resumeSessionUnderIntent`. Its Minor finding (test clarity) was addressed by renaming the test
+and tightening its comments. A second Codex review round ran on the revised diff.

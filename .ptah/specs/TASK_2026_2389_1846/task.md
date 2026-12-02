@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix resume/offline-parent activation race (#1580)
 depends_on: []
 created: '2026-12-02T19:47:39.791Z'
-updated: '2026-12-02T20:00:53.960Z'
+updated: '2026-12-02T20:04:04.770Z'
 description: >-
   Tab-rebind signal in chat:resume arrives too late, letting an offline-parent
   activation win a tab it no longer owns.

@@ -326,7 +326,7 @@ describe('offline parent delivery activation', () => {
     expect(h.adapter.resumeSession).not.toHaveBeenCalled();
   });
 
-  it('declines when a concurrent chat:resume rebinds the tab before its own history read finishes (#1580)', async () => {
+  it('declines when a concurrent chat:resume of another session starts before this SDK resume settles (#1580)', async () => {
     await h.endInitial();
     const resumed = deferred<void>();
     const release = deferred<void>();
@@ -343,11 +343,12 @@ describe('offline parent delivery activation', () => {
     const other = 'dddddddd-2222-4333-8444-555555555555' as SessionId;
     const reading = deferred<{ events: never[]; resolvedWorkspacePath: string }>();
     h.historyRead.readForResume.mockImplementationOnce(() => reading.promise);
-    // chat:resume(other, tabId) starts; its readForResume has not resolved yet.
+    // chat:resume(other, tabId) starts and registers its user intent for
+    // `tabId` synchronously; its (slow) history read has not resolved yet.
     const otherResume = h.resumeHistory(other);
 
     release.resolve(); // S1's SDK resume finishes before `other`'s history read does.
-    await expect(activation).resolves.toEqual({ activated: false, reason: 'not-owned' });
+    await expect(activation).resolves.toEqual({ activated: false, reason: 'user-active' });
 
     reading.resolve({ events: [], resolvedWorkspacePath: '/work/tree' });
     await expect(otherResume).resolves.toMatchObject({ success: true });
