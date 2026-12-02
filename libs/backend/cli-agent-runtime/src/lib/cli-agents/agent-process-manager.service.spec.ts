@@ -5028,6 +5028,30 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
+    it('contains a throwing ledger snapshot read during a pool failure', async () => {
+      laneOwners.ownerForLane.mockReturnValue(antigravityStore);
+      planLimits.snapshotFor.mockImplementation(() => {
+        throw new Error('storage down');
+      });
+      const exited = jest.fn();
+      manager.events.on('agent:exited', exited);
+      const agentId = await spawnLane('antigravity', 'gemini-2.5-pro');
+
+      sdkControls.emitOutput('RESOURCE_EXHAUSTED: quota exceeded');
+      sdkControls.resolve(1);
+      await settle();
+      jest.advanceTimersByTime(5000);
+
+      expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', failureKind: 'quota' });
+      expect(exited).toHaveBeenCalledTimes(1);
+      expect(planLimits.snapshotFor).toHaveBeenCalledTimes(2);
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[AgentProcessManager] Plan-limit ledger read failed',
+        expect.objectContaining({ agentId, errorName: 'Error' }),
+      );
+    });
+
     it('files a Grok free-usage hit under the Grok CLI store owner', async () => {
       const grokStore = owner('grok', 'cli-store');
       laneOwners.ownerForLane.mockImplementation((cli) =>
@@ -5075,10 +5099,52 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
-    it('records an antigravity completion as a plan-billed success on its model (F65)', async () => {
+    it.each([
+      ['error-derived', 'RESOURCE_EXHAUSTED: quota exceeded, reset after 1h', 60],
+      ['provider-api', 'RESOURCE_EXHAUSTED: quota exceeded', 30],
+      ['estimated', 'RESOURCE_EXHAUSTED: quota exceeded', 15],
+    ] as const)('records a pool failure with a %s reset', async (resetSource, error, minutes) => {
       laneOwners.ownerForLane.mockReturnValue(antigravityStore);
-      // A Claude-family word must not fold an antigravity lane onto a Claude
-      // family scope: the success is keyed by the full model id (D3).
+      const agentId = await spawnLane('antigravity', 'gemini-2.5-pro');
+      const observedAt = Date.now();
+      const reading = {
+        key: 'weekly',
+        kind: 'weekly',
+        label: 'Weekly',
+        modelScope: 'antigravity/gemini',
+        observedAt,
+        resetsAt: observedAt + 30 * 60_000,
+        resetSource: 'provider-api',
+      };
+      planLimits.snapshotFor.mockReturnValue({
+        windows: [
+          ...(resetSource === 'estimated' ? [] : [reading]),
+          { ...reading, modelScope: 'antigravity/claude-gpt' },
+        ],
+        ownerEvidence: [],
+      });
+
+      sdkControls.emitOutput(error);
+      sdkControls.resolve(1);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toHaveProperty('failureKind', 'quota');
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledTimes(1);
+      expect(planLimits.recordOwnerEvidence).toHaveBeenCalledWith(antigravityStore, {
+        observedAt,
+        source: 'error-derived',
+        modelScope: 'antigravity/gemini',
+        resetsAt: observedAt + minutes * 60_000,
+        resetSource,
+      });
+      expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
+      if (resetSource !== 'error-derived') {
+        expect(planLimits.snapshotFor).toHaveBeenCalledWith(antigravityStore.key);
+      }
+    });
+
+    it('records an antigravity completion as a plan-billed success on its pool', async () => {
+      laneOwners.ownerForLane.mockReturnValue(antigravityStore);
       await spawnLane('antigravity', 'Claude-Sonnet-4.5');
 
       sdkControls.resolve(0);
@@ -5086,7 +5152,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       expect(planLimits.recordSuccess).toHaveBeenCalledWith({
         ownerKey: antigravityStore.key,
-        modelScopes: ['claude-sonnet-4.5'],
+        modelScopes: ['antigravity/claude-gpt'],
         billing: 'plan',
         observedAt: expect.any(Number),
       });

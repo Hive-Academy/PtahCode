@@ -56,6 +56,7 @@ import {
   type SessionPlanLimitSignal,
 } from '@ptah-extension/agent-sdk';
 import {
+  normalizeModelPoolWindow,
   parseRetryAfterDeadline,
   supersedes,
   type OwnerLimitEvidence,
@@ -207,9 +208,10 @@ export class PlanLimitLedgerService {
    */
   recordWindowEvidence(
     owner: QuotaOwnerRef,
-    window: PlanLimitWindow,
+    reading: PlanLimitWindow,
     options: PlanLimitWindowRecordOptions = {},
   ): void {
+    const window = normalizeModelPoolWindow(owner.providerId, reading);
     const next: WindowEntry = { window, stale: options.stale === true };
     const cutoff = this.providerWindowRemovalCutoffs
       .get(owner.key)
@@ -714,7 +716,8 @@ export class PlanLimitLedgerService {
     const restored = restoreLedger(raw, this.now());
     for (const { owner, windows, ownerEvidence } of restored.owners) {
       const state = this.ownerState(owner);
-      for (const window of windows) {
+      for (const stored of windows) {
+        const window = normalizeModelPoolWindow(owner.providerId, stored);
         state.windows.set(allowanceId(window), { window, stale: false });
       }
       for (const evidence of ownerEvidence) {

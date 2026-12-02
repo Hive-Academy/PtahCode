@@ -43,6 +43,8 @@ import {
   formatLaneToolGateUnavailable,
   isLiveAgentStatus,
   laneDeliverablesPlanRefusal,
+  modelPoolKeyForModel,
+  modelPoolKeys,
   type AgentActionNotice,
 } from '@ptah-extension/shared';
 import type {
@@ -4377,10 +4379,17 @@ export class AgentProcessManager {
             ? 'auth'
             : undefined;
       const owner = tracked.info.quotaOwner;
-      const snapshot =
-        stopReason === 'usage-limit' && owner
-          ? this.planLimits.snapshotFor?.(owner.key)
-          : undefined;
+      let snapshot: ReturnType<PlanLimitLedgerService['snapshotFor']>;
+      if (stopReason === 'usage-limit' && owner) {
+        try {
+          snapshot = this.planLimits.snapshotFor?.(owner.key);
+        } catch (error: unknown) {
+          this.logger.warn('[AgentProcessManager] Plan-limit ledger read failed', {
+            agentId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      }
       const registeredResets = [
         snapshot?.cooldown?.until,
         ...(snapshot?.ownerEvidence.map((entry) => entry.resetsAt) ?? []),
@@ -4667,6 +4676,7 @@ export class AgentProcessManager {
       cli,
       status,
       quotaOwner: runOwner,
+      model,
       modelScope,
     } = tracked.info;
     if (!runOwner) return;
@@ -4697,7 +4707,15 @@ export class AgentProcessManager {
             ? (this.laneOwners.ownerForLane('opencode', 'opencode/') ??
               runOwner)
             : runOwner;
-        const evidence = laneLimitEvidence(limit, observedAt);
+        const evidence = laneLimitEvidence(
+          limit,
+          observedAt,
+          owner.providerId,
+          model,
+          limit.resetsAt === undefined && modelPoolKeyForModel(owner.providerId, model) !== undefined
+            ? this.planLimits.snapshotFor?.(owner.key)?.windows
+            : undefined,
+        );
         if (evidence.kind === 'window') {
           this.planLimits.recordWindowEvidence(owner, evidence.window);
         } else {
@@ -4715,9 +4733,12 @@ export class AgentProcessManager {
       ) {
         return;
       }
+      const successScope = modelPoolKeys(runOwner.providerId).length > 0
+        ? modelPoolKeyForModel(runOwner.providerId, model)
+        : modelScope;
       this.planLimits.recordSuccess({
         ownerKey: runOwner.key,
-        modelScopes: modelScope ? [modelScope] : [],
+        modelScopes: successScope ? [successScope] : [],
         billing,
         observedAt,
       });
@@ -5058,15 +5079,9 @@ export class AgentProcessManager {
  * that happens to contain `sonnet` is another provider's model and must
  * not fold onto a Claude family window.
  *
- * A scope reaches the ledger only through `recordSuccess({modelScopes})`
- * in `recordLaneLimits`, which clears unknown-reset evidence and creates
- * no rows; the only other `recordSuccess` callers are the ptah-cli stream
- * loop itself and the proxy-success path with `modelScopes: []`, and
- * `LANE_SUCCESS_BILLING` has no ptah-cli entry. So no ledger row is keyed
- * by a lane scope and nothing is migrated (A6, re-verified by grep).
- * Session references persisted before this fix may carry a family scope
- * for a non-Claude lane; they are display-only and are replaced on the
- * lane's next run.
+ * Providers with model pools resolve their ledger scope from the actual model
+ * in `recordLaneLimits`. A legacy persisted family scope on a non-Claude lane
+ * is refreshed on the lane's next run.
  */
 function resolveModelScope(
   cli: CliType,

@@ -1637,7 +1637,10 @@ describe('Antigravity refresh invalidation', () => {
     ).mockResolvedValueOnce(available).mockReturnValueOnce(earlier.promise);
     (h.service as unknown as { readers: Record<string, PlanUsageReader> }).readers.antigravity = reader;
 
-    expect((await h.service.getOwnerSnapshot(target)).windows.length).toBeGreaterThan(0);
+    expect((await h.service.getOwnerSnapshot(target)).windows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ group: 'Claude and GPT models', modelScope: 'antigravity/claude-gpt' }),
+      expect.objectContaining({ group: 'Gemini Models', modelScope: 'antigravity/gemini' }),
+    ]));
     h.advance(PLAN_USAGE_CACHE_TTL_MS + 1);
     const pending = h.service.getOwnerSnapshot(target);
     const caller = new AbortController();
@@ -1658,6 +1661,21 @@ describe('Antigravity refresh invalidation', () => {
 });
 
 describe('stale reading provenance', () => {
+  it('normalizes Antigravity groups before recording stale windows', async () => {
+    const h = harness();
+    const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'stale-pools'));
+    const windows = parseAntigravityUsageTsv(ANTIGRAVITY_USAGE_FIXTURE, h.time()) ?? [];
+    (h.service as unknown as { readers: Record<string, unknown> }).readers.antigravity =
+      async () => ({ status: 'stale', windowSetEstablished: false, windows });
+    const record = jest.spyOn(h.ledger, 'recordWindowEvidence');
+    await h.service.getOwnerSnapshot({ providerId: 'antigravity', ownerRef });
+    expect(record).toHaveBeenCalledWith(
+      ownerRef,
+      expect.objectContaining({ group: 'Gemini Models', modelScope: 'antigravity/gemini' }),
+      { stale: true },
+    );
+  });
+
   it('keeps source and read time on a reader stale answer', async () => {
     const h = harness();
     (h.service as unknown as { readers: Record<string, unknown> }).readers.antigravity =

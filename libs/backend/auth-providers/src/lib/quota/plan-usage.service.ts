@@ -44,11 +44,12 @@
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import type {
-  PlanLimitOwnerSnapshot,
-  ProviderAccountUsageStatus,
-  QuotaOwnerRef,
-  UsageSourceLabel,
+import {
+  normalizeModelPoolWindow,
+  type PlanLimitOwnerSnapshot,
+  type ProviderAccountUsageStatus,
+  type QuotaOwnerRef,
+  type UsageSourceLabel,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { PlanLimitLedgerService } from './plan-limit-ledger.service';
@@ -573,7 +574,9 @@ export class PlanUsageService {
       if (!staleFrom) return this.assemble(owner, reading);
       if (this.cache.has(key)) this.failingSince.set(key, since);
       for (const window of staleFrom.windows) {
-        this.ledger.recordWindowEvidence(owner, window, { stale: true });
+        this.ledger.recordWindowEvidence(
+          owner, normalizeModelPoolWindow(owner.providerId, window), { stale: true },
+        );
       }
       return this.assemble(
         owner,
@@ -611,7 +614,7 @@ export class PlanUsageService {
         this.ledger.removeProviderWindowEvidence(owner, 'other:subscription', reading.fetchedAt);
       }
       for (const window of reading.windows) {
-        this.ledger.recordWindowEvidence(owner, window);
+        this.ledger.recordWindowEvidence(owner, normalizeModelPoolWindow(owner.providerId, window));
       }
     }
     return this.assemble(owner, reading);
@@ -658,7 +661,7 @@ export class PlanUsageService {
       windows: snapshotWindowsForStatus(
         reading.status,
         evidence?.windows ?? [],
-      ),
+      ).map((window) => normalizeModelPoolWindow(owner.providerId, window)),
       ownerEvidence: evidence?.ownerEvidence ?? [],
       ...(evidence?.cooldown && { cooldown: evidence.cooldown }),
       ...(reading.account && { account: reading.account }),

@@ -34,10 +34,20 @@ export {
 } from './window-state';
 // Lane state, owner relation and scope (design §2.2, Decision 3, Req 4.5)
 export {
+  MODEL_POOLS,
+  isModelPoolKey,
+  modelPoolKeyForGroup,
+  modelPoolKeyForModel,
+  modelPoolKeys,
+  normalizeModelPoolWindow,
+  type ModelPool,
+} from './model-pools';
+export {
   applicableLimits,
   applicableOwnerEvidence,
   applicableWindows,
   classifyLaneState,
+  classifyOwnerModelLimits,
   groupAlternatives,
   ownerRelation,
   windowModelScope,

@@ -113,7 +113,7 @@ describe('classifyLaneLimit', () => {
       });
     });
 
-    it('does not classify RESOURCE_EXHAUSTED without a reset duration', () => {
+    it('requires quota wording or a reset duration after RESOURCE_EXHAUSTED', () => {
       expect(classify('antigravity', 'RESOURCE_EXHAUSTED')).toBeNull();
     });
   });
@@ -170,17 +170,10 @@ describe('classifyLaneLimit', () => {
         pattern: 'grok-balance-exhausted',
       });
       if (!result) throw new Error('expected a classification');
-      expect(laneLimitEvidence(result, NOON)).toMatchObject({
+      expect(laneLimitEvidence(result, NOON, 'grok')).toEqual({
         kind: 'owner',
         evidence: {
-          source: 'error-derived',
-          pattern: 'grok-balance-exhausted',
-        },
-      });
-      expect(result && laneLimitEvidence(result, 1)).toEqual({
-        kind: 'owner',
-        evidence: {
-          observedAt: 1,
+          observedAt: NOON,
           source: 'error-derived',
           pattern: 'grok-balance-exhausted',
         },
@@ -350,7 +343,7 @@ describe('laneLimitEvidence', () => {
     if (!classification) throw new Error('expected a classification');
     const resetsAt = Date.UTC(2026, 9, 5, 2, 0, 0);
 
-    expect(laneLimitEvidence(classification, NOON)).toEqual({
+    expect(laneLimitEvidence(classification, NOON, 'anthropic')).toEqual({
       kind: 'window',
       window: {
         key: 'five_hour',
@@ -376,7 +369,7 @@ describe('laneLimitEvidence', () => {
     );
     if (!classification) throw new Error('expected a classification');
 
-    const evidence = laneLimitEvidence(classification, NOON);
+    const evidence = laneLimitEvidence(classification, NOON, 'anthropic');
     expect(evidence).toMatchObject({
       kind: 'window',
       window: {
@@ -389,13 +382,120 @@ describe('laneLimitEvidence', () => {
     });
   });
 
-  it('builds owner evidence without a reset when none was given', () => {
-    const classification = classify('opencode', 'Free usage exceeded');
+  it.each([
+    ['opencode', 'Free usage exceeded'],
+    ['grok', 'subscription:free-usage-exhausted'],
+    ['ollama-cloud', 'HTTP 429: Too Many Requests'],
+    ['openai-codex', 'Usage limit reached'],
+  ])('keeps a %s owner mark without an unreported reset', (provider, message) => {
+    const classification = classify(provider === 'openai-codex' ? 'codex' : provider, message);
     if (!classification) throw new Error('expected a classification');
 
-    expect(laneLimitEvidence(classification, NOON)).toEqual({
+    expect(laneLimitEvidence(classification, NOON, provider)).toEqual({
       kind: 'owner',
-      evidence: { observedAt: NOON, source: 'error-derived' },
+      evidence: {
+        observedAt: NOON,
+        source: 'error-derived',
+      },
+    });
+  });
+
+  it('leaves an unparsed legacy window reset and its exhaustion reset absent', () => {
+    const classification = classify('anthropic', '5-hour limit reached ∙ resets sometime later');
+    if (!classification) throw new Error('expected a classification');
+    expect(laneLimitEvidence(classification, NOON, 'anthropic', undefined, [{
+      key: 'weekly', kind: 'weekly', label: 'Weekly',
+      observedAt: NOON, resetsAt: NOON + HOUR, resetSource: 'provider-api',
+    }])).toEqual({
+      kind: 'window',
+      window: {
+        key: 'five_hour', kind: 'five_hour', label: '5-hour', observedAt: NOON,
+        exhaustion: { observedAt: NOON, source: 'error-derived' },
+      },
+    });
+  });
+
+  it('requires the named kind and a future reset in the failed pool', () => {
+    const classification = classify('antigravity', 'RESOURCE_EXHAUSTED: quota exceeded');
+    if (!classification) throw new Error('expected a classification');
+    const weekly = {
+      key: 'weekly',
+      kind: 'weekly',
+      label: 'Weekly',
+      group: 'Gemini Models',
+      observedAt: NOON - 3,
+      resetsAt: NOON + HOUR * 2,
+      resetSource: 'provider-api',
+    } as const;
+    const windows = [
+      weekly,
+      { ...weekly, observedAt: NOON - 4, resetsAt: NOON + HOUR },
+      { ...weekly, observedAt: NOON - 1, resetsAt: NOON },
+      { ...weekly, observedAt: NOON, group: 'Claude and GPT models' },
+      { ...weekly, observedAt: NOON - 2, kind: 'five_hour', key: 'five_hour', resetsAt: NOON + HOUR },
+    ] as const;
+
+    expect(laneLimitEvidence(
+      { ...classification, windowKey: 'weekly' },
+      NOON, 'antigravity', 'gemini-2.5-pro', windows,
+    )).toEqual({
+      kind: 'owner',
+      evidence: {
+        observedAt: NOON,
+        source: 'error-derived',
+        modelScope: 'antigravity/gemini',
+        resetsAt: weekly.resetsAt,
+        resetSource: weekly.resetSource,
+      },
+    });
+    expect(laneLimitEvidence(
+      { ...classification, windowKey: 'five_hour' },
+      NOON, 'antigravity', 'gemini-2.5-pro', [weekly],
+    )).toMatchObject({ evidence: { resetsAt: NOON + HOUR / 4, resetSource: 'estimated' } });
+  });
+
+  it.each([
+    [95, 90, 1],
+    [90, 95, 2],
+    [95, 95, 2],
+    [undefined, undefined, 2],
+  ])('ranks same-pool five-hour (%s%%) and weekly (%s%%) resets by usage then reset time',
+    (fiveHourPercent, weeklyPercent, expectedHours) => {
+      const classification = classify('antigravity', 'RESOURCE_EXHAUSTED: quota exceeded');
+      if (!classification) throw new Error('expected a classification');
+      expect(laneLimitEvidence(classification, NOON, 'antigravity', 'gemini-2.5-pro', [
+        {
+          key: 'five_hour', kind: 'five_hour', label: '5-hour',
+          modelScope: 'antigravity/gemini', observedAt: NOON, resetsAt: NOON + HOUR,
+          ...(fiveHourPercent !== undefined && { used: { kind: 'percent', percent: fiveHourPercent } }),
+        },
+        {
+          key: 'weekly', kind: 'weekly', label: 'Weekly',
+          modelScope: 'antigravity/gemini', observedAt: NOON - 1, resetsAt: NOON + 2 * HOUR,
+          ...(weeklyPercent !== undefined && { used: { kind: 'percent', percent: weeklyPercent } }),
+        },
+      ])).toMatchObject({ evidence: { resetsAt: NOON + HOUR * expectedHours } });
+    });
+
+  it('keeps unmapped pool failures owner-wide and ignores sibling resets', () => {
+    const classification = classify('antigravity', 'RESOURCE_EXHAUSTED: quota exceeded');
+    if (!classification) throw new Error('expected a classification');
+    expect(laneLimitEvidence(classification, NOON, 'antigravity', 'unknown-model', [{
+      key: 'weekly',
+      kind: 'weekly',
+      label: 'Weekly',
+      modelScope: 'antigravity/gemini',
+      observedAt: NOON,
+      resetsAt: NOON + HOUR,
+      resetSource: 'provider-api',
+    }])).toEqual({
+      kind: 'owner',
+      evidence: {
+        observedAt: NOON,
+        source: 'error-derived',
+        resetsAt: NOON + HOUR / 4,
+        resetSource: 'estimated',
+      },
     });
   });
 });

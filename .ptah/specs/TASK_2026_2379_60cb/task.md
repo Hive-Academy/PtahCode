@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2379_60cb
-status: in_progress
+status: in_review
 type: FEATURE
 title: 'Enforce host decision routing with spawn, Stop and plan-approval hooks'
 depends_on: []
