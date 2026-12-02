@@ -433,10 +433,21 @@ describe('ReviewRunDetailComponent', () => {
       expect(store.loadLanes).toHaveBeenCalledTimes(1);
       store.laneListing.set({ lanes: [{ id: 'codex', limitState: 'at-limit' }] });
       fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('[data-testid="review-cause-now-at-limit"]')?.textContent).toBe('Now at limit');
+      expect(fixture.nativeElement.querySelector('[data-testid="review-cause-now-at-limit"] .ptah-badge-text')?.textContent).toBe('Now at limit');
       fixture.componentRef.setInput('run', limited('a-2'));
       fixture.detectChanges();
       expect(store.loadLanes).toHaveBeenCalledTimes(2);
+    });
+    it('hides the chip when the latest lane read failed, even with an older listing kept (R3-1)', () => {
+      const { store, fixture } = mount();
+      fixture.componentRef.setInput('run', limited('a-1'));
+      store.laneListing.set({ lanes: [{ id: 'codex', limitState: 'at-limit' }] });
+      store.laneListState.set('ready');
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="review-cause-now-at-limit"]')).not.toBeNull();
+      store.laneListState.set('error');
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('[data-testid="review-cause-now-at-limit"]')).toBeNull();
     });
     it('does not read lanes for a run without a usage-limit stop or while a read runs', () => {
       const plain = mount();

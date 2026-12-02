@@ -272,6 +272,8 @@ test.describe('design preview — review run detail', () => {
     const open = async (n: number) => {
       await row(n).click();
       await expect(detail.getByText(`#${n}`).first()).toBeVisible();
+      // Run 502 stopped on a usage limit: wait for the live lane read (F3) so the chip is in the shot.
+      if (n === 502) await expect(detail.locator('[data-testid="review-cause-now-at-limit"]').first()).toBeVisible();
     };
 
     for (const mode of ['dark', 'light'] as const) {

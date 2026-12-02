@@ -26,7 +26,7 @@ const ICONS: Record<string, typeof Gauge> = { Ban, CircleQuestionMark: CircleHel
                 <span ptahBadge [tone]="row.presentation.tone"><lucide-angular [img]="row.icon" class="size-4" aria-hidden="true" /><span class="ptah-badge-text">{{ row.presentation.label }}</span></span>
                 <span class="ml-2 break-words font-mono">{{ row.lanes.join(', ') }}</span>
                 @if (row.nowAtLimit.length) {
-                  <span ptahBadge tone="warn" class="ml-2" data-testid="review-cause-now-at-limit" title="Current lane state, read now. It is not part of this run's record."><span class="ptah-badge-text">Now at limit{{ row.nowAtLimit.length < row.lanes.length ? ': ' + row.nowAtLimit.join(', ') : '' }}</span></span>
+                  <span ptahBadge tone="warn" class="ml-2" data-testid="review-cause-now-at-limit" title="Current lane state, read now. It is not part of this run's record."><span class="ptah-badge-text">Now at limit{{ row.nowAtLimit.length < row.lanes.length ? ': ' + row.nowAtLimit.join(', ') : '' }}</span><span class="sr-only" data-testid="review-cause-now-at-limit-context">(current lane state, not part of this run's record)</span></span>
                 }
                 <p class="text-base-content">{{ row.detail }}@if (row.futureReset) { (in <ptah-countdown [deadline]="row.futureReset" format="compact" label="Time until limit reset" />) } @for (detail of row.details; track $index) { <span [title]="detail.title">{{ ' ' + detail.text }}</span> }</p>
               </li>

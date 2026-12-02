@@ -58,7 +58,7 @@ describe('ReviewCauseSummaryComponent', () => {
     const fixture = TestBed.createComponent(ReviewCauseSummaryComponent);
     fixture.componentRef.setInput('run', run(stage({ lane: 'codex', stop: stop('usage-limit') }), stage({ lane: 'kimi', stop: stop('usage-limit') }), stage({ lane: 'gemini', stop: stop('auth') })));
     fixture.detectChanges();
-    const chips = () => Array.from(fixture.nativeElement.querySelectorAll('[data-testid="review-cause-now-at-limit"]')).map((chip) => (chip as HTMLElement).textContent);
+    const chips = () => Array.from(fixture.nativeElement.querySelectorAll('[data-testid="review-cause-now-at-limit"]')).map((chip) => (chip as HTMLElement).querySelector('.ptah-badge-text')?.textContent);
     expect(chips()).toEqual([]);
     fixture.componentRef.setInput('liveLimits', new Map([['codex', 'at-limit'], ['kimi', 'confirmed-room'], ['gemini', 'at-limit']]));
     fixture.detectChanges();
@@ -66,6 +66,9 @@ describe('ReviewCauseSummaryComponent', () => {
     fixture.componentRef.setInput('liveLimits', new Map([['codex', 'at-limit'], ['kimi', 'at-limit']]));
     fixture.detectChanges();
     expect(chips()).toEqual(['Now at limit']);
+    // R3-2: the "not this run's record" qualifier reaches keyboard and screen-reader users, not only a mouse tooltip.
+    const context = fixture.nativeElement.querySelector('[data-testid="review-cause-now-at-limit"] .sr-only') as HTMLElement;
+    expect(context.textContent).toBe("(current lane state, not part of this run's record)");
     fixture.destroy();
   });
 });

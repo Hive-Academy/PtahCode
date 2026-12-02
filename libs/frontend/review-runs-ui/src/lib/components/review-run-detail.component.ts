@@ -12,6 +12,7 @@ import { ReviewRunSummaryComponent } from './detail/review-run-summary.component
 import { ReviewStageCardComponent } from './detail/review-stage-card.component';
 import { ReviewLaneCardComponent } from './detail/review-lane-card.component';
 import { lensCount, lensStages } from './detail/review-run-metrics';
+import { usableListing } from './review-lanes/review-lane-options';
 
 @Component({
   selector: 'ptah-review-run-detail',
@@ -90,9 +91,9 @@ export class ReviewRunDetailComponent implements AfterViewInit, OnDestroy {
   public readonly closed = output<void>();
   public readonly retry = output<void>();
   public readonly retryFindings = output<void>();
-  /** Current lane limit states from the lane listing (DS6 / F3); null until it is read. */
+  /** Current lane limit states from the lane listing (DS6 / F3); null until it is read or after a failed read. */
   protected readonly liveLimits = computed(() => {
-    const listing = this.store.laneListing();
+    const listing = usableListing(this.store.laneListing(), this.store.laneListState());
     return listing ? new Map(listing.lanes.map(lane => [lane.id, lane.limitState] as const)) : null;
   });
   /** The attempt id while the open run has a usage-limit stop; a primitive so a refresh of the same run does not re-read lanes. */
