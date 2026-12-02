@@ -47,7 +47,7 @@ Two PRs in this task so throughput lands early; full scope unchanged:
 
 | Phase | Batches | Content | PR | State |
 | --- | --- | --- | --- | --- |
-| A | 1, 2, 4a | migration 0083, FIFO keep-slot, `maxConcurrentPrs` (default 2) claim pool, queued retarget in place, transient retry + bounded auto-requeue, generation-aware status receipts, publication fencing | (opening) | in review |
+| A | 1, 2, 4a | migration 0083, FIFO keep-slot, `maxConcurrentPrs` (default 2) claim pool, queued retarget in place, transient retry + bounded auto-requeue, generation-aware status receipts, publication fencing | #1625 | in review |
 | B | 3, 4b | checkout fast-forward/ancestry/delta, live lane re-steer (steer/interrupt/queue), finding remap + delta pass, verification/publication retarget, force-push restart | — | pending |
 
 Batch 4a = the pool/requeue part of `review-orchestrator.service.ts` + `review-worker.activation.spec.ts`;

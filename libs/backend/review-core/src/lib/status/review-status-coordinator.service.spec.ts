@@ -28,6 +28,45 @@ function fixture() {
 }
 
 describe('ReviewStatusCoordinatorService', () => {
+  it('skips a superseded attempt without publishing', async () => {
+    const f = fixture();
+    const pending: ReviewStatusSyncRecord = { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
+      description: 'Review queued', externalId: 'remote', syncPending: false, retryAt: null,
+      errorSummary: null, syncedState: 'pending', syncedDescription: 'Review queued' };
+    f.records.set('old', pending);
+    Object.assign(f.repository, {
+      getMachineStatusSync: jest.fn().mockResolvedValue([pending]),
+      getAttempt: jest.fn().mockResolvedValue({ attemptId: 'old', repoId: 'acme/repo', prNumber: 4,
+        headSha: attempt.headSha, state: 'cancelled', queuedAt: attempt.queuedAt }),
+    });
+    await f.service.recoverOwnPending();
+    expect(f.port.upsertStatus).not.toHaveBeenCalled();
+    expect(f.records.get('old')).toMatchObject({ syncPending: false, errorSummary: 'Superseded attempt' });
+  });
+
+  it.each([
+    ['interrupted', 'success', 'success', 'No review result after restart or head change; not blocking'],
+    ['cancelled', 'success', 'success', 'No review result after restart or head change; not blocking'],
+    // A finished attempt may hold blocking findings that were never reported, so it stays non-success.
+    ['completed', 'error', 'cancelled', 'Review result unavailable after restart or head change'],
+    ['failed', 'error', 'cancelled', 'Review result unavailable after restart or head change'],
+  ] as const)('closes a pending row of a %s attempt as %s', async (attemptState, rowState, conclusion, description) => {
+    const f = fixture();
+    const pending: ReviewStatusSyncRecord = { attemptId: 'new', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
+      description: 'Reviewing… 1/3 lenses', externalId: 'remote', syncPending: false, retryAt: null,
+      errorSummary: null, syncedState: 'pending', syncedDescription: 'Reviewing… 1/3 lenses' };
+    f.records.set('new', pending);
+    Object.assign(f.repository, {
+      getMachineStatusSync: jest.fn().mockResolvedValue([pending]),
+      getAttempt: jest.fn().mockResolvedValue({ attemptId: 'new', repoId: 'acme/repo', prNumber: 4,
+        headSha: attempt.headSha, state: attemptState, queuedAt: attempt.queuedAt }),
+    });
+    await f.service.recoverOwnPending();
+    expect(f.port.upsertStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'completed', conclusion, description }), expect.anything());
+    expect(f.records.get('new')).toMatchObject({ state: rowState, syncPending: false });
+  });
+
   it('drops a failed older retry after a newer result was published', async () => {
     const f = fixture();
     f.records.set('old', { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
