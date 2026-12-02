@@ -16,6 +16,7 @@ import {
   NEAR_LIMIT_PERCENT,
   type CliDetectionResult,
   type LaneLimitState,
+  type RoutingBypassEvent,
 } from '@ptah-extension/shared';
 import {
   LANE_ROUTING_TOKENS,
@@ -25,6 +26,7 @@ import {
   type RouteDecideResult,
   type RouteDecideService,
   type HostRoutingSetting,
+  type RoutingBypassRecorderPort,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
 import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
@@ -53,6 +55,9 @@ export interface RouteServiceLocator {
 }
 
 export interface RouteNamespace extends Partial<SpawnRouteReader> {
+  recordBypass?(event: RoutingBypassEvent): void;
+  /** Counts an audit event the dispatcher could not build (R2-8). */
+  noteBypassDropped?(): void;
   decide(
     args: RouteDecideArgs,
     context?: { readonly sessionKey?: string; readonly deadlineAtMs?: number },
@@ -200,6 +205,18 @@ export function buildRouteNamespace(
   return {
     decide: async (args, context) => service().decide(args, candidateSource(), context),
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
+    get recordBypass(): RouteNamespace['recordBypass'] {
+      const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;
+      if (!deps.container?.isRegistered(token, true)) return undefined;
+      const recorder = deps.container.resolve<RoutingBypassRecorderPort>(token);
+      return recorder.record.bind(recorder);
+    },
+    get noteBypassDropped(): RouteNamespace['noteBypassDropped'] {
+      const token = LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER;
+      if (!deps.container?.isRegistered(token, true)) return undefined;
+      const recorder = deps.container.resolve<RoutingBypassRecorderPort>(token);
+      return recorder.noteDropped?.bind(recorder);
+    },
     async hasSpawnLane(selector, signal) {
       if (selector.ptahCliId && deps.agent.hasConfiguredSpawnLane) {
         return deps.agent.hasConfiguredSpawnLane(selector.ptahCliId, signal);

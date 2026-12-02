@@ -18,7 +18,13 @@ import {
 } from '@ptah-extension/lane-outcomes';
 import { MIGRATIONS, PERSISTENCE_TOKENS, registerPersistenceSqliteServices } from '@ptah-extension/persistence-sqlite';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { bindRoutingBypassPorts, ROUTING_BYPASS_READER, ROUTING_BYPASS_RECORDER } from './routing-bypass-composition';
+
+it('shares the routing bypass DI tokens with lane-routing', () => {
+  expect(LANE_ROUTING_TOKENS.ROUTING_BYPASS_RECORDER).toBe(ROUTING_BYPASS_RECORDER);
+  expect(LANE_ROUTING_TOKENS.ROUTING_BYPASS_READER).toBe(ROUTING_BYPASS_READER);
+});
 
 it.each([true, false])('wires optional audit ports and SDK subscriptions in Electron phase order (SQLite: %s)', async (sqlite) => {
   const phase = readFileSync(join(__dirname, 'phase-2-libraries.ts'), 'utf8');

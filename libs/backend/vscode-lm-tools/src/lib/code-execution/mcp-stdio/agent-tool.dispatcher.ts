@@ -35,6 +35,7 @@ import {
   SpawnRouteRefusal,
   spawnRouteContext,
 } from '../mcp-core/spawn-route-resolver';
+import { auditSpawnRefusal, auditSpawnStart, owningSpawnWorkspace } from '../mcp-core/spawn-bypass-audit';
 import { z } from 'zod';
 import type { EvaluatedSpawnGate } from '../mcp-core/agent-spawn-limit-gate';
 import { admitAndRaceSpawn, raceSpawnReply, SPAWN_REPLY_DEADLINE_MS } from '../mcp-core/agent-spawn-deadline';
@@ -258,6 +259,7 @@ export class AgentToolDispatcher {
      */
     private readonly resolveOutcomeReport?: () =>
       OutcomeReportDependencies | undefined,
+    private readonly getWorkspaceFolders?: () => readonly string[],
   ) {}
 
   static readonly TOOL_NAMES: readonly string[] = [
@@ -460,6 +462,14 @@ export class AgentToolDispatcher {
     }
     const p = parsed.data;
     const callerSessionId = this.callerSessionId?.trim() || undefined;
+    const auditContext = {
+      sessionId: callerSessionId,
+      workspaceRoot: () => {
+        const cwd = this.spoolRoot();
+        return owningSpawnWorkspace(cwd, this.getWorkspaceFolders?.() ?? [cwd]);
+      },
+      debug: (message: string) => this.logger.debug(message),
+    };
     this.logger.info('[McpStdio] agent_spawn invoked', {
       cli: p.cli ?? (p.ptahCliId ? 'ptah-cli' : 'auto-detect'),
       ptahCliId: p.ptahCliId,
@@ -542,6 +552,9 @@ export class AgentToolDispatcher {
               const spawned = await (ticket
                 ? this.ptahAPI.agent.executeSpawn(ticket, spawnRequest, force)
                 : this.ptahAPI.agent.spawn(spawnRequest, force));
+              if (spawned.status === 'running') {
+                auditSpawnStart(this.ptahAPI.route, auditContext, audit, spawned.agentId, spawned.ptahCliId ?? spawned.cli);
+              }
               return {
                 ...spawned,
                 routing: spawned.routing ?? publicSpawnRouting(routing),
@@ -655,6 +668,7 @@ export class AgentToolDispatcher {
       const replyGate =
         caught instanceof StdioSpawnAttemptError ? caught.gate : undefined;
       if (err instanceof SpawnRouteRefusal) {
+        auditSpawnRefusal(this.ptahAPI.route, auditContext, err.audit, err.refusal, p);
         return toolError(request, err.message, 'mcp_tool_failed', {
           tool: 'agent_spawn',
           state: err.refusal.code,

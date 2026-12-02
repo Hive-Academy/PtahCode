@@ -15,6 +15,7 @@
  */
 // The cli-agent-runtime barrel reaches tsyringe, which needs the polyfill.
 import 'reflect-metadata';
+import { createHash } from 'node:crypto';
 import {
   AgentRoleError,
   CliCommandLineTooLongError,
@@ -25,6 +26,7 @@ import {
   classifyLaneState,
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
+  normalizeWorkspaceRoot,
   type AgentId,
   type CliDetectionResult,
   type PlanLimitWindow,
@@ -261,6 +263,7 @@ async function overHttp(
   callerSessionId: string | null = 'caller-B',
   logger = quietLogger(),
   getSessionTabId?: ProtocolHandlerDependencies['getSessionTabId'],
+  requestId = 'limits',
 ): Promise<ReturnType<typeof resultText>> {
   const deps: ProtocolHandlerDependencies = {
     ptahAPI: h.ptahAPI,
@@ -268,10 +271,12 @@ async function overHttp(
       {} as ProtocolHandlerDependencies['permissionPromptService'],
     logger,
     getSessionTabId,
+    workspaceProvider: { getWorkspaceFolders: () => [process.cwd()] },
+    getSessionWorkspace: () => process.cwd(),
   };
   const request: MCPRequest = {
     jsonrpc: '2.0',
-    id: 'limits',
+    id: requestId,
     method: 'tools/call',
     _callerSessionId: callerSessionId ?? undefined,
     params: { name: 'ptah_agent_spawn', arguments: args },
@@ -284,6 +289,8 @@ async function overStdio(
   args: Record<string, unknown>,
   callerSessionId: string | null = 'caller-B',
   logger = quietLogger(),
+  _getSessionTabId?: ProtocolHandlerDependencies['getSessionTabId'],
+  requestId = 'limits',
 ): Promise<ReturnType<typeof resultText>> {
   const dispatcher = new AgentToolDispatcher(
     {
@@ -295,7 +302,7 @@ async function overStdio(
   );
   const request: MCPRequest = {
     jsonrpc: '2.0',
-    id: 'limits',
+    id: requestId,
     method: 'tools/call',
   };
   return resultText(await dispatcher.dispatch('agent_spawn', request, args));
@@ -317,6 +324,64 @@ describe('HTTP spawn routing', () => {
     await overHttp(h, { task: 'rank lane', ...args }, 'sdk-a', quietLogger(),
       (id) => id === 'sdk-a' ? 'tab-a' : undefined);
     expect(rank).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'tab-a' }), expect.any(Function));
+  });
+});
+
+describe.each([['http', overHttp], ['stdio', overStdio]] as const)('spawn audit over %s', (_transport, call) => {
+  it('uses stable refusal IDs across fresh clients and changed request IDs, with fresh IDs for force and unkeyed calls', async () => {
+    const recordBypass = jest.fn();
+    const dispatchRefusal = async (id: string, options: Record<string, unknown>, sessionId = 'caller-B') => {
+      const h = harness(SPAWNED);
+      h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+      h.ptahAPI.route.recordBypass = recordBypass;
+      const reply = await call(h, { task: 'audit refusal', cli: 'codex', ...options },
+        sessionId, quietLogger(), undefined, id);
+      expect(reply.isError).toBe(true);
+      expect(h.spawn).not.toHaveBeenCalled();
+    };
+    const key = { idempotencyKey: 'stable-op' };
+    await dispatchRefusal('first', key);
+    await dispatchRefusal('second', key);
+    await dispatchRefusal('first', key, 'another-caller');
+    await dispatchRefusal('first', { ...key, force: true });
+    await dispatchRefusal('first', { ...key, force: true });
+    await dispatchRefusal('first', {});
+    await dispatchRefusal('first', {});
+
+    expect(recordBypass).toHaveBeenCalledTimes(7);
+    const ids = recordBypass.mock.calls.map(([event]) => event.eventId);
+    expect(ids[0]).toBe('refusal:' + createHash('sha256').update('caller-B\0stable-op').digest('hex'));
+    expect(ids[1]).toBe(ids[0]);
+    expect(new Set(ids).size).toBe(6);
+    expect(ids.slice(3)).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/^refusal:[0-9a-f-]{36}$/)));
+    expect(recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'refusal', policy: 'enforce', sessionId: 'caller-B', laneId: 'codex',
+      workspaceRoot: normalizeWorkspaceRoot(process.cwd()), hasPinReason: false,
+    }));
+  });
+
+  it('records only successful new starts and keeps dispatch working without a recorder', async () => {
+    const recordBypass = jest.fn();
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';
+    h.ptahAPI.route.recordBypass = recordBypass;
+    const args = { task: 'audit start', cli: 'codex', pinReason: 'private reason' };
+    expect((await call(h, args)).isError).toBe(false);
+    expect(recordBypass).toHaveBeenCalledTimes(1);
+    expect(recordBypass).toHaveBeenCalledWith(expect.objectContaining({
+      eventId: SPAWNED.agentId, kind: 'pinned', policy: 'advise', hasPinReason: true,
+      sessionId: 'caller-B', workspaceRoot: normalizeWorkspaceRoot(process.cwd()),
+    }));
+    expect(JSON.stringify(recordBypass.mock.calls)).not.toContain('private reason');
+    h.spawn.mockRejectedValueOnce(new Error('start failed'));
+    expect((await call(h, { ...args, force: true })).isError).toBe(true);
+    expect((await call(h, { ...args, force: true }, null)).isError).toBe(false);
+    expect((await call(h, { cli: 'codex' })).isError).toBe(true);
+    h.limits.mockResolvedValue([CODEX_EXHAUSTED]);
+    expect((await call(h, { ...args, task: 'audit limit' })).isError).toBe(true);
+    expect(recordBypass).toHaveBeenCalledTimes(1);
+    delete h.ptahAPI.route.recordBypass;
+    expect((await call(h, { ...args, force: true })).isError).toBe(false);
   });
 });
 
@@ -458,8 +523,12 @@ describe('spawn reply deadline', () => {
   it('returns a starting reply with structured routing bypass over stdio at the deadline', async () => {
     jest.useFakeTimers();
     const h = harness(SPAWNED);
+    const recordBypass = jest.fn();
+    h.ptahAPI.route.recordBypass = recordBypass;
+    let finish: (result: SpawnAgentResult) => void = () => { throw new Error('missing resolver'); };
+    const pending = new Promise<SpawnAgentResult>((resolve) => { finish = resolve; });
     h.ptahAPI.agent.beginSpawn = jest.fn(() => ({ agentId: SPAWNED.agentId, startedAt: SPAWNED.startedAt }));
-    h.ptahAPI.agent.executeSpawn = jest.fn(() => new Promise<SpawnAgentResult>(() => undefined));
+    h.ptahAPI.agent.executeSpawn = jest.fn(() => pending);
     h.ptahAPI.agent.failSpawn = jest.fn();
     h.ptahAPI.agent.markSpawnReplied = jest.fn(() => true);
     h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';
@@ -478,6 +547,10 @@ describe('spawn reply deadline', () => {
       undefined,
     );
     expect(h.ptahAPI.agent.markSpawnReplied).toHaveBeenCalledTimes(1);
+    expect(recordBypass).not.toHaveBeenCalled();
+    finish(SPAWNED);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(recordBypass).toHaveBeenCalledTimes(1);
   });
 
   it('returns the running result when execution finishes before the deadline', async () => {
@@ -552,6 +625,8 @@ describe('spawn reply deadline', () => {
   it('admits immediately, replies starting at the deadline, and replays the same lane', async () => {
     jest.useFakeTimers();
     const h = harness(SPAWNED);
+    const recordBypass = jest.fn();
+    h.ptahAPI.route.recordBypass = recordBypass;
     let finish: (result: SpawnAgentResult) => void = () => { throw new Error('missing resolver'); };
     const pending = new Promise<SpawnAgentResult>((resolve) => { finish = resolve; });
     h.ptahAPI.agent.beginSpawn = jest.fn(() => ({ agentId: SPAWNED.agentId, startedAt: SPAWNED.startedAt }));
@@ -574,8 +649,10 @@ describe('spawn reply deadline', () => {
     const replay = await overHttp(h, { task: 'deadline-test', cli: 'codex', idempotencyKey: 'deadline-test' });
     expect(replay.text).toContain(SPAWNED.agentId);
     expect(h.ptahAPI.agent.beginSpawn).toHaveBeenCalledTimes(1);
+    expect(recordBypass).not.toHaveBeenCalled();
     finish(SPAWNED);
-    await pending;
+    await jest.advanceTimersByTimeAsync(0);
+    expect(recordBypass).toHaveBeenCalledTimes(1);
   });
 });
 

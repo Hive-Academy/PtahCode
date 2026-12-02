@@ -9,6 +9,8 @@
 export const LANE_ROUTING_TOKENS = {
   /** Lib-owned route service. */
   ROUTE_DECIDE_SERVICE: Symbol.for('LaneRoutingRouteDecideService'),
+  ROUTING_BYPASS_RECORDER: Symbol.for('PtahRoutingBypassRecorder'),
+  ROUTING_BYPASS_READER: Symbol.for('PtahRoutingBypassReader'),
   CHILD_SETTING_ROUTER: Symbol.for('LaneRoutingChildSettingRouter'),
   /** Lib-owned decision-model caller and optional skill ranking service. */
   DECISION_CALLER: Symbol.for('LaneRoutingDecisionCaller'),

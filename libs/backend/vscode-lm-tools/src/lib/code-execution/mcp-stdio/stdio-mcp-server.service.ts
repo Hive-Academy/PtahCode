@@ -27,6 +27,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { CLI_AGENT_RUNTIME_TOKENS, derivePrincipal, type ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
 import type { ExternalOwnerKey } from '@ptah-extension/shared';
+import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import { prepareCompletion } from '../mcp-core/completion-delivery';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
@@ -114,6 +115,8 @@ export class StdioMcpServerService {
     private readonly apiBuilder: PtahAPIBuilder,
     @inject(CLI_AGENT_RUNTIME_TOKENS.EXTERNAL_COMPLETION_OUTBOX, { isOptional: true })
     private readonly completionOutbox?: ExternalCompletionOutbox,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspaceProvider?: Pick<IWorkspaceProvider, 'getWorkspaceFolders'>,
   ) {}
 
   /** The wire writer MUST call exactly one of success or failure per prepared response,
@@ -508,6 +511,7 @@ export class StdioMcpServerService {
           typeof this.apiBuilder.outcomeReportDependencies === 'function'
             ? this.apiBuilder.outcomeReportDependencies()
             : undefined,
+        this.workspaceProvider ? () => this.workspaceProvider?.getWorkspaceFolders() ?? [] : undefined,
       );
     }
     return this.agentDispatcher;

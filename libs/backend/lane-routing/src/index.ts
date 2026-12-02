@@ -94,6 +94,7 @@ export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
 export type { RotationStateReader } from './lib/route-decide.service';
 export type { RoutePhaseContext, RouteRecordReader } from './lib/route/route-record.registry';
 export { RoutingEvidenceService } from './lib/evidence/routing-evidence.service';
+export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/evidence/routing-bypass.port';
 export {
   RouteDecideService,
   type RouteDecideDependencies,
