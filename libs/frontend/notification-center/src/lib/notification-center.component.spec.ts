@@ -115,6 +115,21 @@ describe('NotificationCenterComponent', () => {
     expect(row?.textContent).toContain('Lane permission required');
   }));
 
+  it('shows the workspace name, not Session unavailable, for a git-status notice (#1602)', fakeAsync(() => {
+    notifications.upsert({
+      ...warning, source: 'git', workspaceName: 'host-routing-hooks',
+      title: 'Git status is unavailable (git timed out)',
+    });
+    const fixture = TestBed.createComponent(NotificationCenterComponent);
+    fixture.detectChanges();
+    fixture.componentInstance.openPanel();
+    fixture.detectChanges();
+    tick();
+    const row = (fixture.nativeElement as HTMLElement).querySelector('.notification-row');
+    expect(row?.textContent).not.toContain('Session unavailable');
+    expect(row?.querySelector('p[title="host-routing-hooks"]')?.textContent).toBe('host-routing-hooks');
+  }));
+
   it('shows one All clear state without section headings or section empty messages', fakeAsync(() => {
     const fixture = TestBed.createComponent(NotificationCenterComponent);
     fixture.detectChanges();

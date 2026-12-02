@@ -690,6 +690,67 @@ describe('GitStatusService keeps last good data when status is unavailable (TASK
       expectKeptAndStale('timeout');
     });
 
+    it('skips the automatic re-fetch on switching back while the timeout backoff holds, but still lets Retry through (#1602)', async () => {
+      await loadGood();
+      mockRpcCall.mockResolvedValue({
+        success: false,
+        error: 'RPC timeout: git:info',
+      });
+      await service.refresh();
+      expectKeptAndStale('timeout');
+
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+
+      // Switching back to the timed-out root right away must not spawn
+      // another `git:info` read — only an idle host can answer any faster,
+      // and another read right now would just queue behind the same stall.
+      mockRpcCall.mockClear();
+      service.switchWorkspace('/ws/a');
+      expect(mockRpcCall).not.toHaveBeenCalled();
+      expect(service.statusUnavailable()).toBe('timeout');
+
+      // Retry is an explicit user action, not an automatic switch, so it
+      // always attempts — backoff or not.
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      await service.refresh();
+      expect(mockRpcCall).toHaveBeenCalledTimes(1);
+      expect(service.statusUnavailable()).toBeNull();
+    });
+
+    it('re-fetches on switching back once the timeout backoff window has passed (#1602)', async () => {
+      await loadGood();
+      mockRpcCall.mockResolvedValue({
+        success: false,
+        error: 'RPC timeout: git:info',
+      });
+      await service.refresh();
+      expectKeptAndStale('timeout');
+
+      mockRpcCall.mockResolvedValue(rpcOk(gitInfo()));
+      service.switchWorkspace('/ws/b');
+      await flush();
+
+      const realNow = Date.now;
+      const advanced = realNow() + GitStatusService.TIMEOUT_BACKOFF_MS + 1;
+      jest.spyOn(Date, 'now').mockReturnValue(advanced);
+      try {
+        mockRpcCall.mockClear();
+        mockRpcCall.mockResolvedValue(rpcOk(gitInfo({ files: [] })));
+
+        service.switchWorkspace('/ws/a');
+        await flush();
+
+        expect(mockRpcCall).toHaveBeenCalledWith(expect.anything(), 'git:info', {
+          workspaceRoot: '/ws/a',
+        }, 75_000);
+        expect(service.statusUnavailable()).toBeNull();
+      } finally {
+        (Date.now as jest.Mock).mockRestore();
+      }
+    });
+
     it('marks a root the backend refused as "root-unavailable", not a generic error (S2)', async () => {
       await loadGood();
       mockRpcCall.mockResolvedValue({

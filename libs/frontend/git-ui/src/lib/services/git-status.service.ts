@@ -295,7 +295,25 @@ export class GitStatusService implements MessageHandler {
    * a refused root on one cadence. A successful read clears it early.
    */
   static readonly UNAVAILABLE_ROOT_BACKOFF_MS = 60_000;
+  /**
+   * How long after a timeout {@link switchWorkspace} keeps treating a root
+   * as not worth an eager re-read: a `git status` slow enough to time out
+   * almost always means the host is overloaded, so an automatic re-fetch
+   * right away — on the very next switch back to this root, say — only
+   * queues another child process behind the same stalled host and
+   * reproduces the same timeout (issue #1602). Matches the backend's own
+   * `GIT_STATUS_TIMEOUT_BACKOFF_MS` (`git-info.service.ts`), which already
+   * skips its watcher-driven refresh on this timeline.
+   *
+   * Scoped to the automatic switch fetch only — unlike
+   * {@link UNAVAILABLE_ROOT_BACKOFF_MS}, this is never consulted by
+   * {@link fetchGitInfo} itself, so an explicit Retry (via {@link refresh})
+   * always makes a fresh attempt, same as any other failure reason.
+   */
+  static readonly TIMEOUT_BACKOFF_MS = 30_000;
   private readonly unavailableRoots = new Map<string, number>();
+  /** Root (normalized) to when its last `git:info` read timed out; read only by {@link switchWorkspace}. */
+  private readonly lastTimeoutAt = new Map<string, number>();
 
   /** Current branch info for the active workspace. */
   readonly branch = this._branch.asReadonly();
@@ -397,7 +415,20 @@ export class GitStatusService implements MessageHandler {
     const isFresh =
       fetchedAt !== undefined &&
       Date.now() - fetchedAt < GitStatusService.CACHE_TTL_MS;
-    if (!isFresh && (this.unavailableRoots.get(normalizeWorkspaceRoot(workspacePath)) ?? 0) <= Date.now()) {
+    // Also skip the eager fetch for a root that timed out a moment ago (see
+    // TIMEOUT_BACKOFF_MS): an automatic re-fetch on switch would otherwise
+    // reproduce the same timeout on an already-overloaded host, every time
+    // the user switches back (issue #1602). An explicit Retry (`refresh`)
+    // is unaffected — it never checks this map.
+    const timedOutAt = this.lastTimeoutAt.get(normalizeWorkspaceRoot(workspacePath));
+    const inTimeoutBackoff =
+      timedOutAt !== undefined &&
+      Date.now() - timedOutAt < GitStatusService.TIMEOUT_BACKOFF_MS;
+    if (
+      !isFresh &&
+      !inTimeoutBackoff &&
+      (this.unavailableRoots.get(normalizeWorkspaceRoot(workspacePath)) ?? 0) <= Date.now()
+    ) {
       this.fetchGitInfo();
       return;
     }
@@ -416,6 +447,7 @@ export class GitStatusService implements MessageHandler {
   removeWorkspaceState(workspacePath: string): void {
     this._workspaceGitState.delete(normalizeWorkspaceRoot(workspacePath));
     this.unavailableRoots.delete(normalizeWorkspaceRoot(workspacePath));
+    this.lastTimeoutAt.delete(normalizeWorkspaceRoot(workspacePath));
     if (this.isActive(workspacePath)) {
       this._activeWorkspacePath.set(null);
       this.setSignals(EMPTY_SNAPSHOT);
@@ -614,6 +646,7 @@ export class GitStatusService implements MessageHandler {
         result.data.files !== null
       ) {
         this.unavailableRoots.delete(normalizeWorkspaceRoot(workspaceAtFetchTime));
+        this.noteTimeout(workspaceAtFetchTime, result.data.statusUnavailable);
         this.applyGitInfo(result.data, workspaceAtFetchTime);
       } else {
         // A refused root goes unread for the backoff window; a matching
@@ -624,7 +657,9 @@ export class GitStatusService implements MessageHandler {
             Date.now() + GitStatusService.UNAVAILABLE_ROOT_BACKOFF_MS,
           );
         }
-        this.markReadFailed(readFailureReason(result.success, result.error));
+        const reason = readFailureReason(result.success, result.error);
+        this.noteTimeout(workspaceAtFetchTime, reason);
+        this.markReadFailed(reason);
       }
     } catch {
       // degradation-audit: reported - a thrown transport failure is published
@@ -635,6 +670,25 @@ export class GitStatusService implements MessageHandler {
       if (generation === this.fetchGeneration) {
         this._isLoading.set(false);
       }
+    }
+  }
+
+  /**
+   * Record or clear {@link lastTimeoutAt} for `workspacePath` from a read's
+   * resulting reason. Called on every `git:info` outcome, whether it reached
+   * this method through a successful RPC carrying `statusUnavailable:
+   * 'timeout'` or through a failed one — either way this is the one place
+   * that decides whether {@link switchWorkspace} should back off.
+   */
+  private noteTimeout(
+    workspacePath: string,
+    reason: GitStatusUnavailableReason | null | undefined,
+  ): void {
+    const key = normalizeWorkspaceRoot(workspacePath);
+    if (reason === 'timeout') {
+      this.lastTimeoutAt.set(key, Date.now());
+    } else {
+      this.lastTimeoutAt.delete(key);
     }
   }
 

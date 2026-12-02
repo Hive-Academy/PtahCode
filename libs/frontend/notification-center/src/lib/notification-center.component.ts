@@ -118,7 +118,15 @@ export class NotificationCenterComponent {
     return item.title;
   }
 
+  /**
+   * A `git` notice is about a workspace, never a chat session, so an absent
+   * `sessionTitle` there is not a dead session — it is simply the wrong
+   * question. Showing the workspace name instead keeps the card honest
+   * (issue #1602: this card previously always read "Session unavailable"
+   * for a live workspace's git-status notice).
+   */
   protected sessionName(item: AttentionItem): string {
+    if (item.source === 'git') return this.workspaceName(item);
     return item.sessionTitle || 'Session unavailable';
   }
 
