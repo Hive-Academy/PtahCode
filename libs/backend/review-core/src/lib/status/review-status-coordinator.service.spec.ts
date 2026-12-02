@@ -9,13 +9,15 @@ const attempt: ReviewQueueAttempt = { repo: { owner: 'acme', name: 'repo' }, prN
 
 function fixture() {
   const records = new Map<string, ReviewStatusSyncRecord>();
+  const key = (id: string, generation: number, sha: string) => generation === 0 ? id : `${id}/${generation}/${sha}`;
   const repository = Object.assign(Object.create(null) as IReviewRepository, {
     getCurrentAttemptId: jest.fn().mockResolvedValue('new'),
-    getStatusSync: jest.fn(async (id: string) => records.get(id) ?? null),
+    getStatusSync: jest.fn(async (id: string, generation: number, sha: string) => records.get(key(id, generation, sha)) ?? null),
+    getMachineStatusSync: jest.fn(async (machineId: string) => [...records.values()].filter(row => row.machineId === machineId && row.state === 'pending')),
     getPendingStatusSync: jest.fn(async () => [...records.values()].filter(row => row.syncPending)),
-    saveStatusSync: jest.fn(async (row: ReviewStatusSyncRecord) => { records.set(row.attemptId, row); }),
-    getAttempt: jest.fn(async (id: string) => ({ attemptId: id, repoId: 'acme/repo', prNumber: 4,
-      headSha: attempt.headSha, attemptNumber: id === 'new' ? 2 : 1 })),
+    saveStatusSync: jest.fn(async (row: ReviewStatusSyncRecord) => { records.set(key(row.attemptId, row.generation, row.targetHeadSha), row); }),
+    getAttempt: jest.fn(async (id: string) => ({ attemptId: id, repoId: 'acme/repo', prNumber: id === 'two' ? 5 : 4,
+      headSha: id === 'two' ? 'b'.repeat(40) : attempt.headSha, attemptNumber: id === 'new' ? 2 : 1, generation: 0, state: 'queued' })),
   });
   const port = Object.assign(Object.create(null) as IReviewStatusPort, { upsertStatus: jest.fn(async (update: { target: object }) => ({
     target: update.target, provider: 'commit_status' as const, externalId: 'remote',
@@ -28,7 +30,7 @@ function fixture() {
 describe('ReviewStatusCoordinatorService', () => {
   it('skips a superseded attempt without publishing', async () => {
     const f = fixture();
-    const pending: ReviewStatusSyncRecord = { attemptId: 'old', machineId: f.service.machineId, state: 'pending',
+    const pending: ReviewStatusSyncRecord = { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
       description: 'Review queued', externalId: 'remote', syncPending: false, retryAt: null,
       errorSummary: null, syncedState: 'pending', syncedDescription: 'Review queued' };
     f.records.set('old', pending);
@@ -50,7 +52,7 @@ describe('ReviewStatusCoordinatorService', () => {
     ['failed', 'error', 'cancelled', 'Review result unavailable after restart or head change'],
   ] as const)('closes a pending row of a %s attempt as %s', async (attemptState, rowState, conclusion, description) => {
     const f = fixture();
-    const pending: ReviewStatusSyncRecord = { attemptId: 'new', machineId: f.service.machineId, state: 'pending',
+    const pending: ReviewStatusSyncRecord = { attemptId: 'new', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
       description: 'Reviewing… 1/3 lenses', externalId: 'remote', syncPending: false, retryAt: null,
       errorSummary: null, syncedState: 'pending', syncedDescription: 'Reviewing… 1/3 lenses' };
     f.records.set('new', pending);
@@ -67,7 +69,7 @@ describe('ReviewStatusCoordinatorService', () => {
 
   it('drops a failed older retry after a newer result was published', async () => {
     const f = fixture();
-    f.records.set('old', { attemptId: 'old', machineId: f.service.machineId, state: 'pending',
+    f.records.set('old', { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
       description: 'Review queued', externalId: null, syncPending: true, retryAt: null,
       errorSummary: 'prior failure', syncedState: null, syncedDescription: null });
     await f.service.finished(attempt, 'complete', []);
@@ -78,7 +80,7 @@ describe('ReviewStatusCoordinatorService', () => {
 
   it('publishes the latest row when a retry holds a stale snapshot of the same attempt', async () => {
     const f = fixture();
-    const stale: ReviewStatusSyncRecord = { attemptId: 'new', machineId: f.service.machineId, state: 'pending',
+    const stale: ReviewStatusSyncRecord = { attemptId: 'new', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
       description: 'Reviewing… 1/3 lenses', externalId: 'remote', syncPending: true, retryAt: null,
       errorSummary: 'prior failure', syncedState: null, syncedDescription: null };
     f.records.set('new', { ...stale, state: 'success', description: 'No blocking findings' });
@@ -123,11 +125,51 @@ describe('ReviewStatusCoordinatorService', () => {
     expect(f.records.get('new')).toMatchObject({ state: 'success', syncPending: false, externalId: 'remote' });
   });
 
+  it('publishes a new SHA with its own receipt and closes the retired pending status on its original SHA', async () => {
+    const f = fixture();
+    await f.service.enqueued(attempt);
+    const newer = { ...attempt, headSha: 'b'.repeat(40), generation: 1 };
+    f.repository.getAttempt.mockResolvedValue({
+      attemptId: attempt.attemptId, repoId: 'acme/repo', prNumber: 4, headSha: newer.headSha, attemptNumber: 1, generation: 1, state: 'queued',
+    });
+    f.repository.getCurrentAttemptId.mockImplementation(async (_repo: unknown, _pr: number, sha: string) =>
+      sha === newer.headSha ? newer.attemptId : null);
+    await f.service.enqueued(newer);
+    await f.service.lensCompleted(attempt, 1, 3);
+    await f.service.recoverOwnPending();
+    expect(f.port.upsertStatus).toHaveBeenCalledTimes(3);
+    expect(f.port.upsertStatus).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      target: expect.objectContaining({ headSha: newer.headSha }), state: 'queued',
+    }), null);
+    expect(f.port.upsertStatus).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      target: expect.objectContaining({ headSha: attempt.headSha }), state: 'completed', conclusion: 'cancelled',
+    }), expect.objectContaining({ externalId: 'remote' }));
+    expect(f.records.get('new')).toMatchObject({ state: 'error', syncPending: false });
+    expect(f.records.get(`new/1/${newer.headSha}`)).toMatchObject({ state: 'pending', syncPending: false });
+  });
+
+  it('uses the stored target for a due receipt and suppresses a stale generation on a repeated SHA', async () => {
+    const f = fixture();
+    await f.service.enqueued(attempt);
+    const newer = { ...attempt, generation: 2 };
+    f.repository.getAttempt.mockResolvedValue({
+      attemptId: attempt.attemptId, repoId: 'acme/repo', prNumber: 4, headSha: newer.headSha, attemptNumber: 1, generation: 2, state: 'queued',
+    });
+    const old = f.records.get('new');
+    if (!old) throw new Error('Expected status receipt');
+    f.records.set('new', { ...old, syncPending: true });
+    await f.service.enqueued(newer);
+    await f.service.retryDue();
+    expect(f.port.upsertStatus).toHaveBeenCalledTimes(2);
+    expect(f.port.upsertStatus).toHaveBeenNthCalledWith(2, expect.objectContaining({ state: 'queued' }), null);
+    expect(f.records.get('new')).toMatchObject({ syncPending: false });
+  });
+
   describe('GitHub refuses the status write', () => {
     const refusal = (code: string, retryAt?: Date) =>
       Object.assign(new Error(`GitHub refused: ${code}`), { code, ...(retryAt ? { retryAt } : {}) });
     const pending = (f: ReturnType<typeof fixture>, id: string): void => {
-      f.records.set(id, { attemptId: id, machineId: f.service.machineId, state: 'pending',
+      f.records.set(id, { attemptId: id, generation: 0, targetHeadSha: `sha-${id}`, machineId: f.service.machineId, state: 'pending',
         description: 'Review queued', externalId: null, syncPending: true, retryAt: null,
         errorSummary: 'prior failure', syncedState: null, syncedDescription: null });
     };
@@ -146,7 +188,7 @@ describe('ReviewStatusCoordinatorService', () => {
       const f = fixture();
       // Each old attempt owns its own head, so none of them counts as superseded.
       f.repository.getAttempt.mockImplementation(async (id: string) => ({ attemptId: id, repoId: 'acme/repo',
-        prNumber: 4, headSha: id === 'new' ? attempt.headSha : `sha-${id}`, attemptNumber: 1 }));
+        prNumber: 4, headSha: id === 'new' ? attempt.headSha : `sha-${id}`, attemptNumber: 1, generation: 0, state: 'queued' }));
       f.repository.getCurrentAttemptId.mockImplementation(async (_repo: unknown, _pr: number, sha: string) =>
         sha === attempt.headSha ? 'new' : sha.replace('sha-', ''));
       f.port.upsertStatus.mockRejectedValue(refusal('permission'));
@@ -179,7 +221,7 @@ describe('ReviewStatusCoordinatorService', () => {
     it('does not shorten a held block when a later refusal from a concurrent head is shorter', async () => {
       jest.useFakeTimers().setSystemTime(new Date('2026-01-01T00:00:00Z'));
       const f = fixture();
-      const other = { ...attempt, attemptId: 'two', headSha: 'b'.repeat(40) };
+      const other = { ...attempt, attemptId: 'two', prNumber: 5, headSha: 'b'.repeat(40) };
       f.repository.getCurrentAttemptId.mockImplementation(async (_repo: unknown, _pr: number, sha: string) =>
         sha === attempt.headSha ? 'new' : 'two');
       const settle: Array<(error: Error) => void> = [];

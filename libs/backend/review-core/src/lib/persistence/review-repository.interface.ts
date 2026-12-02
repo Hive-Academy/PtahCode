@@ -23,6 +23,10 @@ export interface ReviewAttemptRecord {
   prNumber: number;
   headSha: string;
   attemptNumber: number;
+  generation?: number;
+  targetGeneration?: number;
+  targetHeadSha?: string | null;
+  firstQueuedAt?: string;
   trigger: 'automatic' | 'manual';
   state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   queuedAt: string;
@@ -32,6 +36,8 @@ export interface ReviewAttemptRecord {
 
 export interface ReviewStatusSyncRecord {
   attemptId: string;
+  generation: number;
+  targetHeadSha: string;
   machineId: string;
   state: 'pending' | 'success' | 'failure' | 'error';
   description: string;
@@ -72,7 +78,7 @@ export interface IReviewRepository extends IReviewQueueRepository {
    * lease owner has restarted untouched.
    */
   closeRunningStage(attemptId: string, stage: string, ordinal: number, startedAt: string, endedAt: string): Promise<void>;
-  getStatusSync(attemptId: string): Promise<ReviewStatusSyncRecord | null>;
+  getStatusSync(attemptId: string, generation?: number, targetHeadSha?: string): Promise<ReviewStatusSyncRecord | null>;
   saveStatusSync(record: ReviewStatusSyncRecord): Promise<void>;
   getPendingStatusSync(now: string): Promise<ReviewStatusSyncRecord[]>;
   getMachineStatusSync(machineId: string): Promise<ReviewStatusSyncRecord[]>;

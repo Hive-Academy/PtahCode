@@ -1,4 +1,4 @@
-import { GitHubReviewError } from '@ptah-extension/review-github';
+import { GitHubReviewError, ReviewPublicationStaleHeadError } from '@ptah-extension/review-github';
 import { RepoIdentitySchema } from '@ptah-extension/review-contracts';
 import { Logger } from '@ptah-extension/vscode-core';
 import { CandidateFindingSchema, type IGitHubReviewPort } from '@ptah-extension/review-contracts';
@@ -16,40 +16,42 @@ import { PublicationStageRunner } from './stages/publication-stage.runner';
 import { ReviewWorktreeService } from './context/review-worktree.service';
 import { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
 import { ReviewLaneSelectionService } from './lanes/review-lane-selection.service';
+import { ReviewLaneAdmissionService } from './lanes/review-lane-admission.service';
 import { ReviewLaneAttempt } from './lanes/review-lane-attempt';
 import { ReviewLaneRunner, type ReviewLaneResult } from './lanes/review-lane.runner';
-import type { ReviewLaneRunUsage } from './lanes/review-lane-usage';
+import { UNKNOWN_LANE_RUN_USAGE, type ReviewLaneRunUsage } from './lanes/review-lane-usage';
 
 const sha = 'a'.repeat(40);
+const networkError = new GitHubReviewError('http', 'GitHub request failed', undefined, undefined, [], undefined, 'network');
 const claim: ReviewQueueClaim = { repo: { owner: 'Hive-Academy', name: 'PtahCode' }, prNumber: 1,
-  headSha: sha, attemptId: 'attempt-1', trigger: 'poll', queuedAt: '2026-11-03T00:00:00Z',
-  lease: { owner: 'worker', expiresAt: '2026-11-03T01:00:00Z' } };
+  headSha: sha, attemptId: 'attempt-1', generation: 3, trigger: 'poll', queuedAt: '2026-11-03T00:00:00Z',
+  lease: { owner: 'worker:claim-1', expiresAt: '2026-11-03T01:00:00Z' } };
 const contextValue: ContextStageResult = { attemptRoot: '/attempt', coverage: [], promptInput: {
   headSha: sha, title: '', body: '', diff: '', comments: '', fileContent: '', deterministicEvidence: '', repositoryRules: '',
 } };
 const settings = { repositories: [{ owner: 'Hive-Academy', name: 'PtahCode', enabled: true, dryRun: true, publicationPaused: false }],
-  maintainerLogins: ['maintainer'], pollMinutes: 10, globalPublicationPaused: false, fallbackFamilies: [] };
+  maintainerLogins: ['maintainer'], pollMinutes: 10, globalPublicationPaused: false, fallbackFamilies: [], laneCapPerPr: 6, confidenceFloor: 0.8, maxNewInline: 10 };
 
 function fixture(withStatuses = false) {
   const stages = new Map<string, ReviewStageRecord>();
   const checkpoints = new Map<string, unknown>();
-  const key = (name: string, ordinal: number) => `${name}:${ordinal}`;
+  const key = (id: string, name: string, ordinal: number) => id === claim.attemptId ? `${name}:${ordinal}` : `${id}:${name}:${ordinal}`;
   const repository: IReviewRepository = {
     getLastReviewedHead: jest.fn().mockResolvedValue(null), getOpenFailures: jest.fn().mockResolvedValue([]),
     getLastPollAt: jest.fn().mockResolvedValue(null), recordPoll: jest.fn(), saveFailure: jest.fn(),
     enqueueDiscovered: jest.fn(), enqueueManual: jest.fn(), recordDraft: jest.fn(),
     claimNext: jest.fn().mockResolvedValueOnce(claim).mockResolvedValue(null),
     heartbeat: jest.fn(), release: jest.fn().mockResolvedValue(true), reconcileExpiredLeases: jest.fn().mockResolvedValue(0),
-    getAttempt: jest.fn(), getCurrentAttemptId: jest.fn().mockResolvedValue(claim.attemptId), getStages: async () => [...stages.values()],
-    saveStage: async (row) => { stages.set(key(row.stage, row.ordinal), row); },
-    saveCheckpoint: async (_id, name, ordinal, data) => { checkpoints.set(key(name, ordinal), data); },
-    getCheckpoint: async (_id, name, ordinal) => checkpoints.get(key(name, ordinal)) ?? null,
+    getAttempt: jest.fn(), getCurrentAttemptId: jest.fn().mockResolvedValue(claim.attemptId), getStages: async (id) => [...stages.values()].filter((row) => row.attemptId === id),
+    saveStage: async (row) => { stages.set(key(row.attemptId, row.stage, row.ordinal), row); },
+    saveCheckpoint: async (id, name, ordinal, data) => { checkpoints.set(key(id, name, ordinal), data); },
+    getCheckpoint: async (id, name, ordinal) => checkpoints.get(key(id, name, ordinal)) ?? null,
     beginStageLaneRun: jest.fn().mockResolvedValue(undefined),
     saveStageLane: jest.fn().mockResolvedValue(undefined),
     // Mirrors the SQLite guard: only the `running` row this owner started is closed.
-    closeRunningStage: jest.fn(async (_id: string, name: string, ordinal: number, startedAt: string, endedAt: string) => {
-      const row = stages.get(key(name, ordinal));
-      if (row?.state === 'running' && row.startedAt === startedAt) stages.set(key(name, ordinal), { ...row, state: 'interrupted', endedAt });
+    closeRunningStage: jest.fn(async (id: string, name: string, ordinal: number, startedAt: string, endedAt: string) => {
+      const row = stages.get(key(id, name, ordinal));
+      if (row?.state === 'running' && row.startedAt === startedAt) stages.set(key(id, name, ordinal), { ...row, state: 'interrupted', endedAt });
     }),
     getStatusSync: jest.fn().mockResolvedValue(null), saveStatusSync: jest.fn(),
     getPendingStatusSync: jest.fn().mockResolvedValue([]), getMachineStatusSync: jest.fn().mockResolvedValue([]),
@@ -57,6 +59,8 @@ function fixture(withStatuses = false) {
   };
   const queue = Object.create(ReviewQueueService.prototype) as ReviewQueueService;
   const claimMock = jest.spyOn(queue, 'claim').mockImplementation(async () => repository.claimNext('worker', '', ''));
+  const heartbeat = jest.spyOn(queue, 'heartbeat').mockResolvedValue(true);
+  const requeue = jest.spyOn(queue, 'requeue').mockResolvedValue('requeued');
   const release = jest.spyOn(queue, 'release').mockResolvedValue(true);
   jest.spyOn(queue, 'reconcileStartup').mockResolvedValue(0);
   const discovery = Object.create(DiscoveryStageRunner.prototype) as DiscoveryStageRunner;
@@ -98,7 +102,7 @@ function fixture(withStatuses = false) {
     new ReviewPolicyService(), repository, github,
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings, baseConfig: async () => null }, logger,
     settingsStore, worktree, laneSelection, withStatuses ? statuses : undefined);
-  return { beginAttempt, laneAttempt, releaseSource, listAttemptSources, prune, settingsStore, coordinator, finished, stages, checkpoints, repository, logger, claimMock, release, discover, contextRun, triageRun, lensRun,
+  return { heartbeat, requeue, beginAttempt, laneAttempt, releaseSource, listAttemptSources, prune, settingsStore, coordinator, finished, stages, checkpoints, repository, logger, claimMock, release, discover, contextRun, triageRun, lensRun,
     verificationRun, publicationRun, github };
 }
 
@@ -123,6 +127,255 @@ describe('ReviewOrchestratorService', () => {
     expect(f.github.listOwnReviewsAndThreads).toHaveBeenCalled();
     expect(f.logger.error).not.toHaveBeenCalled();
   });
+  describe('claim pool', () => {
+    const second: ReviewQueueClaim = { ...claim, prNumber: 2, attemptId: 'attempt-2',
+      generation: 5, lease: { ...claim.lease, owner: 'worker:claim-2' } };
+    const third: ReviewQueueClaim = { ...second, prNumber: 3, attemptId: 'attempt-3',
+      generation: 7, lease: { ...claim.lease, owner: 'worker:claim-3' } };
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it.each([2, 1])('runs up to %i PRs and refills a free slot', async (cap) => {
+      const f = fixture(true);
+      f.claimMock.mockReset().mockResolvedValueOnce(claim).mockResolvedValueOnce(second)
+        .mockResolvedValueOnce(third).mockResolvedValue(null);
+      if (cap === 1) f.settingsStore.getSettings.mockResolvedValue({ ...settings, maxConcurrentPrs: 1 });
+      f.beginAttempt.mockReturnValueOnce(f.laneAttempt).mockReturnValueOnce({} as ReviewLaneAttempt);
+      const contexts = new Map<string, () => void>();
+      f.contextRun.mockImplementation((current) => new Promise((resolve) => {
+        contexts.set(current.attemptId, () => resolve({ ...contextValue, attemptRoot: '/' + current.attemptId, coverage: [] }));
+      }));
+      f.release.mockRejectedValueOnce(new Error('attempt release failed'));
+
+      const run = f.coordinator.drain('worker', Date.now() + 60_000);
+      await jest.advanceTimersByTimeAsync(0);
+      expect([...contexts.keys()]).toEqual(cap === 2 ? [claim.attemptId, second.attemptId] : [claim.attemptId]);
+      expect(f.claimMock).toHaveBeenCalledWith('worker', 60_000, cap);
+      await expect(f.coordinator.drain('other', Date.now() + 60_000)).resolves.toBe(0);
+
+      contexts.get(claim.attemptId)?.();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(contexts.has(second.attemptId)).toBe(true);
+      expect(contexts.has(third.attemptId)).toBe(cap === 2);
+      contexts.get(second.attemptId)?.();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(contexts.has(third.attemptId)).toBe(true);
+      contexts.get(third.attemptId)?.();
+      await expect(run).resolves.toBe(3);
+      expect(f.logger.error).toHaveBeenCalledWith('Review job finalization failed', new Error('attempt release failed'));
+      expect(f.finished.mock.calls.map(([current]) => current)).toEqual([second, third]);
+      expect(f.publicationRun.mock.calls.map(([current, context]) => [current.attemptId, context.attemptRoot])).toEqual(
+        [claim, second, third].map((current) => [current.attemptId, '/' + current.attemptId]));
+      expect(f.lensRun.mock.calls[0][3]).not.toBe(f.lensRun.mock.calls[1][3]);
+      expect(f.verificationRun.mock.calls[1][4]).toBe(f.lensRun.mock.calls[1][3]);
+    });
+
+    it.each([1_000, 65_000])('claims work that becomes eligible after %i ms while another job owns the drain', async (dueIn) => {
+      const f = fixture();
+      const startedAt = Date.now();
+      const deadline = startedAt + 60_000;
+      const dueAt = startedAt + dueIn;
+      let claimedSecond = false;
+      f.claimMock.mockReset().mockResolvedValueOnce(claim).mockImplementation(async () => {
+        if (Date.now() < dueAt || claimedSecond) return null;
+        claimedSecond = true;
+        return second;
+      });
+      let finishFirst!: () => void;
+      f.contextRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = () => resolve(contextValue); }));
+      const run = f.coordinator.drain('worker', deadline);
+      await jest.advanceTimersByTimeAsync(dueIn);
+      expect(f.contextRun.mock.calls.map(([current]) => current)).toEqual([claim]);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(f.contextRun.mock.calls.map(([current]) => current)).toEqual([claim, second]);
+      expect(f.release.mock.calls.map(([id]) => id)).toEqual([second.attemptId]);
+
+      if (Date.now() < deadline) await jest.advanceTimersByTimeAsync(deadline - Date.now());
+      const claimsBeforeFinish = f.claimMock.mock.calls.length;
+      finishFirst();
+      await expect(run).resolves.toBe(2);
+      await jest.advanceTimersByTimeAsync(20_000);
+      expect(f.claimMock).toHaveBeenCalledTimes(claimsBeforeFinish);
+    });
+
+    it('cancels the refill timer on abort and waits for the owned job', async () => {
+      const f = fixture();
+      let finish!: () => void;
+      f.contextRun.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(contextValue); }));
+      const controller = new AbortController();
+      const stopped = jest.fn();
+      const run = f.coordinator.drain('worker', Date.now() + 60_000, controller.signal).then(stopped);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(f.claimMock).toHaveBeenCalledTimes(2);
+      const timers = jest.getTimerCount();
+
+      controller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(jest.getTimerCount()).toBe(timers - 1);
+      expect(stopped).not.toHaveBeenCalled();
+      finish();
+      await run;
+      expect(stopped).toHaveBeenCalledWith(1);
+      expect(f.claimMock).toHaveBeenCalledTimes(2);
+      expect(f.release).not.toHaveBeenCalled();
+    });
+
+    it('logs a sanitized claim error and waits a refill interval before retrying', async () => {
+      const f = fixture();
+      f.claimMock.mockReset().mockRejectedValue(new Error('queue failed with ghp_123456789012345678901234'));
+      const run = f.coordinator.drain('worker', Date.now() + 15_000);
+      await jest.advanceTimersByTimeAsync(9_999);
+      expect(f.claimMock).toHaveBeenCalledTimes(1);
+      const [label, logged] = jest.mocked(f.logger.error).mock.calls[0];
+      expect(label).toBe('Review queue claim failed');
+      expect(String(logged)).not.toContain('ghp_');
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(f.claimMock).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(5_000);
+      await expect(run).resolves.toBe(0);
+      expect(f.claimMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for both owned jobs after shutdown and stops claiming', async () => {
+      const f = fixture();
+      f.claimMock.mockReset().mockResolvedValueOnce(claim).mockResolvedValueOnce(second).mockResolvedValueOnce(third);
+      const contextResolvers: Array<() => void> = [];
+      f.contextRun.mockImplementation(() => new Promise((resolve) => contextResolvers.push(() => resolve(contextValue))));
+      const shutdown = new AbortController();
+      const stopped = jest.fn();
+      const run = f.coordinator.drain('worker', Date.now() + 60_000, shutdown.signal).then(stopped);
+
+      await jest.advanceTimersByTimeAsync(0);
+      expect(contextResolvers).toHaveLength(2);
+      shutdown.abort();
+      expect(f.contextRun.mock.calls.every(([, , signal]) => signal?.aborted)).toBe(true);
+      contextResolvers[0]();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(stopped).not.toHaveBeenCalled();
+      contextResolvers[1]();
+      await run;
+      expect(stopped).toHaveBeenCalledWith(2);
+      expect(f.claimMock).toHaveBeenCalledTimes(2);
+      expect(f.release).not.toHaveBeenCalled();
+    });
+
+    it('aborts only the attempt whose claim token was lost', async () => {
+      const f = fixture();
+      f.claimMock.mockReset().mockResolvedValueOnce(claim).mockResolvedValueOnce(second).mockResolvedValue(null);
+      f.heartbeat.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const contextResolvers: Array<() => void> = [];
+      f.contextRun.mockImplementation(() => new Promise((resolve) => contextResolvers.push(() => resolve(contextValue))));
+      const run = f.coordinator.drain('worker', Date.now() + 10_000);
+
+      await jest.advanceTimersByTimeAsync(20_000);
+      expect(f.heartbeat.mock.calls).toEqual([[claim.attemptId, claim.lease.owner, 60_000], [second.attemptId, second.lease.owner, 60_000]]);
+      expect(f.contextRun.mock.calls.map(([, , signal]) => signal?.aborted)).toEqual([true, false]);
+      contextResolvers.forEach((resolve) => resolve());
+      await expect(run).resolves.toBe(2);
+      expect(f.claimMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(f.release.mock.calls.map(([id]) => id)).toEqual([second.attemptId]);
+      expect(f.publicationRun.mock.calls.map(([current]) => current)).toEqual([second]);
+    });
+
+    it('survives one failed heartbeat write and aborts after a second consecutive one', async () => {
+      const f = fixture();
+      f.heartbeat.mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockResolvedValueOnce(true)
+        .mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      let resolveContext: (() => void) | undefined;
+      f.contextRun.mockImplementation(() => new Promise((resolve) => { resolveContext = () => resolve(contextValue); }));
+      const run = f.coordinator.drain('worker', Date.now() + 10_000);
+
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(f.contextRun.mock.calls[0][2]?.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(20_000);
+      expect(f.contextRun.mock.calls[0][2]?.aborted).toBe(true);
+      resolveContext?.();
+      await run;
+      expect(f.release).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('stage retry', () => {
+    it('replays discovery before marking a successful poll', async () => {
+      const f = fixture();
+      f.discover.mockRejectedValueOnce(networkError);
+      await expect(f.coordinator.pollAndRecord(claim.repo)).resolves.toBe(1);
+      expect(f.discover.mock.calls).toEqual([[claim.repo, expect.any(AbortSignal)], [claim.repo, f.discover.mock.calls[0][1]]]);
+      expect(f.repository.recordPoll).toHaveBeenCalledTimes(1);
+      expect(f.repository.recordPoll).toHaveBeenCalledWith(claim.repo, true);
+    });
+
+    it.each(['contextRun', 'lensRun', 'verificationRun', 'publicationRun'] as const)(
+      'replays a transient %s error and publishes without repeating earlier stages', async (stage) => {
+        const f = fixture();
+        f[stage].mockRejectedValueOnce(networkError);
+        await f.coordinator.drain('worker', Date.now() + 60_000);
+        expect(f[stage]).toHaveBeenCalledTimes(2);
+        expect(f.contextRun).toHaveBeenCalledTimes(stage === 'contextRun' ? 2 : 1);
+        expect(f.triageRun).toHaveBeenCalledTimes(1);
+        expect(f.publicationRun).toHaveBeenCalledTimes(stage === 'publicationRun' ? 2 : 1);
+        expect(f.requeue).not.toHaveBeenCalled();
+      },
+    );
+
+    it('propagates typed infrastructure errors from the lane and reuses completed lenses on replay', async () => {
+      const f = fixture();
+      const clock = { now: Date.now, setTimeout, clearTimeout };
+      const gateway = {
+        list: async () => ({ lanes: [{ id: 'lane', label: 'Lane', family: 'codex', limitState: 'confirmed-room' as const }],
+          maxConcurrentAgents: 4 }),
+        listModels: async () => ({}),
+        modelBlocked: () => false,
+        spawn: jest.fn().mockResolvedValue({ usage: UNKNOWN_LANE_RUN_USAGE(false) }),
+      };
+      const prepare = jest.fn().mockResolvedValueOnce('clean').mockRejectedValueOnce(networkError).mockResolvedValue('clean');
+      const lane = new ReviewLaneRunner(gateway, { prepare, sourceChecksum: async () => 'clean', clearOutput: jest.fn(),
+        readOutput: async () => JSON.stringify({ schemaVersion: 1, headSha: sha, findings: [], coverage: [] }),
+      }, clock, new ReviewLaneAdmissionService(clock), f.logger, {
+        resolve: jest.fn(), baseConfig: jest.fn(), settings: async () => settings,
+      });
+      f.beginAttempt.mockReturnValue(new ReviewLaneAttempt({ source: gateway, clock, logger: f.logger,
+        settings: { get: async () => ({ pool: [], pins: {} }) } }));
+      const lenses = new LensStageRunner(lane, f.repository);
+      f.lensRun.mockImplementation(lenses.run.bind(lenses));
+
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      expect(f.lensRun).toHaveBeenCalledTimes(2);
+      expect(prepare).toHaveBeenCalledTimes(5);
+      expect(gateway.spawn).toHaveBeenCalledTimes(4);
+      expect(f.publicationRun.mock.calls[0][2].map(({ result }) => result.status)).toEqual(Array(4).fill('completed'));
+      expect(f.requeue).not.toHaveBeenCalled();
+    });
+
+    it.each(['requeued', 'terminal', 'stale'] as const)('honours a server due time outside the stage window when requeue is %s', async (outcome) => {
+      const f = fixture(true);
+      const dueAt = new Date(Date.now() + 2 * 60 * 60_000);
+      f.verificationRun.mockRejectedValueOnce(new GitHubReviewError('rate-limit', 'wait', dueAt, 429));
+      f.requeue.mockResolvedValueOnce(outcome);
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      expect(f.verificationRun).toHaveBeenCalledTimes(1);
+      expect(f.stages.get('verification:3')?.state).toBe('interrupted');
+      expect(f.requeue).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, {
+        generation: claim.generation, rateLimitDueAt: dueAt.toISOString(),
+        failure: { stage: 'verification', code: 'github-rate-limit', message: 'wait' },
+      });
+      expect(f.release).not.toHaveBeenCalled();
+      expect(f.finished).toHaveBeenCalledTimes(outcome === 'terminal' ? 1 : 0);
+      expect(f.releaseSource).toHaveBeenCalledTimes(outcome === 'terminal' ? 1 : 0);
+    });
+
+    it('supersedes a stale publication target without requeueing or recording failure', async () => {
+      const f = fixture();
+      f.publicationRun.mockRejectedValueOnce(new ReviewPublicationStaleHeadError(claim.headSha, claim.generation, 'b'.repeat(40)));
+      await f.coordinator.drain('worker', Date.now() + 60_000);
+      expect(f.publicationRun).toHaveBeenCalledTimes(1);
+      expect(f.requeue).not.toHaveBeenCalled();
+      expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'superseded', { generation: claim.generation });
+    });
+  });
+
   describe('guard failures', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
@@ -130,7 +383,7 @@ describe('ReviewOrchestratorService', () => {
     it('retries a transient network error and continues on the second pull', async () => {
       const f = fixture();
       const controller = new AbortController();
-      jest.mocked(f.github.getPull).mockRejectedValueOnce(new GitHubReviewError('http', 'GitHub request failed'));
+      jest.mocked(f.github.getPull).mockRejectedValueOnce(networkError);
       f.contextRun.mockImplementationOnce(async () => { controller.abort(); return contextValue; });
       const run = f.coordinator.drain('worker', Date.now() + 60_000, controller.signal);
       await jest.advanceTimersByTimeAsync(0);
@@ -139,9 +392,7 @@ describe('ReviewOrchestratorService', () => {
       await run;
       expect(f.github.getPull).toHaveBeenCalledTimes(2);
       expect(f.contextRun).toHaveBeenCalledTimes(1);
-      expect(f.logger.warn).toHaveBeenCalledTimes(1);
-      expect(f.logger.warn).toHaveBeenCalledWith('Review guard retry 1: http');
-      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+      expect(f.release.mock.calls.some((call) => call[3]?.failure)).toBe(false);
     });
 
     it.each([
@@ -149,43 +400,49 @@ describe('ReviewOrchestratorService', () => {
       ['http 503', new GitHubReviewError('http', 'GitHub request failed', undefined, 503), 'GitHub request failed'],
     ])('exhausts two transient %s errors and records the last failure', async (_label, error, message) => {
       const f = fixture();
-      const first = new GitHubReviewError('http', 'first failure');
-      jest.mocked(f.github.getPull).mockRejectedValueOnce(first).mockRejectedValueOnce(error);
+      jest.mocked(f.github.getPull).mockRejectedValueOnce(networkError).mockRejectedValueOnce(error);
       const run = f.coordinator.drain('worker', Date.now() + 60_000);
       await jest.advanceTimersByTimeAsync(0);
       await jest.advanceTimersByTimeAsync(1000);
       await run;
       expect(f.github.getPull).toHaveBeenCalledTimes(2);
-      expect(f.logger.warn).toHaveBeenCalledTimes(1);
-      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'other', code: 'github-http', message });
-      expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'failed');
+      expect(f.requeue).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, {
+        generation: claim.generation, failure: { stage: 'other', code: 'github-http', message },
+        rateLimitDueAt: expect.any(String),
+      });
+      expect(Date.parse(f.requeue.mock.calls[0][2].rateLimitDueAt ?? '')).toBeGreaterThan(Date.now());
+      expect(f.release).not.toHaveBeenCalled();
+      expect(f.releaseSource).not.toHaveBeenCalled();
     });
 
     it.each([
-      [new GitHubReviewError('rate-limit', 'limited'), 'github-rate-limit'],
       [new GitHubReviewError('authentication', 'authentication failed'), 'github-auth'],
       [new GitHubReviewError('permission', 'permission denied'), 'github-auth'],
       [new GitHubReviewError('http', 'not found', undefined, 404), 'github-http'],
+      [new GitHubReviewError('http', 'not acceptable', undefined, 406), 'github-http'],
     ])('does not retry non-transient %s', async (error, code) => {
       const f = fixture();
       jest.mocked(f.github.getPull).mockRejectedValueOnce(error);
       await f.coordinator.drain('worker', Date.now() + 60_000);
       expect(f.github.getPull).toHaveBeenCalledTimes(1);
       expect(f.logger.warn).not.toHaveBeenCalled();
-      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'other', code, message: error.message });
+      expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'failed', {
+        generation: claim.generation, terminalFailure: true, failure: { stage: 'other', code, message: error.message },
+      });
+      expect(f.requeue).not.toHaveBeenCalled();
     });
 
     it('stops retrying when aborted during backoff', async () => {
       const f = fixture();
       const controller = new AbortController();
-      jest.mocked(f.github.getPull).mockRejectedValue(new GitHubReviewError('http', 'GitHub request failed'));
+      jest.mocked(f.github.getPull).mockRejectedValue(networkError);
       const run = f.coordinator.drain('worker', Date.now() + 60_000, controller.signal);
       await jest.advanceTimersByTimeAsync(0);
       controller.abort();
       await run;
       await jest.advanceTimersByTimeAsync(5000);
       expect(f.github.getPull).toHaveBeenCalledTimes(1);
-      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+      expect(f.release.mock.calls.some((call) => call[3]?.failure)).toBe(false);
       // Shutdown leaves the partial attempt for resume rather than releasing it.
       expect(f.release).not.toHaveBeenCalled();
     });
@@ -201,8 +458,8 @@ describe('ReviewOrchestratorService', () => {
       controller.abort();
       await run;
       expect(f.github.getPull).toHaveBeenCalledTimes(1);
-      expect(f.github.getPull).toHaveBeenCalledWith(claim.repo, claim.prNumber, controller.signal);
-      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+      expect(f.github.getPull).toHaveBeenCalledWith(claim.repo, claim.prNumber, expect.objectContaining({ aborted: true }));
+      expect(f.release.mock.calls.some((call) => call[3]?.failure)).toBe(false);
     });
 
     it('records a guard failure after triage as other', async () => {
@@ -213,14 +470,14 @@ describe('ReviewOrchestratorService', () => {
         .mockRejectedValueOnce(new GitHubReviewError('http', 'not found', undefined, 404));
       await f.coordinator.drain('worker', Date.now() + 60_000);
       expect(f.triageRun).toHaveBeenCalled();
-      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'other', code: 'github-http', message: 'not found' });
+      expect(f.release.mock.calls[0][3]?.failure).toEqual({ stage: 'other', code: 'github-http', message: 'not found' });
     });
 
     it('restores the lanes stage after a successful guard', async () => {
       const f = fixture();
       f.lensRun.mockRejectedValueOnce(new Error('lane failed'));
       await f.coordinator.drain('worker', Date.now() + 60_000);
-      expect(f.repository.saveFailure).toHaveBeenCalledWith(claim.attemptId, { stage: 'lanes', code: 'lane-failed', message: 'lane failed' });
+      expect(f.release.mock.calls[0][3]?.failure).toEqual({ stage: 'lanes', code: 'lane-failed', message: 'lane failed' });
     });
 
     it.each(['UND_ERR_CONNECT_TIMEOUT', 'unsafe https://example.test/path'])('logs only a safe cause code: %s', async (causeCode) => {
@@ -241,7 +498,8 @@ describe('ReviewOrchestratorService', () => {
   it('releases the source after lease release even when status completion throws', async () => {
     const f = fixture(true);
     f.finished.mockRejectedValueOnce(new Error('status unavailable'));
-    await expect(f.coordinator.drain('worker', Date.now() + 500)).rejects.toThrow('status unavailable');
+    await expect(f.coordinator.drain('worker', Date.now() + 500)).resolves.toBe(1);
+    expect(f.logger.error).toHaveBeenCalledWith('Review job finalization failed', new Error('status unavailable'));
     expect(f.release).toHaveBeenCalled();
     expect(f.releaseSource).toHaveBeenCalledWith(claim.repo, '/repo', '/attempts', claim.attemptId);
   });
@@ -253,7 +511,7 @@ describe('ReviewOrchestratorService', () => {
       throw new Error('shutdown');
     });
     await f.coordinator.drain('worker', Date.now() + 500, controller.signal);
-    expect(f.repository.saveFailure).not.toHaveBeenCalled();
+    expect(f.release.mock.calls.some((call) => call[3]?.failure)).toBe(false);
     expect(f.release).not.toHaveBeenCalled();
     expect(f.releaseSource).not.toHaveBeenCalled();
   });
@@ -261,7 +519,7 @@ describe('ReviewOrchestratorService', () => {
   it('removes the source worktree of an attempt after it is released', async () => {
     const f = fixture();
     await f.coordinator.drain('worker', Date.now() + 500);
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', expect.any(String));
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, expect.any(String), { generation: claim.generation });
     expect(f.releaseSource).toHaveBeenCalledWith(claim.repo, '/repo', '/attempts', claim.attemptId);
     expect(f.release.mock.invocationCallOrder[0]).toBeLessThan(f.releaseSource.mock.invocationCallOrder[0]);
   });
@@ -278,7 +536,7 @@ describe('ReviewOrchestratorService', () => {
     f.contextRun.mockRejectedValueOnce(new Error('No space left on device'));
     f.releaseSource.mockRejectedValueOnce(new Error('Review source removal failed'));
     await expect(f.coordinator.drain('worker', Date.now() + 500)).resolves.toBe(1);
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'failed');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'failed', expect.objectContaining({ terminalFailure: true }));
     expect(f.releaseSource).toHaveBeenCalledTimes(1);
     expect(f.logger.error).toHaveBeenCalledWith('Review attempt source cleanup failed', new Error('Review source removal failed'));
   });
@@ -310,23 +568,14 @@ describe('ReviewOrchestratorService', () => {
     expect(f.logger.error).toHaveBeenCalledWith('Review attempt source sweep failed', new Error('Git worktree list failed'));
   });
 
-  it('contains failure persistence errors and releases the attempt as failed', async () => {
-    const f = fixture();
-    f.contextRun.mockRejectedValueOnce(new Error('stage failed'));
-    jest.mocked(f.repository.saveFailure).mockRejectedValueOnce(new Error('secret persistence failure'));
-    await expect(f.coordinator.drain('worker', Date.now() + 500)).resolves.toBeDefined();
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'failed');
-    expect(f.logger.error).toHaveBeenCalledWith('Review failure persistence failed',
-      new Error('Review failure persistence failed'));
-  });
   it('persists and logs redacted failure details', async () => {
     const f = fixture();
     f.contextRun.mockRejectedValueOnce(new Error('failed at C:\\private\\repo with ghp_123456789012345678901234'));
     await f.coordinator.drain('worker', Date.now() + 500);
-    expect(f.repository.saveFailure).toHaveBeenCalledWith('attempt-1', expect.objectContaining({ stage: 'context', code: 'unknown', message: expect.not.stringContaining('ghp_') }));
-    const saved = jest.mocked(f.repository.saveFailure).mock.calls[0][1];
-    expect(saved.message).not.toContain('C:\\private');
-    expect(f.stages.get('context:0')?.errorSummary).toBe(saved.message);
+    const saved = f.release.mock.calls[0][3]?.failure;
+    expect(saved).toEqual({ stage: 'context', code: 'unknown', message: expect.not.stringContaining('ghp_') });
+    expect(saved?.message).not.toContain('C:\\private');
+    expect(f.stages.get('context:0')?.errorSummary).toBe(saved?.message);
     expect(jest.mocked(f.logger.error).mock.calls[0][0]).toBeInstanceOf(Error);
     expect(jest.mocked(f.logger.error).mock.calls[0][1]).toEqual(expect.objectContaining({ attemptId: 'attempt-1', code: 'unknown' }));
   });
@@ -351,7 +600,7 @@ describe('ReviewOrchestratorService', () => {
     const f = fixture();
     const drainDeadline = Date.now() + 1000;
     await f.coordinator.drain('worker', drainDeadline);
-    expect(f.contextRun).toHaveBeenCalledWith(claim, expect.any(Number), undefined);
+    expect(f.contextRun).toHaveBeenCalledWith(claim, expect.any(Number), expect.any(AbortSignal));
     const contextDeadline = f.contextRun.mock.calls[0][1];
     expect(contextDeadline).toBeGreaterThan(drainDeadline + 20 * 60_000);
     expect(f.triageRun.mock.calls[0][2]).toBe(contextDeadline);
@@ -364,7 +613,7 @@ describe('ReviewOrchestratorService', () => {
       output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] } });
     await f.coordinator.drain('worker', Date.now() + 10_000, controller.signal);
     expect(f.beginAttempt).toHaveBeenCalledTimes(1);
-    expect(f.beginAttempt).toHaveBeenCalledWith(controller.signal);
+    expect(f.beginAttempt).toHaveBeenCalledWith(expect.any(AbortSignal));
     expect(f.triageRun.mock.calls[0][3]).toBe(f.laneAttempt);
     expect(f.lensRun.mock.calls[0][3]).toBe(f.laneAttempt);
     expect(f.verificationRun.mock.calls[0][4]).toBe(f.laneAttempt);
@@ -384,7 +633,7 @@ describe('ReviewOrchestratorService', () => {
     f.lensRun.mockResolvedValue([{ lens: 'correctness-lifecycle', result: { status: 'partial', reason: 'deadline' } }]);
     await f.coordinator.drain('worker', Date.now() + 1000);
     expect(f.publicationRun).not.toHaveBeenCalled();
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'partial');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
   });
   it.each([['diff-truncated', 'partial'], ['diff-complete', 'succeeded']] as const)('releases a run with %s coverage as %s', async (coverage, status) => {
     const f = fixture();
@@ -392,7 +641,7 @@ describe('ReviewOrchestratorService', () => {
     f.triageRun.mockResolvedValue({ status: 'completed', family: 'codex', output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] } });
     await f.coordinator.drain('worker', Date.now() + 1000);
     expect(f.publicationRun).toHaveBeenCalled();
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', status);
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, status, { generation: claim.generation });
   });
   it('polls on startup only when discovery is at least 48 hours old', async () => {
     const f = fixture();
@@ -434,7 +683,7 @@ describe('ReviewOrchestratorService', () => {
     expect(f.stages.get('triage:1')).toEqual(expect.objectContaining({ state: 'interrupted', outcome: 'partial',
       errorSummary: 'lane-settings-unavailable' }));
     expect(f.checkpoints.has('triage:1')).toBe(false);
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'partial');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
     f.triageRun.mockResolvedValue({ status: 'completed', family: 'claude',
       output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] } });
     (f.repository.claimNext as jest.Mock).mockResolvedValueOnce(claim);
@@ -462,14 +711,14 @@ describe('ReviewOrchestratorService', () => {
     expect(f.stages.get('verification:3')).toEqual(expect.objectContaining({ state: 'interrupted', outcome: 'partial',
       errorSummary: 'lane-settings-unavailable' }));
     expect(f.checkpoints.has('verification:3')).toBe(false);
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'partial');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
   });
 
   it.each([['no room', 'no-confirmed-room'], ['deadline', 'deadline']])('marks %s partial', async (_case, reason) => {
     const f = fixture();
     f.triageRun.mockResolvedValue({ status: 'partial', reason });
     await f.coordinator.drain('worker', Date.now() + 10_000);
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'partial');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
   });
 
   describe('stage() abort paths leave no running row (M6, req 7.3)', () => {
@@ -494,7 +743,7 @@ describe('ReviewOrchestratorService', () => {
       await f.coordinator.drain('worker', Date.now() + 10_000, controller.signal);
       expect(f.stages.get('context:0')).toEqual(expect.objectContaining({ state: 'interrupted', errorSummary: null }));
       expect(running(f)).toEqual([]);
-      expect(f.repository.saveFailure).not.toHaveBeenCalled();
+      expect(f.release.mock.calls.some((call) => call[3]?.failure)).toBe(false);
     });
 
     it('closes a stage interrupted when the abort lands right after the running row is saved', async () => {
@@ -545,7 +794,7 @@ describe('ReviewOrchestratorService', () => {
     await f.coordinator.drain('worker', Date.now() + 10_000);
     expect(f.contextRun).toHaveBeenCalledTimes(1);
     expect(f.triageRun).not.toHaveBeenCalled();
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'superseded');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'superseded', { generation: claim.generation });
   });
 
   it('stops when trust is revoked on recheck', async () => {
@@ -555,7 +804,7 @@ describe('ReviewOrchestratorService', () => {
       baseSha: 'b'.repeat(40), state: 'open', draft: ++reads > 1, authorLogin: 'maintainer', headRepoId: 1, baseRepoId: 1, headIsFork: false }));
     await f.coordinator.drain('worker', Date.now() + 10_000);
     expect(f.triageRun).not.toHaveBeenCalled();
-    expect(f.release).toHaveBeenCalledWith(claim.attemptId, 'worker', 'superseded');
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'superseded', { generation: claim.generation });
   });
 });
 
