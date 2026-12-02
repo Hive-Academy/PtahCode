@@ -138,6 +138,11 @@ export class SkillBuildTableComponent {
         searchFailed: items.some(
           ({ registry }) => registry === 'search-failed',
         ),
+        registrySearchCompleted:
+          items.length > 0 &&
+          items.every(
+            ({ registry }) => registry === 'matched' || registry === 'no-match',
+          ),
       };
     }),
   );

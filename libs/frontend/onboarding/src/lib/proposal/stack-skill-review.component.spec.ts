@@ -777,6 +777,27 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(railCount()?.trim()).toBe('0 selected');
   });
 
+  it('offers to continue without skills when retained IDs have no candidates', () => {
+    const { fixture, root, store } = setup({
+      ...judge,
+      items: [],
+      candidates: [],
+      proposals: [],
+    });
+    store.setSelectedIds(new Set(['owner/repo/old-skill']));
+    const skip = jest.fn();
+    fixture.componentInstance.skip.subscribe(skip);
+    fixture.detectChanges();
+
+    expect(root.textContent).toContain('No skills found for this stack.');
+    expect(root.querySelector('[data-selection-count]')?.textContent?.trim()).toBe(
+      '0 selected',
+    );
+    button(root, 'Continue without skills').click();
+    expect(skip).toHaveBeenCalledTimes(1);
+    expect(store.selectedIds().size).toBe(1);
+  });
+
   it('opens a blank manual draft in the empty state and allows another skill after Create', () => {
     const { fixture, root, store } = setup({
       ...judge,

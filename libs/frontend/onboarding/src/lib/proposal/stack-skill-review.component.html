@@ -601,7 +601,7 @@
       [layout]="showStackTable() ? 'bar' : 'rail'"
       [responsive]="!showStackTable()"
       [installBlockedReason]="store()?.installBlockedReason() ?? null"
-      [selected]="loadError() ? [] : selectedSkills()"
+      [selected]="selectedSkills()"
       [total]="totalSkills()"
       [coveredCount]="coveredCount()"
       [stackCount]="
@@ -614,7 +614,7 @@
       [previewing]="previewing()"
       [previewScriptCount]="previewScriptCount()"
       (removed)="selectionToggled.emit($event)"
-      (primary)="continueRequested.emit()"
+      (primary)="onContinue()"
       (skip)="skip.emit()"
     />
   </div>

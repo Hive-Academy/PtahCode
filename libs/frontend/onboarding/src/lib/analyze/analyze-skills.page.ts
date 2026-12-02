@@ -1192,7 +1192,7 @@ export class AnalyzeSkillsPage implements OnInit {
     }
     if (this.selectionBusy() || this.leaving() || this.state.draftOpen())
       return;
-    if (!this.state.selectedIds().size) {
+    if (this.loadError() || !this.state.selectedIds().size) {
       await this.continueToGuidance();
       return;
     }
@@ -1381,7 +1381,6 @@ export class AnalyzeSkillsPage implements OnInit {
       if (!navigated) throw new Error('Navigation cancelled');
     } catch {
       if (!this.destroyRef.destroyed && identity === this.guidanceIdentity()) {
-        this.loadErrorState.set(false);
         this.state.setError(
           this.skillsInstalled()
             ? 'Skills are installed. Could not open the next step. Try again.'

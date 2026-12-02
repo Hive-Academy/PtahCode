@@ -663,7 +663,7 @@ export class TeamBuilderStartPage {
   public async reviewSelection(): Promise<void> {
     if (this.blockForOwnerDecision()) return;
     // "Continue without skills": there is nothing to preview, so start the chat.
-    if (!this.state.selectedIds().size) {
+    if (this.loadError() || !this.state.selectedIds().size) {
       await this.launchChat();
       return;
     }

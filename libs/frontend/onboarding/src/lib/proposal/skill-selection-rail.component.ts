@@ -143,13 +143,30 @@ export class SkillSelectionRailComponent {
         const next = Array.from(
           host.querySelectorAll<HTMLButtonElement>('[data-selected-key]'),
         ).find((button) => button.dataset['selectedKey'] === neighbor?.key);
-        (
-          next ??
-          host.querySelector<HTMLButtonElement>('[data-selected-toggle]') ??
+        [
+          next,
+          ...host.querySelectorAll<HTMLButtonElement>('[data-selected-toggle]'),
           host.querySelector<HTMLButtonElement>(
             '[data-testid="skill-install-primary"]',
-          )
-        )?.focus();
+          ),
+        ]
+          .find((button) => {
+            if (
+              !button?.isConnected ||
+              button.matches(':disabled') ||
+              button.closest('[hidden]') ||
+              !button.getClientRects().length
+            ) {
+              return false;
+            }
+            const { display, visibility } = getComputedStyle(button);
+            return (
+              display !== 'none' &&
+              visibility !== 'hidden' &&
+              visibility !== 'collapse'
+            );
+          })
+          ?.focus();
       },
       { injector: this.injector },
     );

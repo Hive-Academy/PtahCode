@@ -120,13 +120,11 @@
                   <dd><ng-container [ngTemplateOutlet]="statusBadge" /></dd>
                 </dl>
               }
-              <p>
-                {{
-                  row.hasLinkedInstall
-                    ? 'Complements the Install skill.'
-                    : 'No registry skill fits.'
-                }}
-              </p>
+              @if (row.hasLinkedInstall) {
+                <p>Complements the Install skill.</p>
+              } @else if (row.registrySearchCompleted) {
+                <p>No registry skill fits.</p>
+              }
               @if (row.searchFailed) {
                 <p>
                   Search failed for this item, so no registry skill was checked.

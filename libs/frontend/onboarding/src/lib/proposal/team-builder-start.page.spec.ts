@@ -3018,6 +3018,45 @@ describe('TeamBuilderStartPage', () => {
       }
     });
 
+    it.each([false, true])(
+      'continues without retained skills after a refresh with no candidates (success=%s)',
+      async (success) => {
+        mockReview([]);
+        const { fixture, page, primary } = await openReview();
+        try {
+          page.onSelectionToggled('owner/repo-1/skill-1');
+          const selected = [...page.state.selectedIds()];
+          expect(selected).toHaveLength(1);
+          call
+            .mockResolvedValueOnce({
+              isSuccess: () => true,
+              data: { analyses: [] },
+            })
+            .mockResolvedValueOnce({
+              isSuccess: () => success,
+              data: { skills: [] },
+            });
+          await page.loadReview({ preserveSelection: true });
+          fixture.detectChanges();
+
+          expect(page.loadError()).toBe(!success);
+          expect([...page.state.selectedIds()]).toEqual(selected);
+          expect(primary()?.textContent?.trim()).toBe('Continue without skills');
+          primary()?.click();
+          await fixture.whenStable();
+          fixture.detectChanges();
+
+          expect(sendOrQueueMessage).toHaveBeenCalledTimes(1);
+          expect(page.viewStage()).toBe('handed-off');
+          const methods = call.mock.calls.map(([method]) => method);
+          expect(methods).not.toContain('wizard:preview-skills-for-consent');
+          expect(methods).not.toContain('wizard:install-skills-with-consent');
+        } finally {
+          fixture.destroy();
+        }
+      },
+    );
+
     it('blocks on an unanswered owner decision with a visible, focused question', async () => {
       mockReview([
         { category: 'testing', label: 'tolerate', fact: 'No tests yet' },

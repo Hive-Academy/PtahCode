@@ -757,6 +757,43 @@ describe('AnalyzeSkillsPage', () => {
     },
   );
 
+  it('continues without previewing the retained selection after a failed rerun', async () => {
+    recommendResponse = () =>
+      Promise.resolve({
+        isSuccess: () => true,
+        data: makeJudgedResultWithInstallAndBuild(),
+      });
+    const fixture = TestBed.createComponent(AnalyzeSkillsPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const page = fixture.componentInstance;
+    const selected = [...page.state.selectedIds()];
+    expect(selected).toHaveLength(1);
+
+    recommendResponse = () => Promise.reject(new Error('offline'));
+    page.retry();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(page.loadError()).toBe(true);
+    expect([...page.state.selectedIds()]).toEqual(selected);
+    const primary = primaryButton(fixture.nativeElement);
+    expect(primary.textContent).toContain('Continue without skills');
+    primary.click();
+    await fixture.whenStable();
+
+    expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(
+      ['/onboarding', 'analyze', 'guidance'],
+      { queryParams: { analysis: 'run-1' } },
+    );
+    expect(call.mock.calls.map(([method]) => method)).not.toContain(
+      'wizard:preview-skills-for-consent',
+    );
+    expect(call.mock.calls.map(([method]) => method)).not.toContain(
+      'wizard:install-skills-with-consent',
+    );
+  });
+
   it('reviews selected skills, installs with consent, and continues to guidance', async () => {
     recommendResponse = () =>
       Promise.resolve({

@@ -1,5 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { SkillSelectionRailComponent } from './skill-selection-rail.component';
+
+// jsdom has no layout. Mark controls that would have a box in the renderer.
+function mockRendered(button: HTMLButtonElement | null): void {
+  if (!button) throw new Error('Missing selection control');
+  jest.spyOn(button, 'getClientRects').mockReturnValue({ length: 1 } as DOMRectList);
+}
+
 function setup(count = 0) {
   const fixture = TestBed.createComponent(SkillSelectionRailComponent);
   fixture.componentRef.setInput(
@@ -95,12 +102,40 @@ describe('SkillSelectionRailComponent', () => {
     const second = root.querySelector<HTMLButtonElement>(
       'button[aria-label="Remove Second"]',
     );
+    mockRendered(second);
+    mockRendered(disclosure);
     first?.click();
     fixture.detectChanges();
     expect(document.activeElement).toBe(second);
     second?.click();
     fixture.detectChanges();
     expect(document.activeElement).toBe(disclosure);
+  });
+
+  it('focuses the primary when the wide rail hides the selected list toggle', () => {
+    const { fixture, root } = setup(1);
+    fixture.componentRef.setInput('responsive', true);
+    fixture.componentInstance.removed.subscribe(() => {
+      fixture.componentRef.setInput('selected', []);
+    });
+    fixture.detectChanges();
+    const toggle = root.querySelector<HTMLButtonElement>('[data-selected-toggle]');
+    if (!toggle) throw new Error('Missing selected list toggle');
+    toggle.click();
+    fixture.detectChanges();
+    toggle.style.display = 'none';
+
+    const primary = root.querySelector<HTMLButtonElement>(
+      '[data-testid="skill-install-primary"]',
+    );
+    mockRendered(primary);
+    const remove = root.querySelector<HTMLButtonElement>('[data-selected-key]');
+    remove?.focus();
+    remove?.click();
+    fixture.detectChanges();
+
+    expect(toggle.isConnected).toBe(true);
+    expect(document.activeElement).toBe(primary);
   });
 
   it('shows each script helper state and resets via the preview input', () => {

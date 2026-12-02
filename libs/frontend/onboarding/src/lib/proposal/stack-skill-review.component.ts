@@ -530,9 +530,9 @@ export class StackSkillReviewComponent {
       ).values(),
     ];
   }
-  protected readonly selectedSkills = computed(() => {
+  private readonly availableSkills = computed(() => {
     const store = this.store();
-    const skills = new Map(
+    return new Map(
       [
         ...this.recommendations().map((row) => row.skill),
         ...this.retainedSearchResults(),
@@ -544,10 +544,12 @@ export class StackSkillReviewComponent {
         ].flat(),
       ].map((skill) => [this.key(skill), skill]),
     );
-    const selected = store?.judgedMode()
-      ? store.selectedSelectionKeys()
-      : this.selectedIds();
-    return [...selected]
+  });
+  protected readonly selectedSkills = computed(() => {
+    if (this.loadError()) return [];
+    const skills = this.availableSkills();
+    if (!skills.size && !this.loading()) return [];
+    return [...this.selectedKeys()]
       .sort((a, b) => {
         const skillA = skills.get(a);
         const skillB = skills.get(b);
@@ -570,7 +572,8 @@ export class StackSkillReviewComponent {
   });
   protected readonly totalSkills = computed(() => {
     const store = this.store();
-    if (this.loadError()) return 0;
+    if (this.loadError() || (!this.availableSkills().size && !this.loading()))
+      return 0;
     if (store?.judgedMode()) return store.selectionKeyByCandidateId().size;
     return new Set([
       ...this.recommendations().map((row) => this.key(row.skill)),
@@ -578,6 +581,19 @@ export class StackSkillReviewComponent {
       ...this.selectedIds(),
     ]).size;
   });
+
+  protected onContinue(): void {
+    if (
+      !this.loadError() &&
+      !this.availableSkills().size &&
+      !this.loading() &&
+      this.selectedKeys().size
+    ) {
+      this.skip.emit();
+      return;
+    }
+    this.continueRequested.emit();
+  }
 
   public constructor() {
     afterNextRender(() => this.observeRail());

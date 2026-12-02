@@ -101,6 +101,23 @@ describe('SkillBuildTableComponent', () => {
     expect(detail?.textContent).not.toContain('A different proposal.');
   });
 
+  it.each([
+    ['search-failed', true, false],
+    ['no-match', false, true],
+    ['not-searched', false, false],
+  ] as const)('explains the registry status %s in proposal detail', (registry, failed, noFit) => {
+    const { fixture, root } = setup();
+    fixture.componentRef.setInput('items', [{ ...item, registry }]);
+    fixture.componentRef.setInput('openRowIds', new Set([proposal.proposalId]));
+    fixture.detectChanges();
+
+    const detail = root.querySelector('tr.ptah-table-detail-row');
+    expect(detail?.textContent?.includes('Search failed for this item')).toBe(
+      failed,
+    );
+    expect(detail?.textContent?.includes('No registry skill fits.')).toBe(noFit);
+  });
+
   it('explains blocked preview and shows the created path in visible detail', () => {
     const { fixture, root } = setup();
     fixture.componentRef.setInput(
