@@ -214,7 +214,9 @@ const CreateEditableSchema = BotEditableSchema.extend({
   triggers: z.array(z.never()).length(0).default([]),
   approvalRules: BotApprovalRulesSchema.default({ mode: 'ask' }),
 });
-// Scope needs an authorized workspace root; the application supplies it before parsing.
+// Scope needs an authorized workspace root; the application fills it in after
+// parsing (defaulting to the open root, or a user bot when none is open) and
+// authorizes it through `editable()` before saving.
 export const BotsCreateParamsSchema = z.strictObject({
   schemaVersion: z.literal(2).default(2),
   definition: CreateEditableSchema,

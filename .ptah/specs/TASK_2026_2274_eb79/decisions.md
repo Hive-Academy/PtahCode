@@ -45,6 +45,27 @@ into the PR branch in worktree `chore-bots-phase-1-v2-sync`. Merge commit: `3a3e
 - `apps/ptah-extension-webview/src/app/app.routes.ts` — `bots` route still immediately precedes
   `machines` (an existing spec asserts this ordering); route guarded by `electronOnlySurface`.
 
+## Re-review (commit 9b3c18b76a) disputed finding
+
+The follow-up Codex re-review (`review-codex-refix.md`) raised one Serious finding against
+the case-fold fix itself: `root()` now folds the workspace-root storage/lookup key on win32
+(e.g. `C:\Projects\Foo` -> `c:\projects\foo`), so a bot *already stored* under the old,
+unfolded casing by a pre-fix build would no longer be found by its exact key.
+
+Disposition: deferred, not fixed, for this release. `libs/backend/bots` has zero history on
+`origin/main` before this PR (`git log origin/main -- libs/backend/bots` is empty) — the
+`0084_bots` migration is this feature's first-ever inclusion in `main`. No external build has
+ever shipped it, so the only possible pre-fix rows are from internal/dogfooding use of this
+exact feature branch before commit `9b3c18b76a`, not from any released version. A proper fix
+(case-insensitive SQL comparison that still remains case-sensitive on non-win32 platforms,
+without a blanket `COLLATE NOCASE`) touches every `workspace_root`-filtered query and write-path
+consistency check in the repository (list, get, save's scope-denial and decode cross-checks,
+stageAvatar's quota aggregate, readAvatar, claim) — a wider, riskier change to make correctly
+under today's release timeline than the exposure (dogfooding-only, narrow pre-condition
+intersection) justifies. Tracked as a fast-follow rather than a release blocker; flagged to the
+coordinator for an explicit decision before push given it leaves the re-review at
+CHANGES_REQUESTED.
+
 ## Changed-project scope for inner-loop verification
 
 `git diff --name-only origin/main...HEAD` (post-merge) touches only the PR's own projects, not
