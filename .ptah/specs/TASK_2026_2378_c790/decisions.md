@@ -497,3 +497,78 @@ record) is committed as WIP on a new branch `fix/session-max-turns-settle`, in a
    same bug class as the already-fixed finding 4, on a different code path.
 A 5th codex review round is needed once both are fixed and covered by regression tests, following
 the same "verify RED against pre-fix code" discipline as D11's finding tests.
+
+## D15. Fifth-pass review (`review-codex-7.md`) finding 2: track pending delivery per promise
+
+**Decision**: remove the `SettledTurn.deliveryPending` field. `SessionSpawnerService` now keeps a
+`pendingDeliveries: WeakSet<Promise<void>>`. `trackDelivery(delivery)` adds each delivery promise
+and deletes it when the promise resolves or rejects. The age prune in `settle()` keeps an entry only
+while `st.delivery && pendingDeliveries.has(st.delivery)`.
+
+**Why**: the same-status refinement branch and the hook-after-result branch replace the turn's
+entry with a spread copy. The copy took `deliveryPending: true`, and the `.finally` cleared the
+flag only on the old object. The corrected entry therefore stayed "pending" and was never pruned.
+When pending state belongs to the promise, every copy that shares the promise also shares the state.
+
+**Options considered**: (a) mutate the entry in place instead of spreading it. Rejected because
+several branches rely on replacing the entry. (b) Re-read the current map entry in `.finally`.
+Rejected because the entry can be replaced again after the delivery lands. (c) Use a WeakSet keyed
+by promise. Chosen because it is not tied to entry identity and does not leak memory.
+
+**Evidence**: the round-4 test was extended in `session-spawner.service.spec.ts`
+(`[review-codex-4.md finding 1] ...`). After all deliveries are released, turns 4 and 5 settle, and
+the test asserts that turn 1's entry has been reclaimed. RED was checked by making `trackDelivery`
+never clear the mark (`Expected: false, Received: true`).
+
+**Reversible**: yes, local to the spawner.
+
+## D16. Fifth-pass review finding 4: resolve the cause at send time
+
+**Decision**: `SessionChildSettle` gains an optional `latestCause?: () => SessionEndCause |
+undefined`. The spawner's `deliverSettle` supplies it from `settledTurns.get(turn)`, but only while
+that entry's `status` equals the status of this call. A status flip still goes through the D10
+correction re-delivery. The notifier applies `withLatestCause(settle)` when it first builds the
+envelope. It applies it again right before `sendMessageToSession`, after the `forwardTarget` await,
+and rebuilds the envelope if the cause changed.
+
+**Why**: the turn's own `result` can change a hook's cause (for example `provider-error` to
+`max-turns`) while the notifier waits on the deliverable checks or the lineage read. Before this
+change, the live parent received the old cause, and only the held or recorded copies were
+corrected.
+
+**Evidence**: a new test, `[review-codex-7.md finding 4] sends the cause that became
+authoritative while the send waited`, is in `lane-completion-notifier.service.spec.ts`. It gates
+the handoff lineage read, flips the cause to `max-turns` during the wait, and asserts on the text
+passed to `sendMessageToSession` and on `envelope.cause`. RED was checked by making
+`withLatestCause` return `settle` unchanged.
+
+**Reversible**: yes; the port field is optional and additive.
+
+## D17. Fifth-pass review finding 3: disputed and scoped, no code change
+
+**Finding**: the result-first dedupe test passes pre-correlated turn ids and bypasses the SDK path
+that gives the late hook its id.
+
+**Decision**: no code change. The test is renamed to say that it covers pre-correlated turn ids
+only (`keeps the result outcome when a stale Stop for the same pre-correlated turn id lands after
+it`), and a comment points here.
+
+**Evidence that the hook's id is taken before the `result` is read**:
+- In the SDK, `sdk.mjs` `Query.readMessages` handles stdout lines in order. A `control_request` is
+  sent to `handleControlRequest(e)` without an await. That call runs `processControlRequest`, then
+  `handleHookCallbacks`, then the registered callback synchronously. The only await,
+  `initializeWritten`, matters only before init.
+- `stop-hook-handler.ts:108` and `stop-failure-hook-handler.ts:96` call `turnState.openTurn` with
+  no earlier `await` inside the callback. The hook's turn id is therefore assigned while the
+  hook-request line is processed, before any later stdout line (the `result`) is read. The result
+  transformer runs later still, in the consumer.
+- `Stop` is a blocking hook because it can return a block decision. The CLI must therefore wait for
+  its response before it ends the query and writes `result`.
+
+**Unverified assumption**: we have not verified that the CLI emits the `StopFailure` hook request
+before the query's `result`. The CLI is a closed binary, and this order was not observed in a live
+run. If the CLI ever writes `result` before `StopFailure`, the late hook would open a new turn id,
+and this test would not cover that case. Verifying it requires a live trace of a failing turn.
+
+**Reversible**: yes. If a live trace contradicts the assumption, add an SDK-level test that goes
+through `openTurn`.
