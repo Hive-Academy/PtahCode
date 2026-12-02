@@ -7,7 +7,9 @@ install -d -m 0755 /run/sshd /etc/ssh/sshd_config.d
 install -d -m 0700 /root/.ssh
 
 for account in operator unrelated; do
-    useradd --create-home --shell /bin/sh "$account"
+    # Debian already ships an `operator` system group; reuse a group that exists.
+    getent group "$account" >/dev/null || groupadd "$account"
+    useradd --create-home --shell /bin/sh -g "$account" "$account"
     install -d -m 0700 -o "$account" -g "$account" "/home/$account/.ssh"
 done
 
@@ -42,20 +44,9 @@ CONFIG
 /usr/sbin/sshd -t
 
 if [ "$role" = target ]; then
-    node - "$root" <<'NODE' &
+    node <<'NODE' &
 const net = require('node:net');
-const root = process.argv[2];
-function relay(socket) {
-  const upstream = net.connect(root + '/worker.sock');
-  socket.on('error', () => upstream.destroy());
-  upstream.on('error', () => socket.destroy());
-  socket.on('close', () => upstream.destroy());
-  upstream.on('close', () => socket.destroy());
-  socket.pipe(upstream).pipe(socket);
-}
 const marker = (socket) => socket.end('fixture destination\n');
-net.createServer(relay).listen(41873, '127.0.0.1');
-net.createServer(relay).listen(41875, '127.0.0.1');
 net.createServer(marker).listen(41874, '127.0.0.1');
 net.createServer(marker).listen(41873, '127.0.0.2');
 net.createServer(marker).listen('/run/fixture-stream.sock', () => {

@@ -4,7 +4,7 @@ jest.mock('@ptah-extension/rpc-handlers', () => ({
   RPC_CAPABILITIES: [],
 }));
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   copyFile,
@@ -46,7 +46,7 @@ type SshExecution = (
 let mockSshExecution: SshExecution | undefined;
 let mockFixtureTmpdir: string | undefined;
 
-// Keep the production argv and child I/O, with every SSH binary running
+// Keep the production argv and child I/O, with product SSH invocations running
 // inside the disposable client container.
 jest.mock('node:child_process', () => {
   const actual =
@@ -217,8 +217,8 @@ describeDocker('Docker sshd machine security', () => {
   const controllerUid = String(process.getuid?.() ?? 0);
   let directory = '';
   let root = '';
-  let bridgeDir: string;
   let bridge: ReturnType<typeof createServer> | undefined;
+  let workerForward: ChildProcess | undefined;
   let worker: WorkerServer | undefined;
   let pairing: PairingWindow | undefined;
   let trust: SshHostTrust;
@@ -291,8 +291,7 @@ describeDocker('Docker sshd machine security', () => {
       },
     });
     worker = instance;
-    // The server runs the real worker protocol. Only its disposable Unix socket
-    // enters the target container, where the relay owns the fixed loopback port.
+    // Keep the real worker on host loopback and gate the upgrade for AC5.
     const proxy = createServer();
     bridge = proxy;
     proxy.on('connection', (socket) => {
@@ -326,8 +325,83 @@ describeDocker('Docker sshd machine security', () => {
     });
     await new Promise<void>((ready, reject) => {
       proxy.once('error', reject);
-      proxy.listen(join(bridgeDir, 'worker.sock'), ready);
+      proxy.listen(0, '127.0.0.1', ready);
     });
+    const address = proxy.address();
+    if (!address || typeof address === 'string')
+      throw new Error('Fixture worker TCP bridge is unavailable.');
+    return address.port;
+  }
+
+  async function startWorkerForward(port: number) {
+    // Bootstrap the fixture's reverse TCP relay over docker exec stdio. Both
+    // ends stay on loopback, including on Docker Desktop's separate VM.
+    const knownHosts = join(root, 'worker-forward-known-hosts');
+    await writeFile(knownHosts, target + ' ' + targetKey + '\n', { mode: 0o600 });
+    const connector = [
+      'const socket = require("node:net").connect(22, "127.0.0.1");',
+      'socket.on("error", () => { process.exitCode = 1; });',
+      'socket.on("close", () => process.stdin.destroy());',
+      'process.stdin.pipe(socket).pipe(process.stdout);',
+    ].join(' ');
+    const { spawn: spawnHost } = jest.requireActual<
+      typeof import('node:child_process')
+    >('node:child_process');
+    const forward = spawnHost(
+      'ssh',
+      [
+        '-F',
+        '/dev/null',
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'StrictHostKeyChecking=yes',
+        '-o',
+        'UserKnownHostsFile="' + knownHosts + '"',
+        '-o',
+        'GlobalKnownHostsFile=/dev/null',
+        '-o',
+        'IdentitiesOnly=yes',
+        '-o',
+        'IdentityAgent=none',
+        '-o',
+        'ExitOnForwardFailure=yes',
+        '-o',
+        "ProxyCommand=docker exec -i " + target + " node -e '" + connector + "'",
+        '-i',
+        join(root, 'operator'),
+        '-N',
+        '-R',
+        '127.0.0.1:' + workerPort + ':127.0.0.1:' + port,
+        '-R',
+        '127.0.0.1:41875:127.0.0.1:' + port,
+        'operator@' + target,
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    workerForward = forward;
+    let failure = '';
+    forward.stderr.on('data', (chunk: Buffer) => {
+      failure = (failure + chunk.toString()).slice(-1024);
+    });
+    forward.on('error', (error) => {
+      failure = error.message;
+    });
+    await until(() => {
+      if (forward.exitCode !== null || !forward.pid)
+        throw new Error('Fixture worker relay failed: ' + failure.trim());
+      return docker([
+        'exec',
+        target,
+        'node',
+        '-e',
+        'const net = require("node:net");' +
+          'for (const port of [41873, 41875]) {' +
+          'const s = net.connect(port, "127.0.0.1", () => s.destroy());' +
+          's.on("error", () => { process.exitCode = 1; });' +
+          '}',
+      ]).status === 0;
+    }, 'Wait for target loopback worker ports');
   }
 
   async function stageController() {
@@ -398,16 +472,16 @@ describeDocker('Docker sshd machine security', () => {
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), 'ptah-ssh-fixture-'));
     root = join(directory, 'controller');
-    bridgeDir = join(directory, 'bridge');
+    const targetFiles = join(directory, 'target-files');
     await mkdir(root);
-    await mkdir(bridgeDir);
-    await startWorker();
+    await mkdir(targetFiles);
+    const proxyPort = await startWorker();
     for (const identity of ['operator', 'unrelated', 'bastion'])
       localKey(join(root, identity));
     for (const account of ['operator', 'unrelated']) {
       await copyFile(
         join(root, account + '.pub'),
-        join(bridgeDir, account + '.pub'),
+        join(targetFiles, account + '.pub'),
       );
     }
     await stageImageContext();
@@ -418,7 +492,7 @@ describeDocker('Docker sshd machine security', () => {
       'Create isolated fixture network',
     );
     networkCreated = true;
-    start(target, image, ['target', bridgeDir], bridgeDir);
+    start(target, image, ['target', targetFiles], targetFiles);
     start(bastion, image, ['bastion', root], root);
     containers.push(legacy);
     checkedDocker(
@@ -478,6 +552,7 @@ describeDocker('Docker sshd machine security', () => {
         'Read fixture host public key',
       );
     targetKey = hostKey(target);
+    await startWorkerForward(proxyPort);
     await writeFile(
       join(root, 'bastion-known-hosts'),
       bastion + ' ' + hostKey(bastion) + '\n',
@@ -555,6 +630,7 @@ describeDocker('Docker sshd machine security', () => {
     mockSshExecution = undefined;
     mockFixtureTmpdir = undefined;
     const failures: string[] = [];
+    workerForward?.kill();
     for (const name of containers.reverse()) {
       const result = docker(['rm', '-f', name]);
       if (result.status !== 0 && !result.stderr?.includes('No such container'))
@@ -714,7 +790,7 @@ describeDocker('Docker sshd machine security', () => {
     allowed: boolean,
     expectedKey?: string,
   ) {
-    const socket = join(root, allowed ? 'operator.sock' : 'tunnel.sock');
+    const socket = '/tmp/' + nonce + (allowed ? '-operator.sock' : '-tunnel.sock');
     const args = [
       '-F',
       '/dev/null',
@@ -761,23 +837,35 @@ describeDocker('Docker sshd machine security', () => {
                 line.includes(fingerprint(expectedKey)),
             ),
         ).toBe(true);
-      const response = await new Promise<string>((done, reject) => {
-        const connection = netConnect(socket);
-        let data = '';
-        connection.setTimeout(3000, () =>
-          connection.destroy(new Error('Stream-local probe timed out.')),
-        );
-        connection.setEncoding('utf8').on('data', (chunk: string) => {
-          data += chunk;
-        });
-        connection.once('error', reject);
-        connection.once('end', () => done(data));
-      });
+      // The Unix listener and its caller must share the same kernel.
+      const probe = docker([
+        'exec',
+        '--user',
+        controllerUid,
+        client,
+        'node',
+        '-e',
+        'const s = require("node:net").connect(process.argv[1]);' +
+          's.setTimeout(3000, () => s.destroy(new Error("Stream-local probe timed out.")));' +
+          's.on("error", (error) => { console.error(error.message); process.exitCode = 1; });' +
+          's.pipe(process.stdout);',
+        socket,
+      ]);
+      if (probe.status !== 0)
+        throw new Error('Stream-local probe failed: ' + probe.stderr.trim());
+      const response = probe.stdout;
       if (allowed) expect(response).toBe('fixture destination\n');
       else {
         expect(response).toBe('');
+        expect(effective('ptah-tunnel')).toMatch(
+          /^allowstreamlocalforwarding no$/m,
+        );
+        // OpenSSH 9.2 reports stream-local policy refusals as CONNECT_FAILED.
         await until(
-          () => /open failed: administratively prohibited/.test(diagnostics),
+          () =>
+            /channel \d+: open failed: connect failed: open failed/.test(
+              diagnostics,
+            ),
           'Observe stream-local policy refusal',
         );
       }

@@ -131,4 +131,6 @@ The remote-machines `ssh-security-integration` target is opt-in. For pre-PR evid
 node scripts/verify.mjs --exec --task B19-docker -- npx jest --config libs/backend/remote-machines/jest.config.ts --runInBand --coverage=false --testPathIgnorePatterns=/node_modules/ --runTestsByPath libs/backend/remote-machines/src/lib/ssh-security.integration.spec.ts
 ```
 
-The fixture uses a local Linux Docker daemon, disposable SSH keys and an isolated Docker network. It publishes no SSH ports. Default Jest discovery excludes it. If Docker is unavailable, Jest reports the suite as skipped. Record the exact reason and mark AC4, AC5 and AC10 live evidence as **not run**.
+The fixture uses a local Linux Docker daemon, host OpenSSH tools, disposable SSH keys and an isolated Docker network. It publishes no ports. Default Jest discovery excludes it. If Docker is unavailable, Jest reports the suite as skipped. Record the exact reason and mark AC4, AC5 and AC10 live evidence as **not run**.
+
+On Docker Desktop for Linux, create a temporary directory under `$HOME` with `mkdir -p "$HOME/.cache/ptah-b19-tmp"`. Prefix the command above with `TMPDIR="$HOME/.cache/ptah-b19-tmp"` so Docker can bind-mount the fixture files.

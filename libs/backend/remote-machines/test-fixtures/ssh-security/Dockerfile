@@ -1,5 +1,10 @@
 FROM debian:bullseye-slim AS legacy-client
-RUN apt-get update \
+# Debian 11 is end of life: its packages (OpenSSH 8.4) now live only on archive.debian.org.
+RUN printf '%s\n' \
+        'deb http://archive.debian.org/debian bullseye main' \
+        'deb http://archive.debian.org/debian-security bullseye-security main' \
+        > /etc/apt/sources.list \
+    && apt-get -o Acquire::Check-Valid-Until=false update \
     && apt-get install --no-install-recommends -y openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
