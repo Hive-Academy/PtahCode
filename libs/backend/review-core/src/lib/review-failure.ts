@@ -3,6 +3,7 @@ import { GitHubReviewError } from '@ptah-extension/review-github';
 import { ReviewRepositoryUnavailableError } from './stages/context-stage.runner';
 import { ReviewGitTimeoutError } from './context/review-worktree.service';
 import { ReviewGitHeadMissingError, ReviewGitWorktreeError } from './context/review-worktree.service';
+import { isReviewGitTransportFailure, ReviewGitFetchError, type ReviewFailureRetry } from './review-failure-retry';
 import { sanitizeReviewFailureMessage } from './review-failure-sanitizer';
 export { sanitizeReviewFailureMessage } from './review-failure-sanitizer';
 export { NON_RETRYABLE_REVIEW_FAILURE_CODES } from './review-failure-retry';
@@ -33,7 +34,7 @@ export function classifyReviewFailure(error: unknown, stage: ReviewFailureStage)
   else if (error instanceof ReviewRepositoryUnavailableError) code = 'checkout-missing';
   else if (error instanceof ReviewGitHeadMissingError) code = 'head-missing';
   else if (error instanceof ReviewGitTimeoutError) code = 'git-timeout';
-  else if (error instanceof ReviewGitWorktreeError) code = 'git-failed';
+  else if (error instanceof ReviewGitWorktreeError || error instanceof ReviewGitFetchError) code = 'git-failed';
   else if (error instanceof ZodError) code = 'schema-invalid';
   else if (named.startsWith('Sqlite') || /SQLITE_/i.test(detail)) code = 'persistence';
   else if (status === 429 || (status === 403 && rateLimited)) code = 'github-rate-limit';
@@ -42,4 +43,21 @@ export function classifyReviewFailure(error: unknown, stage: ReviewFailureStage)
   else if (named.includes('Lane') || stage === 'lanes') code = /timeout|timed out/i.test(detail) ? 'lane-timeout' : /unavailable|at limit/i.test(detail) ? 'lane-unavailable' : 'lane-failed';
   else if (/^Git(?!Hub)/.test(named) || /git (?:command|process) failed/i.test(detail)) code = 'git-failed';
   return { stage, code, message: sanitizeReviewFailureMessage(detail) };
+}
+
+export { ReviewGitFetchError } from './review-failure-retry';
+
+export function classifyReviewFailureRetry(error: unknown): ReviewFailureRetry {
+  if (error instanceof GitHubReviewError) {
+    if (error.code === 'rate-limit' || (error.code === 'http' && error.status === 429)) return { kind: 'transient', retryAt: error.retryAt };
+    if (error.status !== undefined && error.status >= 400 && error.status < 500) return { kind: 'permanent' };
+    if ((error.code === 'timeout' && error.transport !== 'aborted') ||
+      (error.code === 'http' && (error.transport === 'network' || (error.status !== undefined && error.status >= 500 && error.status < 600))))
+      return { kind: 'transient' };
+  }
+  if (error instanceof ReviewGitTimeoutError ||
+    (error instanceof ReviewGitFetchError && error.kind === 'transport') ||
+    (error instanceof ReviewGitWorktreeError && isReviewGitTransportFailure(error.message)))
+    return { kind: 'transient' };
+  return { kind: 'permanent' };
 }

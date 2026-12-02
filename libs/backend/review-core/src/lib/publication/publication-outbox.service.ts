@@ -8,11 +8,12 @@ import type {
   PublicationInlineComment,
   PublicationTarget,
 } from '@ptah-extension/review-github';
-import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
-import { PublicationOutboxRepository } from './publication-outbox.repository';
+import { publicationReviewMarkers, REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
+import { assertPublicationCurrent, publicationIntentKey, PublicationOutboxRepository } from './publication-outbox.repository';
 
 export interface PublicationRequest {
   attemptId: string;
+  leaseOwner?: string;
   target: PublicationTarget;
   walkthrough: string;
   overview: string;
@@ -41,31 +42,38 @@ export class PublicationOutboxService {
       throw new Error('Publication already in flight for this PR');
     this.active.add(key);
     try {
-      if (signal?.aborted) throw new Error('Review publication aborted');
+      const { attemptId, leaseOwner, target } = input;
+      const fence = { attemptId, leaseOwner, headSha: target.headSha, generation: target.generation };
+      const assertCurrent = (): void => {
+        signal?.throwIfAborted();
+        assertPublicationCurrent(this.sqlite.db, fence);
+      };
+      assertCurrent();
+      const intentKey = (key: string): string => publicationIntentKey(attemptId, target.generation, key);
       const outbox = new PublicationOutboxRepository(this.sqlite.db);
       const walkthrough = outbox.plan({
         attemptId: input.attemptId,
         kind: 'walkthrough',
-        key: 'walkthrough',
+        key: intentKey('walkthrough'),
         marker: '<!-- ptah-review:walkthrough -->',
         body: input.walkthrough,
-      });
+      }, fence);
       const review = outbox.plan({
         attemptId: input.attemptId,
         kind: 'review',
-        key: input.target.headSha,
-        marker: `<!-- ptah-review:head:${input.target.headSha} -->`,
+        key: intentKey(target.headSha),
+        marker: publicationReviewMarkers(target, attemptId).join('\n'),
         body: input.overview,
-      });
+      }, fence);
       const followUps = (input.followUps ?? []).map((item) =>
         outbox.plan({
           attemptId: input.attemptId,
           kind: 'follow_up',
-          key: item.findingId,
+          key: intentKey(item.findingId),
           findingId: item.findingId,
           marker: `<!-- ptah-review:${item.body.includes(`ptah-review:reopened:${item.findingId}`) ? 'reopened' : 'addressed'}:${item.findingId} -->`,
           body: item.body,
-        }),
+        }, fence),
       );
       // Inflight or unknown records are reconciled by the adapter's bot-owned marker reads.
       if (
@@ -75,7 +83,7 @@ export class PublicationOutboxService {
         followUps.every((item) => item.state === 'confirmed')
       )
         return;
-      if (signal?.aborted) throw new Error('Review publication aborted');
+      assertCurrent();
       outbox.state(walkthrough.id, 'inflight');
       outbox.state(review.id, 'inflight');
       for (const item of followUps) outbox.state(item.id, 'inflight');
@@ -86,6 +94,12 @@ export class PublicationOutboxService {
           input.overview,
           input.candidates,
           input.validRightAnchors,
+          {
+            attemptId,
+            assertCurrent,
+            reconcileReview: review.state === 'inflight' || review.state === 'unknown',
+            onWalkthrough: (comment) => outbox.state(walkthrough.id, 'confirmed', String(comment.id)),
+          },
         );
         outbox.state(
           walkthrough.id,
@@ -111,6 +125,7 @@ export class PublicationOutboxService {
         for (const item of followUps) outbox.state(item.id, 'unknown');
         throw error;
       }
+      assertCurrent();
     } finally {
       this.active.delete(key);
     }
