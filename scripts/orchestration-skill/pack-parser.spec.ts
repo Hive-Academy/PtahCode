@@ -51,11 +51,8 @@ describe('pack parser', () => {
       );
     const example = (stem: string) =>
       fs.readFileSync(
-        path.join(
-          root,
-          '.ptah/specs/TASK_2026_977_0876/phase-6-examples',
-          `${stem}-task.md`,
-        ),
+        // Owned fixtures: task folders under .ptah/specs are deleted when tasks finish.
+        path.join(__dirname, 'fixtures/phase-6-examples', `${stem}-task.md`),
         'utf8',
       );
     expect(pack('software').phaseFlow).toEqual([
