@@ -154,3 +154,9 @@ Cross-family review by Codex lanes, two rounds:
   Minor issue (reporting the retryable `'user-active'` even when the durable `'not-owned'` was
   already determinable). Both resolved by the `hasOtherSessionIntent` fix and check reordering
   (see "Round-2 Codex review" above).
+- Round 3 (`review-codex-round-3.md`, run on PR #1633 at `e6ee0abd4f`) confirmed both round-2
+  findings resolved and found no new blocking issue. One new Minor finding: `beginUserIntent`
+  registers under raw `sessionId`/`tabId` strings in the same map, so a session UUID that
+  happens to equal another tab's ID could theoretically cross-contend (pre-existing pattern,
+  not introduced by this fix — `hasUserIntent` has the same property). `VERDICT: APPROVED`.
+  Deferred to a follow-up issue per the coordinator (do not block this fix on it).
