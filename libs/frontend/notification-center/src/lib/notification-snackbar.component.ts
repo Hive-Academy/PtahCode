@@ -36,7 +36,7 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
         @for (item of visible(); track item.key) {
           <!-- Left raw: overlay glass plane with surface-3 fill and its own elevation; the owner would change the look. -->
           <section data-glass-surface="overlay" class="snackbar-card surface-3 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow-raised)] p-1.5 pl-2.5 text-base-content hover:bg-[color:var(--surface-highlight)]"
-            [attr.aria-label]="kindLabel(item) + ' for ' + sessionName(item) + ' in ' + workspaceName(item)"
+            [attr.aria-label]="kindLabel(item) + ' for ' + identityPhrase(item)"
             [attr.aria-describedby]="item.permissionPreview ? 'snackbar-preview-' + item.key + '-' + item.generation : null"
             (mouseenter)="hover(item.key, true)" (mouseleave)="hover(item.key, false)"
             (focusin)="focus(item.key, true)" (focusout)="focusOut(item.key, $event)">
@@ -46,7 +46,7 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
               <span class="shrink-0 text-[10px] font-semibold text-base-content-muted">{{ kindLabel(item) }}</span>
               <p class="min-w-0 flex-1 truncate text-xs font-semibold text-base-content" [attr.title]="sessionName(item)">{{ sessionName(item) }}</p>
                <button type="button" ptahIconButton size="xs" class="shrink-0"
-                [label]="'Dismiss ' + kindLabel(item) + ' presentation for ' + sessionName(item) + ' in ' + workspaceName(item)" (click)="dismiss(item.key)">
+                [label]="'Dismiss ' + kindLabel(item) + ' presentation for ' + identityPhrase(item)" (click)="dismiss(item.key)">
                 <lucide-angular [img]="XIcon" class="size-4" aria-hidden="true" />
               </button>
             </div>
@@ -61,7 +61,7 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
                      [disabled]="!!actionReason(item, action.id) || pending().has(item.key) || stale().has(item.key + ':' + item.generation)"
                     [attr.title]="actionReason(item, action.id)"
                     [attr.aria-describedby]="actionReason(item, action.id) ? 'snackbar-reason-' + item.key + '-' + action.id : pending().has(item.key) ? 'snackbar-pending-' + item.key : null"
-                    [attr.aria-label]="action.label + ' ' + kindLabel(item) + ' for ' + sessionName(item) + ' in ' + workspaceName(item)"
+                    [attr.aria-label]="action.label + ' ' + kindLabel(item) + ' for ' + identityPhrase(item)"
                     (click)="dispatch(item, action.id)">{{ action.label }}</button>
                 }
               </div>
@@ -157,6 +157,17 @@ export class NotificationSnackbarComponent {
 
   protected workspaceName(item: AttentionItem): string {
     return item.workspaceName && item.workspaceName !== 'Unknown workspace' ? item.workspaceName : 'Workspace unavailable';
+  }
+
+  /**
+   * The "who/where" phrase used in labels: `sessionName in workspaceName`,
+   * except for a `git` notice, where `sessionName` already IS the workspace
+   * name (see {@link sessionName}) — stating it twice read as "for
+   * host-routing-hooks in host-routing-hooks" (issue #1602).
+   */
+  protected identityPhrase(item: AttentionItem): string {
+    const session = this.sessionName(item);
+    return item.source === 'git' ? session : `${session} in ${this.workspaceName(item)}`;
   }
 
   protected actionReason(item: AttentionItem, actionId: string): string | undefined {

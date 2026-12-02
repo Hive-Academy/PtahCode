@@ -47,7 +47,7 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
               <div class="flex items-center justify-between px-1 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-base-content-muted"><h3 id="ptah-needs-you-heading">Needs you</h3><span>{{ store.badgeCount() }}</span></div>
               <div role="list" aria-labelledby="ptah-needs-you-heading" class="space-y-1.5">
                 @for (item of store.needsYou(); track item.key) {
-                  <div role="listitem" class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 hover:bg-[color:var(--surface-highlight)]" [attr.aria-label]="kindLabel(item) + ' for ' + sessionName(item) + ' in ' + workspaceName(item)">
+                  <div role="listitem" class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 hover:bg-[color:var(--surface-highlight)]" [attr.aria-label]="kindLabel(item) + ' for ' + identityPhrase(item)">
                     <span class="absolute inset-y-3 left-0 w-[3px] rounded-r-full bg-state-need" aria-hidden="true"></span>
                     <div class="flex items-start gap-2">
                       <lucide-angular [img]="icon(item)" class="mt-0.5 size-4 shrink-0 text-state-need" aria-hidden="true" />
@@ -62,7 +62,7 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
                           [disabled]="!!store.disabledReason(item, action.id) || store.isSubmitting(item) || store.isStale(item)"
                           [attr.title]="store.disabledReason(item, action.id)"
                           [attr.aria-describedby]="store.disabledReason(item, action.id) ? 'bell-reason-' + item.key + '-' + action.id : store.isSubmitting(item) ? 'bell-pending-' + item.key : null"
-                          [attr.aria-label]="action.label + ' ' + kindLabel(item) + ' for ' + sessionName(item) + ' in ' + workspaceName(item)"
+                          [attr.aria-label]="action.label + ' ' + kindLabel(item) + ' for ' + identityPhrase(item)"
                           (click)="activate(item, action.id)">{{ action.label }}</button>
                       }
                     </div> }
@@ -79,11 +79,11 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
                 @for (item of store.recentNotices(); track item.key) {
                   <div role="listitem" class="notification-row surface-2 relative rounded-xl border border-[color:var(--surface-border)] shadow-[var(--elev-shadow)] p-3 pl-4 hover:bg-[color:var(--surface-highlight)]">
                     <span class="absolute inset-y-3 left-0 w-[3px] rounded-r-full bg-state-err" aria-hidden="true"></span>
-                    <div class="flex items-start gap-2"><lucide-angular [img]="icon(item)" class="mt-0.5 size-4 shrink-0 text-state-err" aria-hidden="true" /><div class="min-w-0 flex-1"><p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-base-content-muted">{{ kindLabel(item) }}</p><p class="mt-1 truncate text-sm font-semibold text-base-content" [attr.title]="sessionName(item)">{{ sessionName(item) }}</p><div class="flex min-w-0 items-center gap-1.5 text-xs text-base-content-muted">@if (item.provider) { <span class="truncate">{{ item.provider }}</span> }<span class="max-w-[11rem] truncate rounded-md border border-[color:var(--surface-border)] bg-base-200 px-1.5 py-0.5 text-[11px] text-base-content" [attr.title]="workspaceName(item)">{{ workspaceName(item) }}</span></div></div><button type="button" ptahButton variant="ghost" size="xs" class="size-11 shrink-0 p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" [attr.aria-label]="'Dismiss ' + kindLabel(item) + ' for ' + sessionName(item) + ' in ' + workspaceName(item)" (click)="store.dismissRecent(item.key)"><lucide-angular [img]="DismissIcon" class="size-4" /></button></div>
+                    <div class="flex items-start gap-2"><lucide-angular [img]="icon(item)" class="mt-0.5 size-4 shrink-0 text-state-err" aria-hidden="true" /><div class="min-w-0 flex-1"><p class="text-[11px] font-semibold uppercase tracking-[0.06em] text-base-content-muted">{{ kindLabel(item) }}</p><p class="mt-1 truncate text-sm font-semibold text-base-content" [attr.title]="sessionName(item)">{{ sessionName(item) }}</p><div class="flex min-w-0 items-center gap-1.5 text-xs text-base-content-muted">@if (item.provider) { <span class="truncate">{{ item.provider }}</span> }<span class="max-w-[11rem] truncate rounded-md border border-[color:var(--surface-border)] bg-base-200 px-1.5 py-0.5 text-[11px] text-base-content" [attr.title]="workspaceName(item)">{{ workspaceName(item) }}</span></div></div><button type="button" ptahButton variant="ghost" size="xs" class="size-11 shrink-0 p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" [attr.aria-label]="'Dismiss ' + kindLabel(item) + ' for ' + identityPhrase(item)" (click)="store.dismissRecent(item.key)"><lucide-angular [img]="DismissIcon" class="size-4" /></button></div>
                     @if (item.detail || ((item.kind === 'failure' || item.kind === 'warning') && item.context)) { <p class="mt-2 truncate text-xs text-base-content-muted" [attr.title]="item.detail || item.context">{{ item.detail || item.context }}</p> }
                     @if (item.kind === 'permission') {
                        <ptah-attention-permission-actions [item]="item" [busy]="store.isSubmitting(item) || store.isStale(item)" [unavailable]="store.unavailableFor(item)" (selected)="activate(item, $event.actionId, $event.reason)" />
-                    } @else if (item.actions.length) { <div class="mt-3 flex flex-wrap items-center gap-1.5">@for (action of item.actions; track action.id) { <button type="button" ptahButton variant="ghost" size="sm" class="min-h-11 disabled:opacity-100 disabled:bg-base-200 disabled:text-base-content-muted disabled:border-[color:var(--surface-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" [disabled]="!!store.disabledReason(item, action.id) || store.isSubmitting(item) || store.isStale(item)" [attr.title]="store.disabledReason(item, action.id)" [attr.aria-describedby]="store.disabledReason(item, action.id) ? 'bell-reason-' + item.key + '-' + action.id : store.isSubmitting(item) ? 'bell-pending-' + item.key : null" [attr.aria-label]="action.label + ' ' + kindLabel(item) + ' for ' + sessionName(item) + ' in ' + workspaceName(item)" (click)="activate(item, action.id)">{{ action.label }}</button> }</div> }
+                    } @else if (item.actions.length) { <div class="mt-3 flex flex-wrap items-center gap-1.5">@for (action of item.actions; track action.id) { <button type="button" ptahButton variant="ghost" size="sm" class="min-h-11 disabled:opacity-100 disabled:bg-base-200 disabled:text-base-content-muted disabled:border-[color:var(--surface-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" [disabled]="!!store.disabledReason(item, action.id) || store.isSubmitting(item) || store.isStale(item)" [attr.title]="store.disabledReason(item, action.id)" [attr.aria-describedby]="store.disabledReason(item, action.id) ? 'bell-reason-' + item.key + '-' + action.id : store.isSubmitting(item) ? 'bell-pending-' + item.key : null" [attr.aria-label]="action.label + ' ' + kindLabel(item) + ' for ' + identityPhrase(item)" (click)="activate(item, action.id)">{{ action.label }}</button> }</div> }
                     @for (action of item.actions; track action.id) { @if (store.disabledReason(item, action.id); as reason) { <p [id]="'bell-reason-' + item.key + '-' + action.id" class="text-xs text-base-content-muted">{{ reason }}</p> } }
                     @if (store.isSubmitting(item)) { <p [id]="'bell-pending-' + item.key" class="text-xs text-base-content-muted">Submitting...</p> }
                     @if (store.status(item)) { <p role="status" class="text-xs text-base-content-muted">{{ store.status(item) }}</p> }
@@ -132,6 +132,17 @@ export class NotificationCenterComponent {
 
   protected workspaceName(item: AttentionItem): string {
     return item.workspaceName && item.workspaceName !== 'Unknown workspace' ? item.workspaceName : 'Workspace unavailable';
+  }
+
+  /**
+   * The "who/where" phrase used in labels: `sessionName in workspaceName`,
+   * except for a `git` notice, where `sessionName` already IS the workspace
+   * name (see {@link sessionName}) — stating it twice read as "for
+   * host-routing-hooks in host-routing-hooks" (issue #1602).
+   */
+  protected identityPhrase(item: AttentionItem): string {
+    const session = this.sessionName(item);
+    return item.source === 'git' ? session : `${session} in ${this.workspaceName(item)}`;
   }
 
   protected icon(item: AttentionItem): typeof ShieldQuestion {

@@ -539,6 +539,12 @@ export class GitStatusService implements MessageHandler {
     const target = workspaceRoot ?? active;
     if (!target) return;
 
+    // Also reached by a watcher push (`handleMessage`), not only the RPC
+    // path above — a push carrying a healthy read is what proves this root
+    // recovered, so it must clear a stale timeout backoff the same way a
+    // successful on-demand read does.
+    this.noteTimeout(target, data.statusUnavailable ?? null);
+
     if (this.isActive(target)) {
       this.setSignals(nextSnapshot(data, this.currentSnapshot()));
       // Fresh data just arrived for the active workspace — stamp fetchedAt.
@@ -632,22 +638,32 @@ export class GitStatusService implements MessageHandler {
         { workspaceRoot: workspaceAtFetchTime },
         75_000,
       );
-      if (!isCurrent()) return;
 
       // Explicit null checks, not truthiness: the payload shape is what gates
       // the update, never the value of a field inside it.
-      if (
+      const hasUsableData =
         result.success &&
         result.data !== undefined &&
         result.data !== null &&
         result.data.branch !== undefined &&
         result.data.branch !== null &&
         result.data.files !== undefined &&
-        result.data.files !== null
-      ) {
+        result.data.files !== null;
+      const reason = hasUsableData
+        ? (result.data as GitInfoResult).statusUnavailable ?? null
+        : readFailureReason(result.success, result.error);
+      // Tracked for the root itself, independent of whether this is still
+      // the active workspace: the user may already have switched away, but
+      // a later switch back must still see this root's own last-known
+      // timeout, or it would immediately re-hammer the same stalled host
+      // (issue #1602).
+      this.noteTimeout(workspaceAtFetchTime, reason);
+
+      if (!isCurrent()) return;
+
+      if (hasUsableData) {
         this.unavailableRoots.delete(normalizeWorkspaceRoot(workspaceAtFetchTime));
-        this.noteTimeout(workspaceAtFetchTime, result.data.statusUnavailable);
-        this.applyGitInfo(result.data, workspaceAtFetchTime);
+        this.applyGitInfo(result.data as GitInfoResult, workspaceAtFetchTime);
       } else {
         // A refused root goes unread for the backoff window; a matching
         // watcher push still applies (it carries a read that succeeded).
@@ -657,14 +673,16 @@ export class GitStatusService implements MessageHandler {
             Date.now() + GitStatusService.UNAVAILABLE_ROOT_BACKOFF_MS,
           );
         }
-        const reason = readFailureReason(result.success, result.error);
-        this.noteTimeout(workspaceAtFetchTime, reason);
-        this.markReadFailed(reason);
+        // Not null here: `hasUsableData` is false in this branch, so
+        // `reason` was always assigned from `readFailureReason`, above.
+        this.markReadFailed(reason as GitStatusUnavailableReason);
       }
     } catch {
       // degradation-audit: reported - a thrown transport failure is published
       // through `staleReason` when last good data exists; without it the
       // service stays in its "no data" state rather than inventing a repo.
+      // Tracked for the root regardless of `isCurrent()`, same as above.
+      this.noteTimeout(workspaceAtFetchTime, 'error');
       if (isCurrent()) this.markReadFailed('error');
     } finally {
       if (generation === this.fetchGeneration) {

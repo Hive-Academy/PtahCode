@@ -966,6 +966,41 @@ describe('GitStatusService keeps last good data when status is unavailable (TASK
       expect(service.files()).toEqual(GOOD_FILES);
     });
 
+    it('still backs off a root whose timeout resolves only after the user switched away (#1602)', async () => {
+      await loadGood();
+      let finishA: (value: unknown) => void = () => undefined;
+      mockRpcCall.mockImplementationOnce(
+        () => new Promise((resolve) => (finishA = resolve)),
+      );
+      const pendingA = service.refresh();
+
+      mockRpcCall.mockResolvedValue(
+        rpcOk(gitInfo({ branch: { ...GOOD_BRANCH, branch: 'b-main' } })),
+      );
+      service.switchWorkspace('/ws/b');
+      await flush();
+
+      // A's own read times out only now, well after the user left it — the
+      // cache/signals are correctly discarded (see the previous test), but
+      // the root itself must still be remembered as having just timed out.
+      finishA({ success: false, error: 'RPC timeout: git:info' });
+      await pendingA;
+
+      // Past the cache-freshness window but still inside the timeout
+      // backoff: switching back to A must not spawn another `git:info`
+      // read, or it would immediately re-hammer the same stalled host that
+      // produced the late timeout in the first place.
+      const realNow = Date.now;
+      jest.spyOn(Date, 'now').mockReturnValue(realNow() + 6_000);
+      try {
+        mockRpcCall.mockClear();
+        service.switchWorkspace('/ws/a');
+        expect(mockRpcCall).not.toHaveBeenCalled();
+      } finally {
+        (Date.now as jest.Mock).mockRestore();
+      }
+    });
+
     it('discards a thrown failure superseded by a newer same-workspace read', async () => {
       await loadGood();
       let failOlder: (reason: unknown) => void = () => undefined;

@@ -128,6 +128,10 @@ describe('NotificationCenterComponent', () => {
     const row = (fixture.nativeElement as HTMLElement).querySelector('.notification-row');
     expect(row?.textContent).not.toContain('Session unavailable');
     expect(row?.querySelector('p[title="host-routing-hooks"]')?.textContent).toBe('host-routing-hooks');
+    // The dismiss label must not repeat the workspace name ("for X in X").
+    expect(row?.querySelector('button[aria-label]')?.getAttribute('aria-label')).toBe(
+      'Dismiss Git status is unavailable (git timed out) for host-routing-hooks',
+    );
   }));
 
   it('shows one All clear state without section headings or section empty messages', fakeAsync(() => {

@@ -49,22 +49,78 @@ Closes GitHub issue #1602.
    failures" test, which this change must not (and does not) break.
 2. `sessionName()` in both notification components now returns the workspace
    name for a `source: 'git'` item instead of the generic session fallback.
+   A new `identityPhrase()` helper collapses the "X in X" repeat this would
+   otherwise cause in every aria-label and the Dismiss button's label
+   (git has no session, so `sessionName` and `workspaceName` are now the
+   same string for it).
 
-## Not changed
+## Independent review (Codex CLI, before first push)
 
-`GitStatusAttentionService`'s existing "resolve the old workspace's notice on
-switch, recreate for the new one" behavior is left as is — it is covered by
-an existing passing test (`git-status-attention.service.spec.ts`: "resolves
-on recovery and on workspace change") and is a separate, intentional design
-choice, not the root cause of the repeated-toast symptom.
+Reviewed `HEAD` (commit 3ccc524403). Findings and disposition:
+
+- **Serious** — `git-status-attention.service.ts:43`. Switching away
+  resolves the notice; switching back re-publishes it as a brand-new
+  snackbar even when the backoff correctly skipped the RPC, so the toast
+  still visually re-pops on every switch back to a still-broken workspace.
+  **Not fixed in this PR.** `GitStatusAttentionService` only observes the
+  *active* workspace's signals, so it cannot know a backgrounded
+  workspace is still broken without an explicit per-workspace status API
+  from `GitStatusService` (none exists today) — a bigger, riskier change
+  to a service with two prior hardening passes (TASK_2026_576,
+  TASK_2026_855). It is also the exact behavior an existing, deliberately
+  written test enforces (`git-status-attention.service.spec.ts`: "resolves
+  on recovery and on workspace change"), so changing it is a product
+  decision, not a local code fix. The retry-storm fix above already
+  removes the part of this that mattered most — no new backend load, no
+  new timeout — so what is left is a cosmetic re-animation, not a
+  resource or correctness problem. Recorded here as a named follow-up
+  rather than silently dropped.
+- **Moderate** — `git-status.service.ts` (`fetchGitInfo`). The generation
+  guard discarded a late timeout for a root the user had already switched
+  away from, so `noteTimeout` never ran for it and a later switch back
+  would immediately re-fetch (defeating the backoff for exactly the
+  multi-worktree switch-storm scenario issue #1602 asks about). **Fixed**:
+  `noteTimeout` now runs unconditionally on every resolved/thrown result,
+  before the `isCurrent()` check; only the signal/cache update
+  (`applyGitInfo`/`markReadFailed`) stays gated on it. New test: "still
+  backs off a root whose timeout resolves only after the user switched
+  away (#1602)".
+- **Minor** — a healthy watcher push left a stale timeout marker in place
+  (it could suppress a switch re-fetch for up to 30 s after the root had
+  already recovered), and a thrown transport error didn't clear/set the
+  marker like a resolved one does. **Fixed**: `applyGitInfo` (reached by
+  both the RPC and the push path) now also calls `noteTimeout`, and the
+  `catch` branch of `fetchGitInfo` now does too.
+- **Minor** — the git-card aria-labels and Dismiss label read "for
+  host-routing-hooks in host-routing-hooks" once `sessionName` started
+  returning the workspace name. **Fixed**: added `identityPhrase()`,
+  used everywhere a label concatenated `sessionName + ' in ' +
+  workspaceName`; it collapses to just the workspace name for `source:
+  'git'`. Covered by new aria-label assertions in both component specs.
+
+No Blocking findings. All fixable findings addressed in this same round
+per the project's one-fix-round rule; the Serious finding's disposition
+is recorded above rather than silently skipped.
 
 ## Verification
 
 - `npm run verify -- --related -p @ptah-extension/git-ui,@ptah-extension/notification-center`
-  — 2 tasks succeeded (log: `.ptah/tmp/verify-related.log`).
+  — 2 tasks succeeded both before and after the review fix round (logs:
+  `.ptah/tmp/verify-related.log`, `.ptah/tmp/verify-related-2.log`).
 - `npm run verify -- -t lint,typecheck -p @ptah-extension/git-ui,@ptah-extension/notification-center`
-  — 4 tasks succeeded (log: `.ptah/tmp/verify-lint-typecheck.log`).
+  — 4 tasks succeeded both before and after the review fix round (logs:
+  `.ptah/tmp/verify-lint-typecheck.log`, `.ptah/tmp/verify-lint-typecheck-2.log`).
 - No Angular template changed; `typecheck-templates` not required.
 - Electron is the priority host; this fix is in shared libs the Electron
   renderer (`apps/ptah-extension-webview`) consumes. No visual/UI shape
-  change beyond the notice's primary-line text, covered by the new specs.
+  change beyond the notice's primary-line text and label wording, covered
+  by the new specs.
+
+## Follow-up (not in this PR)
+
+Toast still re-animates on switching back into a workspace whose git
+status is still unavailable (the Serious finding above). Would need
+`GitStatusService` to expose per-workspace status (not just the active
+one) so `GitStatusAttentionService` can tell "still the same known
+problem" apart from "newly discovered" without resolving the notice on
+every switch-away.
