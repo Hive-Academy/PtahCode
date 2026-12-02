@@ -1001,7 +1001,7 @@ html.ptah-vt-active .ptah-msg-enter {
   z-index: 1;
 }
 
-.cdk-overlay-backdrop.ptah-drawer-backdrop {
+.cdk-overlay-backdrop:is(.ptah-modal-backdrop, .ptah-drawer-backdrop) {
   background-color: rgb(0 0 0 / 60%);
   backdrop-filter: blur(2px);
 }
