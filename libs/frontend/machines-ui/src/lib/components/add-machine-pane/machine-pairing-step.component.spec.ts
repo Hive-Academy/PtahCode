@@ -194,6 +194,95 @@ describe('MachinePairingStepComponent', () => {
     expect(view.button('Pair and connect').disabled).toBe(false);
   });
 
+  it('marks every cell invalid and focuses the first once after manual pairing unlocks', () => {
+    const view = render();
+    view.click('Manual code');
+    view.paste('ab12-cd34');
+    view.click('Pair and connect');
+    view.set('pairing', true);
+    const first = view.cells()[0];
+    const focus = jest.spyOn(first, 'focus');
+    view.setResult({ status: 'code-rejected' });
+    expect(focus).not.toHaveBeenCalled();
+
+    view.set('pairing', false);
+    expect(view.root.querySelector('[role="alert"]')?.textContent).toContain(
+      'The code was not accepted.',
+    );
+    expect(
+      view.cells().map((cell) => cell.getAttribute('aria-invalid')),
+    ).toEqual(Array<string>(8).fill('true'));
+    expect(document.activeElement).toBe(first);
+
+    view.cells()[2].focus();
+    view.set('busy', true);
+    view.set('busy', false);
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears invalid marking when a cell is edited by typing or pasting', () => {
+    const view = render();
+    view.click('Manual code');
+    view.paste('ab12-cd34');
+    view.click('Pair and connect');
+    view.setResult({ status: 'code-rejected' });
+
+    const cell = view.cells()[2];
+    expect(cell.getAttribute('aria-invalid')).toBe('true');
+    cell.value = 'A';
+    cell.dispatchEvent(new Event('input', { bubbles: true }));
+    view.fixture.detectChanges();
+    expect(
+      view.cells().every((input) => !input.hasAttribute('aria-invalid')),
+    ).toBe(true);
+    expect(document.activeElement).toBe(view.cells()[3]);
+
+    view.paste('ab12-cd34');
+    view.click('Pair and connect');
+    view.setResult({ status: 'code-rejected' });
+    expect(document.activeElement).toBe(view.cells()[0]);
+    expect(cell.getAttribute('aria-invalid')).toBe('true');
+    view.paste('b', 2);
+    expect(
+      view.cells().every((input) => !input.hasAttribute('aria-invalid')),
+    ).toBe(true);
+  });
+
+  it('does not reapply invalid marking or focus from an earlier generation', () => {
+    const view = render();
+    view.click('Manual code');
+    view.paste('ab12-cd34');
+    view.click('Pair and connect');
+    view.setResult({ status: 'code-rejected' });
+    const first = view.cells()[0];
+    expect(first.getAttribute('aria-invalid')).toBe('true');
+    const focus = jest.spyOn(first, 'focus');
+
+    view.set('generation', 2);
+    expect(view.cells().every((cell) => !cell.hasAttribute('aria-invalid'))).toBe(
+      true,
+    );
+    view.paste('ab12-cd34');
+    view.click('Pair and connect');
+    view.set('pairing', true);
+    view.set('pairing', false);
+    expect(view.cells().every((cell) => !cell.hasAttribute('aria-invalid'))).toBe(
+      true,
+    );
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it('leaves manual cells valid after SSH pairing returns a code rejection', () => {
+    const view = render();
+    view.click('Pair automatically via SSH');
+    view.setResult({ status: 'code-rejected' });
+    view.click('Manual code');
+    expect(view.cells().every((cell) => !cell.hasAttribute('aria-invalid'))).toBe(
+      true,
+    );
+    expect(document.activeElement).not.toBe(view.cells()[0]);
+  });
+
   it('offers manual fallback when the operator is unavailable before or during SSH enrollment', () => {
     const view = render();
     view.click('Pair automatically via SSH');

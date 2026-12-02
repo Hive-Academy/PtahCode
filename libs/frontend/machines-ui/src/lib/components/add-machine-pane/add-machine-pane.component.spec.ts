@@ -464,6 +464,10 @@ describe('AddMachinePaneComponent', () => {
     expect(
       cells(fixture).every((cell) => cell.value === '' && !cell.disabled),
     ).toBe(true);
+    expect(
+      cells(fixture).every((cell) => cell.getAttribute('aria-invalid') === 'true'),
+    ).toBe(true);
+    expect(document.activeElement).toBe(cells(fixture)[0]);
   });
 
   it('pair automatically via SSH needs no code and shows the SSH message with its attempts count', async () => {

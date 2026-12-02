@@ -431,6 +431,7 @@ export class MachinePairingStepComponent {
     viewChildren<ElementRef<HTMLInputElement>>('codeCell');
   private readonly storageResult =
     viewChild.required<ElementRef<HTMLElement>>('storageResult');
+  private lastFocusedCodeRejection: PairingResult | null = null;
 
   protected readonly method = linkedSignal(() =>
     this.operatorAvailable() ? 'ssh' : 'code',
@@ -451,9 +452,26 @@ export class MachinePairingStepComponent {
     source: this.generation,
     computation: (): string | null => null,
   });
-  protected readonly codeInvalid = linkedSignal({
+  private readonly manualSubmission = linkedSignal({
     source: this.generation,
-    computation: () => false,
+    computation: (): { priorResult: PairingResult | null } | null => null,
+  });
+  private readonly manualCodeRejection = computed(() => {
+    const submission = this.manualSubmission();
+    const result = this.result();
+    // The store retains its previous result while a new request is pending.
+    return submission &&
+      result?.status === 'code-rejected' &&
+      result !== submission.priorResult
+      ? result
+      : null;
+  });
+  protected readonly codeInvalid = linkedSignal({
+    source: () => ({
+      generation: this.generation(),
+      rejection: this.manualCodeRejection(),
+    }),
+    computation: ({ rejection }) => rejection !== null,
   });
   protected readonly acknowledged = linkedSignal({
     source: () =>
@@ -537,6 +555,22 @@ export class MachinePairingStepComponent {
         this.storageResult().nativeElement.focus();
       }
     });
+    afterRenderEffect(() => {
+      const rejection = this.manualCodeRejection();
+      if (
+        !rejection ||
+        rejection === this.lastFocusedCodeRejection ||
+        this.locked() ||
+        !this.codeInvalid()
+      ) {
+        return;
+      }
+      const firstCell = this.codeCells()[0]?.nativeElement;
+      if (firstCell) {
+        this.lastFocusedCodeRejection = rejection;
+        firstCell.focus();
+      }
+    });
   }
 
   protected selectMethod(id: string): void {
@@ -560,6 +594,7 @@ export class MachinePairingStepComponent {
       this.storage()?.decision === 'acknowledgement-required' &&
       this.acknowledged();
     if (method === 'ssh') {
+      this.manualSubmission.set(null);
       this.enrollRequested.emit({ method, acknowledgePlaintext });
       return;
     }
@@ -572,6 +607,7 @@ export class MachinePairingStepComponent {
       this.focusCell(this.firstEmptyCell());
       return;
     }
+    this.manualSubmission.set({ priorResult: this.result() });
     this.codeError.set(null);
     this.codeInvalid.set(false);
     const empty = this.cells().map(() => '');
@@ -656,6 +692,7 @@ export class MachinePairingStepComponent {
       next[index++] = char;
     }
     this.cells.set(next);
+    this.codeInvalid.set(false);
     this.syncCellValues(next);
     this.focusCell(Math.min(index, PAIRING_CODE_LENGTH - 1));
   }
