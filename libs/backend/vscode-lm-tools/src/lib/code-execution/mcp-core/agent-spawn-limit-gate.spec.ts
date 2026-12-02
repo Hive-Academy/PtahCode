@@ -192,12 +192,12 @@ describe('laneBlock', () => {
     expect(laneBlock(malformed, NOW)).toBeUndefined();
   });
 
-  it('blocks a fresh 100 % window the engine files as near limit', () => {
-    expect(FULL.state.state).toBe('near-limit');
+  it('blocks a fresh 100 % window the engine files as at limit', () => {
+    expect(FULL.state.state).toBe('at-limit');
     expect(laneBlock(FULL, NOW)).toEqual({
-      kind: 'full-window',
+      kind: 'window',
       resetsAt: NOW + 2 * HOUR,
-      detail: '5-hour session 100%',
+      detail: '5-hour session limit reached',
     });
   });
 
@@ -376,7 +376,7 @@ describe('limit column for gate-only blocks', () => {
 
   it('shows a fresh 100 % window as at limit with its reset', () => {
     expect(formatLimitColumn(FULL, NOW)).toBe(
-      'AT LIMIT (5-hour session 100%, resets 2026-10-03 14:00 UTC)',
+      'AT LIMIT (5-hour session, resets 2026-10-03 14:00 UTC)',
     );
   });
 
