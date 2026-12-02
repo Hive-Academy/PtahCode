@@ -1754,7 +1754,8 @@ describe('SessionSpawnerService.start — success', () => {
       writableRoot: WORKTREE,
       denyWindowMs: 30_000,
       ownerLabel: 'child session parser fix',
-      childLabel: 'parser fix',
+      parentRoutingId: PARENT,
+      childLabel: `parser fix (${BRANCH})`,
     });
     expect(h.registrar.retainRoot).toHaveBeenCalledWith(WORKTREE);
 
@@ -1939,6 +1940,8 @@ describe('SessionSpawnerService — settle and completion push', () => {
       turn: 1,
       status: 'completed',
       completedAt: new Date(1000).toISOString(),
+      // Send-time cause lookup (TASK_2026_2378 D16).
+      latestCause: expect.any(Function),
     });
     const status = h.spawner.status({ callerSessionId: PARENT });
     expect(status).toMatchObject({
@@ -2264,7 +2267,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
       });
     });
 
-    it('keeps the result outcome when a stale Stop for the same turn lands after it', async () => {
+    // Covers pre-correlated turn ids only: the Stop carries the same turn id
+    // as the result. Live hook/result ordering is decision D17.
+    it('keeps the result outcome when a stale Stop for the same pre-correlated turn id lands after it', async () => {
       const h = makeHarness();
       const child = await h.startChild();
       realEnvelopes(h);
@@ -2540,6 +2545,34 @@ describe('SessionSpawnerService — settle and completion push', () => {
       gates[2]();
       await flush();
       await flush();
+
+      // [review-codex-7.md finding 2] Once every delivery has landed, later
+      // turns must reclaim turn 1's entry. Turn 1's cause correction replaced
+      // the entry by spread while its delivery ran; a per-object pending flag
+      // stayed `true` on the copy and kept the entry alive forever (D15).
+      h.turnEnded(child.childSessionId, { timestamp: 4, turnRevision: 4 });
+      await flush();
+      gates[3]();
+      await flush();
+      await flush();
+      h.turnEnded(child.childSessionId, { timestamp: 5, turnRevision: 5 });
+      await flush();
+      gates[4]();
+      await flush();
+      await flush();
+      expect(calls).toBe(5);
+
+      // No public surface exposes the per-turn map; this local peek is the
+      // only way to observe that the entry was reclaimed.
+      const internals = h.spawner as unknown as {
+        runtimes: Map<string, { settledTurns: Map<number, unknown> }>;
+      };
+      const settledTurns = internals.runtimes.get(
+        child.childSessionId,
+      )?.settledTurns;
+      expect(settledTurns).toBeDefined();
+      expect(settledTurns?.has(1)).toBe(false);
+      expect(settledTurns?.has(5)).toBe(true);
     });
 
     it('[review-codex-4.md finding 2] a held failure corrected before delivery lands still renders the corrected cause', async () => {

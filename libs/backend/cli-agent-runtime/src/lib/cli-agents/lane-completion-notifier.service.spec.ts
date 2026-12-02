@@ -21,7 +21,12 @@ import {
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
-import { AgentId, parseLaneEnvelope, type AgentProcessInfo } from '@ptah-extension/shared';
+import {
+  AgentId,
+  parseLaneEnvelope,
+  type AgentProcessInfo,
+  type SessionEndCause,
+} from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IFileSystemProvider } from '@ptah-extension/platform-core';
 import type { SessionUsageSink } from '@ptah-extension/agent-sdk';
@@ -1543,6 +1548,50 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
           from: `ptah-session:${CHILD}`,
           name: 'session · auth-fix',
         },
+      });
+    });
+
+    it('[review-codex-7.md finding 4] sends the cause that became authoritative while the send waited', async () => {
+      const h = createHarness();
+      let releaseLineage: (() => void) | undefined;
+      const lineageGate = new Promise<void>((resolve) => {
+        releaseLineage = resolve;
+      });
+      // The parent lineage read is the await right before the send.
+      const handoffs = {
+        records: () => lineageGate.then(() => []),
+      } as never;
+      const adapter = {
+        isSessionActive: h.isSessionActive,
+        sendMessageToSession: h.sendMessageToSession,
+      } as never;
+      const notifier = new LaneCompletionNotifier(h.logger,
+        { exists: h.exists, stat: h.stat } as never, adapter, () => null,
+        null, () => null, null, handoffs);
+      let current: SessionEndCause = 'provider-error';
+
+      const pending = notifier.signalSessionChild(
+        subject(),
+        settle({
+          status: 'failed',
+          cause: 'provider-error',
+          latestCause: () => current,
+        }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.sendMessageToSession).not.toHaveBeenCalled();
+      // The turn's own result refines the cause while the send waits (D16).
+      current = 'max-turns';
+      releaseLineage?.();
+      const result = await pending;
+
+      expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+      const sent = h.sendMessageToSession.mock.calls[0][1];
+      expect(sent).toContain('Cause: max-turns.');
+      expect(sent).not.toContain('provider-error');
+      expect(result).toMatchObject({
+        delivered: true,
+        envelope: { cause: 'max-turns' },
       });
     });
 

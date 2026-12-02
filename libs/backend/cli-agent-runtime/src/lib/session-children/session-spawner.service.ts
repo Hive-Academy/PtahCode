@@ -212,18 +212,14 @@ interface SettledTurn {
   /** The outcome currently authoritative for the turn. */
   readonly status: SessionChildSettle['status'];
   readonly cause?: SessionEndCause;
-  /** The delivery in flight or landed for the turn; a correction chains after it. */
-  readonly delivery?: Promise<void>;
   /**
-   * True while `delivery` has not yet resolved. Mutated in place (not
-   * replaced via `.set()`) by the `.finally()` attached where `delivery` is
-   * created, so the age-based prune below always reads the current value
-   * through the SAME object the map holds (TASK_2026_2378 D13,
-   * review-codex-4.md finding 1: pruning by turn age alone could delete an
-   * entry whose authoritative correction was still waiting on a suspended
-   * notifier call, stranding that correction with nothing left to write).
+   * The delivery in flight or landed for the turn; a correction chains after
+   * it. Whether it is still pending is tracked per promise in
+   * `SessionSpawnerService.pendingDeliveries`, not on this object, because
+   * entries are replaced by spread while the delivery runs (TASK_2026_2378
+   * D15).
    */
-  deliveryPending: boolean;
+  readonly delivery?: Promise<void>;
 }
 
 /** Per-child state that is not part of the serialisable record. */
@@ -380,6 +376,8 @@ interface StartEligibilityPass {
 @injectable()
 export class SessionSpawnerService implements ISessionSpawner {
   private readonly runtimes = new Map<string, ChildRuntime>();
+  /** `SettledTurn.delivery` promises that have not settled yet. */
+  private readonly pendingDeliveries = new WeakSet<Promise<void>>();
   private readonly retiring = new Set<string>();
   /** The start promise of each pending (`starting`) child id. */
   private readonly pendingStarts = new Map<
@@ -1273,7 +1271,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     const runtime: ChildRuntime = {
       lineageId: childTabId,
       worktree,
-      policy: this.policyFor(guard.settings, label, worktree.worktreePath),
+      policy: this.policyFor(
+        guard.settings,
+        label,
+        worktree.worktreePath,
+        guard.caller,
+        branch,
+      ),
       settings: guard.settings,
       permissionLevel: guard.permissionLevel,
       model: resolvedModel,
@@ -2736,12 +2740,9 @@ export class SessionSpawnerService implements ISessionSpawner {
           status,
           ...(cause ? { cause } : {}),
           delivery,
-          deliveryPending: true,
         };
         runtime.settledTurns.set(matchedTurn, entry);
-        void delivery.finally(() => {
-          entry.deliveryPending = false;
-        });
+        this.trackDelivery(delivery);
         await delivery;
         return;
       }
@@ -2781,21 +2782,21 @@ export class SessionSpawnerService implements ISessionSpawner {
         status,
         ...(cause ? { cause } : {}),
         delivery,
-        deliveryPending: true,
       };
       runtime.settledTurns.set(turn, entry);
-      void delivery.finally(() => {
-        entry.deliveryPending = false;
-      });
-      // Keep the current turn and the immediately-previous one, same as
-      // before — except never evict an entry whose delivery has not yet
-      // resolved (TASK_2026_2378 D13, review-codex-4.md finding 1): turn 3
-      // starting must not discard turn 1's still-pending authoritative
-      // correction just because it is now 2 turns old. Once that delivery
-      // resolves, the next settle call's prune sees `deliveryPending: false`
-      // and evicts it normally, so the map still cannot grow unbounded.
+      this.trackDelivery(delivery);
+      // Keep the current turn and the immediately-previous one, and never
+      // evict an entry whose delivery has not resolved yet (TASK_2026_2378
+      // D13): its pending correction still needs the entry. Pending state is
+      // read from the promise, so an entry replaced by spread while its
+      // delivery ran is still reclaimed once that delivery resolves (D15).
       for (const [key, st] of runtime.settledTurns) {
-        if (key < turn - 1 && !st.deliveryPending) runtime.settledTurns.delete(key);
+        if (
+          key < turn - 1 &&
+          !(st.delivery && this.pendingDeliveries.has(st.delivery))
+        ) {
+          runtime.settledTurns.delete(key);
+        }
       }
     }
     await delivery;
@@ -2806,6 +2807,16 @@ export class SessionSpawnerService implements ISessionSpawner {
    * settled `turn`. `correction` re-signals a turn the parent already heard
    * about with a different outcome (TASK_2026_2378 D10).
    */
+  private trackDelivery(delivery: Promise<void>): void {
+    this.pendingDeliveries.add(delivery);
+    // Both outcomes clear the mark; `settle` awaits `delivery` and owns any
+    // rejection.
+    void delivery.then(
+      () => this.pendingDeliveries.delete(delivery),
+      () => this.pendingDeliveries.delete(delivery),
+    );
+  }
+
   private async deliverSettle(
     childSessionId: string,
     turn: number,
@@ -2864,6 +2875,12 @@ export class SessionSpawnerService implements ISessionSpawner {
           status,
           completedAt: new Date(timestampMs).toISOString(),
           ...(cause ? { cause } : {}),
+          latestCause: () => {
+            const settled = this.runtimes
+              .get(childSessionId)
+              ?.settledTurns.get(turn);
+            return settled?.status === status ? settled.cause : undefined;
+          },
           ...(correction ? { correction: true } : {}),
         },
       );
@@ -3538,13 +3555,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     settings: SessionChildSettings,
     label: string,
     worktreePath: string,
+    parentRoutingId: string,
+    branch: string,
   ): UnattendedSessionPolicy {
     return {
       bashAllowlist: settings.bashAllowlist,
       writableRoot: worktreePath,
       denyWindowMs: settings.permissionDenyWindowMs,
       ownerLabel: `child session ${label}`,
-      childLabel: label,
+      parentRoutingId,
+      childLabel: `${label} (${branch})`,
     };
   }
 
@@ -3892,7 +3912,13 @@ export class SessionSpawnerService implements ISessionSpawner {
       permissionLevel: runtime.permissionLevel,
       model: runtime.model,
       effort: runtime.effort,
-      policy: this.policyFor(settings, successor.label, successor.worktreePath),
+      policy: this.policyFor(
+        settings,
+        successor.label,
+        successor.worktreePath,
+        successor.parentSessionId,
+        successor.branch,
+      ),
       stopping: false,
       capReached: false,
       succeeding: false,

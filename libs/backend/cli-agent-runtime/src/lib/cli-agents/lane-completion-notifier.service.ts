@@ -263,6 +263,12 @@ function sessionChildNextAction(verdict: LaneCompletionVerdict): string {
  * deliverable checks are passed in, so a held completion is rendered exactly
  * as it would have been delivered.
  */
+/** `settle` with the cause that is authoritative now (TASK_2026_2378 D16). */
+function withLatestCause(settle: SessionChildSettle): SessionChildSettle {
+  const latest = settle.latestCause?.();
+  return latest && latest !== settle.cause ? { ...settle, cause: latest } : settle;
+}
+
 export function buildSessionChildCompletionEnvelope(
   subject: SessionChildCompletionSubject,
   settle: SessionChildSettle,
@@ -1127,9 +1133,9 @@ export class LaneCompletionNotifier {
         writtenAfterSpawn: false,
       }));
     }
-    const envelope = buildSessionChildCompletionEnvelope(
+    let envelope = buildSessionChildCompletionEnvelope(
       subject,
-      settle,
+      withLatestCause(settle),
       checks,
     );
 
@@ -1160,6 +1166,10 @@ export class LaneCompletionNotifier {
       });
     }
 
+    const final = withLatestCause(settle);
+    if (final.cause !== envelope.cause) {
+      envelope = buildSessionChildCompletionEnvelope(subject, final, checks);
+    }
     try {
       await adapter.sendMessageToSession(parentSessionId, envelope.text, {
         origin: {

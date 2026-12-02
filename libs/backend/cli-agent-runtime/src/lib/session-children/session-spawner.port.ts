@@ -511,6 +511,13 @@ export interface SessionChildSettle {
   /** Why the turn ended, when known (e.g. `max-turns`). */
   readonly cause?: SessionEndCause;
   /**
+   * The cause that is authoritative for this turn at the moment of the call,
+   * when it can change while the signal is being built (TASK_2026_2378 D16:
+   * the query's `result` can refine a hook's cause during the notifier's
+   * awaits). The notifier reads it right before it renders and sends.
+   */
+  readonly latestCause?: () => SessionEndCause | undefined;
+  /**
    * A corrective re-signal of a turn that was already signalled with a
    * different outcome (TASK_2026_2378 D10). It has its own once-per-turn
    * dedupe key, so it is not swallowed as `already-signalled`.
