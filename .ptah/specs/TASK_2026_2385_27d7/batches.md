@@ -22,7 +22,7 @@
 | # | Batch | Shape | Weight | Write files | Nx projects | State | Depends on | Parallel-safe |
 | - | --- | --- | ---: | ---: | - | - | - | - |
 | 1 | 0083 close-out learning migration | mechanical | 3.4k | 3 | persistence-sqlite | COMPLETE cd89612242 (codex 6443af32; BOM stripped by orchestrator) | — | no (registry) |
-| 2 | C1 close-out identity, wait write, store contract | contract + logic | 32.5k | 6 | task-end-hook | IN_PROGRESS | 1 | no (registry) |
+| 2 | C1 close-out identity, wait write, store contract | contract + logic | 32.5k | 6 | task-end-hook | COMPLETE (codex 539ff772) | 1 | no (registry) |
 | 3 | C1 manual conflict and status surfaces | contract + logic | 4.5k | 2 | vscode-lm-tools | PENDING | 2 | with 4 |
 | 4 | C2 scan, detector main root, reconciler learning wait | logic | 21k | 6 | task-end-hook | PENDING | 2 | with 3 |
 | 5 | C2 activation wiring | logic | 7.5k | 3 | ptah-electron, task-end-hook | PENDING | 4 | no (2 projects) |

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { Logger } from '@ptah-extension/vscode-core';
-import type { ITaskCloseOutStore, CloseOutIdentity, CloseOutRunRecord,
+import type { ITaskCloseOutStore, CloseOutIdentity, CloseOutLookup, CloseOutRunRecord,
   CloseOutStep, CloseOutStepState } from '../persistence/task-end-store.interface';
 import type { CurationPort } from '../ports/curation.port';
 import type { HarvestPort } from '../ports/harvest.port';
@@ -14,17 +14,39 @@ const input = { repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
 const logger = (): Logger => {
   const value = Object.create(Logger.prototype) as Logger;
   value.error = jest.fn();
+  value.warn = jest.fn();
   return value;
 };
 
 class Store implements ITaskCloseOutStore {
   private record: CloseOutRunRecord | null = null;
   mergedTaskIds(): ReadonlySet<string> { return new Set(this.record ? [this.record.taskId] : []); }
-  getOrCreateCloseOut(identity: CloseOutIdentity): CloseOutRunRecord {
-    this.record ??= { ...identity, runId: 'run-1', steps:
+  getOrCreateCloseOut(identity: CloseOutIdentity): CloseOutLookup {
+    this.record ??= { ...identity, runId: 'run-1', identityConflict: null, steps:
       (['memory', 'learning', 'worktree', 'branch'] as const).map((step) =>
-        ({ step, state: 'pending', reason: null, attempts: 0 })) };
-    return this.record;
+        ({ step, state: 'pending', reason: null, attempts: 0, waits: 0, detail: null })) };
+    const fields = (['prUrl', 'mainRoot'] as const)
+      .filter((field) => this.record?.[field] !== identity[field]);
+    if (fields.length > 0) {
+      const record = this.record;
+      this.record = { ...record, identityConflict: {
+        observedAt: 1,
+        fields: fields.map((field) => ({ field, stored: record[field], incoming: identity[field] })),
+      } };
+      return { kind: 'conflict', record: this.record, fields };
+    }
+    this.clearIdentityConflict();
+    return { kind: 'run', record: this.record };
+  }
+  clearIdentityConflict(): boolean {
+    if (!this.record?.identityConflict) return false;
+    this.record = { ...this.record, identityConflict: null };
+    return true;
+  }
+  listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[] {
+    return this.record?.repoId === repoId &&
+      this.record.steps.some(({ state }) => state === 'pending' || state === 'running')
+      ? [this.record] : [];
   }
   getCloseOut(): CloseOutRunRecord | null { return this.record; }
   getCloseOutForTask(): CloseOutRunRecord | null { return this.record; }
@@ -32,19 +54,68 @@ class Store implements ITaskCloseOutStore {
     this.change(step, 'running', null, true);
   }
   finishCloseOutStep(_runId: string, step: CloseOutStep,
-    state: Exclude<CloseOutStepState, 'pending' | 'running'>, reason: string | null): void {
-    this.change(step, state, reason, false);
+    state: Exclude<CloseOutStepState, 'pending' | 'running'>, reason: string | null,
+    detail: string | null = null): void {
+    this.change(step, state, reason, false, detail);
+  }
+  deferCloseOutStep(_runId: string, step: CloseOutStep, reason: string, detail: string | null = null): void {
+    const entry = this.record?.steps.find((item) => item.step === step);
+    if (!entry || !['pending', 'failed', 'refused'].includes(entry.state)) {
+      throw new Error('close-out step unavailable');
+    }
+    this.change(step, 'pending', reason, false, detail, 1);
   }
   private change(step: CloseOutStep, state: CloseOutStepState,
-    reason: string | null, increment: boolean): void {
+    reason: string | null, increment: boolean, detail?: string | null, waits = 0): void {
     if (!this.record) throw new Error('no run');
     this.record = { ...this.record, steps: this.record.steps.map((entry) =>
       entry.step === step ? { ...entry, state, reason,
-        attempts: entry.attempts + Number(increment) } : entry) };
+        attempts: entry.attempts + Number(increment), waits: entry.waits + waits,
+        detail: detail === undefined ? entry.detail : detail } : entry) };
   }
 }
 
 describe('TaskCloseOutService', () => {
+  it('refuses conflicting observations, logs their fields once and joins active stored work', async () => {
+    const store = new Store();
+    store.getOrCreateCloseOut(input);
+    const log = logger();
+    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested' });
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
+      { harvestTask }, { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(),
+        deleteBranch: jest.fn() }, log);
+    const conflicting = { ...input, mainRoot: '/other', prUrl: 'https://example.com/pull/12' };
+    expect(service.start(conflicting)).toMatchObject({
+      kind: 'conflict', fields: ['prUrl', 'mainRoot'],
+    });
+    await expect(service.run(conflicting)).resolves.toMatchObject({ mainRoot: input.mainRoot });
+    expect(harvestTask).not.toHaveBeenCalled();
+    const active = service.run(input);
+    const joined = service.run(conflicting);
+    expect(await joined).toEqual(await active);
+    expect(harvestTask).toHaveBeenCalledTimes(1);
+    expect(harvestTask).toHaveBeenCalledWith(input.mainRoot, input.taskId);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      '[task-close-out] identity conflict for TASK_2026_001 PR #12 (prUrl, mainRoot)',
+    );
+  });
+
+  it('validates task IDs and propagates storage errors', async () => {
+    const store = new Store();
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(), deleteBranch: jest.fn() }, logger());
+    for (const taskId of ['TASK_2026_1', 'task_2026_001']) {
+      expect(() => service.start({ ...input, taskId })).toThrow();
+    }
+    await expect(service.run({ ...input, taskId: 'TASK_2026_2385_27d7' }))
+      .resolves.toMatchObject({ taskId: 'TASK_2026_2385_27d7' });
+    jest.spyOn(store, 'getOrCreateCloseOut').mockImplementation(() => {
+      throw new Error('storage failed');
+    });
+    expect(() => service.start(input)).toThrow('storage failed');
+  });
   it('retries not-completed learning on a later automatic run', async () => {
     const store = new Store();
     const harvest = { harvestTask: jest.fn()
@@ -94,11 +165,14 @@ describe('TaskCloseOutService', () => {
     expect(pending.steps.find((step) => step.step === 'worktree')).toMatchObject({
       state: 'refused', reason: 'pending-user-approval' });
     expect(cleanup.removeWorktree).not.toHaveBeenCalled();
-    const done = await service.run({ ...input, autoRemoveMergedWorktreeAndBranch: true });
+    const done = await service.run({ ...input, worktreePath: '/drifted', branch: 'drifted',
+      autoRemoveMergedWorktreeAndBranch: true });
     expect(done.runId).toBe(pending.runId);
     expect(done.steps.map((step) => step.state)).toEqual(['skipped', 'ok', 'ok', 'ok']);
     expect(harvest.harvestTask).toHaveBeenCalledTimes(1);
     expect(cleanup.inspectTaskWorktree).toHaveBeenCalledTimes(2);
+    expect(cleanup.inspectTaskWorktree).toHaveBeenCalledWith(input.mainRoot, input.worktreePath, input.branch);
+    expect(cleanup.deleteBranch).toHaveBeenCalledWith(input.mainRoot, input.branch);
   });
 
   it('does not delete a branch after worktree refusal', async () => {

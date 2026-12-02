@@ -27,6 +27,11 @@ const POLICY: TaskEndRunPolicy = {
   queueCap: 10,
 };
 const T0 = 1_700_000_000_000;
+const closeOutIdentity = {
+  repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
+  prUrl: 'https://github.com/example/repo/pull/12', mainRoot: '/repo',
+  worktreePath: '/repo/task', branch: 'task',
+};
 
 const observe = (
   status: TaskStatus,
@@ -117,11 +122,8 @@ describe('SqliteTaskEndStore', () => {
 
   it('joins one task/PR close-out and persists independent step checkpoints', () => {
     const store = h.store();
-    const identity = { repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
-      prUrl: 'https://github.com/example/repo/pull/12', mainRoot: '/repo',
-      worktreePath: '/repo/task', branch: 'task' };
-    const first = store.getOrCreateCloseOut(identity);
-    expect(store.getOrCreateCloseOut(identity).runId).toBe(first.runId);
+    const { record: first } = store.getOrCreateCloseOut(closeOutIdentity);
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record.runId).toBe(first.runId);
     store.startCloseOutStep(first.runId, 'memory');
     store.finishCloseOutStep(first.runId, 'memory', 'ok', null);
     store.startCloseOutStep(first.runId, 'learning');
@@ -131,6 +133,105 @@ describe('SqliteTaskEndStore', () => {
     expect(restarted?.steps.find((step) => step.step === 'learning')).toMatchObject({ state: 'failed', attempts: 1 });
     h.store().startCloseOutStep(first.runId, 'learning');
     expect(store.getCloseOut(first.runId)?.steps.find((step) => step.step === 'learning')?.attempts).toBe(2);
+  });
+
+  it('keeps stored identity across canonical roots and worktree drift', () => {
+    const store = h.store();
+    const identity = process.platform === 'win32'
+      ? { ...closeOutIdentity, mainRoot: 'C:/repo' } : closeOutIdentity;
+    const variant = process.platform === 'win32' ? 'c:\\repo\\' : '/repo/';
+    const first = store.getOrCreateCloseOut(identity);
+    expect(store.getOrCreateCloseOut({
+      ...identity, mainRoot: variant, worktreePath: '/other-worktree', branch: 'other',
+    })).toEqual(first);
+    expect(store.getOrCreateCloseOut({
+      ...identity, repoId: 'other',
+    }).record.runId).not.toBe(first.record.runId);
+  });
+
+  it.each([
+    ['prUrl', 'https://example.com/pull/12'],
+    ['mainRoot', '/other-root'],
+  ] as const)('persists a %s conflict and clears it on a matching observation', (field, incoming) => {
+    const store = h.store();
+    const { record: first } = store.getOrCreateCloseOut(closeOutIdentity);
+    const conflict = store.getOrCreateCloseOut({ ...closeOutIdentity, [field]: incoming });
+    expect(conflict).toMatchObject({
+      kind: 'conflict', fields: [field],
+      record: { runId: first.runId, mainRoot: first.mainRoot, prUrl: first.prUrl },
+    });
+    expect(store.getCloseOut(first.runId)?.identityConflict).toEqual({
+      fields: [{ field, stored: closeOutIdentity[field], incoming }], observedAt: T0,
+    });
+    store.startCloseOutStep(first.runId, 'learning');
+    expect(store.getOrCreateCloseOut(closeOutIdentity)).toMatchObject({
+      kind: 'run', record: { runId: first.runId, identityConflict: null },
+    });
+    expect(store.clearIdentityConflict(first.runId)).toBe(false);
+    store.getOrCreateCloseOut({ ...closeOutIdentity, [field]: incoming });
+    expect(store.clearIdentityConflict(first.runId)).toBe(true);
+  });
+
+  it('enriches a synthetic worktree once and resets only no-task-worktree cleanup refusals', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main',
+    });
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'no-task-worktree');
+    store.startCloseOutStep(runId, 'branch');
+    store.finishCloseOutStep(runId, 'branch', 'ok', null);
+    store.startCloseOutStep(runId, 'learning');
+    store.finishCloseOutStep(runId, 'learning', 'refused', 'no-task-worktree');
+    store.getOrCreateCloseOut({ ...closeOutIdentity, mainRoot: '/other' });
+    const enriched = store.getOrCreateCloseOut(closeOutIdentity);
+    expect(enriched).toMatchObject({
+      kind: 'run', record: { ...closeOutIdentity, runId, identityConflict: null },
+    });
+    expect(enriched.record.steps).toEqual([
+      { step: 'memory', state: 'pending', reason: null, attempts: 0, waits: 0, detail: null },
+      { step: 'learning', state: 'refused', reason: 'no-task-worktree', attempts: 1, waits: 0, detail: null },
+      { step: 'worktree', state: 'pending', reason: null, attempts: 1, waits: 0, detail: null },
+      { step: 'branch', state: 'ok', reason: null, attempts: 1, waits: 0, detail: null },
+    ]);
+    expect(store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/third', branch: 'third',
+    })).toEqual(enriched);
+  });
+
+  it('defers without charging attempts and lists only runs with pending or running steps', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+    const unavailable = 'close-out step unavailable';
+    for (let wait = 0; wait < 6; wait++) {
+      store.deferCloseOutStep(runId, 'learning', 'awaiting-main-update');
+    }
+    expect(store.getCloseOut(runId)?.steps[1]).toMatchObject({
+      state: 'pending', attempts: 0, waits: 6, detail: null,
+    });
+    for (const state of ['failed', 'refused'] as const) {
+      store.startCloseOutStep(runId, 'learning');
+      expect(() => store.deferCloseOutStep(runId, 'learning', 'wait')).toThrow(unavailable);
+      store.finishCloseOutStep(runId, 'learning', state, 'checkpoint', 'finished detail');
+      expect(store.getCloseOut(runId)?.steps[1]?.detail).toBe('finished detail');
+      expect(() => store.finishCloseOutStep(runId, 'learning', 'ok', null)).toThrow(unavailable);
+      store.deferCloseOutStep(runId, 'learning', 'wait', 'waiting detail');
+    }
+    expect(store.listIncompleteRuns(closeOutIdentity.repoId)).toMatchObject([{
+      runId, steps: expect.arrayContaining([{
+        step: 'learning', state: 'pending', attempts: 2, waits: 8, reason: 'wait', detail: 'waiting detail',
+      }]),
+    }]);
+    expect(store.listIncompleteRuns('other')).toEqual([]);
+    for (const step of ['memory', 'worktree', 'branch'] as const) {
+      store.startCloseOutStep(runId, step);
+      store.finishCloseOutStep(runId, step, 'skipped', null);
+    }
+    store.startCloseOutStep(runId, 'learning');
+    expect(store.listIncompleteRuns(closeOutIdentity.repoId)).toHaveLength(1);
+    store.finishCloseOutStep(runId, 'learning', 'ok', null);
+    expect(() => store.deferCloseOutStep(runId, 'learning', 'wait')).toThrow(unavailable);
+    expect(store.listIncompleteRuns(closeOutIdentity.repoId)).toEqual([]);
   });
   afterEach(() => h.db.close());
 
