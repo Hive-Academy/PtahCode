@@ -57,7 +57,9 @@ export function toMachineCheckRow(
           >
             <span
               class="w-4 shrink-0 text-center font-bold"
-              [class]="status.ink"
+              [class.text-state-done]="row.status === 'pass'"
+              [class.text-state-err]="row.status === 'fail'"
+              [class.text-state-need]="row.status === 'warn'"
               aria-hidden="true"
               >{{ status.mark }}</span
             >
