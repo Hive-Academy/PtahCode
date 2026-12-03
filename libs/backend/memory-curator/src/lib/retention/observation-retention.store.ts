@@ -48,12 +48,16 @@ const NEXT_SESSION_SQL = `SELECT session_id FROM observation_queue INDEXED BY id
 
 const PROCESSED_IDS_FOR_SESSION_SQL = `SELECT id FROM observation_queue INDEXED BY idx_obs_queue_session
  WHERE session_id = @sid AND processed_at IS NOT NULL AND processed_at < @cutoff
+   AND owner_bot_id IS NULL
  LIMIT @remaining`;
 
-// Re-checks `processed_at IS NOT NULL`, so the never-delete-an-unprocessed-row
-// invariant is local to the statement rather than to the id query before it.
+// Re-checks `processed_at IS NOT NULL` and `owner_bot_id IS NULL`, so the
+// never-delete-an-unprocessed-row invariant and the bot-owned-rows-are-not-
+// retention's invariant (bots phase 2a) are local to the statement rather
+// than to the id query before it. Owned rows belong to their bot's lifecycle.
 const DELETE_IDS_SQL = `DELETE FROM observation_queue
- WHERE id IN (SELECT value FROM json_each(@ids)) AND processed_at IS NOT NULL`;
+ WHERE id IN (SELECT value FROM json_each(@ids)) AND processed_at IS NOT NULL
+   AND owner_bot_id IS NULL`;
 
 const PRUNE_LEDGER_BY_AGE_SQL = `DELETE FROM observation_quarantine WHERE last_quarantined_at < @olderThan`;
 

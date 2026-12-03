@@ -209,6 +209,8 @@ export class KnowledgeAgentService implements IKnowledgeAgent {
   private async runFilter(
     params: BuildCorpusParams,
   ): Promise<readonly string[]> {
+    // No partition argument: the ordinary unowned listing. Corpora are
+    // unowned-only, so a bot-owned memory never becomes a corpus member.
     const response = await this.search.searchIndex({
       query: params.query,
       workspaceRoot: params.workspaceRoot ?? undefined,
