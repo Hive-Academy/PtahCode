@@ -231,6 +231,18 @@ tmp-scratch-*
 # ptah:harness:begin
 # Managed by Ptah. Derived copies of ~/.ptah/user — edit the source, not these.
 # Delete this whole block to opt out, or set harness.manageGitignore to false.
+.claude/skills/astro/
+.claude/skills/codemirror/
+.claude/skills/design-taste-frontend/
+.claude/skills/electron-development/
+.claude/skills/javascript-typescript-jest/
+.claude/skills/nx-run-tasks/
+.claude/skills/nx-workspace/
+.claude/skills/playwright-best-practices/
+.claude/skills/tailwind-css-patterns/
+.claude/skills/typescript-advanced-types/
+.claude/skills/web-design-guidelines/
+.claude/skills/zod/
 # ptah:harness:end
 .opencode/agent/
 .ptah/specs/**/*.log
