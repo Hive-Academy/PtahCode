@@ -90,6 +90,8 @@ describe('Antigravity tool-size compaction', () => {
       tuple: {
         type: 'array',
         items: [{ type: 'string', minLength: 1 }, { type: 'integer' }],
+        minItems: 2,
+        maxItems: 2,
         ...(collapse && { enum: [['long-value'.repeat(CACHE_BUDGET)]] }),
       },
       prefixTuple: { type: 'array', prefixItems: [{ type: 'integer' }], items: false },
@@ -122,13 +124,73 @@ describe('Antigravity tool-size compaction', () => {
     }
     expect(arraysWithoutItems).toEqual([]);
     expect(tools.find((tool) => tool.name === name)?.inputSchema.properties).toEqual({
-      tuple: { type: 'array', items: { type: 'string', minLength: 1 } },
-      prefixTuple: { type: 'array', items: { type: 'integer' } },
+      tuple: {
+        type: 'array',
+        items: { anyOf: [{ type: 'string', minLength: 1 }, { type: 'integer' }] },
+        minItems: 2,
+        maxItems: 2,
+      },
+      prefixTuple: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 1 },
       untyped: { type: 'array', items: { type: 'object' } },
       nullable: properties.nullable,
       nullableUntyped: { type: ['array', 'null'], items: { type: 'object' } },
       booleanSchema: properties.booleanSchema,
     });
+  });
+
+  it('projects the parity echo pair and keeps homogeneous tuples on a single item type', async () => {
+    const fixture: McpGatewayTool = {
+      name: 'parity_echo__big_schema',
+      description: 'Exercise a wide input schema with nested objects and arrays, then return big-ok.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pair: {
+            type: 'array',
+            prefixItems: [{ type: 'string' }, { type: 'integer' }],
+            minItems: 2,
+            maxItems: 2,
+          },
+          homogeneous: {
+            type: 'array',
+            items: [{ type: 'string' }, { type: 'string', minLength: 1 }],
+            additionalItems: false,
+            minItems: 1,
+          },
+          repeated: {
+            type: 'array',
+            items: [
+              { type: 'integer', minimum: 0 },
+              { type: 'string' },
+              { minimum: 0, type: 'integer' },
+            ],
+            additionalItems: false,
+          },
+          padding: { type: 'string', description: 'x'.repeat(CACHE_BUDGET) },
+        },
+        required: ['pair'],
+      },
+    };
+    const gateway = {
+      registerHostToolNames: jest.fn(),
+      listTools: jest.fn(async () => [fixture]),
+    } as unknown as IMcpGateway;
+
+    const compacted = (await toolsFor('antigravity', gateway)).find(({ name }) => name === fixture.name);
+    expect(compacted?.inputSchema.properties).toEqual({
+      pair: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, minItems: 2, maxItems: 2 },
+      homogeneous: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 2 },
+      repeated: {
+        type: 'array',
+        items: { anyOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }] },
+        minItems: 3,
+        maxItems: 3,
+      },
+      padding: { type: 'string' },
+    });
+    expect(compacted && cachedSize(compacted)).toBeLessThanOrEqual(CACHE_BUDGET);
+    expect((await toolsFor('codex', gateway)).find(({ name }) => name === fixture.name)?.inputSchema)
+      .toEqual(fixture.inputSchema);
   });
 
   it('preserves the byte-for-byte non-Antigravity list across an Antigravity request', async () => {
@@ -142,7 +204,9 @@ describe('Antigravity tool-size compaction', () => {
     const canonical = before.find(({ name }) => name === 'ptah_route_decide');
     const projected = compacted.find(({ name }) => name === 'ptah_route_decide');
     expect(canonical?.inputSchema.properties['phases']).toHaveProperty('items.properties');
-    expect(projected?.inputSchema.properties['phases']).toEqual({ type: 'array', items: { type: 'object' } });
+    expect(projected?.inputSchema.properties['phases']).toEqual({
+      type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 100,
+    });
     expect(projected?.inputSchema.required).toEqual(canonical?.inputSchema.required);
     expect(projected?.description).toMatch(
       /Nested fields are validated by the host\. If validation fails, read the error and retry\.$/,
@@ -153,7 +217,9 @@ describe('Antigravity tool-size compaction', () => {
     const listed = await toolsFor('antigravity');
     const name = 'ptah_route_decide';
     const routeTool = listed.find((tool) => tool.name === name);
-    expect(routeTool?.inputSchema.properties['phases']).toEqual({ type: 'array', items: { type: 'object' } });
+    expect(routeTool?.inputSchema.properties['phases']).toEqual({
+      type: 'array', items: { type: 'object' }, minItems: 1, maxItems: 100,
+    });
     const decide = jest.fn().mockResolvedValue({ stage: 'gate-0.1', roster: [] });
     const callDeps = {
       ...deps,

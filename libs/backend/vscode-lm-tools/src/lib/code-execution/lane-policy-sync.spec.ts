@@ -121,6 +121,14 @@ describe('lane policy stays aligned with the parent prompt and agent-lanes', () 
     expect(PTAH_LANE_POLICY.split(CANARY_LINE).length - 1).toBe(1);
   });
 
+  it('defers headless escalation to the reporting rules', () => {
+    const headlessLine = PTAH_LANE_POLICY.split('\n').find((line) =>
+      line.startsWith('You run headless'),
+    );
+    expect(headlessLine).toContain('Escalate only genuinely reserved decisions under the reporting rules.');
+    expect(headlessLine).not.toContain('ptah_agent_report');
+  });
+
   it('teaches the UI render rule in agent-lanes §3 and names the policy', () => {
     expect(section3).toContain('PTAH_LANE_POLICY');
     expect(section3).toMatch(/design skill/i);

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 /**
  * Antigravity CLI caches each tool as JSON with `name`, `description`, and
  * `parameters`. In the 2026-12-03 live run (TASK_2026_2391_6671), the largest
@@ -80,6 +82,25 @@ function isArrayType(type: unknown): boolean {
   return type === 'array' || (Array.isArray(type) && type.includes('array'));
 }
 
+function projectTupleItems(entries: readonly unknown[]): unknown {
+  const [first] = entries;
+  if (
+    isRecord(first) && first['type'] !== undefined &&
+    entries.every((entry) => isRecord(entry) && isDeepStrictEqual(entry['type'], first['type']))
+  ) {
+    return first;
+  }
+
+  const distinct: unknown[] = [];
+  for (const entry of entries) {
+    if (!distinct.some((previous) => isDeepStrictEqual(previous, entry))) {
+      distinct.push(entry);
+    }
+  }
+  // Antigravity accepts an item schema but cannot express the positions of tuple entries.
+  return distinct.length > 1 ? { anyOf: distinct } : distinct[0];
+}
+
 function projectSchema(schema: unknown, stripAnnotations: boolean): unknown {
   if (!isRecord(schema)) return schema;
   const projected = Object.fromEntries(
@@ -104,11 +125,23 @@ function projectSchema(schema: unknown, stripAnnotations: boolean): unknown {
       }),
   );
   if (isArrayType(projected['type'])) {
-    const { items, prefixItems } = projected;
-    const tupleHead: unknown = Array.isArray(prefixItems) ? prefixItems[0] : undefined;
-    const itemSchema: unknown = Array.isArray(items) ? items[0] : items;
-    projected['items'] = tupleHead ?? itemSchema ?? { type: 'object' };
-    delete projected['prefixItems'];
+    const { items, prefixItems, additionalItems } = projected;
+    const tuple: readonly unknown[] | undefined = Array.isArray(prefixItems)
+      ? prefixItems
+      : Array.isArray(items) ? items : undefined;
+    if (tuple) {
+      const closed = Array.isArray(prefixItems) ? items === false : additionalItems === false;
+      if (closed) {
+        projected['minItems'] ??= tuple.length;
+        projected['maxItems'] ??= tuple.length;
+      }
+      const fallbackItems = Array.isArray(items) ? undefined : items;
+      projected['items'] = projectTupleItems(tuple) ?? fallbackItems ?? { type: 'object' };
+      delete projected['prefixItems'];
+      delete projected['additionalItems'];
+    } else {
+      projected['items'] = items ?? { type: 'object' };
+    }
   }
   return projected;
 }
@@ -118,15 +151,20 @@ const NESTED_VALIDATION_HINT =
 
 function collapseProperty(schema: unknown, hostValidated: boolean): Record<string, unknown> | undefined {
   if (!isRecord(schema)) return undefined;
-  const { type, items } = schema;
+  const { type, items, minItems, maxItems } = schema;
   if (type === 'object') return { type };
   if (!isArrayType(type)) return undefined;
   // Host validators can describe omitted item constraints in their retry errors.
   // Gateway callers rely on the advertised item schema to match the upstream.
-  if (hostValidated && isRecord(items) && items['type'] !== undefined && !isArrayType(items['type'])) {
-    return { type, items: { type: items['type'] } };
-  }
-  return { type, items };
+  const itemSchema = hostValidated && isRecord(items) && items['type'] !== undefined && !isArrayType(items['type'])
+    ? { type: items['type'] }
+    : items;
+  return {
+    type,
+    items: itemSchema,
+    ...(minItems !== undefined && { minItems }),
+    ...(maxItems !== undefined && { maxItems }),
+  };
 }
 
 function collapseNestedFields(
@@ -192,7 +230,7 @@ export function compactToolsForAntigravity(
 
     const projected = {
       ...emptyDescription,
-      inputSchema: projectSchema(tool.inputSchema, true),
+      inputSchema: projectSchema(declaration.inputSchema, true),
     };
     const projectedBudget = budget - declarationSize(projected);
     if (projectedBudget >= 0) {

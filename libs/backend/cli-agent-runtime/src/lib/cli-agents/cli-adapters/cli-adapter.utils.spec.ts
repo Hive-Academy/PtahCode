@@ -138,7 +138,7 @@ describe('buildTaskPrompt', () => {
 
   it('gives headless lanes focused verification and defers to workspace lane rules', () => {
     for (const instruction of [
-      'You run headless: do not ask the user; decide from evidence, and report a blocker with ptah_agent_report only when a decision is genuinely reserved.',
+      'You run headless. Decide from evidence without asking the user. Escalate only genuinely reserved decisions under the reporting rules.',
       'Use focused test, type-check and lint commands for changed files only.',
       'Read and follow lane verification rules in the workspace CLAUDE.md or AGENTS.md when present.',
       'Run one heavy check at a time.',

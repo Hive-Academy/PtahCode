@@ -22,8 +22,8 @@ import {
 
 const workspaceRoot = process.cwd();
 const endpoint = 'https://parity-fixture.invalid/mcp';
-const pingName = 'fixture__ping';
-const oversizedName = 'fixture__oversized';
+const queryDocsName = 'context7__query_docs';
+const oversizedName = 'context7__oversized';
 const result = { content: [{ type: 'text' as const, text: 'pong' }] };
 
 function declarationSize({ name, description, inputSchema }: MCPToolDefinition) {
@@ -55,7 +55,7 @@ describe('authenticated CLI lane MCP gateway parity', () => {
     close: jest.fn(async () => undefined),
     listTools: jest.fn(async () => [
       {
-        name: 'ping',
+        name: 'query-docs',
         description: 'Return a fixture response.',
         inputSchema: { type: 'object', properties: { message: { type: 'string' } } },
         annotations: { readOnlyHint: true },
@@ -102,8 +102,8 @@ describe('authenticated CLI lane MCP gateway parity', () => {
           list: async () => ({
             endpoints: [{
               key: endpoint,
-              serverName: 'fixture',
-              baseAlias: 'fixture',
+              serverName: 'context7',
+              baseAlias: 'context7',
               origin: 'intent',
               authenticated: false,
               transport: 'http',
@@ -199,11 +199,11 @@ describe('authenticated CLI lane MCP gateway parity', () => {
     expect(names(tagged)).toEqual(names(plain));
     expect(names(plain)).toEqual(expect.arrayContaining([
       'ptah_workspace_analyze',
-      pingName,
+      queryDocsName,
       oversizedName,
     ]));
     expect(plain.filter((tool) => tool.name.includes('__')).map((tool) => tool.name).sort())
-      .toEqual([oversizedName, pingName]);
+      .toEqual([oversizedName, queryDocsName]);
     const oversized = plain.find(({ name }) => name === oversizedName);
     expect(oversized && declarationSize(oversized))
       .toBeGreaterThan(ANTIGRAVITY_TOOL_DECLARATION_BUDGET);
@@ -212,13 +212,13 @@ describe('authenticated CLI lane MCP gateway parity', () => {
 
     const args = { message: 'fixture request' };
     for (const cli of [undefined, 'antigravity']) {
-      const reply = await request(cli, 'tools/call', { name: pingName, arguments: args });
+      const reply = await request(cli, 'tools/call', { name: queryDocsName, arguments: args });
       expect(reply.result).toEqual(result);
     }
     expect(upstream.callTool).toHaveBeenCalledTimes(2);
     expect(upstream.callTool.mock.calls.map(([name, input]) => [name, input])).toEqual([
-      ['ping', args],
-      ['ping', args],
+      ['query-docs', args],
+      ['query-docs', args],
     ]);
   });
 

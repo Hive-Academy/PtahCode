@@ -477,7 +477,7 @@ export function probeCliVersionDetailed(
 export const PTAH_LANE_POLICY = `Lane policy id: ptah-lane-policy-v2
 
 Ptah coding lane. Follow task scope and deliverable. Load matching CLI skills. UI/design needs ui-ux-designer and angular-frontend-patterns. Verify availability and report missing skills.
-You run headless: do not ask the user; decide from evidence, and report a blocker with ptah_agent_report only when a decision is genuinely reserved.
+You run headless. Decide from evidence without asking the user. Escalate only genuinely reserved decisions under the reporting rules.
 
 For workspace reads, search and listings, call the matching Ptah tool first. Use native read/view-file, search/grep and list/glob only after that Ptah tool errors or returns zero hits; name the Ptah tool that failed.
 Use only tools your list shows: search your tool list for "ptah_".

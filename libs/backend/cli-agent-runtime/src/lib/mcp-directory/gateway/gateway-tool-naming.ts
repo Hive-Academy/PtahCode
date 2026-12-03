@@ -2,12 +2,11 @@
  * Names of the tools the gateway serves through Ptah's `ptah` MCP server.
  *
  * Format: `<alias>__<tool>`, at most {@link GATEWAY_TOOL_NAME_MAX} characters
- * of `[A-Za-z0-9_-]`. Claude shows it as `mcp__ptah__<alias>__<tool>`, and
+ * of `[A-Za-z0-9_]`. Claude shows it as `mcp__ptah__<alias>__<tool>`, and
  * Codex/OpenAI cap a tool name at 64 characters, so the gateway name gets
  * 64 minus the 11 characters of `mcp__ptah__`.
  *
- * Every name is a pure function of the server keys and upstream tool names,
- * so a name stays the same across app runs and when other servers are added.
+ * Names are deterministic for a given set of server keys and upstream names.
  */
 
 import { createHash } from 'node:crypto';
@@ -48,24 +47,23 @@ const COUNTRY_SECOND_LEVEL_LABELS: ReadonlySet<string> = new Set([
   'org',
 ]);
 
-const VALID_GATEWAY_TOOL_NAME = /^[A-Za-z0-9_-]+$/;
+const VALID_GATEWAY_TOOL_NAME = /^[A-Za-z0-9_]+$/;
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 /**
- * Lowercase `raw` to `[a-z0-9-]`, collapse and trim dashes, and cap it at
+ * Lowercase `raw` to `[a-z0-9_]`, collapse and trim separators, and cap it at
  * {@link GATEWAY_ALIAS_MAX}. An empty result becomes `mcp`.
  */
 export function sanitizeGatewayAlias(raw: string): string {
   const alias = raw
     .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
     .slice(0, GATEWAY_ALIAS_MAX)
-    .replace(/-$/, '');
+    .replace(/_$/, '');
   return alias === '' ? FALLBACK_ALIAS : alias;
 }
 
@@ -129,7 +127,7 @@ export function connectorAliasBase(key: string, url?: string): string {
     }
     host = hostFromConnectorKey(rest);
   }
-  return sanitizeGatewayAlias(hostAliasLabels(host).join('-'));
+  return sanitizeGatewayAlias(hostAliasLabels(host).join('_'));
 }
 
 /** Base alias of a non-connector server: its config key, sanitized. */
@@ -178,21 +176,19 @@ export function assignGatewayAliases(
 }
 
 /**
- * `<alias>__<tool>` within {@link GATEWAY_TOOL_NAME_MAX}. The tool part keeps
- * the upstream name when it fits and is already `[A-Za-z0-9_-]`. Otherwise
- * invalid characters become `_`, the part is truncated to its budget minus
- * 7, and `_` plus 6 hex of `sha256(upstreamTool)` is appended, so two
- * upstream names that sanitize or truncate alike still differ.
+ * `<alias>__<tool>` within {@link GATEWAY_TOOL_NAME_MAX}. Invalid upstream
+ * characters become `_`. For an empty, over-budget or colliding tool part,
+ * reserve 7 characters for `_` plus 6 hex of `sha256(upstreamTool)`.
  */
-export function gatewayToolName(alias: string, upstreamTool: string): string {
+export function gatewayToolName(
+  alias: string,
+  upstreamTool: string,
+  collision = false,
+): string {
   const prefix = `${alias}${GATEWAY_NAME_SEPARATOR}`;
   const budget = GATEWAY_TOOL_NAME_MAX - prefix.length;
-  const sanitized = upstreamTool.replace(/[^A-Za-z0-9_-]/g, '_');
-  if (
-    sanitized === upstreamTool &&
-    sanitized !== '' &&
-    sanitized.length <= budget
-  ) {
+  const sanitized = upstreamTool.replace(/[^A-Za-z0-9_]/g, '_');
+  if (!collision && sanitized !== '' && sanitized.length <= budget) {
     return `${prefix}${sanitized}`;
   }
   const hash = sha256Hex(upstreamTool).slice(0, 6);
@@ -217,8 +213,9 @@ export function buildGatewayToolName(
   alias: string,
   upstreamTool: string,
   hostToolNames: ReadonlySet<string>,
+  collision = false,
 ): string | null {
-  const name = gatewayToolName(alias, upstreamTool);
+  const name = gatewayToolName(alias, upstreamTool, collision);
   if (hostToolNames.has(name) || !isValidGatewayToolName(name)) return null;
   return name;
 }
