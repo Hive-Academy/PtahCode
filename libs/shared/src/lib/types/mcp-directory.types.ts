@@ -345,20 +345,21 @@ export type McpRegistryErrorCode =
   | 'MCP_REMOTE_TRANSPORT_UNSUPPORTED';
 
 /** User-safe messages for registry failures; these contain no server data or secrets. */
-export const MCP_REGISTRY_ERROR_MESSAGES: Record<McpRegistryErrorCode, string> = {
-  MCP_REGISTRY_SHAPE_UNKNOWN:
-    'The registry returned a server format that Ptah does not recognize.',
-  MCP_REGISTRY_UNAVAILABLE:
-    'The MCP registry could not be reached. Try again later.',
-  MCP_NO_INSTALL_SOURCE:
-    'This server does not provide an installable package or remote endpoint.',
-  MCP_PACKAGE_TYPE_UNSUPPORTED:
-    'This server uses a package type that Ptah does not support.',
-  MCP_PACKAGE_TRANSPORT_UNSUPPORTED:
-    'This server uses a package transport that Ptah does not support.',
-  MCP_REMOTE_TRANSPORT_UNSUPPORTED:
-    'This server uses a remote transport that Ptah does not support.',
-};
+export const MCP_REGISTRY_ERROR_MESSAGES: Record<McpRegistryErrorCode, string> =
+  {
+    MCP_REGISTRY_SHAPE_UNKNOWN:
+      'The registry returned a server format that Ptah does not recognize.',
+    MCP_REGISTRY_UNAVAILABLE:
+      'The MCP registry could not be reached. Try again later.',
+    MCP_NO_INSTALL_SOURCE:
+      'This server does not provide an installable package or remote endpoint.',
+    MCP_PACKAGE_TYPE_UNSUPPORTED:
+      'This server uses a package type that Ptah does not support.',
+    MCP_PACKAGE_TRANSPORT_UNSUPPORTED:
+      'This server uses a package transport that Ptah does not support.',
+    MCP_REMOTE_TRANSPORT_UNSUPPORTED:
+      'This server uses a remote transport that Ptah does not support.',
+  };
 
 /** Icon metadata from the registry */
 export interface McpRegistryIcon {
@@ -1200,7 +1201,7 @@ export const MCP_DIRECTORY_CALL_FAILURE_COPY: Readonly<
   Record<McpDirectoryCallFailureCode, string>
 > = {
   'intent-unreadable':
-    'Ptah could not read its record of installed MCP servers. Check that Ptah can read the .ptah folder in your home folder.',
+    'Ptah could not read .ptah/mcp-installed.json in your home folder. Check that Ptah can read the file. If the file is damaged or from an old Ptah version, move it to another place.',
   'list-failed': 'Could not load the installed MCP servers.',
   'uninstall-failed': 'The MCP server could not be removed.',
 };

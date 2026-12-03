@@ -10,7 +10,6 @@ import {
 import {
   HARNESS_RETIRED_KEPT_REASONS,
   harnessPathIdentity,
-  mcpRetiredItemId,
   skillsShRetiredItemId,
 } from './harness-sync.types';
 
@@ -128,7 +127,6 @@ describe('retired path identity (harness-sync.types)', () => {
     expect(skillsShRetiredItemId('ptah-skillssh-acme')).toBe(
       `${SKILLS_SH_SOURCE_REF_PREFIX}ptah-skillssh-acme`,
     );
-    expect(mcpRetiredItemId('context7')).toBe('mcp:context7');
     expect(HARNESS_RETIRED_KEPT_REASONS).toEqual([
       'edited',
       'git-tracked',

@@ -130,11 +130,6 @@ export function skillsShRetiredItemId(rootId: string): HarnessRetiredItemId {
   return `skills-sh:${rootId}`;
 }
 
-/** Item id of a retired MCP server intent. */
-export function mcpRetiredItemId(serverKey: string): HarnessRetiredItemId {
-  return `mcp:${serverKey}`;
-}
-
 /** A retired item's copy the pass deleted. */
 export interface HarnessRetiredPath {
   /**

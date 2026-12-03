@@ -67,7 +67,6 @@ let logger: {
   error: jest.Mock;
 };
 let recent: string[];
-let retiredMcp: Array<{ serverKey: string; retiredAt: string }>;
 
 /** A retired copy the fixture reconciler knows about in one workspace. */
 interface PlannedCopy {
@@ -91,7 +90,6 @@ beforeEach(async () => {
     error: jest.fn(),
   };
   recent = [];
-  retiredMcp = [];
   plans = new Map();
   failedOnce = new Set();
   reconcileCalls = [];
@@ -237,8 +235,6 @@ function makeService(): InstallScopeMigrationService {
     { list: async () => recent.map((p) => ({ path: p })) },
     { getWorkspaceFolders: () => [] },
     fakeHome,
-    null,
-    { listRetired: () => retiredMcp },
   );
 }
 
@@ -254,10 +250,6 @@ const callsTo = (workspace: string): number =>
 // -------------------------------------------------------------------- suite
 
 describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
-  beforeEach(() => {
-    retiredMcp = [{ serverKey: 'alpha', retiredAt: '2026-01-01T00:00:00.000Z' }];
-  });
-
   it('ends retired 1 / removed 2 across two git workspaces after a partial failure and retry', async () => {
     const w1 = await makeGitWorkspace('one');
     const w2 = await makeGitWorkspace('two');
@@ -271,7 +263,12 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
 
     // Partial failure: w1 is done, w2's copy is still on disk and failed.
     expect(first.status).toBe('incomplete');
-    expect(first.counts).toEqual({ retired: 1, removed: 1, kept: 0, onDisk: 0 });
+    expect(first.counts).toEqual({
+      retired: 1,
+      removed: 1,
+      kept: 0,
+      onDisk: 0,
+    });
     expect(await exists(path.join(w1, '.claude/skills/alpha'))).toBe(false);
     expect(await exists(path.join(w2, '.claude/skills/alpha'))).toBe(true);
     const afterFirst = await readLedger();
@@ -289,7 +286,12 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
 
     // Retry touches the failed workspace only, and nothing is recounted.
     expect(second.status).toBe('completed');
-    expect(second.counts).toEqual({ retired: 1, removed: 2, kept: 0, onDisk: 0 });
+    expect(second.counts).toEqual({
+      retired: 1,
+      removed: 2,
+      kept: 0,
+      onDisk: 0,
+    });
     expect(callsTo(w1)).toBe(1);
     expect(callsTo(w2)).toBe(2);
     expect(await exists(path.join(w2, '.claude/skills/alpha'))).toBe(false);
@@ -301,13 +303,24 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
       `${posixPath(w1)}/.claude/skills/alpha`,
       `${posixPath(w2)}/.claude/skills/alpha`,
     ]);
-    expect(afterSecond.items[ITEM].removedPaths[`${posixPath(w1)}/.claude/skills/alpha`]).toBe(
-      afterFirst.items[ITEM].removedPaths[`${posixPath(w1)}/.claude/skills/alpha`],
+    expect(
+      afterSecond.items[ITEM].removedPaths[
+        `${posixPath(w1)}/.claude/skills/alpha`
+      ],
+    ).toBe(
+      afterFirst.items[ITEM].removedPaths[
+        `${posixPath(w1)}/.claude/skills/alpha`
+      ],
     );
 
     const third = await makeService().run();
     expect(third.status).toBe('already-completed');
-    expect(third.counts).toEqual({ retired: 1, removed: 2, kept: 0, onDisk: 0 });
+    expect(third.counts).toEqual({
+      retired: 1,
+      removed: 2,
+      kept: 0,
+      onDisk: 0,
+    });
     expect(reconcileCalls).toHaveLength(3);
   });
 
@@ -337,7 +350,12 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
 
     // Both workspaces reached the shared home fragment; it counts once.
     expect(first.status).toBe('incomplete');
-    expect(first.counts).toEqual({ retired: 1, removed: 2, kept: 1, onDisk: 0 });
+    expect(first.counts).toEqual({
+      retired: 1,
+      removed: 2,
+      kept: 1,
+      onDisk: 0,
+    });
     const afterFirst = await readLedger();
     const homeStamp = afterFirst.items[ITEM].removedPaths[HOME_FRAGMENT];
     const keptKey = `${posixPath(w1)}/.cursor/rules/alpha`;
@@ -350,7 +368,12 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
     const second = await makeService().run();
 
     expect(second.status).toBe('completed');
-    expect(second.counts).toEqual({ retired: 1, removed: 3, kept: 1, onDisk: 0 });
+    expect(second.counts).toEqual({
+      retired: 1,
+      removed: 3,
+      kept: 1,
+      onDisk: 0,
+    });
     const afterSecond = await readLedger();
     const item = afterSecond.items[ITEM];
     // Earlier records survive the retry unchanged.
@@ -372,10 +395,12 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
     expect(await readHomeServers()).toEqual({
       handmade: { command: 'my-own-server' },
     });
-    expect(await exists(path.join(w1, '.claude/skills/handmade/SKILL.md'))).toBe(
+    expect(
+      await exists(path.join(w1, '.claude/skills/handmade/SKILL.md')),
+    ).toBe(true);
+    expect(await exists(path.join(w1, '.cursor/rules/alpha/SKILL.md'))).toBe(
       true,
     );
-    expect(await exists(path.join(w1, '.cursor/rules/alpha/SKILL.md'))).toBe(true);
     expect(JSON.stringify(afterSecond)).not.toContain('handmade');
   });
 
@@ -399,13 +424,33 @@ describe('InstallScopeMigrationService fixtures (real git workspaces)', () => {
     it('shows a retired-only state, persists it until dismissal and records seenAt', async () => {
       const service = makeService();
 
-      const result = await service.run();
-      expect(result.status).toBe('completed');
-      expect(result.counts).toEqual({ retired: 1, removed: 0, kept: 0, onDisk: 0 });
+      const ledgerPath = installScopeLedgerPath(fakeHome);
+      const ledger: InstallScopeLedger = {
+        version: 1,
+        discoveredAt: '2026-01-01T00:00:00.000Z',
+        completedAt: '2026-01-01T00:01:00.000Z',
+        items: {
+          'skills-sh:ptah-skillssh-alpha': {
+            kind: 'skills-sh',
+            retired: true,
+            removedPaths: {},
+            keptPaths: {},
+            failedPaths: {},
+          },
+        },
+        workspaces: {},
+      };
+      await fs.mkdir(path.dirname(ledgerPath), { recursive: true });
+      await fs.writeFile(ledgerPath, JSON.stringify(ledger), 'utf8');
 
       const notice = await service.readNotice();
       expect(notice).not.toBeNull();
-      expect(notice?.counts).toEqual({ retired: 1, removed: 0, kept: 0, onDisk: 0 });
+      expect(notice?.counts).toEqual({
+        retired: 1,
+        removed: 0,
+        kept: 0,
+        onDisk: 0,
+      });
       expect(notice?.keptPaths).toEqual([]);
       expect(notice?.onDisk).toEqual([]);
       expect(notice?.completedAt).toBe((await readLedger()).completedAt);

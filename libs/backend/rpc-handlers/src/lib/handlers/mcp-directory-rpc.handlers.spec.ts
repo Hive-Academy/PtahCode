@@ -723,7 +723,9 @@ describe('McpDirectoryRpcHandlers — Smithery Connections API', () => {
 
     it('reports a failed read as an error, never as configured: false', async () => {
       build();
-      authSecrets.hasProviderKey.mockRejectedValue(new Error('vault locked: detail'));
+      authSecrets.hasProviderKey.mockRejectedValue(
+        new Error('vault locked: detail'),
+      );
 
       const res = await call('mcpDirectory:getSmitheryKeyStatus', {});
 
@@ -1490,16 +1492,19 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
     return { a: make('a'), b: make('b') };
   };
 
+  let sentry: MockSentryService;
+
   /** Build the handler for `root` (no folder when undefined) and register it. */
   const buildFor = (root: string | undefined): void => {
     rpc = createMockRpcHandler();
+    sentry = createMockSentryService();
     new McpDirectoryRpcHandlers(
       createMockLogger() as unknown as Logger,
       rpc as never,
       createMockWorkspaceProvider({
         folders: root === undefined ? [] : [root],
       }),
-      createMockSentryService() as unknown as SentryService,
+      sentry as unknown as SentryService,
       createMockAuthSecretsService(),
       createMockUserInteraction(),
       createMockHttpServerProvider(),
@@ -1813,6 +1818,46 @@ describe('McpDirectoryRpcHandlers — install scope and Make global (D-4)', () =
         });
       } finally {
         fs.rmSync(intentPath, { recursive: true, force: true });
+      }
+    });
+
+    it('listInstalled reports an old-format file even with no managed row', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, JSON.stringify({ version: 1, servers: {} }));
+      try {
+        const res = await call('mcpDirectory:listInstalled', {});
+
+        expect(res.data).toEqual({
+          servers: [],
+          code: 'intent-unreadable',
+          error: MCP_DIRECTORY_CALL_FAILURE_COPY['intent-unreadable'],
+        });
+      } finally {
+        fs.rmSync(intentPath, { force: true });
+      }
+    });
+
+    it('keeps the intent file content out of the Sentry report', async () => {
+      const { a } = workspaces();
+      buildFor(a);
+      fs.mkdirSync(path.dirname(intentPath), { recursive: true });
+      fs.writeFileSync(intentPath, 'fake-secret-value');
+      try {
+        for (const method of [
+          'mcpDirectory:listInstalled',
+          'mcpDirectory:uninstall',
+        ]) {
+          sentry.captureException.mockClear();
+          await call(method, { serverKey: 'alpha', targets: ['claude'] });
+
+          const [reported] = sentry.captureException.mock.calls[0] as [Error];
+          expect(reported.cause).toBeUndefined();
+          expect(reported.message).not.toContain('fake-secret');
+        }
+      } finally {
+        fs.rmSync(intentPath, { force: true });
       }
     });
 

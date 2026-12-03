@@ -135,6 +135,7 @@ function createFakeInstaller(): FakeInstaller {
       );
       return Promise.resolve([]);
     },
+    assertIntentsReadable: () => undefined,
     intentScopeOf: (serverKey) => fake.recorded.get(serverKey)?.[0],
     listInstalled: () => Promise.resolve(fake.existing),
   };

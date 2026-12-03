@@ -1,16 +1,13 @@
 /**
  * The D-2 removal proof for copies of a RETIRED source, shared by every target.
  *
- * A retired skills.sh root or MCP server is no longer desired, so the copies
- * Ptah made of it become removals. Those removals are not ordinary: the user
- * may have edited a copy or committed it, and the source it came from is gone,
- * so a snapshot-and-delete would lose work nobody can regenerate. A retired
- * copy is therefore deleted only on proof — it still holds exactly what Ptah
- * wrote AND git proves it untracked — and every doubt keeps it on disk,
- * reported `keptRetired` so the reconciler disowns it.
+ * When a skills.sh root retires, its workspace copies are candidates for
+ * removal. The user may have edited or committed those copies. Deletion
+ * requires a copy that still holds exactly what Ptah wrote and that Git
+ * proves is untracked. Otherwise, `keptRetired` tells the reconciler to
+ * disown the copy and leave it on disk.
  *
- * `WorkspaceHarnessTarget`, `ClaudeTarget` and the MCP facet planner all run
- * this same proof; it lives here so none of them imports another target.
+ * `WorkspaceHarnessTarget` and `ClaudeTarget` share this proof.
  */
 
 import { execFile } from 'child_process';

@@ -63,15 +63,22 @@ const posixPath = (value: string): string => value.replace(/\\/g, '/');
 function mockFileLinkEntry(dir: string, name: string): jest.SpyInstance {
   const fsModule: typeof fs = jest.requireActual('fs/promises');
   const realReaddir = fsModule.readdir;
-  return jest.spyOn(fsModule, 'readdir').mockImplementation((async (target: string, options: { withFileTypes: true }) => {
+  return jest.spyOn(fsModule, 'readdir').mockImplementation((async (
+    target: string,
+    options: { withFileTypes: true },
+  ) => {
     const entries = await realReaddir(target, options);
     if (target !== dir) return entries;
-    return entries.map((entry) => path.join(String(target), entry.name) === path.join(dir, name)
-      ? new Proxy(entry, { get(value, key, receiver) {
-          if (key === 'isFile' || key === 'isDirectory') return () => false;
-          return Reflect.get(value, key, receiver);
-        } })
-      : entry);
+    return entries.map((entry) =>
+      path.join(String(target), entry.name) === path.join(dir, name)
+        ? new Proxy(entry, {
+            get(value, key, receiver) {
+              if (key === 'isFile' || key === 'isDirectory') return () => false;
+              return Reflect.get(value, key, receiver);
+            },
+          })
+        : entry,
+    );
   }) as typeof fsModule.readdir);
 }
 
@@ -85,9 +92,6 @@ let logger: {
 };
 let recent: string[];
 let openFolders: string[];
-let retiredMcp: Array<{ serverKey: string; retiredAt: string }>;
-/** When set, the MCP intent store's `listRetired` throws it. */
-let mcpReadError: Error | null;
 let reconcile: jest.Mock<
   Promise<HarnessHealth>,
   Parameters<InstallScopeReconciler['reconcile']>
@@ -106,8 +110,6 @@ beforeEach(async () => {
   };
   recent = [];
   openFolders = [];
-  retiredMcp = [];
-  mcpReadError = null;
   reconcile = jest.fn<
     Promise<HarnessHealth>,
     Parameters<InstallScopeReconciler['reconcile']>
@@ -128,12 +130,6 @@ function makeService(
     { getWorkspaceFolders: () => openFolders },
     fakeHome,
     reaper,
-    {
-      listRetired: () => {
-        if (mcpReadError !== null) throw mcpReadError;
-        return retiredMcp;
-      },
-    },
   );
 }
 
@@ -293,6 +289,22 @@ function health(
   };
 }
 
+async function seedLedger(
+  items: InstallScopeLedger['items'],
+  extra: Partial<InstallScopeLedger> = {},
+): Promise<void> {
+  const ledgerPath = installScopeLedgerPath(fakeHome);
+  await fs.mkdir(path.dirname(ledgerPath), { recursive: true });
+  const ledger: InstallScopeLedger = {
+    version: 1,
+    items,
+    workspaces: {},
+    discoveredAt: '2026-03-01T00:00:00.000Z',
+    ...extra,
+  };
+  await fs.writeFile(ledgerPath, JSON.stringify(ledger), 'utf8');
+}
+
 async function readLedger(): Promise<InstallScopeLedger> {
   return JSON.parse(
     await fs.readFile(installScopeLedgerPath(fakeHome), 'utf8'),
@@ -330,7 +342,7 @@ function fakeReaper(
 // --------------------------------------------------------------------- tests
 
 describe('InstallScopeMigrationService — retire', () => {
-  it('retires every global skills.sh root and v1 MCP server, and never lists bundled, external, harness, staging or synced items', async () => {
+  it('retires every legacy global skills.sh root, and never lists bundled, external, harness, staging or synced items', async () => {
     await writeV1Root('ptah-skillssh-acme-tools');
     await writeFiles(path.join(pluginsDir, 'ptah-core'), { 'x.md': 'x' });
     await writeFiles(path.join(pluginsDir, 'external', 'o', 'r'), {
@@ -350,7 +362,19 @@ describe('InstallScopeMigrationService — retire', () => {
       'acct_org',
     );
     await writeFiles(synced, { 'manifest.json': '{"skills":[]}' });
-    retiredMcp = [{ serverKey: 'github', retiredAt: '2026-02-02T00:00:00Z' }];
+    const intentPath = path.join(fakeHome, '.ptah', 'mcp-installed.json');
+    const intents = JSON.stringify({
+      version: 1,
+      servers: {
+        github: {
+          registryName: 'github',
+          targets: ['claude'],
+          installedAt: '2026-02-02T00:00:00Z',
+          config: { type: 'stdio', command: 'github-server' },
+        },
+      },
+    });
+    await fs.writeFile(intentPath, intents, 'utf8');
 
     const result = await makeService().run();
 
@@ -360,16 +384,10 @@ describe('InstallScopeMigrationService — retire', () => {
     );
     expect(Object.keys(registry.roots)).toEqual(['ptah-skillssh-acme-tools']);
     const ledger = await readLedger();
-    expect(Object.keys(ledger.items).sort()).toEqual([
-      'mcp:github',
+    expect(Object.keys(ledger.items)).toEqual([
       'skills-sh:ptah-skillssh-acme-tools',
     ]);
-    expect(ledger.items['mcp:github']).toMatchObject({
-      kind: 'mcp',
-      retired: true,
-      retiredAt: '2026-02-02T00:00:00Z',
-      outcome: 'retired',
-    });
+    expect(await fs.readFile(intentPath, 'utf8')).toBe(intents);
     for (const untouched of [
       path.join(pluginsDir, 'ptah-core', 'x.md'),
       path.join(pluginsDir, 'external', 'o', 'r', 'y.md'),
@@ -542,12 +560,16 @@ describe('InstallScopeMigrationService — global deletes with proof', () => {
       );
       await setup(dir);
 
-      const nonRegular = reason === 'not-regular-file' && process.platform === 'win32'
-        ? mockFileLinkEntry(path.join(dir, 'skills', 'a'), 'link.md')
-        : undefined;
+      const nonRegular =
+        reason === 'not-regular-file' && process.platform === 'win32'
+          ? mockFileLinkEntry(path.join(dir, 'skills', 'a'), 'link.md')
+          : undefined;
       let result: InstallScopeMigrationRunResult;
-      try { result = await makeService().run(); }
-      finally { nonRegular?.mockRestore(); }
+      try {
+        result = await makeService().run();
+      } finally {
+        nonRegular?.mockRestore();
+      }
 
       expect(await exists(path.join(dir, SKILLS_SH_METADATA_FILE))).toBe(true);
       const item = (await readLedger()).items[
@@ -602,22 +624,6 @@ describe('InstallScopeMigrationService — global deletes with proof', () => {
 describe('InstallScopeMigrationService — roots the user took back (decision #84)', () => {
   const registryPath = (): string =>
     path.join(pluginsDir, SKILLS_SH_RETIRED_FILE);
-
-  async function seedLedger(
-    items: InstallScopeLedger['items'],
-    extra: Partial<InstallScopeLedger> = {},
-  ): Promise<void> {
-    const ledgerPath = installScopeLedgerPath(fakeHome);
-    await fs.mkdir(path.dirname(ledgerPath), { recursive: true });
-    const ledger: InstallScopeLedger = {
-      version: 1,
-      items,
-      workspaces: {},
-      discoveredAt: '2026-03-01T00:00:00.000Z',
-      ...extra,
-    };
-    await fs.writeFile(ledgerPath, JSON.stringify(ledger), 'utf8');
-  }
 
   async function writeRegistry(rootIds: string[]): Promise<void> {
     const roots: Record<string, { retiredAt: string }> = {};
@@ -827,8 +833,7 @@ describe('InstallScopeMigrationService — roots the user took back (decision #8
     });
   });
 
-  it('discovery with no legacy root replaces a malformed registry, so an MCP-only run completes (decision #86)', async () => {
-    retiredMcp = [{ serverKey: 'github', retiredAt: '2026-02-02T00:00:00Z' }];
+  it('discovery with no legacy root replaces a malformed registry and completes (decision #86)', async () => {
     await fs.writeFile(registryPath(), '{"version":1,"roo', 'utf8');
 
     const result = await makeService().run();
@@ -842,16 +847,7 @@ describe('InstallScopeMigrationService — roots the user took back (decision #8
   });
 
   it('a registry malformed after discovery does not hold a run with no skills.sh item (decision #86)', async () => {
-    await seedLedger({
-      'mcp:github': {
-        kind: 'mcp',
-        retired: true,
-        retiredAt: '2026-02-02T00:00:00Z',
-        removedPaths: {},
-        keptPaths: {},
-        failedPaths: {},
-      },
-    });
+    await seedLedger({});
     await fs.writeFile(registryPath(), '{"version":1,"roo', 'utf8');
 
     const result = await makeService().run();
@@ -1004,12 +1000,18 @@ describe('InstallScopeMigrationService — roots the user took back (decision #8
     const fsModule: typeof fs = jest.requireActual('fs/promises');
     const realLstat = fsModule.lstat;
     // Windows chmod does not deny metadata reads; inject the same OS error.
-    const deniedRead = process.platform === 'win32'
-      ? jest.spyOn(fsModule, 'lstat').mockImplementation((target, options) =>
-          String(target) === path.join(locked, SKILLS_SH_METADATA_FILE)
-            ? Promise.reject(Object.assign(new Error('access denied'), { code: 'EACCES' }))
-            : realLstat(target, options))
-      : null;
+    const deniedRead =
+      process.platform === 'win32'
+        ? jest.spyOn(fsModule, 'lstat').mockImplementation((target, options) =>
+            String(target) === path.join(locked, SKILLS_SH_METADATA_FILE)
+              ? Promise.reject(
+                  Object.assign(new Error('access denied'), {
+                    code: 'EACCES',
+                  }),
+                )
+              : realLstat(target, options),
+          )
+        : null;
     if (!deniedRead) await fs.chmod(locked, 0o000);
 
     let result: InstallScopeMigrationRunResult | undefined;
@@ -1060,7 +1062,6 @@ describe('InstallScopeMigrationService — workspace pass and ledger', () => {
     const w1 = await makeWorkspace('w1');
     const w2 = await makeWorkspace('w2');
     recent = [w1, w2];
-    retiredMcp = [{ serverKey: 'S', retiredAt: '2026-02-02T00:00:00Z' }];
     let seenAtW2: InstallScopeLedger | null = null;
     reconcile.mockImplementation(async (cwd: string) => {
       if (cwd === w2) seenAtW2 = await readLedger();
@@ -1082,7 +1083,6 @@ describe('InstallScopeMigrationService — workspace pass and ledger', () => {
     const w1 = await makeWorkspace('w1');
     const w2 = await makeWorkspace('w2');
     recent = [w1, w2];
-    retiredMcp = [{ serverKey: 'S', retiredAt: '2026-02-02T00:00:00Z' }];
     let failW2 = true;
     reconcile.mockImplementation(async (cwd: string) => {
       if (cwd === w2 && failW2) {
@@ -1141,10 +1141,6 @@ describe('InstallScopeMigrationService — workspace pass and ledger', () => {
   it('a mixed pass (one fragment removed, a second failed) keeps the removed one and counts the failed one once it is removed on retry', async () => {
     const w1 = await makeWorkspace('w1');
     recent = [w1];
-    retiredMcp = [
-      { serverKey: 'A', retiredAt: '2026-02-02T00:00:00Z' },
-      { serverKey: 'B', retiredAt: '2026-02-02T00:00:00Z' },
-    ];
     reconcile
       .mockResolvedValueOnce(
         health(w1, {
@@ -1188,7 +1184,6 @@ describe('InstallScopeMigrationService — workspace pass and ledger', () => {
   it('a workspace that failed and was deleted since stops blocking completion', async () => {
     const w1 = await makeWorkspace('w1');
     recent = [w1];
-    retiredMcp = [{ serverKey: 'S', retiredAt: '2026-02-02T00:00:00Z' }];
     reconcile.mockResolvedValueOnce(
       health(w1, {
         failed: [{ relPath: '.mcp.json#S', reason: 'EBUSY', itemId: 'mcp:S' }],
@@ -1208,7 +1203,7 @@ describe('InstallScopeMigrationService — workspace pass and ledger', () => {
   });
 });
 
-describe('InstallScopeMigrationService — unreadable MCP intent store', () => {
+describe('InstallScopeMigrationService — rejected reconcile', () => {
   const unreadable = (): McpIntentPersistError =>
     new McpIntentPersistError(
       'read-failed',
@@ -1218,30 +1213,7 @@ describe('InstallScopeMigrationService — unreadable MCP intent store', () => {
       },
     );
 
-  it('listRetired failing during retire: the run resolves failed, nothing completes, the next start retries and completes', async () => {
-    const w1 = await makeWorkspace('w1');
-    recent = [w1];
-    mcpReadError = unreadable();
-    const service = makeService();
-
-    await expect(service.run()).resolves.toMatchObject({ status: 'failed' });
-    expect(reconcile).not.toHaveBeenCalled();
-    const ledger = await readLedger().catch(() => null);
-    expect(ledger?.completedAt).toBeUndefined();
-    expect(ledger?.discoveredAt).toBeUndefined();
-    expect(logger.error).toHaveBeenCalledWith(
-      '[install-scope] Migration stopped; it resumes on the next start',
-      expect.any(McpIntentPersistError),
-    );
-
-    mcpReadError = null;
-    retiredMcp = [{ serverKey: 'S', retiredAt: '2026-02-02T00:00:00Z' }];
-    const second = await service.run();
-    expect(second.status).toBe('completed');
-    expect((await readLedger()).items['mcp:S']).toBeDefined();
-  });
-
-  it('a reconcile rejected by the unreadable store leaves the workspace and the ledger incomplete', async () => {
+  it('a reconcile that rejects leaves the workspace and the ledger incomplete', async () => {
     const w1 = await makeWorkspace('w1');
     recent = [w1];
     reconcile.mockRejectedValueOnce(unreadable());
@@ -1258,27 +1230,6 @@ describe('InstallScopeMigrationService — unreadable MCP intent store', () => {
     );
 
     expect((await service.run()).status).toBe('completed');
-  });
-
-  it('a corrupt intent file during retire changes nothing: no skills.sh root is retired and no ledger is written (decision #85)', async () => {
-    const legacy = await writeV1Root('ptah-skillssh-legacy');
-    mcpReadError = unreadable();
-    const service = makeService();
-
-    await expect(service.run()).resolves.toMatchObject({ status: 'failed' });
-
-    expect(await exists(path.join(pluginsDir, SKILLS_SH_RETIRED_FILE))).toBe(
-      false,
-    );
-    expect(await exists(installScopeLedgerPath(fakeHome))).toBe(false);
-    expect(await exists(path.join(legacy, SKILLS_SH_METADATA_FILE))).toBe(true);
-
-    mcpReadError = null;
-    expect((await service.run()).status).toBe('completed');
-    const registry = JSON.parse(
-      await fs.readFile(path.join(pluginsDir, SKILLS_SH_RETIRED_FILE), 'utf8'),
-    );
-    expect(Object.keys(registry.roots)).toEqual(['ptah-skillssh-legacy']);
   });
 });
 
@@ -1462,13 +1413,18 @@ describe('InstallScopeMigrationService — retries and idempotence', () => {
     const syncModule: typeof fsSync = jest.requireActual('fs');
     const realMkdir = syncModule.mkdirSync;
     // Windows chmod does not prevent the atomic writer from entering this directory.
-    const deniedWrite = process.platform === 'win32'
-      ? jest.spyOn(syncModule, 'mkdirSync').mockImplementation((target, options) => {
-          if (String(target) === migrations)
-            throw Object.assign(new Error('access denied'), { code: 'EACCES' });
-          return realMkdir(target, options);
-        })
-      : null;
+    const deniedWrite =
+      process.platform === 'win32'
+        ? jest
+            .spyOn(syncModule, 'mkdirSync')
+            .mockImplementation((target, options) => {
+              if (String(target) === migrations)
+                throw Object.assign(new Error('access denied'), {
+                  code: 'EACCES',
+                });
+              return realMkdir(target, options);
+            })
+        : null;
     if (!deniedWrite) await fs.chmod(migrations, 0o555);
 
     let result: InstallScopeMigrationRunResult | undefined;
@@ -1509,8 +1465,18 @@ describe('InstallScopeMigrationService — notice', () => {
     expect(await service.readNotice()).toBeNull();
     expect(await service.dismissNotice()).toBe(false);
 
-    retiredMcp = [{ serverKey: 'S', retiredAt: '2026-02-02T00:00:00Z' }];
-    await service.run();
+    await seedLedger(
+      {
+        'skills-sh:ptah-skillssh-notice': {
+          kind: 'skills-sh',
+          retired: true,
+          removedPaths: {},
+          keptPaths: {},
+          failedPaths: {},
+        },
+      },
+      { completedAt: '2026-03-01T00:01:00.000Z' },
+    );
 
     const notice = await service.readNotice();
     expect(notice).toEqual({

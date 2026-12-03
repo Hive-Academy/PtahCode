@@ -797,7 +797,7 @@ export class McpDirectoryRpcHandlers {
         // that reads as "nothing to remove" (an unreadable intent store
         // throws McpIntentPersistError here).
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
+        this.sentryService.captureException(withoutStoreCause(err), {
           errorSource: 'McpDirectoryRpcHandlers.registerUninstall',
         });
         this.logger.error('RPC: mcpDirectory:uninstall failed', err);
@@ -820,6 +820,9 @@ export class McpDirectoryRpcHandlers {
         this.logger.debug('RPC: mcpDirectory:listInstalled');
 
         const workspaceRoot = this.getWorkspaceRoot();
+        // The list degrades to the other sources on an unreadable intent
+        // file; this tab must report it instead.
+        this.installService.assertIntentsReadable();
         const rows = await this.installService.listInstalled(workspaceRoot);
 
         return { servers: this.withInstallScope(rows, workspaceRoot) };
@@ -828,7 +831,7 @@ export class McpDirectoryRpcHandlers {
         // the UI gets a coded failure with fixed copy instead of an empty
         // list that reads as "no servers installed".
         const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
+        this.sentryService.captureException(withoutStoreCause(err), {
           errorSource: 'McpDirectoryRpcHandlers.registerListInstalled',
         });
         this.logger.error('RPC: mcpDirectory:listInstalled failed', err);

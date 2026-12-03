@@ -536,6 +536,7 @@ export class McpInstallService {
 
     const rows: InstalledMcpServer[] = [];
     const sourceStatus: McpDeclarationSourceStatus[] = [];
+    const hasIntent = this.intentOwnership();
     for (const { target, configPath, inspection } of reads) {
       // No resolvable file (a workspace-scoped target with no workspace)
       // declares nothing, and that is a fact, not a failure.
@@ -548,7 +549,7 @@ export class McpInstallService {
       });
 
       for (const [serverKey, config] of inspection.servers) {
-        const managedByPtah = this.intents.has(serverKey);
+        const managedByPtah = hasIntent(serverKey);
         rows.push({
           serverKey,
           target,
@@ -557,9 +558,8 @@ export class McpInstallService {
           managedByPtah,
           origin: 'harness-config',
           originLabel: ORIGIN_LABELS['harness-config'],
-          // A key Ptah recorded is removed by forgetting its intent. Any
-          // other key is the user's own entry in a file Ptah does not edit
-          // (decision D2), so the row says how to remove it by hand.
+          // An active intent lets Ptah remove the server by forgetting its
+          // intent. Without one, the row shows how to edit the file by hand.
           ...(managedByPtah
             ? { removal: 'ptah-managed' as const }
             : {
@@ -576,6 +576,36 @@ export class McpInstallService {
   }
 
   /**
+   * Whether Ptah holds an intent for a key. An unreadable intent file answers
+   * `false` for every key and is logged once, so the harness declarations and
+   * the capability policy built on them do not depend on Ptah's own record.
+   */
+  private intentOwnership(): (serverKey: string) => boolean {
+    let unreadable = false;
+    return (serverKey) => {
+      if (unreadable) return false;
+      try {
+        return this.intents.has(serverKey);
+      } catch (error: unknown) {
+        if (!(error instanceof McpIntentPersistError)) throw error;
+        // degradation-audit: reported - logged here; the Installed list
+        // reports the same file through `assertIntentsReadable`.
+        unreadable = true;
+        this.options.warn?.(
+          '[mcp-install] The MCP intent store could not be read',
+          causeDetail(error),
+        );
+        return false;
+      }
+    };
+  }
+
+  /** @throws `McpIntentPersistError` when the intent file cannot be read. */
+  assertIntentsReadable(): void {
+    this.intents.listFor('');
+  }
+
+  /**
    * The servers installed through Ptah (`~/.ptah/mcp-installed.json`) that
    * apply here: the global record, this workspace's own and, in a linked git
    * worktree, the main checkout's workspace record, one row per recorded
@@ -589,8 +619,8 @@ export class McpInstallService {
       return this.readIntentRows(workspaceRoot ?? '');
     } catch (error: unknown) {
       // degradation-audit: optional-capability - an unreadable intent file
-      // costs the Ptah rows (logged); every other source still renders, and
-      // the gateway reports the same file as unreadable on its own path.
+      // costs the Ptah rows (logged); the inventory keeps every other source,
+      // and the gateway reports the same file as unreadable on its own path.
       this.options.warn?.(
         '[mcp-install] The MCP intent store could not be read',
         causeDetail(error),
