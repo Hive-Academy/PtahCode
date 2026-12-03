@@ -277,7 +277,7 @@ interface ConversionError {
  *
  * A thin page over {@link ProviderListViewComponent}: it owns the one `<h1>`,
  * a one-line summary, and the loads. It ensures exactly the installed slice,
- * the connector links (`listInstalled` plus the OAuth / Smithery reads) and
+ * the connector links (`listInstalled` plus the OAuth read) and
  * the capability state (`capabilities:getState`); nothing else loads here.
  * The origin chips in the filter bar are filters, not navigation. Rows group
  * by origin at the wide tier.

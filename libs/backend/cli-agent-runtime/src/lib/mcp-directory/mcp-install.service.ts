@@ -43,12 +43,11 @@
  * intent still shows on the Installed tab, carrying its `approval`, and
  * {@link McpInstallService.setStdioApproval} records the user's decision.
  *
- * ## `listInstalled` reads FIVE sources, not one
+ * ## `listInstalled` reads FOUR sources, not one
  *
  * The intent store (servers installed through Ptah, which no file carries
  * since decision row 10), the harness MCP config files (read-only, through the
- * facets' `inspect`), `~/.claude.json`, the Smithery manifest and the OAuth
- * manifest. Every row carries its {@link McpServerOrigin}, a display label,
+ * facets' `inspect`), `~/.claude.json` and the OAuth manifest. Every row carries its {@link McpServerOrigin}, a display label,
  * and the {@link McpRemovalKind} that says how — or whether — it can be
  * removed. Rows are deduplicated by (`serverKey`, `origin`, `configPath`,
  * `scope`, `target`) and NOT by key alone: the same key legitimately lives in
@@ -85,17 +84,12 @@ import {
   type McpServerOrigin,
   type McpStdioApproval,
   type McpStdioApprovalState,
-  type SmitheryInstalledRecord,
 } from '@ptah-extension/shared';
 import { worktreeMainRoot } from '../cli-agents/git-main-checkout-root';
 import {
   readClaudeUserMcpServers,
   type ClaudeUserMcpScope,
 } from './claude-user-mcp.reader';
-import {
-  buildSmitheryNamespaceUrl,
-  SMITHERY_DEFAULT_CONNECTION_HOST,
-} from './smithery-wire.constants';
 
 /** Every target the install surface offers, for a bare `uninstall` sweep. */
 const ALL_TARGETS: McpInstallTarget[] = [
@@ -112,26 +106,18 @@ const ORIGIN_LABELS: Record<McpServerOrigin, string> = {
   'harness-config': 'Config file',
   'ptah-intent': 'Ptah',
   'claude-user': 'Claude CLI',
-  smithery: 'Smithery',
   oauth: 'OAuth',
   'claude-connector': 'Claude account',
 };
 
 /**
- * The Smithery half of `listInstalled`, narrowed to the one method it needs.
+ * The OAuth half of `listInstalled`, narrowed to the one method it needs.
  *
- * Structural rather than a class import so the RPC handler passes the store it
- * ALREADY owns — `SmitheryInstalledManifestStore` re-reads its file per call,
- * and a second instance built here would be a parallel reader of the same
- * manifest with its own staleness.
+ * Structural rather than a class import so the caller passes the store it
+ * ALREADY owns — the manifest store re-reads its file per call, and a second
+ * instance built here would be a parallel reader of the same manifest with its
+ * own staleness.
  */
-export interface SmitheryInstalledReader {
-  /** Absolute path of the manifest, reported as the row's `configPath`. */
-  readonly filePath: string;
-  list(): SmitheryInstalledRecord[];
-}
-
-/** The OAuth half of `listInstalled`. See {@link SmitheryInstalledReader}. */
 export interface McpOAuthInstalledReader {
   readonly filePath: string;
   list(): McpOAuthConnectedRecord[];
@@ -140,8 +126,6 @@ export interface McpOAuthInstalledReader {
 export interface McpInstallServiceOptions {
   /** Overridable so a spec never reaches the developer's real home. */
   homeDir?: string;
-  /** The handler's own Smithery manifest store. Omitted = no Smithery rows. */
-  smithery?: SmitheryInstalledReader;
   /** The handler's own OAuth manifest store. Omitted = no OAuth rows. */
   oauth?: McpOAuthInstalledReader;
   /**
@@ -484,7 +468,6 @@ export class McpInstallService {
       ...this.intentRows(workspaceRoot),
       ...harness.rows,
       ...this.claudeUserRows(workspaceRoot),
-      ...this.smitheryRows(),
       ...this.oauthRows(),
     ].map((row) => ({
       ...row,
@@ -743,36 +726,6 @@ export class McpInstallService {
     });
   }
 
-  /** `~/.ptah/smithery-installed.json`, when the caller supplied its store. */
-  private smitheryRows(): InstalledMcpServer[] {
-    const reader = this.options.smithery;
-    if (reader === undefined) return [];
-
-    let records: SmitheryInstalledRecord[];
-    try {
-      records = reader.list();
-    } catch {
-      // degradation-audit: optional-capability - the Smithery rows are one of
-      // several sources the Installed tab concatenates, so an unreadable
-      // store costs that section and leaves every other source rendered.
-      // One unreadable store must not empty the whole Installed tab.
-      return [];
-    }
-
-    return records.map((record) => ({
-      serverKey: record.serverKey,
-      configPath: reader.filePath,
-      // SECURITY: the endpoint only, never the secret-bearing session URL —
-      // the API key and per-server config live in the encrypted store and are
-      // rebuilt at query time.
-      config: smitheryDisplayConfig(record),
-      managedByPtah: true,
-      origin: 'smithery' as const,
-      originLabel: ORIGIN_LABELS.smithery,
-      removal: 'smithery' as const,
-    }));
-  }
-
   /** `~/.ptah/mcp-oauth-installed.json`, when the caller supplied its store. */
   private oauthRows(): InstalledMcpServer[] {
     const reader = this.options.oauth;
@@ -782,9 +735,9 @@ export class McpInstallService {
     try {
       records = reader.list();
     } catch {
-      // degradation-audit: optional-capability - same contract as the
-      // Smithery rows above: the OAuth section drops out of the Installed
-      // tab, the sections backed by readable stores still render.
+      // degradation-audit: optional-capability - the OAuth rows are one of
+      // several sources the Installed tab concatenates, so an unreadable
+      // store costs that section and leaves every other source rendered.
       return [];
     }
 
@@ -1040,22 +993,4 @@ function shellSafeArgument(value: string): string | null {
   if (SHELL_BARE_ARGUMENT.test(value)) return value;
   if (hasUnquotableCharacter(value)) return null;
   return `"${value}"`;
-}
-
-/**
- * The non-secret endpoint to SHOW for a Smithery record.
- *
- * A Connections-API record is reached through the one namespace endpoint; a
- * legacy record keeps its per-server URL, and the base of it is the part with
- * no credentials in it. Neither spelling carries the API key or the per-server
- * config — both of those live in the encrypted store.
- */
-function smitheryDisplayConfig(
-  record: SmitheryInstalledRecord,
-): McpServerConfig {
-  const url =
-    record.namespace === undefined
-      ? `${SMITHERY_DEFAULT_CONNECTION_HOST}/${record.qualifiedName}/mcp`
-      : buildSmitheryNamespaceUrl(record.namespace);
-  return { type: 'http', url };
 }

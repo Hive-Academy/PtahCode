@@ -27,7 +27,7 @@ export const GATEWAY_NAME_SEPARATOR = '__';
 /** Alias used when sanitizing leaves nothing. */
 const FALLBACK_ALIAS = 'mcp';
 
-const CONNECTOR_KEY_PREFIXES: readonly string[] = ['oauth-', 'smithery-'];
+const CONNECTOR_KEY_PREFIXES: readonly string[] = ['oauth-'];
 
 const LEADING_HOST_LABELS: ReadonlySet<string> = new Set(['mcp', 'api', 'www']);
 
@@ -107,10 +107,9 @@ function hostAliasLabels(host: string): string[] {
 }
 
 /**
- * Base alias of a connector (an OAuth or Smithery server). Strips the
- * `oauth-`/`smithery-` key prefix, takes the host (from `url` when given,
- * else from the key), drops a leading `mcp.`/`api.`/`www.` and the public
- * suffix, and sanitizes: `oauth-mcp.zernio.com-mcp` gives `zernio`.
+ * Base alias of a connector (an OAuth server). Strips the `oauth-` key
+ * prefix, takes the host (from `url` when given, else from the key), drops a
+ * leading `mcp.`/`api.`/`www.` and the public suffix, and sanitizes: `oauth-mcp.zernio.com-mcp` gives `zernio`.
  */
 export function connectorAliasBase(key: string, url?: string): string {
   let host: string | undefined;

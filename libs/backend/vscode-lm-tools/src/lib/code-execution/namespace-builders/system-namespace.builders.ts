@@ -283,10 +283,9 @@ DISCOVERY:
     the skills.sh source entry sets limitedByUpstream when the marketplace's own
     200-row-per-query ceiling is reached, at which point narrow the query rather
     than paging further.
-- searchMcpRegistry(query, limit?) - Official registry + Smithery (when a
-    Smithery API key is configured). Returns { servers, count, status, sources,
-    next_cursor? }. 'limit' bounds the MERGED list, drawn round-robin so neither
-    source starves the other.
+- searchMcpRegistry(query, limit?) - The official MCP Registry. Returns
+    { servers, count, status, sources, next_cursor? }; 'sources' has one entry,
+    and status is 'degraded' when the registry search failed.
 - listInstalledMcpServers() - Servers in .vscode/mcp.json and .mcp.json, plus
     those installed through Ptah (served by the gateway, in no config file).
     Each row has { name, config, source, targets? }; source is the file or

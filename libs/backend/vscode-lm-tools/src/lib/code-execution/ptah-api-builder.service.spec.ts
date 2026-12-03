@@ -208,7 +208,6 @@ jest.mock('@ptah-extension/cli-agent-runtime', () => ({
   CliDetectionService: class CliDetectionServiceStub {},
   McpRegistryProvider: class McpRegistryProviderStub {},
   McpInstallService: class McpInstallServiceStub {},
-  SmitheryRegistrySource: class SmitheryRegistrySourceStub {},
   SkillsShApiClient: class SkillsShApiClientStub {},
   // The resolver rules are covered by parent-lane-permission.spec.ts.
   parentLanePermission: jest.fn(
@@ -837,7 +836,6 @@ function buildTestBuilder(
     undefined, // ideCapabilities
     undefined, // browserCapabilities
     undefined, // skillsShApiClient
-    undefined, // authSecretsService
     undefined, // taskWriter
     undefined, // taskIndex
     undefined, // agentReportRouter

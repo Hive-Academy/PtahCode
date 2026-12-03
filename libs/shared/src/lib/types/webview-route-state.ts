@@ -70,7 +70,7 @@ export interface WebviewRouteState {
   readonly v: 1;
   /** Logical Angular URL as serialized by the Router: '/'-rooted, e.g.
    *  '/chat/550e8400-e29b-41d4-a716-446655440000', '/thoth/skills',
-   *  '/marketplace/servers/smithery'. Max 2048 chars. Never a scheme,
+   *  '/marketplace/servers/registry'. Max 2048 chars. Never a scheme,
    *  authority ('//'), backslash or control character, raw or
    *  percent-decoded; never a malformed percent escape. */
   readonly route: string;

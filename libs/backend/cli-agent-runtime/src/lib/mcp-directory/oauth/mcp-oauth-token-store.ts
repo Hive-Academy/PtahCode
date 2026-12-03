@@ -1,10 +1,9 @@
 /**
  * Encrypted token store for OAuth-connected MCP servers.
  *
- * Mirrors `createSmitheryConfigSecretStore`: wraps `IAuthSecretsService`
- * provider-key slots (each an isolated, encrypted entry) into a narrow port so
- * callers store the full token record — access/refresh tokens and client
- * credentials — under a per-server slot. Nothing here is ever written to a
+ * Wraps `IAuthSecretsService` provider-key slots (each an isolated, encrypted
+ * entry) into a narrow port so callers store the full token record —
+ * access/refresh tokens and client credentials — under a per-server slot. Nothing here is ever written to a
  * plaintext config file.
  */
 

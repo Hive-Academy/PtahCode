@@ -106,9 +106,9 @@ describe('CatalogGridComponent', () => {
     it('names the list only when ariaLabel is set', () => {
       expect(list().getAttribute('aria-label')).toBeNull();
 
-      host.label.set('Smithery servers');
+      host.label.set('MCP Registry servers');
       fixture.detectChanges();
-      expect(list().getAttribute('aria-label')).toBe('Smithery servers');
+      expect(list().getAttribute('aria-label')).toBe('MCP Registry servers');
     });
 
     it('places a col-span-full child as a full-row list item after its card', () => {

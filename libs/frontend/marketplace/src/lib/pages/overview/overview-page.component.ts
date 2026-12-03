@@ -80,8 +80,8 @@ const SKILL_SLICES = [
  *
  * On mount it ensures the four inventory slices (`listInstalled`, the plugin
  * catalogue, `skillsSh:listInstalled`, `plugins:list-marketplaces`), the
- * connector links (`listOAuthConnected`, `oauthStatus` per record,
- * `listSmitheryConnections`) and, only when no report is held yet, the cached
+ * connector links (`listOAuthConnected`, `oauthStatus` per record) and, only
+ * when no report is held yet, the cached
  * `harness:health`. Nothing else loads here.
  *
  * ## Failure isolation
@@ -253,7 +253,6 @@ export class OverviewPageComponent {
         health === null
           ? null
           : { summary: this.harness.summary(), targets: health.targets },
-      smitheryConnections: this.links.smitheryConnections(),
       sessionServers: this.inventory.newestSessionStatus()?.servers ?? [],
     });
   });

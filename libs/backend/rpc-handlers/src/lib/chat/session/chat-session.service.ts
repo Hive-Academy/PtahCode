@@ -927,7 +927,7 @@ export class ChatSessionService {
 
   /**
    * The `mcpServersOverride` a session starts with: only what the caller
-   * supplied. Installed connectors (Smithery, OAuth) no longer become
+   * supplied. Installed connectors (OAuth) no longer become
    * per-server overrides here; every session reaches them through the MCP
    * gateway behind the single `ptah` entry (D-U1).
    */

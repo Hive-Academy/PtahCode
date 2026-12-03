@@ -112,18 +112,6 @@ const oauthGroup = () =>
       removal: 'oauth',
     }),
   );
-const smitheryGroup = () =>
-  groupOf(
-    server({
-      serverKey: 'exa',
-      target: undefined,
-      configPath: '',
-      config: { type: 'http', url: '' },
-      origin: 'smithery',
-      originLabel: 'Smithery',
-      removal: 'smithery',
-    }),
-  );
 const claudeUserGroup = (fixCommand?: string) =>
   groupOf(
     server({
@@ -194,27 +182,6 @@ describe('toProviderRows — status', () => {
       'expired',
       'oauth',
     ],
-    [
-      'Smithery status mapped to the row vocabulary',
-      smitheryGroup,
-      { decoration: { source: 'smithery', status: 'auth_required' } },
-      'needs-auth',
-      'smithery',
-    ],
-    [
-      'Smithery input_required',
-      smitheryGroup,
-      { decoration: { source: 'smithery', status: 'input_required' } },
-      'needs-input',
-      'smithery',
-    ],
-    [
-      'Smithery error',
-      smitheryGroup,
-      { decoration: { source: 'smithery', status: 'error' } },
-      'failed',
-      'smithery',
-    ],
     ['configured with no live source', oauthGroup, {}, 'configured', 'config'],
   ] as const)('%s', (_case, group, options, status, source) => {
     const row = rowOf(group(), options as SourceOptions);
@@ -266,17 +233,6 @@ describe('toProviderRows — status', () => {
     });
   });
 
-  it('maps a Smithery unknown to unknown with the raw text', () => {
-    const row = rowOf(smitheryGroup(), {
-      decoration: { source: 'smithery', status: 'unknown' },
-    });
-    expect(row).toMatchObject({
-      status: 'unknown',
-      statusSource: 'smithery',
-      statusText: 'unknown',
-    });
-  });
-
   it('keeps the live connection beside a session-derived status', () => {
     const decoration: ConnectionDecoration = {
       source: 'oauth',
@@ -309,16 +265,16 @@ describe('toProviderRows — one session report, at most one row', () => {
         removal: 'none',
       }),
     );
-  const smithery = () =>
+  const otherOAuth = () =>
     groupOf(
       server({
-        serverKey: 'sentry',
+        serverKey: 'Sentry',
         target: undefined,
         configPath: '',
-        config: { type: 'http', url: '' },
-        origin: 'smithery',
-        originLabel: 'Smithery',
-        removal: 'smithery',
+        config: { type: 'http', url: 'https://sentry.example.com/mcp' },
+        origin: 'oauth',
+        originLabel: 'OAuth',
+        removal: 'oauth',
       }),
     );
   const connected: SessionMcpServerEntry[] = [
@@ -373,19 +329,19 @@ describe('toProviderRows — one session report, at most one row', () => {
   });
 
   it('leaves two rows of one scope on their own live status', () => {
-    // OAuth and Smithery both reach the session through `mcpServers`; the
-    // report cannot say which one it describes.
+    // Two OAuth connections whose keys normalize to one name both reach the
+    // session through `mcpServers`; the report cannot say which it describes.
     const rowSources: ProviderRowSources = {
       sessionServers: connected,
       statusFor: (ref) =>
-        ref.origin === 'oauth'
+        ref.serverKey === 'sentry'
           ? { source: 'oauth', state: 'expired' }
-          : { source: 'smithery', status: 'auth_required' },
+          : { source: 'oauth', state: 'disconnected' },
       datesFor: () => ({}),
     };
-    expect(statusByRef([oauthGroup(), smithery()], rowSources)).toEqual({
+    expect(statusByRef([oauthGroup(), otherOAuth()], rowSources)).toEqual({
       'oauth:sentry': 'expired/oauth',
-      'smithery:sentry': 'needs-auth/smithery',
+      'oauth:Sentry': 'disconnected/oauth',
     });
   });
 });
@@ -411,7 +367,6 @@ describe('toProviderRows — removal', () => {
       },
     ],
     ['oauth', oauthGroup(), { kind: 'disconnect' }],
-    ['smithery', smitheryGroup(), { kind: 'disconnect' }],
     [
       'claude-user without a command',
       claudeUserGroup(),
@@ -443,7 +398,7 @@ describe('toProviderRows — removal', () => {
 
   it('ignores removalFixCommand on every removable row', () => {
     // The wire type does not tie the command to blocked rows.
-    for (const removal of ['ptah-managed', 'direct', 'oauth', 'smithery']) {
+    for (const removal of ['ptah-managed', 'direct', 'oauth']) {
       const row = rowOf(
         groupOf(
           server({
@@ -487,7 +442,6 @@ describe('toProviderRows — identity and presentation', () => {
     ['harness-config', configRow(), 'config'],
     ['claude-user', claudeUserGroup(), 'config'],
     ['oauth', oauthGroup(), 'connection'],
-    ['smithery', smitheryGroup(), 'connection'],
     ['claude-connector', connectorGroup(), 'account-connector'],
   ] as const)('kind of a %s row', (_origin, group, kind) => {
     expect(rowOf(group).kind).toBe(kind);
@@ -551,7 +505,7 @@ describe('toProviderRows — identity and presentation', () => {
     const dates = { connectedAt: '2026-09-01T10:00:00.000Z' };
     expect(rowOf(oauthGroup(), { dates }).dates).toEqual(dates);
     expect(rowOf(configRow(), { dates })).not.toHaveProperty('dates');
-    expect(rowOf(smitheryGroup(), { dates: {} })).not.toHaveProperty('dates');
+    expect(rowOf(oauthGroup(), { dates: {} })).not.toHaveProperty('dates');
   });
 
   it('copies the config paths', () => {

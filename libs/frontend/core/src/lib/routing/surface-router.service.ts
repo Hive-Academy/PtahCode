@@ -124,8 +124,8 @@ export class SurfaceRouterService {
    * Navigate to `id`'s route, optionally to a child of it.
    *
    * `subPath` is router commands below the surface —
-   * `navigateToSurface('marketplace', ['servers', 'smithery'])` lands on
-   * `/marketplace/servers/smithery`. The URL is built with
+   * `navigateToSurface('marketplace', ['servers', 'registry'])` lands on
+   * `/marketplace/servers/registry`. The URL is built with
    * `Router.createUrlTree`, never by string concatenation, so a segment that
    * carries `/` or `:` (an external plugin id) is encoded as one segment.
    * Omitting it addresses the surface root, which is what every caller did

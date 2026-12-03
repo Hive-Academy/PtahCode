@@ -2,8 +2,8 @@
  * FeaturedConnectorsComponent specs (plan C8/C9, Task 11.2).
  *
  * Featured cards are `ptah-catalog-card`s (no connector card component) with
- * a projected `ptah-brand-mark` and `ptah-status-pill`. Busy, polling and the
- * pinned action error render in the card's `[card-status]` slot; actions
+ * a projected `ptah-brand-mark` and `ptah-status-pill`. Busy and the pinned
+ * action error render in the card's `[card-status]` slot; actions
  * lock while one runs. Loading, error and empty states are explicit.
  */
 
@@ -38,16 +38,14 @@ function connector(
     category: 'devops',
     kind,
     verifiedAt: '2026-09-04',
-    ...(kind === 'smithery'
-      ? { smitheryQualifiedName: `@acme/${id}` }
-      : { url: `https://mcp.${id}.dev/mcp` }),
+    url: `https://mcp.${id}.dev/mcp`,
     ...overrides,
   };
 }
 
 const SENTRY = connector('sentry');
 const NOTION = connector('notion', 'oauth-dcr', { category: 'productivity' });
-const GMAIL = connector('gmail', 'smithery', { category: 'communication' });
+const GMAIL = connector('gmail', 'oauth-app', { category: 'communication' });
 
 function view(
   c: PtahConnector,
@@ -57,8 +55,6 @@ function view(
     connector: c,
     status: 'not-connected',
     busy: false,
-    polling: false,
-    managedElsewhere: false,
     ...overrides,
   };
 }
@@ -102,7 +98,7 @@ describe('selectFeaturedConnectors', () => {
     const catalogue = [
       connector('a'),
       connector('b', 'oauth-app'),
-      connector('c', 'smithery'),
+      connector('c', 'oauth-app'),
       connector('d'),
       connector('e'),
       connector('f'),
@@ -261,7 +257,7 @@ describe('FeaturedConnectorsComponent', () => {
         host.items.set([
           view(GMAIL, {
             status: 'error',
-            detail: 'Smithery reported an error for this connection.',
+            detail: 'The server reported an error for this connection.',
           }),
         ]),
       );
@@ -271,7 +267,7 @@ describe('FeaturedConnectorsComponent', () => {
             '[data-testid="connector-card-detail"]',
           ) ?? null,
         ),
-      ).toBe('Smithery reported an error for this connection.');
+      ).toBe('The server reported an error for this connection.');
     });
   });
 
@@ -308,29 +304,9 @@ describe('FeaturedConnectorsComponent', () => {
       expect(actionButton('sentry', 'connect')).toBeNull();
       expect(actionButton('sentry', 'authorize')).toBeNull();
     });
-
-    it('withholds Disconnect for a connection managed outside Ptah', () => {
-      update(() =>
-        host.items.set([
-          view(GMAIL, { status: 'connected', managedElsewhere: true }),
-        ]),
-      );
-      expect(actionButton('gmail', 'disconnect')).toBeNull();
-      expect(
-        card('gmail')?.querySelector('[data-testid="catalog-card-actions"]')
-          ?.children,
-      ).toHaveLength(0);
-      expect(
-        text(
-          cardStatus('gmail')?.querySelector(
-            '[data-testid="connector-card-managed"]',
-          ) ?? null,
-        ),
-      ).toBe('Managed outside Ptah');
-    });
   });
 
-  describe('busy, polling and action error in the card-status slot', () => {
+  describe('busy and action error in the card-status slot', () => {
     it('shows a busy line and disables every action while busy', () => {
       update(() =>
         host.items.set([view(SENTRY, { status: 'needs-auth', busy: true })]),
@@ -345,20 +321,6 @@ describe('FeaturedConnectorsComponent', () => {
       const disconnect = actionButton('sentry', 'disconnect');
       expect(authorize?.disabled).toBe(true);
       expect(disconnect?.disabled).toBe(true);
-    });
-
-    it('shows the browser-setup line while a Smithery poll runs', () => {
-      update(() =>
-        host.items.set([
-          view(GMAIL, { status: 'needs-auth', busy: true, polling: true }),
-        ]),
-      );
-      const activity = cardStatus('gmail')?.querySelector(
-        '[data-testid="connector-card-activity"]',
-      );
-      expect(activity?.getAttribute('data-activity')).toBe('polling');
-      expect(text(activity ?? null)).toBe('Finish the setup in your browser…');
-      expect(actionButton('gmail', 'authorize')?.disabled).toBe(true);
     });
 
     it('never emits an action for a locked card', () => {

@@ -95,7 +95,7 @@ describe('ProviderListViewComponent', () => {
         page
           .qa('[data-testid="provider-group-heading"]')
           .map((h) => h.firstChild?.textContent?.trim()),
-      ).toEqual(['Config file', 'Claude CLI', 'Smithery']);
+      ).toEqual(['Config file', 'Claude CLI', 'OAuth']);
       expect(
         page
           .qa('[data-testid="provider-group-count"]')

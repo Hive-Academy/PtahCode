@@ -9,7 +9,6 @@ import {
   LayoutGrid,
   Link,
   LucideAngularModule,
-  Package,
   Plug,
   Puzzle,
   Server,
@@ -88,12 +87,6 @@ export const MARKETPLACE_NAV_GROUPS: readonly MarketplaceNavGroup[] = [
     id: 'sources',
     label: 'Sources',
     items: [
-      {
-        id: 'smithery',
-        label: 'Smithery',
-        icon: Package,
-        route: { page: 'servers', source: 'smithery' },
-      },
       {
         id: 'registry',
         label: 'MCP Registry',
@@ -193,7 +186,7 @@ const EXACT_MATCH: IsActiveMatchOptions = {
  *
  * URL-subset matching keeps "MCP Servers" active on `servers/<serverRef>` (a
  * detail of the installed list), but would ALSO light it on
- * `servers/smithery`, where "Smithery" is the current page. While a source page
+ * `servers/registry`, where "MCP Registry" is the current page. While a source page
  * is current, the two installed-list items switch to exact matching, so
  * exactly one item carries `aria-current="page"`.
  *

@@ -37,8 +37,8 @@ export const FEATURED_CONNECTOR_LIMIT = 6;
 
 /**
  * One featured card: the catalogue entry plus what `ConnectorLinksStore`
- * says about it. The page builds it from `linkOf`, `isBusy` / `isPolling` and
- * `isManagedElsewhere`; the component injects nothing.
+ * says about it. The page builds it from `linkOf` and `isBusy`; the
+ * component injects nothing.
  */
 export interface FeaturedConnectorView {
   readonly connector: PtahConnector;
@@ -47,10 +47,6 @@ export interface FeaturedConnectorView {
   readonly detail?: string | null;
   /** An action is in flight for this connector. */
   readonly busy: boolean;
-  /** A Smithery setup poll is waiting for the browser step to finish. */
-  readonly polling: boolean;
-  /** The connection is not Ptah's; Disconnect is withheld. */
-  readonly managedElsewhere: boolean;
 }
 
 /**
@@ -199,7 +195,8 @@ let instanceCounter = 0;
         @default {
           @if (cards().length === 0) {
             <div
-              ptahSurface padding="md"
+              ptahSurface
+              padding="md"
               class="flex flex-wrap items-center gap-3 text-sm text-base-content-muted"
               data-testid="featured-connectors-empty"
             >

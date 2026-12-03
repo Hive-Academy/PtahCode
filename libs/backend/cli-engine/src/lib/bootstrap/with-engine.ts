@@ -45,6 +45,7 @@ import {
   type ThothTierOption,
 } from './thoth-runtime.js';
 import { shutdownHostRuntime } from './shutdown-host-runtime.js';
+import { runLegacySmitheryCleanup } from '@ptah-extension/cli-agent-runtime';
 
 /**
  * Lightweight contract for the SDK agent adapter as resolved out of the DI
@@ -332,6 +333,24 @@ export async function withEngine<T>(
       }
     });
     await runCursorApiKeyMigration(ctx.container);
+    // Smithery support was retired: remove its stored data. Awaited, so its
+    // one secret-store write lands before the command runs and before any
+    // teardown. Fast (one small file read, at most one write), idempotent,
+    // and it never rejects.
+    try {
+      if (ctx.container.isRegistered(LOGGER_TOKEN)) {
+        await runLegacySmitheryCleanup(
+          ctx.container,
+          ctx.container.resolve<Logger>(LOGGER_TOKEN),
+        );
+      }
+    } catch {
+      // degradation-audit: reported - non-fatal by design: a container
+      // without a logger skips the cleanup and the next start retries it.
+      if (globals.verbose === true) {
+        process.stderr.write('[ptah] withEngine: legacy cleanup skipped\n');
+      }
+    }
   }
   if (opts.mode === 'full' && opts.requireSdk !== false) {
     if (globals.verbose === true) {

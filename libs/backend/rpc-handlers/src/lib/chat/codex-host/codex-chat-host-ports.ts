@@ -134,7 +134,7 @@ interface CodexUserMcpServers {
 }
 
 /**
- * Map the user's MCP servers (Smithery, OAuth, caller overrides) to Codex http
+ * Map the user's MCP servers (OAuth, caller overrides) to Codex http
  * servers. The profile keeps references only; every header value and any URL
  * that carries a query, userinfo or hash travels in the returned secrets.
  */

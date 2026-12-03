@@ -24,7 +24,7 @@ describe('McpServerStatusService recovery', () => {
       .mockResolvedValueOnce({ isSuccess: () => false })
       .mockResolvedValueOnce({
         isSuccess: () => true,
-        data: { mcpServers: [{ name: 'smithery', status: 'connected' }], notices: [] },
+        data: { mcpServers: [{ name: 'github', status: 'connected' }], notices: [] },
       });
 
     await service.recover('session-1');

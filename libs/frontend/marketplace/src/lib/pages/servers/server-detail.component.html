@@ -538,18 +538,6 @@
                         </dd>
                       </div>
                     }
-                    @if (createdAt(); as date) {
-                      <div class="flex items-start justify-between gap-3 py-2">
-                        <dt class="shrink-0 text-base-content-muted">
-                          Created
-                        </dt>
-                        <dd
-                          class="min-w-0 break-words text-right text-base-content"
-                        >
-                          {{ date }}
-                        </dd>
-                      </div>
-                    }
                   </dl>
                 </div>
                 </div>
@@ -571,15 +559,6 @@
             role="alert"
             class="rounded-lg border border-error/40 bg-error/10 px-3 py-2 text-xs text-base-content"
             data-testid="server-detail-action-error"
-          >
-            {{ message }}
-          </p>
-        }
-        @if (actionInfo(); as message) {
-          <p
-            role="status"
-            class="rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-xs text-base-content"
-            data-testid="server-detail-action-info"
           >
             {{ message }}
           </p>

@@ -67,7 +67,7 @@ export class ConfigWatcher {
       this.watchers.push(watcher);
     }
     this.secretsDisposable = this.secretStorage.onDidChange((event) => {
-      // A non-auth provider-key slot (MCP OAuth token, Smithery config) must
+      // A non-auth provider-key slot (MCP OAuth token, hosted-MCP config) must
       // not re-initialize the adapter: that disposes every live session.
       if (isSdkAuthSecretKey(event.key)) {
         this.logger.info('[ConfigWatcher] Secret changed', { key: event.key });

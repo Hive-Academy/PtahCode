@@ -243,11 +243,6 @@ function marketplaceProbeRoutes(): Routes {
           path: 'servers',
           children: [
             {
-              path: 'smithery',
-              component: ProbeServerSourceComponent,
-              data: { source: 'smithery' },
-            },
-            {
               path: 'registry',
               component: ProbeServerSourceComponent,
               data: { source: 'registry' },
@@ -1045,20 +1040,20 @@ describe('SurfaceRouterService', () => {
       const service = createServiceWithMarketplaceChildren();
 
       await expect(
-        service.navigateToSurface('marketplace', ['servers', 'smithery']),
+        service.navigateToSurface('marketplace', ['servers', 'registry']),
       ).resolves.toBe('navigated');
 
-      expect(TestBed.inject(Router).url).toBe('/marketplace/servers/smithery');
+      expect(TestBed.inject(Router).url).toBe('/marketplace/servers/registry');
       expect(service.currentSurface()).toBe('marketplace');
     });
 
     it('reports a repeat of the same sub-path as already-there', async () => {
       const service = createServiceWithMarketplaceChildren();
 
-      await service.navigateToSurface('marketplace', ['servers', 'smithery']);
+      await service.navigateToSurface('marketplace', ['servers', 'registry']);
 
       await expect(
-        service.navigateToSurface('marketplace', ['servers', 'smithery']),
+        service.navigateToSurface('marketplace', ['servers', 'registry']),
       ).resolves.toBe('already-there');
     });
 
@@ -1079,7 +1074,7 @@ describe('SurfaceRouterService', () => {
 
     it('navigates between two children of the same surface', async () => {
       const service = createServiceWithMarketplaceChildren();
-      await service.navigateToSurface('marketplace', ['servers', 'smithery']);
+      await service.navigateToSurface('marketplace', ['servers', 'registry']);
 
       await expect(
         service.navigateToSurface('marketplace', ['connectors']),
@@ -1106,7 +1101,7 @@ describe('SurfaceRouterService', () => {
         .mockRejectedValue(new Error('chunk fetch failed'));
 
       await expect(
-        service.navigateToSurface('marketplace', ['servers', 'smithery']),
+        service.navigateToSurface('marketplace', ['servers', 'registry']),
       ).resolves.toBe('failed');
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining('Navigation to "marketplace" failed'),
@@ -1124,7 +1119,7 @@ describe('SurfaceRouterService', () => {
       const navigateByUrl = jest.spyOn(router, 'navigateByUrl');
 
       await expect(
-        service.navigateToSurface('marketplace', ['servers', 'smithery']),
+        service.navigateToSurface('marketplace', ['servers', 'registry']),
       ).resolves.toBe('failed');
       expect(navigateByUrl).not.toHaveBeenCalled();
       expect(error).toHaveBeenCalledWith(
@@ -1164,13 +1159,13 @@ describe('SurfaceRouterService', () => {
       const probe = await createMarketplaceProbe();
       probe.appState.rememberMarketplaceRoute({
         page: 'servers',
-        source: 'smithery',
+        source: 'registry',
       });
 
       const result = await navigateProbe(probe);
 
       expect(result).toBe('navigated');
-      expect(probe.router.url).toBe('/marketplace/servers/smithery');
+      expect(probe.router.url).toBe('/marketplace/servers/registry');
       expect(probe.service.currentSurface()).toBe('marketplace');
       expect(constructed.serverSource).toBe(1);
     });

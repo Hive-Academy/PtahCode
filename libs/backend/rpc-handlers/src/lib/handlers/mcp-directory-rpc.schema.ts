@@ -1,54 +1,12 @@
 /**
  * Zod schemas for {@link McpDirectoryRpcHandlers}.
  *
- * These validate secret-bearing boundary inputs (the Smithery API key) before
- * the handler touches secure storage. The schema lives here so it can be unit
- * tested independently of the handler surface.
+ * These validate RPC inputs at the boundary before the handler touches the
+ * install store, config files or secure storage. The schemas live here so they
+ * can be unit tested independently of the handler surface.
  */
 
 import { z } from 'zod';
-import { NON_AUTH_PROVIDER_KEY_SLOT_IDS } from '@ptah-extension/platform-core';
-
-/**
- * Validated shape for the `mcpDirectory:setSmitheryApiKey` RPC method.
- *
- * `apiKey` is a raw secret routed to encrypted storage. An empty / whitespace
- * value is a sentinel meaning "clear the stored key" (handled by the caller).
- */
-export const SetSmitheryApiKeySchema = z.object({
-  apiKey: z.string(),
-});
-
-export type SetSmitheryApiKeyInput = z.infer<typeof SetSmitheryApiKeySchema>;
-
-/**
- * Validated shape for the `mcpDirectory:resolveSmithery` RPC method.
- *
- * `config` is collected from the connection configSchema form; the API key is
- * NOT part of this boundary (read backend-side at resolve time).
- */
-export const ResolveSmitherySchema = z.object({
-  qualifiedName: z.string().min(1),
-  config: z.record(z.string(), z.unknown()),
-  profile: z.string().optional(),
-});
-
-export type ResolveSmitheryInput = z.infer<typeof ResolveSmitherySchema>;
-
-/**
- * Validated shape for the `mcpDirectory:installSmithery` RPC method.
- *
- * Records a Smithery install. `config` may carry per-server secrets — it is
- * routed to the encrypted secret store, never to the plaintext manifest.
- */
-export const InstallSmitherySchema = z.object({
-  qualifiedName: z.string().min(1),
-  serverKey: z.string().min(1).optional(),
-  config: z.record(z.string(), z.unknown()),
-  profile: z.string().optional(),
-});
-
-export type InstallSmitheryInput = z.infer<typeof InstallSmitherySchema>;
 
 /** Every MCP install target, as `McpInstallTarget` spells it. */
 const McpInstallTargetSchema = z.enum([
@@ -199,58 +157,6 @@ export function mcpApprovalFailureCopy(serverKey: string): string {
 export const MCP_APPROVAL_COMMAND_CHANGED_ERROR =
   'This server asks to run a different command now. Review the new command and decide again.';
 
-/** Validated shape for the `mcpDirectory:uninstallSmithery` RPC method. */
-export const UninstallSmitherySchema = z.object({
-  serverKey: z.string().min(1),
-});
-
-export type UninstallSmitheryInput = z.infer<typeof UninstallSmitherySchema>;
-
-/**
- * Derive a stable, filesystem/URL-safe serverKey from a qualified name when the
- * caller does not supply one (e.g. "@owner/server" → "smithery_owner_server").
- */
-export function deriveSmitheryServerKey(qualifiedName: string): string {
-  const slug = qualifiedName
-    .replace(/^@/, '')
-    .replace(/[^a-zA-Z0-9._-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .toLowerCase();
-  return `smithery_${slug || 'server'}`;
-}
-
-/**
- * Validated shape for `mcpDirectory:smitheryConnectionStatus` and
- * `mcpDirectory:openSmitherySetup`. Both address a Ptah install record, so
- * both take the same `serverKey`.
- */
-export const SmitheryServerKeySchema = z.object({
-  serverKey: z.string().min(1),
-});
-
-export type SmitheryServerKeyInput = z.infer<typeof SmitheryServerKeySchema>;
-
-/**
- * Derive the Smithery CONNECTION id from a Ptah serverKey.
- *
- * A connection id lives in a URL path inside a namespace, so it is stricter
- * than a serverKey: the `smithery_` prefix is dropped (the namespace already
- * says these are Smithery connections) and every character outside
- * `[a-z0-9-]` becomes `-`. Leading and trailing dashes are trimmed because a
- * path segment must not start or end with one; an id that trims to nothing
- * falls back to `server`.
- *
- * Example: `smithery_owner_server` → `owner-server`.
- */
-export function deriveSmitheryConnectionId(serverKey: string): string {
-  const trimmed = serverKey
-    .toLowerCase()
-    .replace(/^smithery_/, '')
-    .replace(/[^a-z0-9-]/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return trimmed || 'server';
-}
-
 /**
  * Validated shape for the `mcpDirectory:connectOAuth` RPC method.
  *
@@ -298,14 +204,3 @@ export const DisconnectOAuthSchema = z.object({
 });
 
 export type DisconnectOAuthInput = z.infer<typeof DisconnectOAuthSchema>;
-
-/**
- * Secret storage key for the Smithery API key. Kept in lockstep with the
- * `SMITHERY_API_KEY_DEF` descriptor in `@ptah-extension/settings-core`.
- * Routed through `IAuthSecretsService` provider-key slots (each id gets an
- * isolated, encrypted slot), so the key value never leaves the backend.
- * Declared as a non-auth slot so saving it does not re-initialize the SDK
- * adapter (which disposes every live chat session).
- */
-export const SMITHERY_API_KEY_SECRET_ID =
-  NON_AUTH_PROVIDER_KEY_SLOT_IDS.smitheryApiKey;

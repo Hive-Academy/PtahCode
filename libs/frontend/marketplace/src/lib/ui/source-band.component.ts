@@ -28,7 +28,7 @@ export const SOURCE_BAND_MAX_META = 3;
 const COMPACT_CLASS = 'border-b border-base-300 pb-4';
 
 /**
- * The header above one discovery source (Smithery, MCP Registry, Custom URL,
+ * The header above one discovery source (MCP Registry, Custom URL,
  * Ptah plugins, skills.sh, external marketplaces): which source this is, one
  * sentence about it, and room for the source's own actions.
  *
@@ -47,10 +47,10 @@ const COMPACT_CLASS = 'border-b border-base-300 pb-4';
  * <ptah-source-band
  *   [layout]="tier() === 'wide' ? 'storefront' : 'compact'"
  *   eyebrow="MCP servers"
- *   heading="Smithery"
- *   description="Hosted MCP servers, installed and authorized through Smithery."
+ *   heading="MCP Registry"
+ *   description="The open MCP server registry."
  * >
- *   <ptah-brand-mark band-mark brandSlug="smithery" label="Smithery" />
+ *   <lucide-angular band-mark [img]="ServerIcon" aria-hidden="true" />
  * </ptah-source-band>
  * ```
  */
@@ -123,7 +123,7 @@ const COMPACT_CLASS = 'border-b border-base-300 pb-4';
   `,
 })
 export class SourceBandComponent {
-  /** The source's name (Smithery, MCP Registry, …). */
+  /** The source's name (MCP Registry, Custom URL, …). */
   public readonly heading = input.required<string>();
 
   /** A short kicker above the heading; `null` or blank renders none. */

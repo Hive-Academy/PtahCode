@@ -4,7 +4,7 @@ import { type McpServerRow } from './mcp-server-status.service';
 
 describe('McpServerListComponent', () => {
   const rows: readonly McpServerRow[] = [
-    { key: 'live', label: 'Live server', status: 'connected', statusLabel: 'Connected', needsAction: false, hint: 'Managed by Smithery' },
+    { key: 'live', label: 'Live server', status: 'connected', statusLabel: 'Connected', needsAction: false, hint: 'Signs in with your browser' },
     { key: 'auth', label: 'Auth server', status: 'needs-auth', statusLabel: 'Needs authorization', needsAction: true, hint: null },
   ];
 
@@ -18,7 +18,7 @@ describe('McpServerListComponent', () => {
 
     const host = fixture.nativeElement as HTMLElement;
     expect(host.textContent).toContain('Live server');
-    expect(host.textContent).toContain('Managed by Smithery');
+    expect(host.textContent).toContain('Signs in with your browser');
     expect(host.textContent).toContain('Connected');
     expect(host.textContent).toContain('Needs authorization');
     expect(host.querySelectorAll('button')).toHaveLength(1);

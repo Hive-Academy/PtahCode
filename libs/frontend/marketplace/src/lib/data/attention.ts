@@ -5,8 +5,7 @@
  *
  * 1. harness health — `summary.level ∈ {degraded, error}` and the targets
  *    `harnessTargetNeedsAttention` flags;
- * 2. connections — OAuth rows whose live state is `expired`/`disconnected`,
- *    and Smithery connections whose status is not `connected`;
+ * 2. connections — OAuth rows whose live state is `expired`/`disconnected`;
  * 3. the newest session's `failed`/`needs-auth` servers;
  * 4. blocked removals (rows whose removal is `blocked`).
  *
@@ -20,14 +19,12 @@ import {
   type HarnessHealthSummary,
   type HarnessTargetHealth,
   type SessionMcpServerEntry,
-  type SmitheryConnectionSummary,
 } from '@ptah-extension/shared';
 import {
   harnessTargetLabel,
   harnessTargetNeedsAttention,
 } from '../harness/harness-health.model';
 import type { ProviderRow } from './provider-row';
-import { encodeServerRef } from './server-ref';
 
 export type NeedsAttentionSource =
   'harness' | 'connection' | 'session' | 'blocked-removal';
@@ -38,8 +35,7 @@ export type NeedsAttentionSeverity = 'error' | 'warning';
 export type NeedsAttentionTarget =
   | { readonly kind: 'server'; readonly ref: string }
   | { readonly kind: 'servers' }
-  | { readonly kind: 'harness' }
-  | { readonly kind: 'smithery' };
+  | { readonly kind: 'harness' };
 
 export interface NeedsAttentionItem {
   /** Stable across re-derivations; use it to track the item in a list. */
@@ -58,30 +54,9 @@ export interface NeedsAttentionInputs {
     readonly summary: HarnessHealthSummary;
     readonly targets: readonly HarnessTargetHealth[];
   } | null;
-  /** `ConnectorLinksStore.smitheryConnections()`. */
-  readonly smitheryConnections: readonly SmitheryConnectionSummary[];
   /** The newest session's reported servers. */
   readonly sessionServers: readonly SessionMcpServerEntry[];
 }
-
-const SMITHERY_PROBLEMS: Readonly<
-  Record<string, { severity: NeedsAttentionSeverity; detail: string }>
-> = {
-  disconnected: { severity: 'warning', detail: 'Disconnected on Smithery.' },
-  auth_required: {
-    severity: 'warning',
-    detail: 'Smithery needs you to authorize this connection.',
-  },
-  input_required: {
-    severity: 'warning',
-    detail: 'Smithery needs more configuration for this connection.',
-  },
-  error: { severity: 'error', detail: 'Smithery reports an error.' },
-  unknown: {
-    severity: 'warning',
-    detail: 'Smithery reported a status Ptah does not recognise.',
-  },
-};
 
 /**
  * Every item, errors first, then in source order (harness, connections,
@@ -92,10 +67,7 @@ const SMITHERY_PROBLEMS: Readonly<
 export function needsAttention(
   inputs: NeedsAttentionInputs,
 ): NeedsAttentionItem[] {
-  const connectionItems = [
-    ...oauthItems(inputs.rows),
-    ...smitheryItems(inputs.smitheryConnections, inputs.rows),
-  ];
+  const connectionItems = oauthItems(inputs.rows);
   const covered = new Set(
     connectionItems.flatMap((item) =>
       item.target.kind === 'server' ? [item.target.ref] : [],
@@ -189,47 +161,6 @@ function oauthItems(rows: readonly ProviderRow[]): NeedsAttentionItem[] {
             ? 'The sign-in expired.'
             : 'The OAuth connection is disconnected.',
         target: { kind: 'server', ref: row.ref },
-      },
-    ];
-  });
-}
-
-/**
- * Every non-connected connection in the namespace, Ptah's or not: all of them
- * share the namespace override a Ptah session receives. A Ptah-managed one
- * links to its row; any other links to the Smithery source page.
- */
-function smitheryItems(
-  connections: readonly SmitheryConnectionSummary[],
-  rows: readonly ProviderRow[],
-): NeedsAttentionItem[] {
-  const refs = new Set(rows.map((row) => row.ref));
-  return connections.flatMap((connection): NeedsAttentionItem[] => {
-    const problem = Object.prototype.hasOwnProperty.call(
-      SMITHERY_PROBLEMS,
-      connection.status,
-    )
-      ? SMITHERY_PROBLEMS[connection.status]
-      : null;
-    if (problem === null) return [];
-    const ref =
-      connection.managedByPtah && connection.serverKey
-        ? encodeServerRef({
-            origin: 'smithery',
-            serverKey: connection.serverKey,
-          })
-        : null;
-    return [
-      {
-        id: `smithery:${connection.connectionId}`,
-        source: 'connection',
-        severity: problem.severity,
-        title: connection.name,
-        detail: problem.detail,
-        target:
-          ref !== null && refs.has(ref)
-            ? { kind: 'server', ref }
-            : { kind: 'smithery' },
       },
     ];
   });

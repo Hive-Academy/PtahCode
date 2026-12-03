@@ -509,19 +509,22 @@ export const STRESS_SERVER_KEY = 'stress-geometry-server';
  * on — the exact stress shape Batch 25b's own investigation probe used
  * (`batch-25b-evidence/probe.e2e.spec.ts.txt`, "A raw `unknown` status
  * text from a live source"). Real product code path, not a DOM hack: fed
- * through `mcpDirectory:listSmitheryConnections`' `status` field below, it
- * reaches the page exactly the way a live Smithery connection would.
+ * through a `session:mcpStatus` push below (an unknown session status is
+ * shown verbatim, `provider-row.ts` `statusOf` → `known()`), it reaches the
+ * page exactly the way a live CLI report would.
  */
 export const STRESS_STATUS_TEXT =
   'handshake failed: ECONNREFUSED 127.0.0.1:43117 while probing the stdio transport of this server';
 
 /**
- * One `InstalledMcpServer` row with `origin: 'smithery'` and a long,
+ * One `InstalledMcpServer` row with `origin: 'claude-user'` and a long,
  * unbroken config path — the second stress value Batch 25b's probe used.
- * `origin: 'smithery'` is required for {@link STRESS_SMITHERY_CONNECTION}'s
- * status to actually reach this row: `ConnectorLinksStore.statusFor`
- * (`connector-links.store.ts:354-366`) only decorates `smithery`-origin
- * rows from its `smitheryByKey()` map.
+ * A `claude-user` row is the only row of its key, so it owns the session's
+ * report for that key (`provider-row.ts` `sessionOwners`) and
+ * {@link STRESS_STATUS_TEXT} reaches `server.statusText`, rendered verbatim
+ * as the status pill's label (`ptah-status-pill [statusText]`), the exact
+ * field the pre-25b template could not shrink below (no `min-w-0` on the
+ * Status `dd`).
  */
 export const STRESS_SERVER_ROW: Record<string, unknown> = {
   serverKey: STRESS_SERVER_KEY,
@@ -529,36 +532,75 @@ export const STRESS_SERVER_ROW: Record<string, unknown> = {
     'C:\\Users\\dev\\.ptah\\mcp\\' + 'very-long-server-name-'.repeat(4) + '.json',
   config: { type: 'stdio', command: 'npx', args: ['-y', STRESS_SERVER_KEY] },
   managedByPtah: false,
-  origin: 'smithery',
-  originLabel: 'Smithery',
-  removal: 'smithery',
+  origin: 'claude-user',
+  originLabel: 'Claude CLI',
+  removal: 'none',
+  removalBlockedReason:
+    'Declared in ~/.claude.json, which belongs to the Claude CLI.',
 };
 
+/** The tab the stress session belongs to (see {@link seedStressSessionTab}). */
+export const STRESS_TAB_ID = 'stress-geometry-tab';
+
 /**
- * The Smithery connection record for {@link STRESS_SERVER_ROW}. `status`
- * is deliberately NOT one of `SMITHERY_STATUSES`' known literals
- * (`provider-row.ts:413-419`: `connected`/`disconnected`/`auth_required`/
- * `input_required`/`error`) — `known()`'s fallback then sets
- * `statusText: raw`, so {@link STRESS_STATUS_TEXT} reaches
- * `server.statusText` and renders verbatim as the status pill's label
- * (`ptah-status-pill [statusText]`), the exact field the pre-25b template
- * could not shrink below (no `min-w-0` on the Status `dd`).
+ * The `session:mcpStatus` push that carries {@link STRESS_STATUS_TEXT}. The
+ * Marketplace reads only sessions of an open tab of the active workspace
+ * (`workspace-session-status.ts`), so it is keyed by {@link STRESS_TAB_ID}.
+ * Inject it through the postMessage bridge after boot.
  */
-export const STRESS_SMITHERY_CONNECTION: Record<string, unknown> = {
-  connectionId: 'stress-connection-1',
-  name: STRESS_SERVER_KEY,
-  status: STRESS_STATUS_TEXT,
-  managedByPtah: true,
-  serverKey: STRESS_SERVER_KEY,
-};
+export const STRESS_SESSION_STATUS_MESSAGE = {
+  type: 'session:mcpStatus',
+  payload: {
+    sessionId: STRESS_TAB_ID,
+    servers: [{ name: STRESS_SERVER_KEY, status: STRESS_STATUS_TEXT }],
+    notices: [],
+  },
+} as const;
+
+/**
+ * Seed one persisted chat tab ({@link STRESS_TAB_ID}) before boot, under the
+ * per-workspace key (`tab-workspace-partition.service.ts`) and the panel's
+ * legacy key (`tab-manager.service.ts`), the shape
+ * `../onboarding/onboarding-proposal.fixtures.ts` seeds. Call before
+ * `page.goto(...)`.
+ */
+export async function seedStressSessionTab(
+  page: Page,
+  workspace = 'C:\\ptah-e2e-ws-a',
+): Promise<void> {
+  await page.addInitScript(
+    (seed: { workspace: string; tab: string }) => {
+      const tab = {
+        id: seed.tab,
+        name: 'Stress',
+        title: 'Stress',
+        order: 0,
+        status: 'loaded',
+        isDirty: false,
+        lastActivityAt: 1,
+        claudeSessionId: null,
+        messages: [],
+        streamingState: null,
+      };
+      const state = JSON.stringify({
+        version: 2,
+        tabs: [tab],
+        activeTabId: seed.tab,
+      });
+      const encoded = encodeURIComponent(seed.workspace).replace(/%/g, '_');
+      localStorage.setItem(`ptah.tabs.ws.${encoded}.e2e-harness`, state);
+      localStorage.setItem('ptah.tabs.e2e-harness', state);
+    },
+    { workspace, tab: STRESS_TAB_ID },
+  );
+}
 
 /**
  * `baseMarketplaceFixtures()` plus the geometry-stress server above,
- * wired into `mcpDirectory:listInstalled` (appended, not replacing) and
- * `mcpDirectory:listSmitheryConnections`. Kept as a SEPARATE function
- * (rather than folding the stress row into `INSTALLED_SERVERS_FIXTURE`
- * itself) so no existing test's row/card `toHaveCount(...)` assertion
- * shifts by one.
+ * appended to `mcpDirectory:listInstalled` (not replacing). Kept as a
+ * SEPARATE function (rather than folding the stress row into
+ * `INSTALLED_SERVERS_FIXTURE` itself) so no existing test's row/card
+ * `toHaveCount(...)` assertion shifts by one.
  */
 export function geometryStressFixtures(
   workspaceFolders: readonly string[] = ['C:\\ptah-e2e-ws-a'],
@@ -567,10 +609,6 @@ export function geometryStressFixtures(
     ...baseMarketplaceFixtures(workspaceFolders),
     'mcpDirectory:listInstalled': {
       servers: [...INSTALLED_SERVERS_FIXTURE, STRESS_SERVER_ROW],
-    },
-    'mcpDirectory:listSmitheryConnections': {
-      connections: [STRESS_SMITHERY_CONNECTION],
-      namespace: 'ptah-e2e-ws-a',
     },
   };
 }
@@ -712,36 +750,6 @@ export const REGISTRY_ENTRIES_FIXTURE = {
 
 /** `harness:get-skill-selection` — renders the dashboard picker card. */
 export const SKILL_SELECTION_FIXTURE = { mode: 'selected', slugs: [] };
-
-/**
- * `mcpDirectory:smitheryAccount` (`McpDirectorySmitheryAccountResult`,
- * `mcp-directory.types.ts:460-468`) — a configured account with one
- * namespace, so `SmitherySurfaceComponent` (`smithery-surface.component.ts:851`)
- * leaves its loading branch and renders the storefront grid instead of
- * spinning forever. Added in Revise round 1 (visual-review.md Serious #1 —
- * this method had no fixture entry at all, so the component never left its
- * loading state in any of the 6 Smithery captures).
- */
-export const SMITHERY_ACCOUNT_FIXTURE = {
-  configured: true,
-  namespaces: ['ptah-e2e-ws-a'],
-  activeNamespace: 'ptah-e2e-ws-a',
-};
-
-/**
- * `mcpDirectory:getSmitheryKeyStatus` (`McpDirectoryGetSmitheryKeyStatusResult`,
- * `mcp-directory.types.ts:816-818`) — gates `SmitherySurfaceComponent.keyStatus`
- * (`smithery-surface.component.ts:1301-1324`), which is what actually decides
- * whether the "Connect Smithery" prompt, the resolving spinner, or the browse
- * grid renders. `mcpDirectory:smitheryAccount` alone does NOT unblock the
- * Smithery view — `checkKeyStatus()` calls THIS method first and only fires
- * `loadAccount()`/`runBrowse()`/etc. once it resolves `configured: true`.
- * Found the same way as `plugins:list-skills` (instrumented repro): without
- * this fixture the view is stuck on its "resolving key status" spinner
- * indefinitely (no `timeout` option is passed to this call, so it is the
- * default 30s RPC timeout, not even the 10s budget the plugin catalog got).
- */
-export const SMITHERY_KEY_STATUS_FIXTURE = { configured: true };
 
 /**
  * `skillsSh:getPopular` (`{ skills: SkillShEntry[] }`, `rpc-agents.types.ts:11-34`)
@@ -960,15 +968,9 @@ export function baseMarketplaceFixtures(
     'workspace:switch': { success: true },
     'mcpDirectory:listInstalled': { servers: INSTALLED_SERVERS_FIXTURE },
     'mcpDirectory:listOAuthConnected': { servers: [] },
-    'mcpDirectory:listSmitheryConnections': {
-      connections: [],
-      namespace: null,
-    },
     'mcpDirectory:oauthStatus': { state: 'disconnected' },
     'mcpDirectory:getPopular': REGISTRY_ENTRIES_FIXTURE,
     'mcpDirectory:search': REGISTRY_ENTRIES_FIXTURE,
-    'mcpDirectory:smitheryAccount': SMITHERY_ACCOUNT_FIXTURE,
-    'mcpDirectory:getSmitheryKeyStatus': SMITHERY_KEY_STATUS_FIXTURE,
     'skillsSh:listInstalled': COMMUNITY_SKILLS_FIXTURE,
     'skillsSh:getPopular': SKILLS_SH_POPULAR_FIXTURE,
     'skillsSh:detectRecommended': SKILLS_SH_RECOMMENDED_FIXTURE,
@@ -1039,7 +1041,6 @@ export const MARKETPLACE_NAV_IDS = [
   'connectors',
   'servers',
   'skills',
-  'smithery',
   'registry',
   'custom-url',
   'ptah-plugins',

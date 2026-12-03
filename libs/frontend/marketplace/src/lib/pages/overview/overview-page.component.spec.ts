@@ -164,7 +164,6 @@ const OVERVIEW_READS: Readonly<Record<string, number>> = {
   'mcpDirectory:listInstalled': 1,
   'mcpDirectory:listOAuthConnected': 1,
   'mcpDirectory:oauthStatus': 2,
-  'mcpDirectory:listSmitheryConnections': 1,
   'plugins:list-marketplaces': 1,
   'skillsSh:listInstalled': 1,
   'harness:health': 1,
@@ -219,10 +218,6 @@ describe('OverviewPageComponent', () => {
           }),
       ],
       ['mcpDirectory:oauthStatus', () => ok({ state: 'connected' })],
-      [
-        'mcpDirectory:listSmitheryConnections',
-        () => ok({ connections: [], namespace: null }),
-      ],
       [
         'plugins:list-marketplaces',
         () => ok({ installed: [{ id: 'acme/review', name: 'review' }] }),
@@ -677,9 +672,6 @@ describe('OverviewPageComponent', () => {
       responders.set('mcpDirectory:listOAuthConnected', () =>
         fail('oauth down'),
       );
-      responders.set('mcpDirectory:listSmitheryConnections', () =>
-        fail('smithery down'),
-      );
       await mount();
 
       expect(kpiState('connectors')).toBe('error');
@@ -692,12 +684,7 @@ describe('OverviewPageComponent', () => {
         ?.click();
       await settle();
 
-      expect([...methods].sort()).toEqual(
-        [
-          'mcpDirectory:listOAuthConnected',
-          'mcpDirectory:listSmitheryConnections',
-        ].sort(),
-      );
+      expect(methods).toEqual(['mcpDirectory:listOAuthConnected']);
     });
   });
 });

@@ -72,7 +72,7 @@ describe('resolveInstalledBrandSlug', () => {
       expect(
         resolveInstalledBrandSlug({
           serverKey: 'mail',
-          serverUrl: 'https://server.smithery.ai/gmail/mcp',
+          serverUrl: 'https://gmailmcp.googleapis.com/mcp/v1',
         }),
       ).toBe('gmail');
     });
@@ -105,7 +105,7 @@ describe('resolveInstalledBrandSlug', () => {
       expect(resolveInstalledBrandSlug({ serverKey: 'Google Calendar' })).toBe(
         'google-calendar',
       );
-      expect(resolveInstalledBrandSlug({ serverKey: 'gmail-smithery' })).toBe(
+      expect(resolveInstalledBrandSlug({ serverKey: 'Google Gmail' })).toBe(
         'gmail',
       );
     });
@@ -124,7 +124,7 @@ describe('resolveInstalledBrandSlug', () => {
         resolveInstalledBrandSlug({ serverKey: 'io.github.acme/notion' }),
       ).toBe('notion');
       expect(
-        resolveInstalledBrandSlug({ serverKey: 'smithery-ai/node_repl' }),
+        resolveInstalledBrandSlug({ serverKey: 'acme-ai/node_repl' }),
       ).toBe('nodedotjs');
     });
 
@@ -154,7 +154,7 @@ describe('resolveInstalledBrandSlug', () => {
   });
 
   it('trusts the user label on installed rows, unlike a listing name', () => {
-    expect(resolveInstalledBrandSlug({ serverKey: 'smithery-ai/github' })).toBe(
+    expect(resolveInstalledBrandSlug({ serverKey: 'acme-ai/github' })).toBe(
       'github',
     );
     expect(resolveInstalledBrandSlug({ serverKey: 'my-github' })).toBeNull();
@@ -217,7 +217,7 @@ describe('resolveListingBrandSlug', () => {
       expect(
         resolveListingBrandSlug({
           registryName: null,
-          remoteUrls: ['https://server.smithery.ai/gmail/mcp'],
+          remoteUrls: ['https://gmailmcp.googleapis.com/mcp/v1'],
         }),
       ).toBe('gmail');
     });

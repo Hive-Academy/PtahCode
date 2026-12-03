@@ -4,7 +4,7 @@
  * ## Why this lives in `core` (TASK_2026_533)
  *
  * The Marketplace is a routed tree (`/marketplace/overview`,
- * `/marketplace/servers/smithery`, ...). The callers that deep-link into it —
+ * `/marketplace/servers/registry`, ...). The callers that deep-link into it —
  * `McpStatusChipComponent` and `ChatEmptyStateComponent` in `chat` — cannot
  * import `marketplace`, and `AppStateManager`, which remembers the last page
  * per workspace, lives here. `core` is the shared ancestor, so the route union
@@ -21,7 +21,7 @@
  */
 
 /** A server source page under `/marketplace/servers/<source>`. */
-export type MarketplaceServerSource = 'smithery' | 'registry' | 'custom-url';
+export type MarketplaceServerSource = 'registry' | 'custom-url';
 
 /** A skill source page under `/marketplace/skills/<source>`. */
 export type MarketplaceSkillSource =
@@ -46,7 +46,6 @@ export type MarketplaceRoute =
  * source whose URL silently never parses back.
  */
 const SERVER_SOURCES = [
-  'smithery',
   'registry',
   'custom-url',
 ] as const satisfies readonly MarketplaceServerSource[];
@@ -61,7 +60,7 @@ const SKILL_SOURCES = [
 /**
  * Router commands for `route`, relative to `/marketplace`.
  *
- * `{ page: 'servers', source: 'smithery' }` → `['servers', 'smithery']`, so a
+ * `{ page: 'servers', source: 'registry' }` → `['servers', 'registry']`, so a
  * caller builds the full URL with `['/', 'marketplace', ...commands]` and the
  * router does the encoding.
  */

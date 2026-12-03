@@ -10,7 +10,6 @@ In addition to the [built-in MCP server](/mcp-and-skills/built-in-mcp-server/), 
 | Method                                                     | Use it for                                     |
 | ---------------------------------------------------------- | ---------------------------------------------- |
 | [Marketplace → MCP Registry](/marketplace/mcp-registry/)   | Servers from the official MCP registry         |
-| [Marketplace → Smithery](/marketplace/smithery/)           | Hosted servers, with a Smithery API key        |
 | [Marketplace → Custom URL](/marketplace/connected-apps/)   | Remote servers that sign in with OAuth         |
 | `ptah_harness_install_mcp_server`                          | Let an agent install a server from chat        |
 | Edit the config file of the CLI                            | A server that you already know                 |
@@ -31,10 +30,10 @@ A server is available to a new agent session only.
 
 ## Find and list servers from chat
 
-- `ptah_harness_search_mcp_registry` searches the official MCP registry, and Smithery when a Smithery API key is set.
+- `ptah_harness_search_mcp_registry` searches the official MCP registry.
 - `ptah_harness_list_installed_mcp` lists the servers in `.vscode/mcp.json` and `.mcp.json` of the workspace.
 
-The registries list published packages. A vendor that hosts its own remote MCP endpoint is often in neither registry. Use [Custom URL](/marketplace/connected-apps/) for those servers.
+Use [Custom URL](/marketplace/connected-apps/) if you have the URL of a remote MCP server that signs in with OAuth.
 
 :::caution
 Third-party servers run with your user privileges. Examine what a server does before you install it. Take special care with servers that write to a database, call a paid API, or change remote infrastructure.

@@ -10,7 +10,7 @@
  * Discovery is PATH-AWARE (TASK_2026_375 B1.2). A host that serves many MCP
  * servers under different paths publishes nothing at its origin, so the
  * origin-only probes this file used to make found nothing and every such server
- * looked like "does not support OAuth". Measured on Smithery: the
+ * looked like "does not support OAuth". Measured on such a host: the
  * protected-resource document lives at
  * `/.well-known/oauth-protected-resource/<server path>` and the
  * authorization-server document at
@@ -426,7 +426,7 @@ export async function discoverAuthorizationServer(
  * Fetch RFC 8414 authorization-server metadata.
  *
  * When the authorization server carries a path
- * (`https://auth.smithery.ai/hubspot`) the RFC 8414 §3.1 path-insert forms are
+ * (`https://auth.mcp-host.example/hubspot`) the RFC 8414 §3.1 path-insert forms are
  * tried FIRST, then the OIDC Discovery 1.0 §4 form that appends the well-known
  * suffix to the issuer, and only then the two root documents. Returns the first
  * document that carries both an authorization and a token endpoint.

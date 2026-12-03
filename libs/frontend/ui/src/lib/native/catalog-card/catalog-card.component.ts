@@ -1,7 +1,7 @@
 /**
  * CatalogCardComponent - Storefront catalogue card (logo slot, name, meta, badge).
  *
- * The shared card of every discovery view (Smithery, MCP Registry, Custom URL,
+ * The shared card of every discovery view (MCP Registry, Custom URL,
  * Ptah Plugins, skills.sh, external marketplaces) and of the marketplace
  * connectors page. Purely presentational: the consumer owns data, actions and
  * behaviour; the card owns chrome, typography and accessibility structure.

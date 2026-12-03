@@ -111,10 +111,10 @@ const ROWS: readonly ProviderRow[] = [
     brand: 'sentry',
   }),
   row('exa', {
-    ref: 'smithery:exa',
+    ref: 'oauth:exa',
     kind: 'connection',
-    origin: 'smithery',
-    originLabel: 'Smithery',
+    origin: 'oauth',
+    originLabel: 'OAuth',
   }),
   row('Gmail', {
     ref: 'claude-connector:Gmail',
@@ -178,7 +178,7 @@ describe('buildCoverageMatrix', () => {
       },
     ],
     ['oauth:sentry', MERGED],
-    ['smithery:exa', MERGED],
+    ['oauth:exa', MERGED],
     ['claude-connector:Gmail', MERGED],
   ])('cells of %s', (ref, coverage) => {
     const matrix = buildCoverageMatrix(ROWS, []);
@@ -194,7 +194,7 @@ describe('buildCoverageMatrix', () => {
     );
     expect(merged.map((entry) => entry.ref)).toEqual([
       'oauth:sentry',
-      'smithery:exa',
+      'oauth:exa',
       'claude-connector:Gmail',
     ]);
     expect(PTAH_SESSIONS_LABEL).toBe('Ptah sessions');

@@ -9,10 +9,6 @@
  * - mcpDirectory:listInstalled - List all installed MCP servers
  * - mcpDirectory:makeGlobal - Promote a workspace install to every workspace
  * - mcpDirectory:getPopular - Get popular/trending servers (cached)
- * - mcpDirectory:smitheryAccount - Report the Smithery account + namespaces
- * - mcpDirectory:listSmitheryConnections - List connections in the namespace
- * - mcpDirectory:smitheryConnectionStatus - Report one connection's state
- * - mcpDirectory:openSmitherySetup - Open the browser authorization step
  *
  * Lifted from
  * `apps/ptah-extension-vscode/src/services/rpc/handlers/` so all three apps
@@ -83,14 +79,6 @@ import {
   McpRegistrySourceRegistry,
   McpInstallService,
   refreshBoundMcpGateway,
-  SmitheryRegistrySource,
-  SmitheryConnectionResolver,
-  SmitheryKeyMissingError,
-  SmitheryInstalledManifestStore,
-  createSmitheryConfigSecretStore,
-  SmitheryConnectionsClient,
-  SmitheryApiError,
-  buildPtahConnectionMetadata,
   McpOAuthService,
   McpOAuthInstalledManifestStore,
   createMcpOAuthTokenStore,
@@ -114,29 +102,6 @@ import type {
   McpDirectorySetStdioApprovalResult,
   McpDirectoryGetPopularParams,
   McpDirectoryGetPopularResult,
-  McpDirectorySetSmitheryApiKeyParams,
-  McpDirectorySetSmitheryApiKeyResult,
-  McpDirectoryGetSmitheryKeyStatusParams,
-  McpDirectoryGetSmitheryKeyStatusResult,
-  McpDirectoryResolveSmitheryParams,
-  McpDirectoryResolveSmitheryResult,
-  McpDirectoryInstallSmitheryParams,
-  McpDirectoryInstallSmitheryResult,
-  McpDirectoryUninstallSmitheryParams,
-  McpDirectoryUninstallSmitheryResult,
-  McpDirectoryListSmitheryInstalledParams,
-  McpDirectoryListSmitheryInstalledResult,
-  McpDirectorySmitheryAccountParams,
-  McpDirectorySmitheryAccountResult,
-  McpDirectoryListSmitheryConnectionsParams,
-  McpDirectoryListSmitheryConnectionsResult,
-  McpDirectorySmitheryConnectionStatusParams,
-  McpDirectorySmitheryConnectionStatusResult,
-  McpDirectoryOpenSmitherySetupParams,
-  McpDirectoryOpenSmitherySetupResult,
-  SmitheryConnectionSummary,
-  SmitheryConnectionStatus,
-  SmitheryInstalledRecord,
   McpDirectoryConnectOAuthParams,
   McpDirectoryConnectOAuthResult,
   McpDirectoryProbeOAuthDiscoveryParams,
@@ -158,10 +123,6 @@ import type {
   RpcMethodName,
 } from '@ptah-extension/shared';
 import {
-  SetSmitheryApiKeySchema,
-  ResolveSmitherySchema,
-  InstallSmitherySchema,
-  UninstallSmitherySchema,
   UninstallMcpSchema,
   InstallMcpSchema,
   MakeMcpGlobalSchema,
@@ -173,18 +134,11 @@ import {
   MCP_NO_WORKSPACE_ERROR,
   MCP_HOME_TARGET_NEEDS_GLOBAL_ERROR,
   mcpMakeGlobalFailureCopy,
-  SmitheryServerKeySchema,
-  deriveSmitheryConnectionId,
   ConnectOAuthSchema,
   ProbeOAuthDiscoverySchema,
   OAuthStatusSchema,
   DisconnectOAuthSchema,
-  deriveSmitheryServerKey,
-  SMITHERY_API_KEY_SECRET_ID,
 } from './mcp-directory-rpc.schema';
-
-/** How long the resolved Smithery namespace is trusted without a re-fetch. */
-const NAMESPACE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 function isMcpRegistryShapeError(
   error: unknown,
@@ -208,16 +162,6 @@ export class McpDirectoryRpcHandlers {
     'mcpDirectory:setStdioApproval',
     'mcpDirectory:makeGlobal',
     'mcpDirectory:getPopular',
-    'mcpDirectory:setSmitheryApiKey',
-    'mcpDirectory:getSmitheryKeyStatus',
-    'mcpDirectory:resolveSmithery',
-    'mcpDirectory:installSmithery',
-    'mcpDirectory:uninstallSmithery',
-    'mcpDirectory:listSmitheryInstalled',
-    'mcpDirectory:smitheryAccount',
-    'mcpDirectory:listSmitheryConnections',
-    'mcpDirectory:smitheryConnectionStatus',
-    'mcpDirectory:openSmitherySetup',
     'mcpDirectory:connectOAuth',
     'mcpDirectory:probeOAuthDiscovery',
     'mcpDirectory:oauthStatus',
@@ -227,16 +171,6 @@ export class McpDirectoryRpcHandlers {
   ] as const satisfies readonly RpcMethodName[];
 
   private readonly registryProvider: McpRegistryProvider;
-  private readonly smitherySource: SmitheryRegistrySource;
-  private readonly smitheryResolver: SmitheryConnectionResolver;
-  private readonly smitheryManifest: SmitheryInstalledManifestStore;
-  private readonly smitheryConnections: SmitheryConnectionsClient;
-  /**
-   * The namespace Ptah installs into. `/namespaces` is a network call on a
-   * value that changes only when the user changes accounts, so it is cached
-   * for {@link NAMESPACE_CACHE_TTL_MS} and dropped by `setSmitheryApiKey`.
-   */
-  private namespaceCache: { value: string | null; at: number } | null = null;
   private readonly sourceRegistry = new McpRegistrySourceRegistry();
   /**
    * Assigned in the constructor, not here: the reconciler comes from the
@@ -265,44 +199,13 @@ export class McpDirectoryRpcHandlers {
     this.registryProvider = new McpRegistryProvider(this.logger);
     this.sourceRegistry.register(this.registryProvider);
 
-    const getSmitheryApiKey = async (): Promise<string | null> =>
-      (await this.authSecretsService.getProviderKey(
-        SMITHERY_API_KEY_SECRET_ID,
-      )) ?? null;
-
-    this.smitherySource = new SmitheryRegistrySource({
-      getApiKey: getSmitheryApiKey,
-      logger: this.logger,
-    });
-    this.sourceRegistry.register(this.smitherySource);
-
-    this.smitheryResolver = new SmitheryConnectionResolver(
-      getSmitheryApiKey,
-      this.smitherySource,
-    );
-
-    this.smitheryConnections = new SmitheryConnectionsClient({
-      getApiKey: getSmitheryApiKey,
-      logger: this.logger,
-    });
-
-    this.smitheryManifest = new SmitheryInstalledManifestStore(
-      createSmitheryConfigSecretStore({
-        getProviderKey: (id) => this.authSecretsService.getProviderKey(id),
-        setProviderKey: (id, value) =>
-          this.authSecretsService.setProviderKey(id, value),
-        deleteProviderKey: (id) =>
-          this.authSecretsService.deleteProviderKey(id),
-      }),
-    );
-
     // Installing an MCP server records an intent and asks the reconciler to
     // apply it; the per-target config writers live behind `IHarnessMcpFacet`
     // (TASK_2026_278 Batch 2). A host without `harness-sync` gets a service
     // that reports a clear error per target rather than a second write path.
     //
-    // It is constructed AFTER the two manifest stores because `listInstalled`
-    // reads through THOSE INSTANCES. A second store built inside the install
+    // It is given the handler's OAuth manifest store because `listInstalled`
+    // reads through THAT INSTANCE. A second store built inside the install
     // service would be a parallel reader of the same file with its own
     // staleness — the exact defect TASK_2026_375 fixed for the chat path.
     this.installService = new McpInstallService(
@@ -313,7 +216,6 @@ export class McpDirectoryRpcHandlers {
         : null,
       undefined,
       {
-        smithery: this.smitheryManifest,
         oauth: this.oauthManifest,
         // Every install through this handler comes from the marketplace UI,
         // which only the user can drive, so its stdio commands need no
@@ -378,16 +280,6 @@ export class McpDirectoryRpcHandlers {
     this.registerSetStdioApproval();
     this.registerMakeGlobal();
     this.registerGetPopular();
-    this.registerSetSmitheryApiKey();
-    this.registerGetSmitheryKeyStatus();
-    this.registerResolveSmithery();
-    this.registerInstallSmithery();
-    this.registerUninstallSmithery();
-    this.registerListSmitheryInstalled();
-    this.registerSmitheryAccount();
-    this.registerListSmitheryConnections();
-    this.registerSmitheryConnectionStatus();
-    this.registerOpenSmitherySetup();
     this.registerConnectOAuth();
     this.registerProbeOAuthDiscovery();
     this.registerOAuthStatus();
@@ -405,16 +297,6 @@ export class McpDirectoryRpcHandlers {
         'mcpDirectory:setStdioApproval',
         'mcpDirectory:makeGlobal',
         'mcpDirectory:getPopular',
-        'mcpDirectory:setSmitheryApiKey',
-        'mcpDirectory:getSmitheryKeyStatus',
-        'mcpDirectory:resolveSmithery',
-        'mcpDirectory:installSmithery',
-        'mcpDirectory:uninstallSmithery',
-        'mcpDirectory:listSmitheryInstalled',
-        'mcpDirectory:smitheryAccount',
-        'mcpDirectory:listSmitheryConnections',
-        'mcpDirectory:smitheryConnectionStatus',
-        'mcpDirectory:openSmitherySetup',
         'mcpDirectory:connectOAuth',
         'mcpDirectory:probeOAuthDiscovery',
         'mcpDirectory:oauthStatus',
@@ -448,10 +330,6 @@ export class McpDirectoryRpcHandlers {
           nextCursor: result.next_cursor,
         };
       } catch (error) {
-        if (error instanceof SmitheryKeyMissingError) {
-          this.logger.warn('RPC: mcpDirectory:search missing Smithery key');
-          return { servers: [] };
-        }
         this.sentryService.captureException(
           error instanceof Error ? error : new Error(String(error)),
           { errorSource: 'McpDirectoryRpcHandlers.registerSearch' },
@@ -466,14 +344,11 @@ export class McpDirectoryRpcHandlers {
             error: MCP_REGISTRY_ERROR_MESSAGES[error.code],
           };
         }
-        if (params.source !== 'smithery') {
-          return {
-            servers: [],
-            errorCode: 'MCP_REGISTRY_UNAVAILABLE',
-            error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
-          };
-        }
-        return { servers: [] };
+        return {
+          servers: [],
+          errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+          error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+        };
       }
     });
   }
@@ -498,10 +373,6 @@ export class McpDirectoryRpcHandlers {
 
         return server;
       } catch (error) {
-        if (error instanceof SmitheryKeyMissingError) {
-          this.logger.warn('RPC: mcpDirectory:getDetails missing Smithery key');
-          return { name: params.name };
-        }
         this.sentryService.captureException(
           error instanceof Error ? error : new Error(String(error)),
           { errorSource: 'McpDirectoryRpcHandlers.registerGetDetails' },
@@ -517,14 +388,11 @@ export class McpDirectoryRpcHandlers {
             error: MCP_REGISTRY_ERROR_MESSAGES[error.code],
           };
         }
-        if (params.source !== 'smithery') {
-          return {
-            name: params.name,
-            errorCode: 'MCP_REGISTRY_UNAVAILABLE',
-            error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
-          };
-        }
-        return { name: params.name };
+        return {
+          name: params.name,
+          errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+          error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
+        };
       }
     });
   }
@@ -875,18 +743,9 @@ export class McpDirectoryRpcHandlers {
           source: params.source ?? 'official',
         });
 
-        let servers;
-        if (params.source === 'smithery') {
-          servers = await this.smitherySource.getPopular();
-        } else {
-          servers = await this.registryProvider.getPopular();
-        }
+        const servers = await this.registryProvider.getPopular();
         return { servers };
       } catch (error) {
-        if (error instanceof SmitheryKeyMissingError) {
-          this.logger.warn('RPC: mcpDirectory:getPopular missing Smithery key');
-          return { servers: [] };
-        }
         this.sentryService.captureException(
           error instanceof Error ? error : new Error(String(error)),
           { errorSource: 'McpDirectoryRpcHandlers.registerGetPopular' },
@@ -902,471 +761,11 @@ export class McpDirectoryRpcHandlers {
             error: MCP_REGISTRY_ERROR_MESSAGES[error.code],
           };
         }
-        if (params.source !== 'smithery') {
-          return {
-            servers: [],
-            errorCode: 'MCP_REGISTRY_UNAVAILABLE',
-            error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
-          };
-        }
-        return { servers: [] };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:setSmitheryApiKey — store (or clear) the Smithery API key in
-   * encrypted secret storage.
-   *
-   * SECURITY: the key is written through `IAuthSecretsService` (encrypted,
-   * backend-only). It is never echoed back to the renderer, never logged, and
-   * never written to disk config files. An empty / whitespace value clears it.
-   */
-  private registerSetSmitheryApiKey(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectorySetSmitheryApiKeyParams,
-      McpDirectorySetSmitheryApiKeyResult
-    >('mcpDirectory:setSmitheryApiKey', async (params) => {
-      try {
-        const { apiKey } = SetSmitheryApiKeySchema.parse(params);
-        const trimmed = apiKey.trim();
-
-        if (trimmed.length > 0) {
-          await this.authSecretsService.setProviderKey(
-            SMITHERY_API_KEY_SECRET_ID,
-            trimmed,
-          );
-          this.logger.info('RPC: mcpDirectory:setSmitheryApiKey stored key');
-        } else {
-          await this.authSecretsService.deleteProviderKey(
-            SMITHERY_API_KEY_SECRET_ID,
-          );
-          this.logger.info('RPC: mcpDirectory:setSmitheryApiKey cleared key');
-        }
-
-        // A new key can belong to a different account, so the cached namespace
-        // is no longer trustworthy.
-        this.namespaceCache = null;
-
-        return { success: true };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerSetSmitheryApiKey',
-        });
-        this.logger.error('RPC: mcpDirectory:setSmitheryApiKey failed', err);
         return {
-          success: false,
-          error: err.message,
+          servers: [],
+          errorCode: 'MCP_REGISTRY_UNAVAILABLE',
+          error: MCP_REGISTRY_ERROR_MESSAGES.MCP_REGISTRY_UNAVAILABLE,
         };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:getSmitheryKeyStatus — report whether a Smithery key is
-   * configured.
-   *
-   * SECURITY: returns a boolean only; the key value never crosses this
-   * boundary to the renderer.
-   */
-  private registerGetSmitheryKeyStatus(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryGetSmitheryKeyStatusParams,
-      McpDirectoryGetSmitheryKeyStatusResult
-    >('mcpDirectory:getSmitheryKeyStatus', async () => {
-      try {
-        const configured = await this.authSecretsService.hasProviderKey(
-          SMITHERY_API_KEY_SECRET_ID,
-        );
-        return { configured };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerGetSmitheryKeyStatus',
-        });
-        this.logger.error('RPC: mcpDirectory:getSmitheryKeyStatus failed', err);
-        // Not { configured: false }: that would show the key form as if no key
-        // were saved. The renderer shows an error with Retry instead. A fixed
-        // message: the transport sends .message to the renderer as is.
-        throw new Error('Could not read the Smithery API key status');
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:resolveSmithery — resolve a Smithery server + collected config
-   * into a session-time `McpHttpConfig`.
-   *
-   * SECURITY: the resolved URL carries the key/config in its query string and
-   * is NEVER logged here or in the resolver.
-   */
-  private registerResolveSmithery(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryResolveSmitheryParams,
-      McpDirectoryResolveSmitheryResult
-    >('mcpDirectory:resolveSmithery', async (params) => {
-      try {
-        const validated = ResolveSmitherySchema.parse(params);
-        this.logger.debug('RPC: mcpDirectory:resolveSmithery', {
-          qualifiedName: validated.qualifiedName,
-        });
-
-        const config = await this.smitheryResolver.resolve({
-          qualifiedName: validated.qualifiedName,
-          config: validated.config,
-          profile: validated.profile,
-        });
-
-        return { config };
-      } catch (error: unknown) {
-        if (error instanceof SmitheryKeyMissingError) {
-          this.logger.warn(
-            'RPC: mcpDirectory:resolveSmithery missing Smithery key',
-          );
-          return { error: error.message };
-        }
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerResolveSmithery',
-        });
-        this.logger.error('RPC: mcpDirectory:resolveSmithery failed', err);
-        return { error: err.message };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:installSmithery — record a Smithery install WITHOUT writing a
-   * secret-bearing URL to any of the 5 disk config files.
-   *
-   * SECURITY: the per-server `config` (which may carry credentials) is routed
-   * to the encrypted secret store via the manifest. Only non-secret metadata is
-   * persisted to `~/.ptah/smithery-installed.json`. The live, secret-bearing
-   * connection URL is rebuilt at chat query time into `mcpServersOverride`.
-   */
-  private registerInstallSmithery(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryInstallSmitheryParams,
-      McpDirectoryInstallSmitheryResult
-    >('mcpDirectory:installSmithery', async (params) => {
-      try {
-        const validated = InstallSmitherySchema.parse(params);
-        const serverKey =
-          validated.serverKey ??
-          deriveSmitheryServerKey(validated.qualifiedName);
-        const connectionId = deriveSmitheryConnectionId(serverKey);
-
-        this.logger.info('RPC: mcpDirectory:installSmithery', {
-          qualifiedName: validated.qualifiedName,
-          serverKey,
-          connectionId,
-          hasConfig: Object.keys(validated.config).length > 0,
-        });
-
-        // The Connections API is the path that can actually authorize an
-        // upstream provider. When it is unreachable the install is still
-        // recorded in its legacy form — losing the install because the network
-        // blinked is worse than an install the user has to retry.
-        const connection = await this.createSmitheryConnection(
-          validated.qualifiedName,
-          connectionId,
-        );
-
-        await this.smitheryManifest.install({
-          qualifiedName: validated.qualifiedName,
-          serverKey,
-          config: validated.config,
-          profile: validated.profile,
-          namespace: connection.namespace,
-          connectionId: connection.namespace ? connectionId : undefined,
-        });
-
-        return {
-          success: true,
-          serverKey,
-          status: connection.status,
-          ...(connection.setupUrl ? { setupUrl: connection.setupUrl } : {}),
-          ...(connection.namespace
-            ? { namespace: connection.namespace, connectionId }
-            : {}),
-          ...(connection.error ? { error: connection.error } : {}),
-        };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerInstallSmithery',
-        });
-        this.logger.error('RPC: mcpDirectory:installSmithery failed', err);
-        return { success: false, error: err.message };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:uninstallSmithery — remove a Smithery install record and its
-   * encrypted config slot.
-   */
-  private registerUninstallSmithery(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryUninstallSmitheryParams,
-      McpDirectoryUninstallSmitheryResult
-    >('mcpDirectory:uninstallSmithery', async (params) => {
-      try {
-        const { serverKey } = UninstallSmitherySchema.parse(params);
-        this.logger.info('RPC: mcpDirectory:uninstallSmithery', { serverKey });
-
-        const record = this.smitheryManifest.get(serverKey);
-        if (record?.namespace && record.connectionId) {
-          // Best effort: a connection Smithery still holds costs the user
-          // nothing, but a manifest record Ptah cannot remove is a server the
-          // user cannot get rid of. Never fail the uninstall on this.
-          try {
-            await this.smitheryConnections.deleteConnection(
-              record.namespace,
-              record.connectionId,
-            );
-          } catch (error: unknown) {
-            this.logger.warn(
-              'Smithery connection delete failed — removing the local record anyway',
-              {
-                connectionId: record.connectionId,
-                error: error instanceof Error ? error.message : String(error),
-              },
-            );
-          }
-        }
-
-        await this.smitheryManifest.uninstall(serverKey);
-        return { success: true };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerUninstallSmithery',
-        });
-        this.logger.error('RPC: mcpDirectory:uninstallSmithery failed', err);
-        return { success: false, error: err.message };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:listSmitheryInstalled — list Smithery install records.
-   *
-   * SECURITY: returns non-secret metadata only (never the config or URL).
-   */
-  private registerListSmitheryInstalled(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryListSmitheryInstalledParams,
-      McpDirectoryListSmitheryInstalledResult
-    >('mcpDirectory:listSmitheryInstalled', async () => {
-      try {
-        const servers = this.smitheryManifest.list();
-        return { servers };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerListSmitheryInstalled',
-        });
-        this.logger.error(
-          'RPC: mcpDirectory:listSmitheryInstalled failed',
-          err,
-        );
-        return { servers: [] };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:smitheryAccount — report which Smithery account the stored key
-   * belongs to.
-   *
-   * SECURITY: namespace NAMES only. The key never crosses this boundary.
-   */
-  private registerSmitheryAccount(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectorySmitheryAccountParams,
-      McpDirectorySmitheryAccountResult
-    >('mcpDirectory:smitheryAccount', async () => {
-      const configured = await this.authSecretsService.hasProviderKey(
-        SMITHERY_API_KEY_SECRET_ID,
-      );
-      if (!configured) {
-        return { configured: false, namespaces: [], activeNamespace: null };
-      }
-
-      try {
-        const namespaces = await this.smitheryConnections.listNamespaces();
-        return {
-          configured: true,
-          namespaces,
-          activeNamespace: namespaces[0] ?? null,
-        };
-      } catch (error: unknown) {
-        // A rejected key or an unreachable API is a state the surface must be
-        // able to show, not a defect worth an alert.
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.logger.warn('RPC: mcpDirectory:smitheryAccount failed', {
-          error: err.message,
-        });
-        return {
-          configured: true,
-          namespaces: [],
-          activeNamespace: null,
-          error: err.message,
-        };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:listSmitheryConnections — the connections in the active
-   * namespace, marked with whether Ptah installed them.
-   */
-  private registerListSmitheryConnections(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryListSmitheryConnectionsParams,
-      McpDirectoryListSmitheryConnectionsResult
-    >('mcpDirectory:listSmitheryConnections', async () => {
-      try {
-        const namespace = await this.getActiveSmitheryNamespace();
-        if (!namespace) {
-          return { connections: [], namespace: null };
-        }
-
-        const connections =
-          await this.smitheryConnections.listConnections(namespace);
-        const byConnectionId = new Map<string, SmitheryInstalledRecord>(
-          this.smitheryManifest
-            .list()
-            .filter((record) => record.connectionId)
-            .map((record) => [record.connectionId as string, record]),
-        );
-
-        const summaries: SmitheryConnectionSummary[] = connections.map(
-          (connection) => {
-            const record = byConnectionId.get(connection.connectionId);
-            return {
-              connectionId: connection.connectionId,
-              name: connection.name,
-              ...(connection.server ? { server: connection.server } : {}),
-              status: connection.status,
-              ...(connection.iconUrl ? { iconUrl: connection.iconUrl } : {}),
-              ...(connection.createdAt
-                ? { createdAt: connection.createdAt }
-                : {}),
-              managedByPtah: record !== undefined,
-              ...(record ? { serverKey: record.serverKey } : {}),
-            };
-          },
-        );
-
-        return { connections: summaries, namespace };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.logger.warn('RPC: mcpDirectory:listSmitheryConnections failed', {
-          error: err.message,
-        });
-        return { connections: [], namespace: null, error: err.message };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:smitheryConnectionStatus — the live state of one installed
-   * server's connection.
-   *
-   * SECURITY: `setupUrl` is returned to the renderer so it can offer the
-   * Authorize action, and is never logged.
-   */
-  private registerSmitheryConnectionStatus(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectorySmitheryConnectionStatusParams,
-      McpDirectorySmitheryConnectionStatusResult
-    >('mcpDirectory:smitheryConnectionStatus', async (params) => {
-      try {
-        const { serverKey } = SmitheryServerKeySchema.parse(params);
-        const record = this.requireConnectionsApiRecord(serverKey);
-
-        const connection = await this.smitheryConnections.getConnection(
-          record.namespace,
-          record.connectionId,
-        );
-        if (!connection) {
-          return {
-            status: 'unknown',
-            error: `Smithery has no connection "${record.connectionId}" in namespace "${record.namespace}"`,
-          };
-        }
-
-        return {
-          status: connection.status,
-          ...(connection.setupUrl ? { setupUrl: connection.setupUrl } : {}),
-          ...(connection.statusMessage
-            ? { error: connection.statusMessage }
-            : {}),
-        };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.logger.warn('RPC: mcpDirectory:smitheryConnectionStatus failed', {
-          error: err.message,
-        });
-        return { status: 'unknown', error: err.message };
-      }
-    });
-  }
-
-  /**
-   * mcpDirectory:openSmitherySetup — start the browser authorization step.
-   *
-   * A `setupUrl` is single use, so this re-PUTs the connection to obtain a
-   * fresh one rather than replaying whatever a previous list returned.
-   *
-   * SECURITY: the URL is handed to `IUserInteraction.openExternal` and returned
-   * to the renderer. It is NEVER logged.
-   */
-  private registerOpenSmitherySetup(): void {
-    this.rpcHandler.registerMethod<
-      McpDirectoryOpenSmitherySetupParams,
-      McpDirectoryOpenSmitherySetupResult
-    >('mcpDirectory:openSmitherySetup', async (params) => {
-      try {
-        const { serverKey } = SmitheryServerKeySchema.parse(params);
-        const record = this.requireConnectionsApiRecord(serverKey);
-
-        this.logger.info('RPC: mcpDirectory:openSmitherySetup', {
-          serverKey,
-          connectionId: record.connectionId,
-        });
-
-        const connection = await this.smitheryConnections.upsertConnection(
-          record.namespace,
-          record.connectionId,
-          {
-            server: record.qualifiedName,
-            metadata: buildPtahConnectionMetadata(record.qualifiedName),
-          },
-        );
-
-        if (!connection.setupUrl) {
-          return {
-            opened: false,
-            error:
-              connection.status === 'connected'
-                ? 'This connection is already authorized'
-                : `Smithery reported "${connection.status}" and offered no setup URL`,
-          };
-        }
-
-        await this.userInteraction.openExternal(connection.setupUrl);
-        return { opened: true, setupUrl: connection.setupUrl };
-      } catch (error: unknown) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sentryService.captureException(err, {
-          errorSource: 'McpDirectoryRpcHandlers.registerOpenSmitherySetup',
-        });
-        this.logger.error('RPC: mcpDirectory:openSmitherySetup failed', err);
-        return { opened: false, error: err.message };
       }
     });
   }
@@ -1541,100 +940,6 @@ export class McpDirectoryRpcHandlers {
         return { redirectUri: null, error: err.message };
       }
     });
-  }
-
-  /**
-   * The namespace Ptah installs into: the first entry of `/namespaces`.
-   * Cached for {@link NAMESPACE_CACHE_TTL_MS} and dropped by
-   * `setSmitheryApiKey`, because the value changes only when the account does.
-   */
-  private async getActiveSmitheryNamespace(): Promise<string | null> {
-    const cached = this.namespaceCache;
-    if (cached && Date.now() - cached.at < NAMESPACE_CACHE_TTL_MS) {
-      return cached.value;
-    }
-
-    const namespaces = await this.smitheryConnections.listNamespaces();
-    const value = namespaces[0] ?? null;
-    this.namespaceCache = { value, at: Date.now() };
-    return value;
-  }
-
-  /**
-   * Create (or refresh) the Smithery connection for an install.
-   *
-   * Never throws: the caller records the install either way, and a returned
-   * `error` with `status: 'unknown'` is what lets the surface say the server
-   * was installed but not connected.
-   */
-  private async createSmitheryConnection(
-    qualifiedName: string,
-    connectionId: string,
-  ): Promise<{
-    namespace?: string;
-    status: SmitheryConnectionStatus;
-    setupUrl?: string;
-    error?: string;
-  }> {
-    try {
-      const namespace = await this.getActiveSmitheryNamespace();
-      if (!namespace) {
-        return {
-          status: 'unknown',
-          error:
-            'No Smithery namespace is available for this API key — the server was recorded but is not connected',
-        };
-      }
-
-      const connection = await this.smitheryConnections.upsertConnection(
-        namespace,
-        connectionId,
-        {
-          server: qualifiedName,
-          metadata: buildPtahConnectionMetadata(qualifiedName),
-        },
-      );
-
-      return {
-        namespace,
-        status: connection.status,
-        setupUrl: connection.setupUrl,
-      };
-    } catch (error: unknown) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      this.logger.warn(
-        'Smithery connection create failed — recording a legacy install',
-        {
-          connectionId,
-          status: error instanceof SmitheryApiError ? error.status : undefined,
-          error: err.message,
-        },
-      );
-      return { status: 'unknown', error: err.message };
-    }
-  }
-
-  /**
-   * The install record for a serverKey, narrowed to one that carries both a
-   * namespace and a connection id. A legacy record cannot answer a Connections
-   * API question, and saying so beats reporting a made-up state.
-   */
-  private requireConnectionsApiRecord(
-    serverKey: string,
-  ): SmitheryInstalledRecord & { namespace: string; connectionId: string } {
-    const record = this.smitheryManifest.get(serverKey);
-    if (!record) {
-      throw new Error(`No Smithery install record for "${serverKey}"`);
-    }
-    if (!record.namespace || !record.connectionId) {
-      throw new Error(
-        `"${serverKey}" was installed before Ptah used Smithery connections — remove it and install it again`,
-      );
-    }
-    return record as SmitheryInstalledRecord & {
-      namespace: string;
-      connectionId: string;
-    };
   }
 
   /**

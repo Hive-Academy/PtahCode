@@ -30,7 +30,7 @@
  *
  * @example
  * ```html
- * <ptah-catalog-grid ariaLabel="Smithery servers">
+ * <ptah-catalog-grid ariaLabel="MCP Registry servers">
  *   @for (server of servers(); track server.id) {
  *     <ptah-catalog-card role="listitem" [heading]="server.name" … />
  *     @if (expandedId() === server.id) {

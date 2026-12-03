@@ -5,11 +5,11 @@
 import type { McpServerOrigin } from '@ptah-extension/shared';
 import { decodeServerRef, encodeServerRef, type ServerRef } from './server-ref';
 
-/** Every `McpServerOrigin` member (`mcp-directory.types.ts:240-245`). */
+/** Every `McpServerOrigin` member (`mcp-directory.types.ts`). */
 const ALL_ORIGINS = [
   'harness-config',
+  'ptah-intent',
   'claude-user',
-  'smithery',
   'oauth',
   'claude-connector',
 ] as const satisfies readonly McpServerOrigin[];
@@ -40,7 +40,7 @@ describe('encodeServerRef / decodeServerRef — round trip', () => {
 describe('encodeServerRef', () => {
   it.each<[ServerRef, string]>([
     [{ origin: 'claude-user', serverKey: 'sentry' }, 'claude-user:sentry'],
-    [{ origin: 'smithery', serverKey: 'ns:server' }, 'smithery:ns:server'],
+    [{ origin: 'oauth', serverKey: 'ns:server' }, 'oauth:ns:server'],
     [
       { origin: 'claude-connector', serverKey: 'claude.ai Gmail' },
       'claude-connector:claude.ai Gmail',
@@ -54,7 +54,7 @@ describe('decodeServerRef — splits at the FIRST colon', () => {
   it.each<[string, ServerRef]>([
     ['oauth:a:b', { origin: 'oauth', serverKey: 'a:b' }],
     ['harness-config:x', { origin: 'harness-config', serverKey: 'x' }],
-    ['smithery::', { origin: 'smithery', serverKey: ':' }],
+    ['oauth::', { origin: 'oauth', serverKey: ':' }],
   ])('decodes %s', (raw, expected) => {
     expect(decodeServerRef(raw)).toEqual(expected);
   });
@@ -66,7 +66,8 @@ describe('decodeServerRef — malformed input is null', () => {
     ['undefined', undefined],
     ['empty string', ''],
     ['no separator', 'sentry'],
-    ['a bare static source path', 'smithery'],
+    ['a bare static source path', 'registry'],
+    ['the retired Smithery origin', 'smithery:exa'],
     ['empty key', 'claude-user:'],
     ['empty origin', ':sentry'],
     ['unknown origin', 'npm:sentry'],

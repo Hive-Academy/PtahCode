@@ -199,40 +199,13 @@ const CANDIDATES: readonly CandidateServer[] = [
   },
   { id: 'asana-v2', label: 'Asana v2', url: 'https://mcp.asana.com/v2/mcp' },
 
-  // ── C1.3 — Smithery-hosted Google servers ─────────────────────────────────
-  {
-    id: 'gmail-smithery',
-    label: 'Gmail via Smithery',
-    url: 'https://server.smithery.ai/gmail/mcp',
-  },
-  {
-    id: 'googlecalendar-smithery',
-    label: 'Google Calendar via Smithery',
-    url: 'https://server.smithery.ai/googlecalendar/mcp',
-  },
-  {
-    id: 'googledrive-smithery',
-    label: 'Google Drive via Smithery',
-    url: 'https://server.smithery.ai/googledrive/mcp',
-  },
-  {
-    id: 'googledocs-smithery',
-    label: 'Google Docs via Smithery',
-    url: 'https://server.smithery.ai/googledocs/mcp',
-  },
-  {
-    id: 'googlesheets-smithery',
-    label: 'Google Sheets via Smithery',
-    url: 'https://server.smithery.ai/googlesheets/mcp',
-  },
-
   // ── C1.4 — dynamic-registration aggregators ───────────────────────────────
   { id: 'pipedream', label: 'Pipedream', url: 'https://mcp.pipedream.net/v2' },
 ];
 
 /** Per-request ceiling, so one hanging host cannot stall the whole run. */
 const REQUEST_TIMEOUT_MS = 15_000;
-/** Whole-suite ceiling: 65 candidates x two discovery chains, 8 in flight. */
+/** Whole-suite ceiling: 61 candidates x two discovery chains, 8 in flight. */
 const SUITE_TIMEOUT_MS = 900_000;
 /** Probes in flight at once. Keeps the run inside the suite ceiling. */
 const PROBE_CONCURRENCY = 8;

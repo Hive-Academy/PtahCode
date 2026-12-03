@@ -35,7 +35,7 @@ export interface InstalledServerGroup {
    * harness config and group exactly like a directory install.
    */
   servers: InstalledMcpServer[];
-  /** Only the rows that actually have a target — Smithery/OAuth rows have none. */
+  /** Only the rows that actually have a target — OAuth rows have none. */
   targets: McpInstallTarget[];
   /** Distinct config files behind this group, named in the `direct` confirm step. */
   configPaths: string[];

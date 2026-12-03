@@ -1,9 +1,9 @@
 /**
  * Redaction helper for MCP server URLs.
  *
- * Smithery (and other hosted-MCP) connection URLs carry the API key and the
- * base64-encoded per-server config in their query string
- * (`server.smithery.ai/...?config=...&api_key=...&profile=...`). Those values
+ * Hosted-MCP connection URLs can carry an API key and a base64-encoded
+ * per-server config in their query string
+ * (`mcp.example.invalid/...?config=...&api_key=...&profile=...`). Those values
  * are secrets and MUST NOT reach logs, telemetry, or Sentry.
  *
  * `redactMcpUrl` keeps the scheme + host + path (useful for debugging which
@@ -19,8 +19,9 @@ const REDACTED = '***redacted***';
 
 /**
  * Query-parameter names that carry secrets or secret-bearing payloads.
- * Matched case-insensitively. `config` is included because Smithery base64-
- * encodes the full per-server config (which may itself contain credentials).
+ * Matched case-insensitively. `config` is included because hosted-MCP URLs can
+ * base64-encode the full per-server config (which may itself contain
+ * credentials).
  */
 const SECRET_QUERY_PARAMS = new Set([
   'api_key',

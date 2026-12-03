@@ -21,7 +21,7 @@ import { test, expect } from '../../support/fixtures';
  * (plan C7 "R5"): the shell's own chrome (header, breadcrumb, persistent
  * nav) contributes none of it itself. This is NOT a zero-RPC mount — the
  * bare-route redirect lands on Overview, whose constructor unconditionally
- * reads ~8 sources (`overview-page.component.ts:260-263`), and the test
+ * reads its sources (`overview-page.component.ts:260-263`), and the test
  * driver's own `ui.goto()` mechanism triggers unrelated app-wide traffic of
  * its own (`workspace:getInfo`, `session:list`, ...) — so this test observes
  * real RPC traffic via `ui.getAllObservedCalls()` (the same fake-IPC
@@ -59,7 +59,6 @@ import { test, expect } from '../../support/fixtures';
  *   above returns (`connector-links.store.ts:759`); this harness's fake RPC
  *   default has no connected records, so it is not expected to fire in THIS
  *   test, but is a legitimate Overview read and stays on the allowlist
- * - `mcpDirectory:listSmitheryConnections` — `connector-links.store.ts:773`
  * - `harness:health` — only while no report is already held
  *   (`overview-page.component.ts:263`), `harness-health.store.ts:114`
  *
@@ -77,7 +76,6 @@ const OVERVIEW_MOUNT_RPC_ALLOWLIST = [
   'plugins:list-available',
   'mcpDirectory:listOAuthConnected',
   'mcpDirectory:oauthStatus',
-  'mcpDirectory:listSmitheryConnections',
   'harness:health',
 ] as const;
 

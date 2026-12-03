@@ -6,10 +6,9 @@
  *    moment a record exists. That is the whole visible half of the defect.
  *  - The recovery read: a cold-loaded webview missed the one push this session
  *    sends, so `session:status` is what refills the chip — once per session.
- *  - Authorize routing per key. `smithery` must NOT call an RPC: a
- *    Connections-API install is ONE session server backed by several
- *    connections in different states, so the Marketplace Smithery surface is
- *    the only place that can act (B2/B3 notes).
+ *  - Authorize routing per key: an `oauth-` key with a manifest record calls
+ *    connectOAuth; every other key (including the retired `smithery` key a
+ *    pre-upgrade session may still report) opens the Connectors surface.
  *  - The claude.ai notice is INFORMATION, not an error, and names the provider
  *    the session actually runs on.
  */
@@ -149,7 +148,7 @@ describe('McpStatusChipComponent', () => {
 
   it('renders the chip once a record exists', async () => {
     registry.record('s1', {
-      servers: [{ name: 'smithery', status: 'connected' }],
+      servers: [{ name: 'github', status: 'connected' }],
       notices: [],
     });
     await createComponent({ sessionId: 's1' });
@@ -160,7 +159,7 @@ describe('McpStatusChipComponent', () => {
 
   it('reads the record under the tabId until the SDK id has one', async () => {
     registry.record('tab-1', {
-      servers: [{ name: 'smithery', status: 'connected' }],
+      servers: [{ name: 'github', status: 'connected' }],
       notices: [],
     });
     await createComponent({ sessionId: 'real-1', tabId: 'tab-1' });
@@ -172,7 +171,7 @@ describe('McpStatusChipComponent', () => {
     registry.record('s1', {
       servers: [
         { name: 'a', status: 'connected' },
-        { name: 'smithery', status: 'needs-auth' },
+        { name: 'github', status: 'needs-auth' },
       ],
       notices: [],
     });
@@ -186,7 +185,7 @@ describe('McpStatusChipComponent', () => {
 
   it('uses the shared status-line pill shape with a success dot when all servers are connected', async () => {
     registry.record('s1', {
-      servers: [{ name: 'smithery', status: 'connected' }],
+      servers: [{ name: 'github', status: 'connected' }],
       notices: [],
     });
     await createComponent({ sessionId: 's1' });
@@ -200,7 +199,7 @@ describe('McpStatusChipComponent', () => {
 
   it('treats failed as actionable — the next move is the same as needs-auth', async () => {
     registry.record('s1', {
-      servers: [{ name: 'smithery', status: 'failed' }],
+      servers: [{ name: 'github', status: 'failed' }],
       notices: [],
     });
     await createComponent({ sessionId: 's1' });
@@ -243,7 +242,7 @@ describe('McpStatusChipComponent', () => {
         ok({
           isActive: true,
           isStreaming: false,
-          mcpServers: [{ name: 'smithery', status: 'needs-auth' }],
+          mcpServers: [{ name: 'github', status: 'needs-auth' }],
           notices: [],
         }),
       );
@@ -285,9 +284,8 @@ describe('McpStatusChipComponent', () => {
   // ── Authorize routing ──────────────────────────────────────────────────────
 
   describe('Authorize routing', () => {
-    it('routes the `smithery` key to the Marketplace Smithery surface, with NO RPC', async () => {
-      // One namespace endpoint holds several connections in different states,
-      // so there is no single connection for this chip to authorize.
+    it('routes the retired `smithery` key to the Connectors surface, with NO RPC', async () => {
+      // A session started before the Smithery retirement can still report it.
       registry.record('s1', {
         servers: [{ name: 'smithery', status: 'needs-auth' }],
         notices: [],
@@ -298,12 +296,11 @@ describe('McpStatusChipComponent', () => {
 
       expect(appStateMock.openMarketplace).toHaveBeenCalledTimes(1);
       expect(appStateMock.openMarketplace).toHaveBeenCalledWith({
-        page: 'servers',
-        source: 'smithery',
+        page: 'connectors',
       });
-      expect(appStateMock.setCurrentView).not.toHaveBeenCalled();
-      expect(callsTo('mcpDirectory:openSmitherySetup')).toHaveLength(0);
-      expect(callsTo('mcpDirectory:connectOAuth')).toHaveLength(0);
+      expect(calls.map((c) => c.method)).not.toContain(
+        'mcpDirectory:connectOAuth',
+      );
     });
 
     it("routes an `oauth-` key to connectOAuth with the record's serverUrl", async () => {
@@ -372,7 +369,7 @@ describe('McpStatusChipComponent', () => {
 
     it('closes the popover on any Authorize route', async () => {
       registry.record('s1', {
-        servers: [{ name: 'smithery', status: 'needs-auth' }],
+        servers: [{ name: 'github', status: 'needs-auth' }],
         notices: [],
       });
       await createComponent({ sessionId: 's1' });
@@ -388,15 +385,15 @@ describe('McpStatusChipComponent', () => {
   // ── Labels ─────────────────────────────────────────────────────────────────
 
   describe('row labels', () => {
-    it('names the namespace server Smithery and explains how it signs in', async () => {
+    it('gives the retired `smithery` key no special label or hint', async () => {
       registry.record('s1', {
         servers: [{ name: 'smithery', status: 'connected' }],
         notices: [],
       });
       await createComponent({ sessionId: 's1' });
 
-      expect(component.rows()[0]?.label).toBe('Smithery');
-      expect(component.rows()[0]?.hint).toBe('Managed by Smithery');
+      expect(component.rows()[0]?.label).toBe('smithery');
+      expect(component.rows()[0]?.hint).toBeNull();
     });
 
     it('matches the catalog through the record serverUrl, not the key text', async () => {

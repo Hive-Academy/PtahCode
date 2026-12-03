@@ -30,22 +30,10 @@ import {
   type MarketplaceTier,
 } from '../../layout/marketplace-layout';
 import { OAuthSurfaceComponent } from '../../oauth-surface.component';
-import { SmitherySurfaceComponent } from '../../smithery-surface.component';
 import {
   SERVER_SOURCE_PAGES,
   ServerSourceHostComponent,
 } from './server-source-host.component';
-
-@Component({
-  selector: 'ptah-smithery-surface',
-  standalone: true,
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `<p data-testid="stub-smithery">smithery</p>`,
-})
-class StubSmitherySurfaceComponent {
-  public readonly serverInstalled = output<string>();
-  public readonly serverUninstalled = output<string>();
-}
 
 @Component({
   selector: 'ptah-mcp-directory-browser',
@@ -84,7 +72,6 @@ class StubOAuthSurfaceComponent {
 }
 
 const SURFACE_SELECTORS = [
-  'ptah-smithery-surface',
   'ptah-mcp-directory-browser',
   'ptah-oauth-surface',
 ] as const;
@@ -127,14 +114,12 @@ describe('ServerSourceHostComponent', () => {
     TestBed.overrideComponent(ServerSourceHostComponent, {
       remove: {
         imports: [
-          SmitherySurfaceComponent,
           McpDirectoryBrowserComponent,
           OAuthSurfaceComponent,
         ],
       },
       add: {
         imports: [
-          StubSmitherySurfaceComponent,
           StubMcpDirectoryBrowserComponent,
           StubOAuthSurfaceComponent,
         ],
@@ -145,7 +130,6 @@ describe('ServerSourceHostComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   it.each<[MarketplaceServerSource, string]>([
-    ['smithery', 'ptah-smithery-surface'],
     ['registry', 'ptah-mcp-directory-browser'],
     ['custom-url', 'ptah-oauth-surface'],
   ])('mounts exactly one surface for %s', (source, selector) => {
@@ -164,21 +148,20 @@ describe('ServerSourceHostComponent', () => {
         ]),
       ),
     ).toEqual({
-      smithery: 'smithery',
       registry: 'mcp-directory',
       'custom-url': 'oauth',
     });
   });
 
   it('swaps the surface when the bound source changes', () => {
-    mount('smithery');
+    mount('registry');
     fixture.componentRef.setInput('source', 'custom-url');
     fixture.detectChanges();
 
     expect(mounted()).toEqual(['ptah-oauth-surface']);
   });
 
-  it.each<MarketplaceServerSource>(['smithery', 'registry', 'custom-url'])(
+  it.each<MarketplaceServerSource>(['registry', 'custom-url'])(
     'renders the band heading as the only <h1> for %s',
     (source) => {
       mount(source);
@@ -218,18 +201,6 @@ describe('ServerSourceHostComponent', () => {
     expect(bindingNames(StubMcpDirectoryBrowserComponent)).toEqual(real);
   });
 
-  it('a Smithery install or uninstall tells the inventory', () => {
-    mount('smithery');
-    const smithery = surface<StubSmitherySurfaceComponent>(
-      'ptah-smithery-surface',
-    );
-
-    smithery.serverInstalled.emit('smithery-ai/github');
-    expect(notifyContentChanged).toHaveBeenCalledTimes(1);
-    smithery.serverUninstalled.emit('smithery-ai/github');
-    expect(notifyContentChanged).toHaveBeenCalledTimes(2);
-  });
-
   it('a registry install tells the inventory, and no removal event is bound', () => {
     mount('registry');
     const registryEl = fixture.debugElement.query(
@@ -261,7 +232,7 @@ describe('ServerSourceHostComponent', () => {
   });
 
   it('mounting a source alone does not touch the inventory', () => {
-    mount('smithery');
+    mount('registry');
     fixture.destroy();
 
     expect(notifyContentChanged).not.toHaveBeenCalled();
