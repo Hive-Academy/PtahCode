@@ -124,7 +124,11 @@ describe('AgentBudgetCoordinator', () => {
     expect(coordinator.counters.turnIds).toEqual(['native:1', 'turn-1']);
     expect(coordinator.turnCount).toBe(2);
     expect(coordinator.startedAtMs).toBe(1_000);
-    expect(coordinator.nextAdmissionDeadlineMs(6_000)).toBe(91_000);
+    expect(coordinator.nextAdmissionDeadlineMs(6_000)).toBe(95_000);
+    expect(coordinator.durationAdmission(100_999)).toEqual({ phase: 'running' });
+    expect(coordinator.durationAdmission(101_000)).toMatchObject({
+      phase: 'asked-handoff', reason: 'duration', measured: 96_000,
+    });
     expect(coordinator.record().rawTokens).toBe(110);
     expect(decision).toMatchObject({ phase: 'asked-handoff', reason: 'weighted-budget', measured: 120 });
     expect(coordinator.counters.stopped).toBe(false);

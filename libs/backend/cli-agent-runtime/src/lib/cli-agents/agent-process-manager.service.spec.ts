@@ -786,10 +786,10 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     );
 
     it.each([
-      ['duration', 100],
-      ['duration and weighted usage', 900],
-    ])('resumes without replaying the advisory for %s', async (_dimension, weightedTokens) => {
-      jest.setSystemTime(new Date('2026-10-04T08:20:00.000Z'));
+      ['below the weighted threshold', 100],
+      ['above the weighted threshold', 900],
+    ])('advises once for current-run duration after resuming a lane %s', async (_priorUsage, weightedTokens) => {
+      jest.setSystemTime(new Date('2026-10-04T11:00:00.000Z'));
       useBudgetSettings();
       restoreBudgetLane(weightedTokens);
       const steer = jest.fn().mockResolvedValue(undefined);
@@ -807,6 +807,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(result.agentId)).not.toHaveProperty('actionNotice');
       expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
       expect(steer).not.toHaveBeenCalled();
+      expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
+
+      const durationAskMs = 0.85 * 10 * 60_000;
+      jest.advanceTimersByTime(durationAskMs - 1);
+      expect(laneCompletion.notifyActionNotice).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(manager.getStatus(result.agentId)).toMatchObject({
+        status: 'running',
+        actionNotice: { action: 'asked-handoff', reason: 'duration', measured: durationAskMs },
+      });
+      expect(steer).toHaveBeenCalledWith(expect.stringContaining('Finish your current task or milestone.'));
+
+      jest.advanceTimersByTime(10 * 60_000);
+      expect(steer).toHaveBeenCalledTimes(1);
+      expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
+      expect(manager.getStatus(result.agentId)).toMatchObject({ status: 'running' });
       expect(manager.laneToolGateFor(result.agentId)()).toBeUndefined();
     });
 

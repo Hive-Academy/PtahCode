@@ -27,12 +27,12 @@ export function laneBudgetNotice(assessment: AgentAdmissionAssessment): AgentAct
   };
 }
 
-/** Older ledgers have no notice history. Treat thresholds reached before binding as announced. */
-export function seedResumedBudgetNotices(tracked: TrackedAgent, record: AgentBudgetRecord, nowMs = Date.now()): void {
-  for (const assessment of tracked.budget?.resumedAdmissions(record, nowMs) ?? []) {
-    const notice = laneBudgetNotice(assessment);
-    if (notice) (tracked.laneNoticesAnnounced ??= new Set()).add(laneNoticeKey('budget', notice));
-  }
+/** Older ledgers have no notice history. Treat a prior weighted-token crossing as announced. */
+export function seedResumedBudgetNotices(tracked: TrackedAgent, record: AgentBudgetRecord): void {
+  if (!tracked.budget) return;
+  const notice = laneBudgetNotice(tracked.budget.resumedWeightedAdmission(record));
+  if (notice?.reason === 'weighted-budget')
+    (tracked.laneNoticesAnnounced ??= new Set()).add(laneNoticeKey('budget', notice));
 }
 
 /** Read-only ask copy sent to a lane: a lane has no approved notes path. */

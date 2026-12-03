@@ -77,13 +77,15 @@ describe('armLaneBudgetDeadline', () => {
   });
 });
 
-it('restores budget counters and start time from a previous record', () => {
+it('restores budget counters and the persisted start while scheduling from the current run', () => {
   const budget = createLaneBudget({ warnRatio: 0.8, stopWeightedTokens: 100,
     handoffContextTokens: 50, maxDurationMin: 2 }, new Date(10_000).toISOString(), {
     startedAtMs: 1_000, weightedTokens: 20, rawTokens: 18,
     turnIds: ['first'], turnCount: 3,
   });
   expect(budget.startedAtMs).toBe(1_000);
+  expect(budget.record().startedAtMs).toBe(1_000);
+  expect(budget.nextAdmissionDeadlineMs(10_000)).toBe(96_000);
   expect(budget.turnCount).toBe(3);
   expect(budget.counters.rawTokens).toBe(18);
 });

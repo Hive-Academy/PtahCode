@@ -15,7 +15,7 @@ export function bindLaneSessionId(
   if (!sessionId || sessionId === tracked.info.cliSessionId) return undefined;
   const prior = previousResumeRecord(agents, tracked.info.cli, sessionId)?.agentBudget;
   const nowMs = Date.now();
-  if (prior) seedResumedBudgetNotices(tracked, prior, nowMs);
+  if (prior) seedResumedBudgetNotices(tracked, prior);
   const decision = prior && tracked.budget ? tracked.budget.rebindRecord(prior, nowMs) : undefined;
   const previous = tracked.info.cliSessionId;
   // Only a Codex bundled fallback abandons its first thread.

@@ -5,7 +5,7 @@ import type { TrackedAgent } from './tracked-agent';
 export function createLaneBudget(settings: AgentBudgetSettings, startedAt: string, previous?: AgentBudgetRecord): AgentBudgetCoordinator {
   return new AgentBudgetCoordinator(
     settings,
-    previous?.startedAtMs ?? Date.parse(startedAt),
+    Date.parse(startedAt),
     previous ? {
       weightedTokens: previous.weightedTokens,
       rawTokens: previous.rawTokens,
@@ -15,12 +15,13 @@ export function createLaneBudget(settings: AgentBudgetSettings, startedAt: strin
       elapsedMs: 0, warned: false, stopped: false,
     } : undefined,
     previous ? turnCountOf(previous) : undefined,
+    previous?.startedAtMs,
   );
 }
 
 /**
- * Arm one timer at the lane's duration advisory threshold, measured from its original
- * start. Re-arming clears the prior timer. The callback re-assesses the current running
+ * Arm one timer at the lane's duration advisory threshold, measured from the start of
+ * its current run. Re-arming clears the prior timer. The callback re-assesses the current running
  * lane and the timer only re-arms if the threshold is still in the future.
  */
 export function armLaneBudgetDeadline(tracked: TrackedAgent, isCurrent: () => boolean, onDeadline: () => void): void {

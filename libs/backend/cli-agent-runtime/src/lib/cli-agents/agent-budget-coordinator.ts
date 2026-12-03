@@ -18,8 +18,8 @@ export function turnCountOf(record: AgentBudgetRecord): number {
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
- * Lifetime accounting for one CLI session, including resumed turns. Each change returns
- * an advisory assessment and the ledger continues accounting across threshold crossings.
+ * Lifetime token accounting for one CLI session and duration accounting for its current run.
+ * Each change returns an advisory assessment and the ledger keeps counting across thresholds.
  */
 export class AgentBudgetCoordinator {
   private snapshot: AgentBudgetSnapshot;
@@ -29,9 +29,10 @@ export class AgentBudgetCoordinator {
 
   constructor(
     public settings: AgentBudgetSettings,
-    startedAtMs: number,
+    private readonly runStartedAtMs: number,
     snapshot: AgentBudgetSnapshot = initialAgentBudgetSnapshot,
     turnCount = snapshot.turnIds.length,
+    startedAtMs = runStartedAtMs,
   ) {
     this.policy = new AgentBudgetPolicy(settings, { laneAccounting: true });
     this._startedAtMs = startedAtMs;
@@ -43,22 +44,19 @@ export class AgentBudgetCoordinator {
   get turnCount(): number { return this._turnCount; }
   get counters(): AgentBudgetSnapshot { return this.snapshot; }
 
-  /** Current advisory assessment of the lifetime ledger and elapsed runtime. */
+  /** Current advisory assessment of lifetime usage and current-run duration. */
   admission(nowMs = Date.now()): AgentAdmissionAssessment {
-    return this.policy.assessAdmission(this.snapshot, Math.max(0, nowMs - this.startedAtMs));
+    return this.policy.assessAdmission(this.snapshot, this.runElapsedMs(nowMs));
   }
 
   /** Assess the duration deadline independently of any earlier token advisory. */
-  durationAdmission(nowMs = Date.now(), startedAtMs = this.startedAtMs): AgentAdmissionAssessment {
-    return this.policy.assessAdmission(initialAgentBudgetSnapshot, Math.max(0, nowMs - startedAtMs));
+  durationAdmission(nowMs = Date.now()): AgentAdmissionAssessment {
+    return this.policy.assessAdmission(initialAgentBudgetSnapshot, this.runElapsedMs(nowMs));
   }
 
-  /** Assess the prior ledger before merging usage from this run. */
-  resumedAdmissions(record: AgentBudgetRecord, nowMs: number): AgentAdmissionAssessment[] {
-    return [
-      this.policy.assessAdmission({ ...initialAgentBudgetSnapshot, weightedTokens: record.weightedTokens }, 0),
-      this.durationAdmission(nowMs, record.startedAtMs),
-    ];
+  /** Assess lifetime weighted usage before merging usage from this run. */
+  resumedWeightedAdmission(record: AgentBudgetRecord): AgentAdmissionAssessment {
+    return this.policy.assessAdmission({ ...initialAgentBudgetSnapshot, weightedTokens: record.weightedTokens }, 0);
   }
 
   /**
@@ -67,8 +65,12 @@ export class AgentBudgetCoordinator {
    */
   nextAdmissionDeadlineMs(nowMs = Date.now()): number | undefined {
     const { askAt } = agentBudgetAdmissionLimits(this.settings).duration;
-    const elapsed = Math.max(0, nowMs - this.startedAtMs);
+    const elapsed = this.runElapsedMs(nowMs);
     return elapsed < askAt ? Math.min(askAt - elapsed, MAX_TIMER_MS) : undefined;
+  }
+
+  private runElapsedMs(nowMs: number): number {
+    return Math.max(0, nowMs - this.runStartedAtMs);
   }
 
   updateSettings(settings: AgentBudgetSettings, nowMs = Date.now()): AgentAdmissionAssessment {
@@ -127,7 +129,7 @@ export class AgentBudgetCoordinator {
     const pricing = telemetry.status === 'reported' && !telemetry.usage.models?.length
       ? findModelPricing(telemetry.usage.modelId) : null;
     const result = this.policy.evaluate(
-      this.snapshot, telemetry, Math.max(0, nowMs - this.startedAtMs), pricing,
+      this.snapshot, telemetry, this.runElapsedMs(nowMs), pricing,
     );
     const turnId = telemetry.status === 'reported' ? telemetry.usage.turnId : telemetry.turnId;
     if (!this.snapshot.turnIds.includes(turnId)) this._turnCount++;
