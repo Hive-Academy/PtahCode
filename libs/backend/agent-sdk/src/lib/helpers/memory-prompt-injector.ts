@@ -144,10 +144,10 @@ export class MemoryPromptInjector {
       }
       return block;
     } catch (err: unknown) {
-      if (err instanceof MemoryOwnershipError) throw err;
       // degradation-audit: optional-capability - recalled memory is additive
       // prompt context; '' omits the block and the turn runs without recall,
       // the same answer an empty or low-scoring search already produces.
+      if (err instanceof MemoryOwnershipError) throw err;
       this.logger.warn(
         '[MemoryPromptInjector] Memory search failed; skipping injection',
         {
@@ -185,9 +185,9 @@ export class MemoryPromptInjector {
           hits.map((hit) => hit.memoryId),
         );
       } catch (err: unknown) {
-        if (err instanceof MemoryOwnershipError) throw err;
         // degradation-audit: reported - usage counting is a side effect of an
         // already-authorised read; logged at warn and the block is still served.
+        if (err instanceof MemoryOwnershipError) throw err;
         this.logger.warn(
           '[MemoryPromptInjector] Bot memory use recording failed; continuing injection',
           { error: err instanceof Error ? err.message : String(err) },
@@ -195,9 +195,9 @@ export class MemoryPromptInjector {
       }
       return block;
     } catch (err: unknown) {
-      if (err instanceof MemoryOwnershipError) throw err;
       // degradation-audit: optional-capability - recalled memory is additive
       // prompt context; '' omits the block, as for ordinary recall failures.
+      if (err instanceof MemoryOwnershipError) throw err;
       this.logger.warn(
         '[MemoryPromptInjector] Bot memory search failed; skipping injection',
         { error: err instanceof Error ? err.message : String(err) },
@@ -226,9 +226,9 @@ export class MemoryPromptInjector {
     try {
       revision = botMemory.getRevision(access);
     } catch (err: unknown) {
-      if (err instanceof MemoryOwnershipError) throw err;
       // degradation-audit: reported - logged at warn; the bot session starts
       // without a memory block, as on the ordinary path.
+      if (err instanceof MemoryOwnershipError) throw err;
       this.logger.warn('[MemoryPromptInjector] Bot SessionStart revision read failed',
         { error: err instanceof Error ? err.message : String(err) });
       return '';
@@ -285,9 +285,9 @@ export class MemoryPromptInjector {
     try {
       revision = this.memoryLister.getRevision?.();
     } catch (err: unknown) {
-      if (err instanceof MemoryOwnershipError) throw err;
       // degradation-audit: reported - logged at warn; the session starts
       // without a memory block, as for the injector's other read failures.
+      if (err instanceof MemoryOwnershipError) throw err;
       this.logger.warn('[MemoryPromptInjector] SessionStart revision read failed',
         { error: err instanceof Error ? err.message : String(err) });
       return '';
@@ -362,10 +362,10 @@ export class MemoryPromptInjector {
           .map((m) => (m.subject ?? '').trim())
           .filter((s) => s.length > 0);
       } catch (err: unknown) {
-        if (err instanceof MemoryOwnershipError) throw err;
         // degradation-audit: optional-capability - the SessionStart subject
         // list is additive prompt context; '' omits the whole block and the
         // session starts unprimed rather than with a partial listing.
+        if (err instanceof MemoryOwnershipError) throw err;
         this.logger.warn(
           '[MemoryPromptInjector] SessionStart memory listing failed; skipping injection',
           { error: err instanceof Error ? err.message : String(err) },

@@ -1153,9 +1153,9 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         );
       }
     } catch (error: unknown) {
-      if (error instanceof MemoryOwnershipError) throw error;
       // degradation-audit: reported - use counting is best-effort telemetry;
       // the failure is logged at warn and the caller's read still succeeds.
+      if (error instanceof MemoryOwnershipError) throw error;
       this.logger.warn('[memory-curator] failed to record memory use', {
         error: error instanceof Error ? error.message : String(error),
       });

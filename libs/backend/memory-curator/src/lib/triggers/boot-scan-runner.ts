@@ -535,6 +535,8 @@ export class BootScanRunner {
         'boot-scan',
       );
     } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn; 'failed' leaves the session
+      // for the boot-scan ledger to retry on a later boot.
       options.logger.warn('[memory-curator] boot-scan owner lookup failed', {
         pipeline: options.pipeline,
         sessionId,

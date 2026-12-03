@@ -511,12 +511,12 @@ export class MemoryTriggerService {
     try {
       this.observationQueue.backfillSessionId(from, to);
     } catch (error: unknown) {
-      // Any other failure propagates with nothing moved: the state stays
-      // under `from`, where it was armed.
-      if (!(error instanceof MemoryOwnershipError)) throw error;
       // degradation-audit: reported - logged at warn. Only a bot session can
       // be refused here. The store rolled back, left the rows under `from`
       // and stored a previously unknown `to` as refused, so `to` defers.
+      // Any other failure propagates with nothing moved: the state stays
+      // under `from`, where it was armed.
+      if (!(error instanceof MemoryOwnershipError)) throw error;
       this.logger.warn('[memory-curator] queue re-key deferred', {
         from,
         to,
@@ -1606,9 +1606,9 @@ export class MemoryTriggerService {
         transcript: transcriptRead,
       };
     } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn. A bot refusal from
+      // `curate` or the scoped mark is a deferral: no row is marked.
       if (err instanceof MemoryOwnershipError) {
-        // degradation-audit: reported - logged at warn. A bot refusal from
-        // `curate` or the scoped mark is a deferral: no row is marked.
         this.logger.warn('[memory-curator] capture deferred', {
           sessionId,
           stage: source,
@@ -1813,9 +1813,9 @@ export class MemoryTriggerService {
               ...(owner.kind === 'bot' ? { access: owner.access } : {}),
             });
           } catch (err: unknown) {
-            if (!(err instanceof MemoryOwnershipError)) throw err;
             // degradation-audit: reported - logged at warn; a bot refusal
             // mid-pass defers to the failure ledger's retry.
+            if (!(err instanceof MemoryOwnershipError)) throw err;
             this.logger.warn('[memory-curator] capture deferred', {
               sessionId: scanSessionId,
               stage: 'boot',

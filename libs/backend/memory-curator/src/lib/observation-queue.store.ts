@@ -585,7 +585,7 @@ export class ObservationQueueStore {
       });
 
     if (denied > 0) {
-      // degradation-audit: reported - the entries of a bot that is not live
+      // the entries of a bot that is not live
       // (tombstoned, or liveness not bound on this host) are dropped by design,
       // not re-queued; logged once per batch with the counts.
       this.logger.warn(
