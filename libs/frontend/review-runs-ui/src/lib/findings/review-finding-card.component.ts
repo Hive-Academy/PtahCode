@@ -43,7 +43,7 @@ import type { FindingTriage, ReviewFindingView } from './review-finding-view';
       <div>
         <h5 class="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-base-content-muted">Evidence <span class="font-semibold tabular-nums">{{ view().evidence.length }}</span></h5>
         <ul class="mt-2 space-y-2">@for (item of view().evidence; track $index) {
-          <li class="overflow-hidden rounded-md bg-base-300/40 font-mono text-xs leading-relaxed">
+          <li class="rounded-md bg-base-300/40 font-mono text-xs leading-relaxed">
             <div class="flex items-center border-b border-base-300 px-1 py-0.5">
               <button ptahButton variant="ghost" size="xs" type="button" class="!h-auto !min-h-0 min-w-0 !overflow-visible !whitespace-normal break-all text-left font-mono" [attr.aria-label]="'Open evidence ' + item.path + ' at line ' + item.line" (click)="openEvidence.emit({path: item.path, line: item.line})">{{ item.path }}:{{ item.line }}</button>
             </div>
