@@ -52,6 +52,7 @@ function fixture() {
   const loader = {
     getCliJsPath: jest.fn(async () => '/claude/cli.js' as string | null),
     getQueryFunction: jest.fn(async () => query),
+    cachedCliVersionFor: jest.fn((): string | undefined => undefined),
   };
   const callback: ReturnType<
     SdkPermissionHandler['createCallback']

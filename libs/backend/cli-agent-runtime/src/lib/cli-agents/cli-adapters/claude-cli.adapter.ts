@@ -63,7 +63,10 @@ export const CLAUDE_NATIVE_LANE_TURN_INPUT: LaneTurnInputCapabilities = {
 
 
 export interface ClaudeCliAdapterDependencies {
-  readonly loader: Pick<SdkModuleLoader, 'getQueryFunction' | 'getCliJsPath'>;
+  readonly loader: Pick<
+    SdkModuleLoader,
+    'getQueryFunction' | 'getCliJsPath' | 'cachedCliVersionFor'
+  >;
   readonly assembly: Pick<PtahCliSpawnOptions, 'assembleSpawnOptions'>;
   readonly runner: Pick<ClaudeSdkLaneRunner, 'run'>;
   readonly permissionHandler: Pick<
@@ -297,6 +300,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         logger: this.logger,
         processSpawner: this.deps.processSpawner,
         executable,
+        executableVersion: this.deps.loader.cachedCliVersionFor(executable),
         laneToolGate: input.laneToolGate,
       });
       if (lanePolicy.cli === 'claude' && lanePolicy.permissionMode) {

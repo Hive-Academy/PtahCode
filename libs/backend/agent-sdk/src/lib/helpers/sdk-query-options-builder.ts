@@ -165,6 +165,7 @@ import {
   SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
 } from '../prompt-harness/ptah-full-prompt';
 import { PTAH_MCP_PORT, PTAH_DISABLE_SDK_AUTO_MEMORY } from '../constants';
+import { claudeSupportsMcpInitializeDelivery } from './mcp-servers-delivery';
 
 /**
  * Placeholders `ModelResolver.resolve()` can hand back when a tier has no
@@ -2085,6 +2086,13 @@ export class SdkQueryOptionsBuilder {
         pathToClaudeCodeExecutable: named
           ? named.launch.executable.sdkExecutablePath
           : pathToClaudeCodeExecutable,
+        // A certified env cannot take the env-reference fallback, so a named
+        // launch sends MCP servers over stdin when its Claude Code can read
+        // them there; `SdkQueryRunner` refuses it otherwise (TASK_2026_2392).
+        ...(named &&
+        claudeSupportsMcpInitializeDelivery(named.launch.executable.version)
+          ? { mcpServersDelivery: 'initialize' as const }
+          : {}),
         betas: this.buildBetas(effectiveAuthEnv),
         enableFileCheckpointing: enableFileCheckpointing ?? true,
         // ONE merged extraArgs object. `--name` cannot be appended beside the
