@@ -44,11 +44,22 @@ import { MemoryRetentionService } from '../retention/memory-retention.service';
 import { MEMORY_RETENTION_LIMITS } from '../retention/memory-retention-config';
 import { MemoryLifecycleStore } from '../retention/memory-lifecycle.store';
 import { MemoryLifecycleService } from '../retention/memory-lifecycle.service';
+import type { MemoryOwnershipGate } from '../memory-owner-liveness';
+import { registerMemoryOwnershipServices } from './register-memory-ownership';
 
 export function registerMemoryCuratorServices(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  // Ownership gate (bots phase 2a, F9). Incomplete until the very last
+  // statement: a throw anywhere below leaves owner services refusing with
+  // MEMORY_UNAVAILABLE even though earlier tokens stay bound.
+  const ownershipGate: MemoryOwnershipGate = { registrationComplete: false };
+  container.registerInstance(
+    MEMORY_TOKENS.MEMORY_OWNERSHIP_GATE,
+    ownershipGate,
+  );
+
   logger.info('[memory-curator] registering services');
 
   // Idle-teardown window for the embedder worker client. Injected
@@ -187,5 +198,8 @@ export function registerMemoryCuratorServices(
     { lifecycle: Lifecycle.Singleton },
   );
 
+  registerMemoryOwnershipServices(container);
+
   logger.info('[memory-curator] services registered');
+  ownershipGate.registrationComplete = true;
 }
