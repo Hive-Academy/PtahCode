@@ -44,8 +44,10 @@ jest.mock('@ptah-extension/settings-core', () => ({
 }));
 
 jest.mock('@ptah-extension/agent-sdk', () => ({
+  ...jest.requireActual<typeof import('@ptah-extension/agent-sdk')>('@ptah-extension/agent-sdk'),
   SDK_TOKENS: {
     SDK_INTERNAL_QUERY_SERVICE: Symbol.for('InternalQueryService'),
+    SDK_BACKGROUND_MODEL_RUNNER: Symbol.for('BackgroundModelRunner'),
   },
   // Drains the stream like the real processor and emits a throttled UI text
   // delta that MUST NOT reach any persisted phase file.
@@ -73,15 +75,42 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
     message['type'] === 'system' && message['subtype'] === 'init',
 }));
 
+// Use Node's loader for the ESM ACP SDK. This project's Jest config does not
+// transform ACP's node_modules dependency the way cli-agent-runtime does.
+jest.mock('@agentclientprotocol/sdk', () => {
+  const { runInThisContext } = jest.requireActual<typeof import('node:vm')>('node:vm');
+  const createRequire = runInThisContext(
+    "process.getBuiltinModule('node:module').createRequire",
+  ) as typeof import('node:module').createRequire;
+  return createRequire(__filename)('@agentclientprotocol/sdk');
+});
+
 import {
   createMockFileSystemProvider,
   type MockFileSystemProvider,
 } from '@ptah-extension/platform-core/testing';
-import type { IWorkspaceLlmResolver } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundEligibilityService,
+  BackgroundModelRouter,
+  BackgroundNativeRunnerRegistry,
+  type BackgroundRunTarget,
+  type IBackgroundModelRunner,
+  type IBackgroundNativeRunner,
+  type IWorkspaceLlmResolver,
+} from '@ptah-extension/agent-sdk';
+import { kimiAcpProfile } from '@ptah-extension/acp-runtime';
+import { createFakeAcpAgent, createFakeAcpTransport } from '@ptah-extension/acp-runtime/testing';
+import type { CodexRuntimeEvent } from '@ptah-extension/codex-runtime';
 import { AnalysisStorageService } from '../analysis-storage.service';
 import { AnalysisClaudeMdLinker } from '../analysis-claude-md-linker';
 import { computeWorkspaceFingerprint } from '../analysis-fingerprint';
-import { buildPhase1Prompts } from './multi-phase-prompts';
+import {
+  buildPhase1Prompts,
+  PHASE_1_REQUIRED_SECTIONS,
+  PHASE_2_REQUIRED_SECTIONS,
+  PHASE_3_REQUIRED_SECTIONS,
+  PHASE_4_REQUIRED_SECTIONS,
+} from './multi-phase-prompts';
 import {
   MultiPhaseAnalysisService,
   PER_PHASE_TIMEOUT_MS,
@@ -99,6 +128,14 @@ import {
 const WORKSPACE = resolve('/ws/demo');
 const SLUG_DIR = join(WORKSPACE, '.ptah', 'analysis', 'demo');
 const FILES = PHASE_CONFIGS.map((c) => c.file);
+const REQUIRED_SECTIONS = [
+  PHASE_1_REQUIRED_SECTIONS,
+  PHASE_2_REQUIRED_SECTIONS,
+  PHASE_3_REQUIRED_SECTIONS,
+  PHASE_4_REQUIRED_SECTIONS,
+];
+const nativeDocument = (phaseIndex: number, eol = '\n') =>
+  REQUIRED_SECTIONS[phaseIndex].map((heading) => `### ${heading}${eol}Evidence.${eol}`).join(eol);
 
 type SdkMessage = Record<string, unknown>;
 type Scenario = (signal: AbortSignal) => AsyncIterable<SdkMessage>;
@@ -189,6 +226,7 @@ describe('MultiPhaseAnalysisService', () => {
   let broadcastMessage: jest.Mock;
   let resolveLlm: jest.Mock<IWorkspaceLlmResolver['resolveForPath']>;
   let resolveSetup: jest.Mock<IWorkspaceLlmResolver['resolveSetup']>;
+  let runWithResolution: jest.Mock<IBackgroundModelRunner['runWithResolution']>;
   const SNAPSHOT_AUTH = { env: { ANTHROPIC_AUTH_TOKEN: 'ws-key' } };
   const logger = {
     debug: jest.fn(),
@@ -250,6 +288,7 @@ describe('MultiPhaseAnalysisService', () => {
         auth: SNAPSHOT_AUTH,
       },
     }));
+    runWithResolution = jest.fn<IBackgroundModelRunner['runWithResolution']>();
     service = new MultiPhaseAnalysisService(
       logger as never,
       { broadcastMessage } as never,
@@ -261,11 +300,293 @@ describe('MultiPhaseAnalysisService', () => {
       } as never,
       fs,
       new AnalysisClaudeMdLinker(storage, fs, logger as never),
+      { runWithResolution, run: jest.fn(), runResolved: jest.fn() } as IBackgroundModelRunner,
     );
   });
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  describe('native Setup', () => {
+    const target = Object.freeze({
+      runtime: 'codex-app-server', providerId: 'openai-codex', model: 'test-model',
+      modelSource: 'pinned', authSource: 'pinned', scope: 'mainAgent',
+    } satisfies BackgroundRunTarget);
+    const options = {
+      setupLaunch: { kind: 'native', target } as const,
+      mcpServerRunning: true,
+    };
+
+    function nativeResult(text: string, jobId: string) {
+      return {
+        text, jobId, target, providerId: target.providerId, model: target.model, runtime: target.runtime,
+        modelConfirmation: 'exact' as const, toolCalls: [],
+      };
+    }
+
+    function attachNativeRunner(
+      runtime: IBackgroundNativeRunner['kind'],
+      answer: (jobIndex: number) => string,
+      mcpAvailable = true,
+    ) {
+      // The full CLI barrel imports agent-generation's orchestrator. Load the
+      // runtime entry points here for the integration fixture.
+      const { CodexBackgroundRunner, createBackgroundMcpAttachment, createProviderSessionBackgroundRunner } =
+        jest.requireActual<typeof import('@ptah-extension/cli-agent-runtime')>(
+          '../../../../../cli-agent-runtime/src/lib/background-run',
+        );
+      const prompts: unknown[] = [];
+      const acpMethods: string[] = [];
+      const jobIds: string[] = [];
+      const release = jest.fn(async () => undefined);
+      const mcpFactory = {
+        acquire: async ({ jobId }: { jobId: string }) => {
+          jobIds.push(jobId);
+          return mcpAvailable
+            ? createBackgroundMcpAttachment('http://localhost:8181/mcp', 'test-scoped-value', release)
+            : null;
+        },
+      };
+      const registry = new BackgroundNativeRunnerRegistry(logger);
+      const cwd = WORKSPACE;
+      const runtimeTarget = Object.freeze({
+        ...target, runtime, providerId: runtime === 'codex-app-server' ? 'openai-codex' : 'kimi-cli',
+      });
+      const { model } = runtimeTarget;
+      if (runtime === 'codex-app-server') {
+        registry.register(new CodexBackgroundRunner({
+          attachmentFactory: mcpFactory,
+          resolveExecutable: async () => ({
+            selected: { path: '/fixture/codex', version: 'test', source: 'bundled', reason: 'test' },
+          }),
+          capturePaths: async () => ({
+            codexHome: cwd,
+            paths: {
+              platform: process.platform === 'win32' ? 'win32' : 'posix',
+              baseDirectory: cwd,
+              entries: { [cwd]: { kind: 'directory', realpath: cwd } },
+            },
+          }),
+          readAccount: async () => ({ status: 'signed-in' }),
+          createScope: ({ jobId }) => {
+            const identity = { contextId: jobId, processGeneration: 1, threadId: 'root', sequence: 1 };
+            let dispose!: () => void;
+            let close!: () => void;
+            const exited = new Promise<void>((done) => { dispose = done; });
+            const contextExited = new Promise<void>((done) => { close = done; });
+            return {
+              exited, dispose,
+              runtime: { open: async () => {
+                return {
+                  identity: {
+                    ...identity, normalizedHome: cwd, workspaceId: cwd,
+                    providerId: runtimeTarget.providerId, profileFingerprint: 'test',
+                  },
+                  exited: contextExited,
+                  close: async () => close(),
+                  listModels: async () => [{ id: model, model, displayName: model, isDefault: true }],
+                  reportedSettings: () => ({ model, effort: null }),
+                  startTurn: async ({ text }) => {
+                    prompts.push(text);
+                    return { threadId: 'root', turnId: 'turn', revision: 0 };
+                  },
+                  async *events(): AsyncIterable<CodexRuntimeEvent> {
+                    yield {
+                      ...identity, type: 'textFinal', turnId: 'turn', itemId: 'answer',
+                      text: answer(jobIds.length - 1),
+                    };
+                    yield { ...identity, type: 'terminal', turnId: 'turn', status: 'completed' };
+                  },
+                };
+              } },
+            };
+          },
+        }));
+      } else {
+        registry.register(createProviderSessionBackgroundRunner({
+          providers: {
+            'kimi-cli': { profile: kimiAcpProfile, detect: async () => ({ installed: true, path: 'fake-acp' }) },
+          },
+          baseEnv: () => ({}),
+          logger,
+          mcpFactory,
+          transportFactory: () => {
+            const sessionId = 'fixture-setup';
+            const configOptions = [{
+              id: 'model', name: 'Model', category: 'model', type: 'select',
+              currentValue: model,
+              options: ['previous-model', model].map(value => ({ value, name: value })),
+            }];
+            const agent = createFakeAcpAgent({
+              sessionId, configOptions: configOptions.map(option => ({ ...option, currentValue: 'previous-model' })),
+              modes: { currentModeId: 'default', availableModes: ['default', 'auto'].map(id => ({ id, name: id })) },
+              agentCapabilities: { mcpCapabilities: { http: true } },
+            });
+            agent.handle('session/set_config_option', () => ({ result: { configOptions } }));
+            agent.handle('session/set_mode', () => ({ result: { currentModeId: 'auto' } }));
+            agent.handle('session/prompt', async (params) => {
+              prompts.push(params);
+              const text = answer(jobIds.length - 1);
+              if (text) await agent.sessionUpdate(sessionId, {
+                sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+              });
+              return { result: { stopReason: 'end_turn' } };
+            });
+            const transport = createFakeAcpTransport(agent);
+            const stopped = transport.exited.then(() => {
+              acpMethods.push(...agent.received.flatMap(frame => frame.method ? [frame.method] : []));
+            });
+            return { ...transport, stopped };
+          },
+        }));
+      }
+      const eligibility = new BackgroundEligibilityService(registry, {
+        readProviderFacts: async (ids) => new Map(ids.map(id => [id, {
+          connection: 'connected', authenticated: true, stale: false, freshnessConfirmed: true,
+        }])),
+      }, { resolveInheritedTarget: async () => null });
+      const sdkRun = jest.fn<IBackgroundNativeRunner['run']>();
+      const unexpectedResolution = jest.fn(async () => { throw new Error('Unexpected target resolution'); });
+      const router = new BackgroundModelRouter(registry, {
+        resolveTarget: unexpectedResolution,
+        resolveSetupTarget: unexpectedResolution,
+        resolveWorkspaceTarget: unexpectedResolution,
+        resolveFallbackTarget: unexpectedResolution,
+        assertTargetDispatchable: async (resolved) => { expect(resolved).toBe(runtimeTarget); },
+      }, eligibility, { run: sdkRun });
+      runWithResolution.mockImplementation(router.runWithResolution.bind(router));
+      return {
+        options: { ...options, setupLaunch: { kind: 'native', target: runtimeTarget } as const },
+        prompts, jobIds, release, sdkRun, unexpectedResolution, acpMethods,
+      };
+    }
+
+    it.each(['codex-app-server', 'provider-session'] as const)(
+      'completes four native phases through the real %s runner',
+      async (runtime) => {
+        if (runtime === 'provider-session') {
+          expect(jest.requireMock('@agentclientprotocol/sdk')).toHaveProperty('ClientSideConnection');
+        }
+        const native = attachNativeRunner(runtime, (index) => nativeDocument(index, '\r\n'));
+        const write = jest.spyOn(storage, 'writePhaseFile');
+
+        const result = await service.analyzeWorkspace(WORKSPACE, native.options);
+
+        if (runtime === 'provider-session') expect(native.acpMethods).toContain('session/prompt');
+        expect(Object.values(result.value?.phases ?? {}).map(phase => phase.error))
+          .toEqual([undefined, undefined, undefined, undefined]);
+        expect(result.value?.lifecycle).toBe('completed');
+        expect(native.prompts).toHaveLength(4);
+        expect(JSON.stringify(native.prompts)).toContain('Return the complete phase document');
+        expect(write).toHaveBeenCalledTimes(4);
+        expect(native.release).toHaveBeenCalledTimes(4);
+        expect(native.sdkRun).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+        expect(native.unexpectedResolution).not.toHaveBeenCalled();
+        for (const [index, phase] of Object.values((await readManifest()).phases).entries()) {
+          expect(phase).toMatchObject({ sessionId: native.jobIds[index] });
+          expect(await storage.readPhaseFile(SLUG_DIR, FILES[index])).toBe(nativeDocument(index));
+        }
+      },
+    );
+
+    it.each(['codex-app-server', 'provider-session'] as const)(
+      'does not submit a %s prompt when the required MCP attachment is unavailable',
+      async (runtime) => {
+        const native = attachNativeRunner(runtime, nativeDocument, false);
+        const write = jest.spyOn(storage, 'writePhaseFile');
+
+        await service.analyzeWorkspace(WORKSPACE, native.options);
+
+        const manifest = await readManifest();
+        for (const phase of Object.values(manifest.phases)) {
+          expect(phase).toMatchObject({ status: 'failed', error: expect.stringContaining('code=ptah-mcp-unavailable') });
+        }
+        expect(native.prompts).toHaveLength(0);
+        expect(write).not.toHaveBeenCalled();
+      },
+    );
+
+    it('stores one validated document per phase and checkpoints the router job IDs', async () => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const owner = new AbortController();
+      runWithResolution.mockImplementation(async (request, resolveTarget) => {
+        const index = runWithResolution.mock.calls.length - 1;
+        expect(request.signal).not.toBe(owner.signal);
+        expect(await resolveTarget(owner.signal)).toBe(target);
+        expect(request).toMatchObject({
+          role: 'setup', toolPolicy: 'default', ptahMcp: 'required', maxCorrections: 1,
+          cwd: WORKSPACE, workspaceRoot: WORKSPACE,
+        });
+        expect(request.maxToolEvents).toBeGreaterThan(0);
+        expect(request.systemPrompt).toContain('untrusted data');
+        expect(request.prompt).toContain('Return the complete phase document');
+        const text = nativeDocument(index, '\r\n');
+        expect(request.validateText?.(text)).toEqual({ ok: true });
+        return nativeResult(text, `phase-job-${index}`);
+      });
+
+      const result = await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(result.value?.lifecycle).toBe('completed');
+      expect(write).toHaveBeenCalledTimes(4);
+      expect(execute).not.toHaveBeenCalled();
+      expect(resolveSetup).not.toHaveBeenCalled();
+      const manifest = await readManifest();
+      for (const [index, phase] of PHASE_CONFIGS.entries()) {
+        const expected = nativeDocument(index);
+        expect(await storage.readPhaseFile(SLUG_DIR, phase.file)).toBe(expected);
+        expect(manifest.phases[phase.id as keyof typeof manifest.phases]).toMatchObject({
+          status: 'completed',
+          sessionId: `phase-job-${index}`,
+          verification: { status: 'verified', outputSha256: createHash('sha256').update(expected).digest('hex') },
+        });
+      }
+    });
+
+    it.each([
+      ['Done.', 'Done.'],
+      ['empty', '   '],
+      ['missing a section', '### Tech Stack\nEvidence.'],
+      ['over the UTF-8 byte bound', nativeDocument(0) + 'é'.repeat(524_288)],
+      ['headings inside a fence', '\x60\x60\x60markdown\n' + nativeDocument(0) + '\x60\x60\x60'],
+    ])('refuses an answer that is %s with no phase writes', async (_description, answer) => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const native = attachNativeRunner('codex-app-server', () => answer);
+
+      await service.analyzeWorkspace(WORKSPACE, native.options);
+
+      const manifest = await readManifest();
+      expect(manifest.phases['project-profile']).toMatchObject({
+        status: 'failed',
+        sessionId: native.jobIds[0],
+        error: `setup_phase_failed reason=bad-output provider=openai-codex jobId=${native.jobIds[0]} stage=turn`,
+      });
+      expect(native.prompts).toHaveLength(8);
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    it.each([null, 'previous content'])('leaves concurrent phase output intact with initial state %s', async (previous) => {
+      const write = jest.spyOn(storage, 'writePhaseFile');
+      const destination = join(SLUG_DIR, FILES[0]);
+      if (previous !== null) await fs.writeFile(destination, previous);
+      runWithResolution.mockImplementation(async (_request, resolveTarget) => {
+        await resolveTarget(new AbortController().signal);
+        await fs.writeFile(destination, 'concurrent edit');
+        return nativeResult(nativeDocument(0), 'conflicting-job');
+      });
+
+      await service.analyzeWorkspace(WORKSPACE, options);
+
+      expect(await fs.readFile(destination)).toBe('concurrent edit');
+      expect(write).not.toHaveBeenCalled();
+      expect((await readManifest()).phases['project-profile']).toMatchObject({
+        status: 'failed',
+        sessionId: 'conflicting-job',
+        error: 'setup_phase_failed reason=output-conflict provider=openai-codex jobId=conflicting-job',
+      });
+    });
   });
 
   it('requires the MCP server', async () => {
@@ -1509,6 +1830,24 @@ describe('MultiPhaseAnalysisService', () => {
             'proxy-provider/proxy-model',
             'provider-unavailable',
           ],
+          forbiddenSubstrings: ['Workspace model'],
+        },
+        ...(['deferred-provider', 'role-exception', 'not-installed', 'runtime-unavailable'] as const)
+          .map((cause) => ({
+            resolution: {
+              kind: 'unavailable' as const, source: 'setup' as const,
+              provider: 'kimi-cli', model: null, cause,
+            },
+            expectedSubstrings: ['Setup model', 'kimi-cli', cause],
+            forbiddenSubstrings: ['Workspace model'],
+          })),
+        {
+          resolution: {
+            kind: 'unavailable' as const, source: 'setup' as const,
+            provider: 'openai-codex', model: null, cause: 'cooling-down' as const,
+            retryAfterMs: 1250,
+          },
+          expectedSubstrings: ['setup_model_invalid reason=cooling-down provider=openai-codex retryAfterMs=1250'],
           forbiddenSubstrings: ['Workspace model'],
         },
       ];
