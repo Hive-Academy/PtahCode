@@ -99,12 +99,26 @@ describe('DownloadPageComponent hero card', () => {
     expect(notes?.href).toBe(release.releaseUrl);
   });
 
-  it('shows a loading state in the stage before releases arrive', () => {
+  it('shows a loading state in the stage before releases arrive, with real destinations', () => {
     const root = renderDownloadPage({ loading: true }).fixture.nativeElement as HTMLElement;
-    const stage = root.querySelector('section[aria-labelledby="download-title"]');
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
 
-    expect(stage?.textContent).toContain('Loading the latest release');
-    expect(stage?.querySelector('.rl-release')).toBeNull();
+    expect(stage.textContent).toContain('Loading the latest release');
+    expect(stage.querySelector('.rl-release')).toBeNull();
+    // A prerendered page (or one with JavaScript disabled) never leaves the loading branch,
+    // so it needs a real installer destination even before the GitHub request settles.
+    expect(stage.querySelector<HTMLAnchorElement>('a[href="https://apps.microsoft.com/detail/9N80K3HFX0JT"]')).not.toBeNull();
+    expect(stage.querySelector<HTMLAnchorElement>('a[href="https://github.com/Hive-Academy/PtahCode/releases"]')).not.toBeNull();
+  });
+
+  it('flags a cached hero release as stale when a later refresh fails', () => {
+    const release = makeRelease();
+    const root = renderDownloadPage({ loading: false, releases: [release], error: 'GitHub API rate limit reached.' })
+      .fixture.nativeElement as HTMLElement;
+    const stage = root.querySelector('section[aria-labelledby="download-title"]') as HTMLElement;
+
+    expect(stage.querySelector('.rl-release')).not.toBeNull();
+    expect(stage.textContent).toContain('Showing a cached version');
   });
 
   it('falls back to an all-releases link when the API errors out', () => {

@@ -77,6 +77,44 @@
 .dl-notes:hover { color: #ffbb4d; }
 .dl-notes:focus-visible { outline: 3px solid #ffbb4d; outline-offset: 2px; }
 
+/* Real destinations while loading, erroring, or with no release data: a prerendered page has no other way in. */
+.dl-landing-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 0.6rem;
+}
+
+.dl-landing-links a {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  padding: 0 0.25rem;
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.dl-landing-links a:hover { color: #ffbb4d; }
+.dl-landing-links a:focus-visible { outline: 3px solid #ffbb4d; outline-offset: 2px; }
+
+.dl-landing-stale {
+  position: relative;
+  z-index: 1;
+  margin: 0.75rem 0 0;
+  color: #a9adb5;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.dl-landing-stale a {
+  color: #ffbb4d;
+  text-decoration: none;
+}
+
+.dl-landing-stale a:hover { text-decoration: underline; }
+
 @media (max-width: 767px) {
   /* Stacked columns inside the card: the beam still lands centred on its top edge. */
   .dl-light {

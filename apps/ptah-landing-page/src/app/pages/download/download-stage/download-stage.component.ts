@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import type { ParsedRelease } from '@ptah-web/core';
 import { LightfallComponent } from '../lightfall/lightfall.component';
 import { LightfallOptions } from '../lightfall/lightfall-options';
-import { ALL_RELEASES_URL } from '../platforms';
+import { ALL_RELEASES_URL, MICROSOFT_STORE_URL } from '../platforms';
 import { ReleaseCardComponent } from '../release-list/release-card.component';
 
 /**
@@ -62,6 +62,13 @@ const LIGHT: Partial<LightfallOptions> = {
             <div class="dl-landing-state" role="status">
               <span class="dl-landing-spinner" aria-hidden="true"></span>
               <p>Loading the latest release...</p>
+              <!-- Real destinations before the API request settles, or without JavaScript: a prerendered page has no other way in. -->
+              <div class="dl-landing-links">
+                <a [href]="storeUrl" target="_blank" rel="noopener noreferrer">Get it from the Microsoft Store</a>
+                <a class="dl-notes" [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">
+                  <span aria-hidden="true">↘</span> All releases on GitHub
+                </a>
+              </div>
             </div>
           } @else if (latest(); as release) {
             <ptah-release-card
@@ -72,12 +79,21 @@ const LIGHT: Partial<LightfallOptions> = {
               [collapsible]="false"
               [hero]="true"
             />
+            @if (error()) {
+              <p class="dl-landing-stale">
+                Showing a cached version — the last refresh failed.
+                <a [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">Check GitHub for the current release</a>
+              </p>
+            }
           } @else {
             <div class="dl-landing-state">
               <p>{{ error() ?? 'No release details are available right now.' }}</p>
-              <a class="dl-notes" [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">
-                <span aria-hidden="true">↘</span> All releases on GitHub
-              </a>
+              <div class="dl-landing-links">
+                <a [href]="storeUrl" target="_blank" rel="noopener noreferrer">Get it from the Microsoft Store</a>
+                <a class="dl-notes" [href]="allReleasesUrl" target="_blank" rel="noopener noreferrer">
+                  <span aria-hidden="true">↘</span> All releases on GitHub
+                </a>
+              </div>
             </div>
           }
         </div>
@@ -95,4 +111,5 @@ export class DownloadStageComponent {
 
   protected readonly light = LIGHT;
   protected readonly allReleasesUrl = ALL_RELEASES_URL;
+  protected readonly storeUrl = MICROSOFT_STORE_URL;
 }
