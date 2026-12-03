@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2393_b8a9
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Make agent budget and runtime caps advisory only
 description: >-
