@@ -823,7 +823,18 @@ jobs:
               try { $submission = $jsonMatch.Value | ConvertFrom-Json -ErrorAction Stop } catch { $submission = $null }
             }
           }
-          if ($lookupExitCode -ne 0 -or -not $submission -or -not ($submission.PSObject.Properties.Name -contains 'ApplicationPackages')) {
+          # ApplicationPackages is nullable (DevCenterSubmission.ApplicationPackages,
+          # List<ApplicationPackage>?) and JsonSerializer writes an explicit JSON
+          # null for it, so the key can be present while the list itself is
+          # unusable; a null list or an entry with no readable FileName must not
+          # silently count as "zero legacy packages found".
+          $packages = $null
+          if ($submission -and ($submission.PSObject.Properties.Name -contains 'ApplicationPackages')) {
+            $packages = $submission.ApplicationPackages
+          }
+          $packagesReadable = ($null -ne $packages) -and
+            (@($packages | Where-Object { [string]::IsNullOrEmpty($_.FileName) }).Count -eq 0)
+          if ($lookupExitCode -ne 0 -or -not $submission -or -not $packagesReadable) {
             $msg = "Could not verify Submission $env:MSSTORE_PRODUCT_ID's package list (msstore submission get exited $lookupExitCode). Refusing to assume no legacy .appx package is present."
             if ($env:STORE_MODE -eq 'commit') {
               Write-Host "::error::$msg"
@@ -834,7 +845,9 @@ jobs:
             "### Legacy package check warning`n$msg" >> $env:GITHUB_STEP_SUMMARY
             exit 0
           }
-          $legacy = @($submission.ApplicationPackages | Where-Object { $_.FileName -like '*.appx' })
+          # A package pending deletion is already superseded; only an active
+          # legacy entry still blocks the commit.
+          $legacy = @($packages | Where-Object { $_.FileStatus -ne 'PendingDelete' -and $_.FileName -like '*.appx' })
           if ($legacy.Count -eq 0) { exit 0 }
           $legacyNames = ($legacy | ForEach-Object { $_.FileName }) -join ', '
           $msg = "Submission $env:MSSTORE_PRODUCT_ID still lists a legacy .appx package ($legacyNames) alongside the new .msix upload. msstore-cli only replaces a package whose filename extension matches the new upload, so the .appx from the original manual submission was not superseded. Do not re-run this workflow to fix it: msstore publish deletes the pending draft and reseeds a new one from the last published submission on every run, discarding any manual edit. Fix it in Partner Center instead: open the pending submission for product $env:MSSTORE_PRODUCT_ID, remove the legacy .appx package, and submit it there."
@@ -864,6 +877,33 @@ jobs:
           # EnumerateSubmissionStatusAsync), so timeout-minutes above bounds it.
           & msstore submission poll $env:MSSTORE_PRODUCT_ID
           if ($LASTEXITCODE -ne 0) { throw "msstore submission poll reported a failed commit" }
+          # poll's own exit code is not enough: HandleLastSubmissionStatusAsync
+          # (same file) only returns non-zero for the literal status
+          # 'CommitFailed'; any other terminal status - including documented
+          # failure statuses such as PreProcessingFailed - still exits 0 as
+          # long as the submission can be re-fetched. Re-read the submission
+          # (same JSON document as "Check for legacy Store package" above) and
+          # fail on an unreadable status or one ending in 'Failed' (CommitFailed,
+          # PreProcessingFailed, CertificationFailed, ReleaseFailed, PublishFailed, ...).
+          # A short pause first gives the read path a moment to catch up with
+          # the write poll just observed, to avoid re-reading a stale status.
+          Start-Sleep -Seconds 5
+          $finalOut = (msstore submission get $env:MSSTORE_PRODUCT_ID | Out-String)
+          $finalLookupExitCode = $LASTEXITCODE
+          $finalStatus = $null
+          if ($finalLookupExitCode -eq 0) {
+            $finalJsonMatch = [regex]::Match($finalOut, '(?ms)^\{.*?^\}')
+            if ($finalJsonMatch.Success) {
+              try { $finalStatus = ($finalJsonMatch.Value | ConvertFrom-Json -ErrorAction Stop).Status } catch { $finalStatus = $null }
+            }
+          }
+          if ($finalLookupExitCode -ne 0 -or [string]::IsNullOrEmpty($finalStatus)) {
+            throw "Could not verify Submission $env:MSSTORE_PRODUCT_ID's status after commit (msstore submission get exited $finalLookupExitCode)."
+          }
+          if ($finalStatus -like '*Failed') {
+            throw "Store submission $env:MSSTORE_PRODUCT_ID reported failure status '$finalStatus' after commit."
+          }
+          "Submission $env:MSSTORE_PRODUCT_ID status after commit: $finalStatus" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Submission status
         if: steps.cfg.outputs.configured == 'true' && env.STORE_MODE == 'commit'
