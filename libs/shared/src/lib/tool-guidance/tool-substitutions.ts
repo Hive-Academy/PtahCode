@@ -48,7 +48,7 @@ export interface CoreSubstitutionWording {
 export interface LaneSubstitutionWording {
   /** The need, phrased for a lane. */
   readonly need: string;
-  /** What to prefer. Starts with the tool name; may add a short hint. */
+  /** What to prefer. A lane restriction may prescribe native commands instead. */
   readonly prefer: string;
   /** Position in the lane table (ascending, unique). */
   readonly order: number;
@@ -84,11 +84,6 @@ export interface ToolSubstitution {
 
 const BROWSER_OUT_OF_CORE =
   'Browser tools stay out of the core prompt to keep its token budget; the lane policy names them.';
-const LANE_KEPT_SHORT =
-  'Low-use tool, kept out of the lane policy to hold its byte budget (it goes through argv).';
-const LANE_IDE_ONLY =
-  'IDE-only tool, absent for most lanes, so kept out of the lane policy byte budget.';
-
 /** Rows in core table order. */
 export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
   {
@@ -223,7 +218,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       call: 'ptah_lsp_definitions',
       why: 'Go-to-definition via LSP',
     },
-    omit: { lane: LANE_IDE_ONLY },
+    lane: { need: 'Definitions', prefer: 'ptah_lsp_definitions', order: 18 },
   },
   {
     tool: 'ptah_get_dirty_files',
@@ -235,7 +230,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       call: 'ptah_get_dirty_files',
       why: 'Shows unsaved VS Code buffers too',
     },
-    omit: { lane: LANE_IDE_ONLY },
+    lane: { need: 'Dirty buffers', prefer: 'ptah_get_dirty_files', order: 20 },
   },
   {
     tool: 'ptah_count_tokens',
@@ -246,7 +241,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       call: 'ptah_count_tokens',
       why: 'Token count, not byte count',
     },
-    omit: { lane: LANE_KEPT_SHORT },
+    lane: { need: 'Count tokens', prefer: 'ptah_count_tokens', order: 23 },
   },
   {
     tool: 'ptah_inspect',
@@ -363,7 +358,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       call: 'ptah_relevance_rank_files { query }',
       why: 'Ranked 0-100 with reasons — triage before opening files',
     },
-    omit: { lane: LANE_KEPT_SHORT },
+    lane: { need: 'Rank files', prefer: 'ptah_relevance_rank_files', order: 21 },
   },
   {
     tool: 'ptah_project_detect_monorepo',
@@ -374,7 +369,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       call: 'ptah_project_detect_monorepo',
       why: 'Detects nx/lerna/turbo/workspaces + package count',
     },
-    omit: { lane: LANE_KEPT_SHORT },
+    lane: { need: 'Detect monorepo', prefer: 'ptah_project_detect_monorepo', order: 22 },
   },
   {
     tool: 'ptah_get_symbol_index',
@@ -385,7 +380,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       call: 'ptah_get_symbol_index',
       why: 'Map of file → exported symbol names',
     },
-    omit: { lane: LANE_KEPT_SHORT },
+    lane: { need: 'Symbol index', prefer: 'ptah_get_symbol_index', order: 19 },
   },
   {
     tool: 'ptah_run_check',
@@ -397,8 +392,8 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
       why: 'Workspace-local Nx (`shell: false`), tail + log; Nx targets only, not arbitrary commands',
     },
     lane: {
-      need: 'Nx check on 1 project (test/lint/typecheck/build)',
-      prefer: 'ptah_run_check (Nx targets only, not arbitrary commands)',
+      need: 'Verify changed files',
+      prefer: 'Use focused test, type-check and lint commands for changed files only.',
       order: 16,
     },
   },
@@ -425,7 +420,7 @@ export const TOOL_SUBSTITUTIONS: readonly ToolSubstitution[] = [
 ];
 
 /** The lane policy as a whole stays within this many UTF-8 bytes (argv on some lanes). */
-export const LANE_POLICY_MAX_BYTES = 3500;
+export const LANE_POLICY_MAX_BYTES = 3_400;
 
 /** Codex reads only the first ~512 characters of the MCP server instructions. */
 export const SERVER_INSTRUCTIONS_MAX_CHARS = 512;

@@ -16,7 +16,7 @@
 import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
-import { PTAH_LANE_POLICY } from '@ptah-extension/cli-agent-runtime';
+import { PTAH_LANE_POLICY, renderLaneCompletionContract } from '@ptah-extension/cli-agent-runtime';
 import { PTAH_CORE_SYSTEM_PROMPT } from '@ptah-extension/agent-sdk';
 import {
   TOOL_SUBSTITUTIONS,
@@ -71,6 +71,7 @@ describe('(a) every tool a rendered text names is in the effective tool list', (
     ['core prompt', PTAH_CORE_SYSTEM_PROMPT],
     ['core substitution block', renderCoreSubstitutionBlock()],
     ['lane policy', PTAH_LANE_POLICY],
+    ['standalone lane contract', renderLaneCompletionContract({ includeMessaging: true })],
     ['lane table', renderLaneToolTable()],
     ['agent file working rules', renderAgentToolingRules()],
     ['server instructions', buildServerInstructions()],
@@ -92,6 +93,12 @@ describe('(a) every tool a rendered text names is in the effective tool list', (
   it.each(renderings)('%s names only listed tools', (_name, text) => {
     const unknown = toolTokens(text).filter((name) => !ALL_TOOLS.has(name));
     expect(unknown).toEqual([]);
+  });
+
+  it('keeps workspace-specific verification commands out of lane guidance', () => {
+    for (const guidance of [PTAH_LANE_POLICY, renderLaneToolTable()]) {
+      expect(guidance).not.toMatch(/npx (jest|tsc|eslint)|npm run verify|outrank .*project guidance/i);
+    }
   });
 
   it('finds the tokens it is meant to find', () => {

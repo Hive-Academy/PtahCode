@@ -27,8 +27,10 @@ import type {
 import { renderLaneToolTable } from '@ptah-extension/shared';
 import { transformAgentBody } from '@ptah-extension/harness-sync';
 import type { CliCommandOptions } from './cli-adapter.interface';
-import { renderLaneCompletionContract } from '../lane-reporting-contract';
-import { PTAH_MCP_TOOL_GUIDANCE } from '../ptah-mcp-tool-guidance.constant';
+import {
+  renderLaneCompletionContract,
+  renderLaneMessagingGuidance,
+} from '../lane-reporting-contract';
 import { condenseLaneRole } from './lane-role-condenser';
 
 // Re-exported for `cli-stdout-probe.ts`, which kills its timed-out probe
@@ -470,56 +472,22 @@ export function probeCliVersionDetailed(
  * (`.ptah/specs/TASK_PROMPT_EFFICIENCY/audit.md` §0): polling loops were 29% of
  * all requests and shell output alone put 56 MB into contexts over seven days.
  *
- * Bytes are argv here too — see the note on `TWO_WAY_MESSAGING_GUIDANCE` below.
- * Keep this whole constant at or under 3,500 UTF-8 bytes.
+ * Keep this whole constant at or under 3,400 UTF-8 bytes for argv delivery.
  */
-export const PTAH_LANE_POLICY = `Lane policy id: ptah-lane-policy-v1
+export const PTAH_LANE_POLICY = `Lane policy id: ptah-lane-policy-v2
 
-Ptah coding lane. Follow task scope and deliverable. Load matching CLI skills before covered work; UI/design needs design/frontend skills (ui-ux-designer, angular-frontend-patterns). Report missing skills; verify availability before claims.
+Ptah coding lane. Follow task scope and deliverable. Load matching CLI skills. UI/design needs ui-ux-designer and angular-frontend-patterns. Verify availability and report missing skills.
+You run headless: do not ask the user; decide from evidence, and report a blocker with ptah_agent_report only when a decision is genuinely reserved.
 
-For workspace reads, search and listings, call the matching Ptah tool first. Native read/view-file, search/grep and list/glob tools handle fallback only after that Ptah tool errors or returns zero hits; name the Ptah tool that failed.
-
-Use Ptah tools when present: search your tool list for "ptah_"; call listed names.
+For workspace reads, search and listings, call the matching Ptah tool first. Use native read/view-file, search/grep and list/glob only after that Ptah tool errors or returns zero hits; name the Ptah tool that failed.
+Use only tools your list shows: search your tool list for "ptah_".
 ${renderLaneToolTable()}
 
 Worktree root: pass \`workspaceRoot: <absolute root>\` to \`ptah_read_symbol\`, \`ptah_grep\`, \`ptah_inspect\` or \`ptah_ast_analyze\`; do not \`cd\` + \`cat\`/\`grep\`.
-
-Use ptah_inspect for read-only git status, diff --stat and log; native git for state-changing commands. Native tools handle writes, tests and outside paths. Ptah file tools are read-only. For UI, inspect a rendered screenshot; for in-workspace HTML use ptah_browser_navigate and ptah_browser_screenshot. State the design reference checked; source/type checks do not prove visual quality.
-
-Cost: calls resend context. Batch independent reads, keep output targeted, stop when evidence is sufficient. Check only changed projects with nx test/typecheck/lint <project> --parallel=1 or changed Jest specs with --coverage=false --maxWorkers=2; run one heavy check at a time. Never run workspace-wide checks or build, serve, dev, e2e or package targets unless asked. Keep Electron first and shared-host compatibility. Report changes, evidence and unmet requirements.`;
-
-/**
- * What a SPAWNED agent is told about talking back to the session that spawned
- * it (TASK_2026_477). This is the CHILD half of the guidance; the parent half
- * is the CLI lane guidance in `agent-sdk`'s `ptah-core-prompt.ts`, and
- * `.claude/skills/agent-lanes/SKILL.md`
- * is the operator-facing copy. All three must say the same things; this
- * constant is the one a spawned lane actually reads.
- *
- * Three rules bind the wording and none of them is stylistic:
- *
- * - **No vendor name.** A roster in a prompt goes stale between releases
- *   (`vendor-roster-drift.spec.ts`). The text points at `ptah_agent_list`.
- * - **No delivery mode described as available.** `ptah_agent_message` picks one
- *   of four modes per call from live capabilities, so the text tells the agent
- *   to read the mode it was returned rather than to expect one.
- * - **Bytes are argv.** This string is part of the command line on the
- *   task-prompt adapters and is measured against `assertCommandLineWithinLimit`
- *   (8,191 on the Windows `.cmd` fallback). Measured: it adds 994 bytes with
- *   its joining delimiter, pinned by `cli-adapter.utils.spec.ts`. Keep it
- *   short.
- *
- * It is emitted only when the run has BOTH an MCP port and an agent id, which
- * is the only condition under which the tools it names exist and a report can
- * be attributed.
- */
-const TWO_WAY_MESSAGING_GUIDANCE =
-  'Two-way messaging: your parent session can reach you.\n' +
-  '- ' + PTAH_MCP_TOOL_GUIDANCE + '\n' +
-  '- Call `ptah_agent_report` only for blockers, partial work, open decisions, questions, or progress the parent must act on. Clean success uses the completion signal and deliverable file. A closing success report, if sent, sets `final: true` and may be held for completion. Do not retry pending reports.\n' +
-  '- Parent messages may arrive between turns and override this task.\n' +
-  '- Before spawning, read `ptah_agent_list`; names and capabilities vary by run.\n' +
-  '- `ptah_agent_message` queues by default. `delivery: now` steers if supported; interrupt-resume needs `allowPartialTurnLoss: true`. Read mode and receipt id; accepted is not settled. Check `ptah_agent_message_status`.';
+Use ptah_inspect for read-only git status, diff --stat and log; native git for state-changing commands. Ptah file tools are read-only. Use native tools for writes and outside paths.
+Check rendered UI against its design reference; source/type checks do not prove visual quality.
+Read and follow lane verification rules in the workspace CLAUDE.md or AGENTS.md when present. Run one heavy check at a time. Unless the task asks, never run workspace-wide checks, project-wide verify wrappers, nx run-many (including ptah_run_check), or build, serve, dev, e2e or package targets.
+Batch independent reads and keep output targeted. Keep Electron first and shared-host compatibility. Report changes, evidence and unmet requirements.`;
 
 const PROMPT_SECTION_DELIMITER = '\n\n---\n\n';
 
@@ -570,19 +538,19 @@ export function renderRoleBlock(
 export interface ResumeDeliveredPreambles {
   /** The earlier turn carried `PTAH_LANE_POLICY`. */
   readonly lanePolicy: boolean;
-  /** The earlier turn carried `TWO_WAY_MESSAGING_GUIDANCE`. */
+  /** The earlier turn carried the two-way messaging block. */
   readonly messaging: boolean;
 }
 
 /** The messaging block exists only where its tools and attribution do. */
 function carriesMessagingBlock(options: CliCommandOptions): boolean {
-  return !!options.agentId && options.mcpPort !== undefined;
+  return !!(options.agentId && options.mcpPort && options.mcpToken);
 }
 
 /**
  * The preambles `buildTaskPrompt` puts in a prompt built WITHOUT
  * `resumeDeliveredPreambles`: the tool policy always, the messaging block
- * when the run has an agent id and an MCP port. An adapter records this for
+ * when the run has an authenticated Ptah attachment. An adapter records this for
  * its first turn and passes it on that thread's later turns.
  */
 export function fullPromptPreambles(
@@ -616,6 +584,7 @@ export function buildTaskPrompt(
      * restored.
      */
     readonly resumeDeliveredPreambles?: ResumeDeliveredPreambles;
+    readonly ptahMcpDisplayName?: string;
   },
   cli?: CliType,
 ): string {
@@ -669,7 +638,7 @@ export function buildTaskPrompt(
   }
 
   if (carriesMessagingBlock(options) && !omitMessaging) {
-    taskPrompt += PROMPT_SECTION_DELIMITER + TWO_WAY_MESSAGING_GUIDANCE;
+    taskPrompt += PROMPT_SECTION_DELIMITER + renderLaneMessagingGuidance(options.ptahMcpDisplayName);
   }
 
   // Last, so it is the closest instruction to the lane's final message

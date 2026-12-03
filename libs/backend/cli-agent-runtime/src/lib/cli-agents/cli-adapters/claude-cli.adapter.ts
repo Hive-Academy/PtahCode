@@ -39,6 +39,7 @@ import {
 } from '../../claude/claude-sdk-lane-runner';
 import type { PtahCliSpawnOptions } from '../../ptah-cli/helpers/ptah-cli-spawn-options.service';
 import { createPromptMailbox } from '../../ptah-cli/helpers/ptah-cli-prompt-mailbox';
+import { renderLaneCompletionContract } from '../lane-reporting-contract';
 import type { ISdkProcessSpawner } from '../../spawn/sdk-process-spawner.port';
 import {
   isReviewerOrTester,
@@ -262,8 +263,17 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       );
       const agentIdHolder = { value: input.agentId };
       const routingId = `claude:${randomUUID()}`;
+      const laneContract = renderLaneCompletionContract({
+        taskFolder: input.taskFolder,
+        deliverables: input.deliverables,
+        canUsePtahMcp: !!input.agentId && !!assembly.mcpServers['ptah'],
+        includeMessaging: true,
+      });
       const options = buildClaudeSdkLaneOptions({
-        assembly,
+        assembly: {
+          ...assembly,
+          systemPromptContent: [assembly.systemPromptContent, laneContract].filter(Boolean).join('\n\n'),
+        },
         ...(input.phase ? { phase: input.phase } : {}),
         authEnv: {},
         accountRoute: named?.route,

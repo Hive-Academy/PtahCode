@@ -1,24 +1,28 @@
 import 'reflect-metadata';
 import { Logger } from '@ptah-extension/vscode-core';
-import type { PtahAPI, MCPRequest } from '../types';
+import type { IMcpGateway, McpGatewayTool } from '@ptah-extension/platform-core';
+import type { PtahAPI, MCPRequest, MCPToolDefinition } from '../types';
 import {
   handleMCPRequest,
   type ProtocolHandlerDependencies,
 } from './protocol-dispatcher';
-import {
-  ANTIGRAVITY_TOOL_DECLARATION_BUDGET,
-  compactToolsForAntigravity,
-} from './antigravity-tool-compaction';
+import { compactToolsForAntigravity } from './antigravity-tool-compaction';
 
-/**
- * Guard on the Antigravity tool-size compaction (TASK_2026_2331): agy
- * silently drops any Ptah MCP tool declaration over roughly 2.1 KB
- * (`.ptah/specs/TASK_2026_2329_7f4a/live-test-results.md`,
- * `fix/full-auto-yolo-providers`). `handleToolsList` shortens only the
- * `description` of an over-budget tool, and only for a request carrying the
- * Antigravity caller marker (`_callerCli: 'antigravity'`); every other
- * caller's tool list stays byte-identical to today.
- */
+const CACHE_BUDGET = 1400;
+const MISSING_FROM_LIVE_INVENTORY = [
+  'ptah_agent_message',
+  'ptah_task_list',
+  'ptah_get_symbol_index',
+  'ptah_context_enrich_file',
+  'ptah_grep',
+  'ptah_outcome_report',
+  'ptah_task_create',
+  'ptah_task_update',
+  'ptah_route_decide',
+  'ptah_agent_spawn',
+  'ptah_session_start',
+];
+
 const deps: ProtocolHandlerDependencies = {
   ptahAPI: {} as PtahAPI,
   permissionPromptService:
@@ -32,122 +36,291 @@ const deps: ProtocolHandlerDependencies = {
   hasIDECapabilities: true,
 };
 
-interface ListedTool {
+const laneRequest: MCPRequest = {
+  jsonrpc: '2.0',
+  id: 1,
+  method: 'tools/list',
+  _callerBinding: {
+    kind: 'agent',
+    agentId: 'lane-1',
+    capability: 'privileged',
+  },
+  _callerAgentId: 'lane-1',
+  _callerCapability: 'privileged',
+};
+
+function cachedSize(tool: {
   name: string;
   description: string;
   inputSchema?: unknown;
-}
-
-/** What the CLI sends for one tool: name, description, schema, in UTF-8 bytes. */
-function definitionSize(tool: ListedTool): number {
-  return (
-    Buffer.byteLength(tool.name, 'utf8') +
-    Buffer.byteLength(tool.description, 'utf8') +
-    Buffer.byteLength(JSON.stringify(tool.inputSchema ?? {}), 'utf8')
+}): number {
+  return Buffer.byteLength(
+    JSON.stringify({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema,
+    }).replace(/[<>&\u2028\u2029]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')),
+    'utf8',
   );
 }
 
-async function toolsFor(callerCli: string | undefined): Promise<ListedTool[]> {
-  const request = {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/list',
-    _callerBinding: {
-      kind: 'session',
-      sessionId: 'session-1',
-      capability: 'privileged',
-      disallowedTools: [],
-    },
-    _callerSessionId: 'session-1',
-    ...(callerCli !== undefined ? { _callerCli: callerCli } : {}),
-  } as unknown as MCPRequest;
-  const response = await handleMCPRequest(request, deps);
-  return (response.result as { tools: ListedTool[] }).tools;
+async function toolsFor(callerCli?: string, gateway?: IMcpGateway): Promise<MCPToolDefinition[]> {
+  const response = await handleMCPRequest(
+    { ...laneRequest, _callerCli: callerCli },
+    { ...deps, gateway },
+  );
+  return (response.result as { tools: MCPToolDefinition[] }).tools;
 }
 
 describe('Antigravity tool-size compaction', () => {
-  it('keeps every tool at or under the budget for an Antigravity caller, or reduces its description to empty when name + inputSchema alone already meet or exceed the budget', async () => {
+  it('keeps every host tool in order and within the 1,400-byte cache budget', async () => {
     const tools = await toolsFor('antigravity');
-    expect(tools.length).toBeGreaterThan(0);
-    for (const tool of tools) {
-      const schemaSize = JSON.stringify(tool.inputSchema ?? {}).length;
-      const irreducibleFloor = tool.name.length + schemaSize;
-      if (irreducibleFloor >= ANTIGRAVITY_TOOL_DECLARATION_BUDGET) {
-        // name + inputSchema alone already meet or exceed the budget; name
-        // and inputSchema are never touched, so the description is the only
-        // thing compaction can still shrink, down to empty.
-        expect(tool.description).toBe('');
-      } else {
-        expect(definitionSize(tool)).toBeLessThanOrEqual(
-          ANTIGRAVITY_TOOL_DECLARATION_BUDGET,
-        );
+    const names = tools.map(({ name }) => name);
+    expect(names).toEqual((await toolsFor('codex')).map(({ name }) => name));
+    expect(names).toEqual(expect.arrayContaining(MISSING_FROM_LIVE_INVENTORY));
+    const oversized = tools
+      .map((tool) => ({ name: tool.name, bytes: cachedSize(tool) }))
+      .filter(({ bytes }) => bytes > CACHE_BUDGET);
+    expect(oversized).toEqual([]);
+  });
+
+  it.each([false, true])('advertises items on every host and gateway array (collapse=%s)', async (collapse) => {
+    const name = 'fixture__arrays';
+    const properties = {
+      tuple: {
+        type: 'array',
+        items: [{ type: 'string', minLength: 1 }, { type: 'integer' }],
+        ...(collapse && { enum: [['long-value'.repeat(CACHE_BUDGET)]] }),
+      },
+      prefixTuple: { type: 'array', prefixItems: [{ type: 'integer' }], items: false },
+      untyped: { type: 'array' },
+      nullable: { type: ['array', 'null'], items: { type: 'boolean' } },
+      nullableUntyped: { type: ['array', 'null'] },
+      booleanSchema: { type: 'array', items: false },
+    };
+    const fixture: McpGatewayTool = {
+      name, description: 'Read arrays.', inputSchema: { type: 'object', properties },
+    };
+    const gateway = {
+      registerHostToolNames: jest.fn(),
+      listTools: jest.fn(async () => [fixture]),
+    } as unknown as IMcpGateway;
+    const arraysWithoutItems: string[] = [];
+    function visit(value: unknown, path: string): void {
+      if (typeof value !== 'object' || value === null) return;
+      const type = 'type' in value ? value.type : undefined;
+      if ((type === 'array' || (Array.isArray(type) && type.includes('array'))) && !('items' in value)) {
+        arraysWithoutItems.push(path);
+      }
+      for (const [key, child] of Object.entries(value)) {
+        visit(child, `${path}.${key}`);
       }
     }
+    const tools = await toolsFor('antigravity', gateway);
+    for (const tool of tools) {
+      visit(tool.inputSchema, tool.name);
+    }
+    expect(arraysWithoutItems).toEqual([]);
+    expect(tools.find((tool) => tool.name === name)?.inputSchema.properties).toEqual({
+      tuple: { type: 'array', items: { type: 'string', minLength: 1 } },
+      prefixTuple: { type: 'array', items: { type: 'integer' } },
+      untyped: { type: 'array', items: { type: 'object' } },
+      nullable: properties.nullable,
+      nullableUntyped: { type: ['array', 'null'], items: { type: 'object' } },
+      booleanSchema: properties.booleanSchema,
+    });
   });
 
-  it('leaves a non-Antigravity caller fully uncompacted', async () => {
-    const antigravityTools = await toolsFor('antigravity');
-    const plainTools = await toolsFor(undefined);
+  it('preserves the byte-for-byte non-Antigravity list across an Antigravity request', async () => {
+    const before = await toolsFor();
+    const plainList = JSON.stringify(before);
+    const compacted = await toolsFor('antigravity');
+    expect(JSON.stringify(await toolsFor('codex'))).toBe(plainList);
+    expect(JSON.stringify(await toolsFor())).toBe(plainList);
+    expect(compacted.map(({ _meta }) => _meta)).toEqual(before.map(({ _meta }) => _meta));
 
-    expect(plainTools.map((tool) => tool.name).sort()).toEqual(
-      antigravityTools.map((tool) => tool.name).sort(),
+    const canonical = before.find(({ name }) => name === 'ptah_route_decide');
+    const projected = compacted.find(({ name }) => name === 'ptah_route_decide');
+    expect(canonical?.inputSchema.properties['phases']).toHaveProperty('items.properties');
+    expect(projected?.inputSchema.properties['phases']).toEqual({ type: 'array', items: { type: 'object' } });
+    expect(projected?.inputSchema.required).toEqual(canonical?.inputSchema.required);
+    expect(projected?.description).toMatch(
+      /Nested fields are validated by the host\. If validation fails, read the error and retry\.$/,
     );
-
-    // A tool known to exceed the budget uncompacted (TASK_2026_2329 live
-    // evidence: ptah_agent_spawn 8,679 B, ptah_session_start 4,981 B). Its
-    // plain-caller declaration must still exceed the budget, proving no
-    // compaction ran for this request.
-    const overBudgetName = 'ptah_agent_spawn';
-    const plainOverBudget = plainTools.find(
-      (tool) => tool.name === overBudgetName,
-    );
-    const antigravityOverBudget = antigravityTools.find(
-      (tool) => tool.name === overBudgetName,
-    );
-    expect(plainOverBudget).toBeDefined();
-    expect(antigravityOverBudget).toBeDefined();
-
-    expect(definitionSize(plainOverBudget as ListedTool)).toBeGreaterThan(
-      ANTIGRAVITY_TOOL_DECLARATION_BUDGET,
-    );
-    // The Antigravity caller's copy of the same tool was shortened: its
-    // description is strictly shorter than the plain caller's.
-    expect((antigravityOverBudget as ListedTool).description.length).toBeLessThan(
-      (plainOverBudget as ListedTool).description.length,
-    );
-    // Neither `name` nor `inputSchema` is ever touched by compaction.
-    expect((antigravityOverBudget as ListedTool).name).toBe(
-      (plainOverBudget as ListedTool).name,
-    );
-    expect(
-      JSON.stringify((antigravityOverBudget as ListedTool).inputSchema ?? {}),
-    ).toBe(JSON.stringify((plainOverBudget as ListedTool).inputSchema ?? {}));
   });
 
-  it('never splits a surrogate pair when the description budget lands mid-character', () => {
-    // name + schema consume all but 3 bytes of the budget: 3 is enough bytes
-    // for `Buffer.byteLength` to accept a lone (invalid) high surrogate, but
-    // not enough for the emoji's real 4-byte UTF-8 encoding — the exact
-    // boundary a UTF-16-code-unit truncation could get wrong.
-    const schema = {};
-    const schemaBytes = Buffer.byteLength(JSON.stringify(schema), 'utf8');
-    const name = 'x'.repeat(
-      ANTIGRAVITY_TOOL_DECLARATION_BUDGET - schemaBytes - 3,
-    );
-    const tool = {
-      name,
-      description: '😀 more text than fits in three bytes.',
-      inputSchema: schema,
+  it('validates complete nested arguments using the canonical schema after listing', async () => {
+    const listed = await toolsFor('antigravity');
+    const name = 'ptah_route_decide';
+    const routeTool = listed.find((tool) => tool.name === name);
+    expect(routeTool?.inputSchema.properties['phases']).toEqual({ type: 'array', items: { type: 'object' } });
+    const decide = jest.fn().mockResolvedValue({ stage: 'gate-0.1', roster: [] });
+    const callDeps = {
+      ...deps,
+      ptahAPI: { route: { decide } } as unknown as PtahAPI,
     };
+    const args = {
+      stage: 'gate-0.1',
+      request: 'Fix tool declarations',
+      taskType: 'BUGFIX',
+      depth: 'Partial',
+      phases: [{ id: 'fix', kind: 'implement', weight: 100 }],
+    };
+    const call = (argumentsValue: unknown) =>
+      handleMCPRequest(
+        {
+          ...laneRequest,
+          _callerCli: 'antigravity',
+          method: 'tools/call',
+          params: { name, arguments: argumentsValue },
+        },
+        callDeps,
+      );
 
-    const [compacted] = compactToolsForAntigravity([tool]);
-
-    expect(Buffer.byteLength(compacted.description, 'utf8')).toBeLessThanOrEqual(3);
-    // A lone high surrogate (0xD800-0xDBFF) at the end would encode as the
-    // UTF-8 replacement character, not a prefix of the emoji.
-    const lastUnit = compacted.description.charCodeAt(
-      compacted.description.length - 1,
+    const valid = await call(args);
+    expect(valid.result).toMatchObject({
+      content: [{ type: 'text', text: expect.stringContaining('"gate-0.1"') }],
+    });
+    expect(decide).toHaveBeenCalledWith(
+      args,
+      expect.objectContaining({ deadlineAtMs: expect.any(Number) }),
     );
-    expect(lastUnit >= 0xd800 && lastUnit <= 0xdbff).toBe(false);
+
+    const invalid = await call({
+      ...args,
+      phases: [{ ...args.phases[0], weight: -1 }],
+    });
+    expect(invalid.result).toMatchObject({
+      isError: true,
+      content: [
+        { type: 'text', text: expect.stringMatching(/phases\.0\.weight: .+/) },
+      ],
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
+
+  it('strips schema annotations while retaining property names and validation keywords', () => {
+    const tool = {
+      name: 'test_schema',
+      description: 'Validate notes. More details.',
+      inputSchema: {
+        type: 'object',
+        required: ['description'],
+        additionalProperties: false,
+        properties: {
+          description: {
+            type: 'array',
+            maxItems: 2,
+            description: 'x'.repeat(CACHE_BUDGET),
+            items: {
+              oneOf: [
+                { type: 'string', minLength: 1, title: 'Title', default: 'hello' },
+                {
+                  type: 'object',
+                  required: ['title'],
+                  properties: {
+                    title: { enum: [{ description: 'literal value' }], examples: [] },
+                  },
+                  $comment: 'Omit this comment',
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const [compacted] = compactToolsForAntigravity([tool]);
+    expect(compacted.inputSchema).toEqual({
+      type: 'object',
+      required: ['description'],
+      additionalProperties: false,
+      properties: {
+        description: {
+          type: 'array',
+          maxItems: 2,
+          items: {
+            oneOf: [
+              { type: 'string', minLength: 1 },
+              {
+                type: 'object',
+                required: ['title'],
+                properties: { title: { enum: [{ description: 'literal value' }] } },
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(compacted.description).toBe('Validate notes.');
+  });
+
+  it('counts escaped characters and truncates only at whole character boundaries', () => {
+    const base = { name: '', description: '', inputSchema: {} };
+    const tool = {
+      ...base,
+      name: 'x'.repeat(CACHE_BUDGET - cachedSize(base) - 5),
+      description: '"😀 continues well beyond the available bytes.',
+    };
+    const [compacted] = compactToolsForAntigravity([tool]);
+    expect(compacted.description).toBe('"…');
+    expect(cachedSize(compacted)).toBe(CACHE_BUDGET);
+  });
+
+  it('counts Go-style escapes in descriptions and schema values', () => {
+    const tool = {
+      name: 'test_escape',
+      description: '<>&\u2028\u2029'.repeat(250),
+      inputSchema: { type: 'object', properties: { value: { enum: ['<>&\u2028\u2029'] } } },
+    };
+    const [compacted] = compactToolsForAntigravity([tool]);
+    expect(compacted.description).toMatch(/…$/);
+    expect(cachedSize(compacted)).toBeLessThanOrEqual(CACHE_BUDGET);
+    expect(compacted.inputSchema).toEqual(tool.inputSchema);
+  });
+
+  it('preserves the scalar item type when collapsing an array', () => {
+    const [compacted] = compactToolsForAntigravity([{
+      name: 'test_scalar_array',
+      description: 'Select entries.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          entries: { type: 'array', items: { type: 'integer', enum: Array.from({ length: 400 }, (_, index) => index) } },
+        },
+      },
+    }], undefined, { hostValidated: true });
+    expect(compacted.inputSchema).toMatchObject({
+      properties: { entries: { type: 'array', items: { type: 'integer' } } },
+    });
+    expect(cachedSize(compacted)).toBeLessThanOrEqual(CACHE_BUDGET);
+  });
+
+  it('supplies items to a preexisting bare array even when it fits the budget', () => {
+    const tool = {
+      name: 'upstream__bare_array',
+      description: 'Read entries.',
+      inputSchema: { type: 'object', properties: { entries: { type: 'array' } } },
+    };
+    const [compacted] = compactToolsForAntigravity([tool]);
+    expect(compacted.inputSchema).toMatchObject({
+      properties: { entries: { type: 'array', items: { type: 'object' } } },
+    });
+    expect(tool.inputSchema.properties.entries).toEqual({ type: 'array' });
+  });
+
+  it('keeps an irreducibly oversized tool and reports only its name and size', () => {
+    const field = 'x'.repeat(CACHE_BUDGET);
+    const tool = {
+      name: 'upstream__wide',
+      description: 'An input with a long required field.',
+      inputSchema: {
+        type: 'object',
+        properties: { [field]: { type: 'string' } },
+        required: [field],
+      },
+    };
+    const warn = jest.fn();
+    expect(compactToolsForAntigravity([tool], warn)).toEqual([tool]);
+    expect(warn.mock.calls).toEqual([[tool.name, cachedSize(tool)]]);
   });
 });

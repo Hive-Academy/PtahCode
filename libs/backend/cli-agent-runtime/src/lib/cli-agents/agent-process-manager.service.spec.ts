@@ -111,6 +111,7 @@ import {
 import { LaneOwnerResolver, type LaneOwnerSource } from './limits/lane-owner.resolver';
 import type { DependencyContainer } from 'tsyringe';
 import { SessionMetadataStore, SDK_TOKENS, flushSessionMetadataStores } from '@ptah-extension/agent-sdk';
+import { createFakeAcpAgent, createFakeAcpTransport } from '@ptah-extension/acp-runtime/testing';
 import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import { AgentId } from '@ptah-extension/shared';
 import { persistCliSessionReference } from '../wiring/agent-events';
@@ -128,6 +129,8 @@ import {
 } from './agent-process-manager-helpers';
 import { CliDetectionService } from './cli-detection.service';
 import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
+import { KimiCliAdapter } from './cli-adapters/kimi-cli.adapter';
+import * as providerSessionLane from './cli-adapters/provider-session/provider-session-lane-handle';
 import { AgentMessageRouter } from './agent-message-router.service';
 import { createLaneBudget } from './lane-budget-deadline';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
@@ -1601,6 +1604,75 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
+    it('passes a privileged, phase-scoped Ptah MCP binding to the Kimi ACP peer', async () => {
+      const port = 51821;
+      const workingDirectory = '/workspace/root';
+      const token = 'a'.repeat(43);
+      getMcpPort.mockReturnValue(port);
+      mcpCredentials.issue.mockReturnValue(token);
+      const agent = createFakeAcpAgent({
+        agentCapabilities: { mcpCapabilities: { http: true } },
+      });
+      const transport = createFakeAcpTransport(agent);
+      const createHandle = providerSessionLane.createProviderSessionLaneHandle;
+      let handle: SdkHandle | undefined;
+      const transportOverride = jest.spyOn(providerSessionLane, 'createProviderSessionLaneHandle')
+        .mockImplementation((config) => {
+          handle = createHandle({ ...config, transportFactory: () => transport });
+          return handle;
+        });
+      const detection = createMockCliDetection(new KimiCliAdapter(undefined, logger), {
+        cli: 'kimi',
+        installed: true,
+        path: '/usr/local/bin/kimi',
+        version: '2.8.1',
+        messagingMode: 'queue',
+      });
+      const harness = createManager({
+        logger,
+        cliDetection: detection,
+        workspaceProvider: createMockWorkspaceProvider(),
+        reasoningSettings: { effort: { get: reasoningEffortGet } },
+        harnessPreflight: null,
+        mcpServerStatus: { getPort: getMcpPort },
+        mcpCredentials,
+      });
+
+      try {
+        const { agentId } = await harness.manager.spawn({
+          task: 'Use Ptah tools',
+          cli: 'kimi',
+          workingDirectory,
+          phase: phaseDispatch(['ptah_task_create']),
+        });
+        const request = await agent.next((message) => message.method === 'session/new');
+        expect(mcpCredentials.issue).toHaveBeenCalledWith(
+          {
+            kind: 'agent',
+            agentId,
+            workspaceRoot: workingDirectory,
+            capability: 'privileged',
+            phaseKind: 'implement',
+            disallowedTools: ['ptah_task_create'],
+          },
+          agentId,
+          expect.any(Number),
+        );
+        expect(request.params).toMatchObject({
+          mcpServers: [{
+            type: 'http',
+            name: 'ptah',
+            url: `http://localhost:${port}/agent/${agentId}/workspace/%2Fworkspace%2Froot`,
+            headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+          }],
+        });
+        await expect(handle?.done).resolves.toBe(0);
+      } finally {
+        transportOverride.mockRestore();
+        await transport.exit(0);
+      }
+    });
+
     it('records a no-port warning without failing an MCP-capable lane', async () => {
       getMcpPort.mockReturnValue(null);
       const result = await manager.spawn({
@@ -1876,26 +1948,45 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(signal.mcpAttachmentWarning).toBeUndefined();
     });
 
-    it('warns before a lane exits when credential issuance fails', async () => {
-      getMcpPort.mockReturnValue(51821);
-      mcpCredentials.issue.mockReturnValue(undefined);
-      const result = await manager.spawn({
-        task: 'Use tools',
-        cli: 'codex',
-        workingDirectory: '/workspace/root',
-      });
-      expect(manager.getStatus(result.agentId)).toMatchObject({
-        status: 'running',
-        mcpAttachment: 'not-attached',
-        mcpAttachmentWarning: expect.stringContaining('(no-credential)'),
-      });
-      expect(logger.warn).toHaveBeenCalledWith(
-        '[AgentProcessManager] MCP attachment warning',
-        expect.objectContaining({ cause: 'no-credential' }),
-      );
-      sdkControls.resolve(0);
-      await sdkControls.handle.done;
-    });
+    it.each(['codex', 'kimi', 'pi'] as const)(
+      'classifies a missing credential at spawn for an MCP-capable %s lane',
+      async (cli) => {
+        getMcpPort.mockReturnValue(51821);
+        mcpCredentials.issue.mockReturnValue(undefined);
+        // Simulate Pi gaining MCP support before the token rule is updated.
+        Object.assign(sdkAdapter, { supportsMcp: true });
+        const waitFor = jest.fn(async () => undefined);
+        const harness = createManager({
+          logger,
+          cliDetection,
+          workspaceProvider: createMockWorkspaceProvider(),
+          reasoningSettings: { effort: { get: reasoningEffortGet } },
+          harnessPreflight: null,
+          mcpServerStatus: { getPort: getMcpPort },
+          mcpCredentials,
+          attachmentProbe: { get: () => undefined, waitFor },
+        });
+        const result = await harness.manager.spawn({
+          task: 'Use tools',
+          cli,
+          workingDirectory: '/workspace/root',
+        });
+        expect(harness.manager.getStatus(result.agentId)).toMatchObject({
+          status: 'running',
+          mcpAttachment: 'not-attached',
+          mcpAttachmentWarning: expect.stringContaining('(no-credential)'),
+        });
+        expect(logger.warn).toHaveBeenCalledWith(
+          '[AgentProcessManager] MCP attachment warning',
+          expect.objectContaining({ cause: 'no-credential', configAttempted: false }),
+        );
+        expect(waitFor).not.toHaveBeenCalled();
+        sdkControls.resolve(0);
+        await sdkControls.handle.done;
+        expect(harness.laneCompletion.signal.mock.calls[0][0].mcpAttachmentWarning)
+          .toContain('(no-credential)');
+      },
+    );
 
     it('valid authenticated handshake prevents warning', async () => {
       getMcpPort.mockReturnValue(51821);

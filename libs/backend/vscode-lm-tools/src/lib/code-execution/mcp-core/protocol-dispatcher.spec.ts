@@ -11014,13 +11014,15 @@ describe('protocol-handlers › MCP gateway', () => {
     gateway: IMcpGateway | undefined,
     request: Partial<MCPRequest>,
     logger: MockLogger = createMockLogger(),
-  ): Promise<Array<{ name: string; _meta?: Record<string, unknown> }>> {
+  ): Promise<Array<McpGatewayTool & { _meta?: Record<string, unknown> }>> {
     const response = await handleMCPRequest(
       makeRequest({ id: 'gw-list', method: 'tools/list', ...request }),
       buildDeps({ gateway, logger: asLogger(logger) }),
     );
     expect(response.error).toBeUndefined();
-    return (response.result as { tools: Array<{ name: string }> }).tools;
+    return (response.result as {
+      tools: Array<McpGatewayTool & { _meta?: Record<string, unknown> }>;
+    }).tools;
   }
 
   async function call(
@@ -11073,6 +11075,46 @@ describe('protocol-handlers › MCP gateway', () => {
     const withGateway = await list(fakeGateway(), bound(SESSION_BINDING));
     expect(withGateway.slice(0, without.length)).toEqual(without);
     expect(withGateway).toHaveLength(without.length + 2);
+  });
+
+  it('fits an oversized gateway declaration for Antigravity and preserves the Codex list', async () => {
+    const oversized: McpGatewayTool = {
+      ...ZERNIO,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'x'.repeat(1500), minLength: 1 },
+        },
+        required: ['text'],
+      },
+      annotations: { readOnlyHint: false },
+      outputSchema: { type: 'object' },
+    };
+    const gateway = fakeGateway([oversized, ALPHA]);
+    const request = bound(SESSION_BINDING);
+    const codexBefore = await list(gateway, { ...request, _callerCli: 'codex' });
+    const codexBytes = JSON.stringify(codexBefore);
+    const agy = await list(gateway, { ...request, _callerCli: 'antigravity' });
+    const codexAfter = await list(gateway, { ...request, _callerCli: 'codex' });
+    expect(agy.map(({ name }) => name)).toEqual(codexBefore.map(({ name }) => name));
+    expect(codexAfter.at(-1)).toEqual(oversized);
+    expect(JSON.stringify(codexAfter)).toBe(codexBytes);
+
+    const compacted = agy.at(-1);
+    expect(compacted).toEqual({
+      ...oversized,
+      inputSchema: {
+        type: 'object',
+        properties: { text: { type: 'string', minLength: 1 } },
+        required: ['text'],
+      },
+    });
+    const cached = JSON.stringify({
+      name: compacted?.name,
+      description: compacted?.description,
+      parameters: compacted?.inputSchema,
+    });
+    expect(Buffer.byteLength(cached, 'utf8')).toBeLessThanOrEqual(1400);
   });
 
   function authenticate(binding: McpCallerBinding): Partial<MCPRequest> {

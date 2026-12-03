@@ -277,7 +277,7 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       systemPrompt: {
         type: 'preset',
         preset: 'claude_code',
-        append: 'Role: reviewer',
+        append: expect.stringContaining('Role: reviewer\n\nTwo-way messaging:'),
       },
       tools: { type: 'preset', preset: 'claude_code' },
       permissionMode: 'default',
