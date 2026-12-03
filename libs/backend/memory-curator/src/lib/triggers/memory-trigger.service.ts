@@ -10,6 +10,9 @@ import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import {
   MEMORY_CONTRACT_TOKENS,
+  MemoryOwnershipError,
+  type CaptureOwnerResolution,
+  type IMemoryOwnerResolver,
   type ITranscriptReader,
 } from '@ptah-extension/memory-contracts';
 import {
@@ -44,9 +47,13 @@ import {
   type CuratorRunReason,
 } from '../curator-llm/curator-activity-log';
 import {
+  OBSERVATION_DRAIN_BYTE_BUDGET,
   ObservationQueueStore,
   type ObservationDraftRow,
+  type ObservationQueueInsert,
 } from '../observation-queue.store';
+import type { QueueScope } from '../memory-partition';
+import { captureQueueScope } from '../memory-owner-resolver';
 import { deriveWorkspaceFingerprint } from '../workspace-fingerprint';
 import { BootScanRunner } from './boot-scan-runner';
 import { BootScanFailureLedger } from './boot-scan-failure-ledger';
@@ -61,6 +68,8 @@ import {
 
 const COMMIT_PATTERN = /^\s*git\s+commit(?:\s|$)/;
 const RATE_LIMIT_KEY = 'memory.curate';
+/** An ordinary (non-bot) session's capture owner. */
+const ORDINARY_OWNER: CaptureOwnerResolution = { kind: 'none' };
 const MAX_CUE_PATTERN_LENGTH = 200;
 const COALESCE_WINDOW_MS = 5000;
 /** The curate rate limiter's window, as `CuratorRateLimitService` buckets it. */
@@ -273,6 +282,12 @@ export class MemoryTriggerService {
     private readonly transcriptReader: ITranscriptReader,
     @inject(SDK_TOKENS.SDK_SESSION_ID_RESOLVED_CALLBACK_REGISTRY)
     private readonly sessionIdResolvedRegistry: SessionIdResolvedCallbackRegistry,
+    /**
+     * Who owns a session's capture (bots phase 2a). Optional: unbound means
+     * every session is ordinary (today's behaviour); B8 binds it on every host.
+     */
+    @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_RESOLVER, { isOptional: true })
+    private readonly ownerResolver: IMemoryOwnerResolver | null = null,
   ) {}
 
   start(): void {
@@ -513,7 +528,19 @@ export class MemoryTriggerService {
 
     // 4 — the durable half. Rows captured under the tabId are un-drainable by
     // the UUID-keyed drain until they are re-pointed.
-    this.observationQueue.backfillSessionId(from, to);
+    try {
+      this.observationQueue.backfillSessionId(from, to);
+    } catch (error: unknown) {
+      if (!(error instanceof MemoryOwnershipError)) throw error;
+      // degradation-audit: reported - logged at warn. The store rolled back
+      // both the re-key and the row move, so the rows stay under `from`:
+      // deferred, never re-pointed into another owner's scope.
+      this.logger.warn('[memory-curator] queue re-key deferred', {
+        from,
+        to,
+        code: error.code,
+      });
+    }
   }
 
   /**
@@ -529,7 +556,7 @@ export class MemoryTriggerService {
   private onStop(payload: StopPayload): void {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
-    this.observationQueue.enqueue({
+    this.enqueueObservation({
       sessionId: payload.sessionId,
       workspaceRoot: payload.workspaceRoot,
       kind: 'assistant-turn',
@@ -557,7 +584,7 @@ export class MemoryTriggerService {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
     if (payload.isInterrupt) return;
-    this.observationQueue.enqueue({
+    this.enqueueObservation({
       sessionId: payload.sessionId,
       workspaceRoot: payload.workspaceRoot,
       kind: 'tool-failure',
@@ -738,7 +765,7 @@ export class MemoryTriggerService {
   private onUserPromptSubmit(payload: UserPromptSubmitPayload): void {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) !== undefined) {
-      this.observationQueue.enqueue({
+      this.enqueueObservation({
         sessionId: payload.sessionId,
         workspaceRoot: payload.workspaceRoot,
         kind: 'user-prompt',
@@ -809,7 +836,7 @@ export class MemoryTriggerService {
     // Serialised exactly once here; the store owns the byte caps
     // (`OBSERVATION_TOOL_INPUT_MAX_BYTES` / `_TOOL_RESPONSE_MAX_BYTES`) so no
     // second pass over the text happens on the way to SQLite.
-    this.observationQueue.enqueue({
+    this.enqueueObservation({
       sessionId: payload.sessionId,
       workspaceRoot: payload.workspaceRoot,
       kind: 'tool-use',
@@ -822,7 +849,7 @@ export class MemoryTriggerService {
     });
 
     if (payload.toolName === 'Read') {
-      this.observationQueue.enqueue({
+      this.enqueueObservation({
         sessionId: payload.sessionId,
         workspaceRoot: payload.workspaceRoot,
         kind: 'file-read',
@@ -856,7 +883,7 @@ export class MemoryTriggerService {
     if (!command || !COMMIT_PATTERN.test(command)) return;
     if (!this.readPostToolUseEnabled()) return;
 
-    this.observationQueue.enqueue({
+    this.enqueueObservation({
       sessionId: payload.sessionId,
       workspaceRoot: payload.workspaceRoot,
       kind: 'commit',
@@ -1107,6 +1134,78 @@ export class MemoryTriggerService {
     }
   }
 
+  /**
+   * Resolve who owns a session's capture, before any transcript read or queue
+   * access (bots phase 2a). `null` means defer: a refusal, a lookup error or
+   * an incomplete gate. Never throws, and an error never falls back to `none`,
+   * so a bot session is never captured as ordinary.
+   */
+  private resolveCaptureOwner(
+    sessionId: string,
+    cwd: string | null,
+    stage: string,
+  ): CaptureOwnerResolution | null {
+    // Enqueue runs once per hook event; a refused session would flood warn.
+    const log = (code: string): void =>
+      stage === 'enqueue'
+        ? this.logger.debug('[memory-curator] capture deferred', {
+            sessionId,
+            stage,
+            code,
+          })
+        : this.logger.warn('[memory-curator] capture deferred', {
+            sessionId,
+            stage,
+            code,
+          });
+    // No resolver bound: every session is ordinary, today's behaviour
+    // (coordinator decision; B8 binds the resolver on every host).
+    if (!this.ownerResolver) return ORDINARY_OWNER;
+    try {
+      return this.ownerResolver.resolveForSession(sessionId, cwd);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged; the capture defers (nothing
+      // drained, marked or written) and the next pass resolves again.
+      if (error instanceof MemoryOwnershipError) {
+        log(error.code);
+      } else {
+        this.logger.error(
+          '[memory-curator] owner resolver threw an untyped error; capture deferred',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+      return null;
+    }
+  }
+
+  /** Enqueue one observation under its owner's queue scope; a deferral drops it. */
+  private enqueueObservation(row: ObservationQueueInsert): void {
+    const owner = this.resolveCaptureOwner(
+      row.sessionId,
+      row.workspaceRoot,
+      'enqueue',
+    );
+    if (owner === null) return;
+    this.observationQueue.enqueue(row, ...queueScopeArgs(owner));
+  }
+
+  /**
+   * A deferred live pass: nothing drained, marked or curated. Shaped as a
+   * failed pass that kept its observations, without counting toward
+   * {@link MAX_FAILED_PASS_RETRIES}, so nothing is ever consumed uncurated.
+   */
+  private deferPass(
+    sessionId: string,
+    source: CurateSource,
+    detachedEpisode: EpisodeBuffer | null | undefined,
+    transcript: CurateTranscriptRead,
+  ): CuratePassExit {
+    if (detachedEpisode && source !== 'session-end') {
+      this.episodes.reattach(sessionId, detachedEpisode);
+    }
+    return { exit: 'failed', reason: null, observations: 'kept', transcript };
+  }
+
   private shouldCoalesce(sessionId: string): boolean {
     if (this.inFlightCurates.has(sessionId)) return true;
     const last = this.lastCurateAt.get(sessionId);
@@ -1176,6 +1275,12 @@ export class MemoryTriggerService {
     detachedEpisode?: EpisodeBuffer | null,
   ): Promise<CuratePassExit> {
     const limit = this.readMaxObservationsPerCurate();
+    const owner = this.resolveCaptureOwner(sessionId, workspaceRoot, source);
+    if (owner === null) {
+      // Same release the `finally` below performs; this exit precedes it.
+      this.inFlightCurates.delete(sessionId);
+      return this.deferPass(sessionId, source, detachedEpisode, 'read-failed');
+    }
     let jsonlText: string;
     let transcriptRead: CurateTranscriptRead = 'read';
     try {
@@ -1193,16 +1298,30 @@ export class MemoryTriggerService {
       transcriptRead = 'read-failed';
     }
     try {
-      const drainedRows = this.observationQueue.drainForSession(
-        sessionId,
-        limit,
-      );
+      // A bot pass with no transcript defers instead of consuming its rows
+      // (plan 3.1 "Deferral, not consumption"); ordinary passes are unchanged.
+      if (owner.kind === 'bot' && transcriptRead === 'read-failed') {
+        return this.deferPass(sessionId, source, detachedEpisode, transcriptRead);
+      }
+      const drainedRows =
+        owner.kind === 'bot'
+          ? this.observationQueue.drainForSession(
+              sessionId,
+              limit,
+              OBSERVATION_DRAIN_BYTE_BUDGET,
+              captureQueueScope(owner),
+            )
+          : this.observationQueue.drainForSession(sessionId, limit);
       const transcript = composeTranscript(jsonlText, drainedRows, episodeSnap);
+      if (owner.kind === 'bot' && transcript.trim() === '') {
+        return this.deferPass(sessionId, source, detachedEpisode, transcriptRead);
+      }
       const stats = await this.curator.curate({
         sessionId,
         workspaceRoot,
         transcript,
         salienceBoost,
+        ...(owner.kind === 'bot' ? { access: owner.access } : {}),
       });
       if (stats.outcome === 'stalled') {
         this.refundUndispatched(stats);
@@ -1255,7 +1374,9 @@ export class MemoryTriggerService {
       }
       this.failedPasses.delete(sessionId);
       const ids = drainedRows.map((r) => r.id);
-      if (ids.length > 0) this.observationQueue.markProcessed(ids);
+      if (ids.length > 0) {
+        this.observationQueue.markProcessed(ids, ...queueScopeArgs(owner));
+      }
       if (stats.outcome === 'failed') {
         return {
           exit: 'failed',
@@ -1274,6 +1395,16 @@ export class MemoryTriggerService {
         transcript: transcriptRead,
       };
     } catch (err: unknown) {
+      if (err instanceof MemoryOwnershipError) {
+        // degradation-audit: reported - logged at warn. A bot refusal from
+        // `curate` or the scoped mark is a deferral: no row is marked.
+        this.logger.warn('[memory-curator] capture deferred', {
+          sessionId,
+          stage: source,
+          code: err.code,
+        });
+        return this.deferPass(sessionId, source, detachedEpisode, transcriptRead);
+      }
       const message = err instanceof Error ? err.message : String(err);
       // Fixed sentence on the event; the raw message, which can carry
       // provider text, stays in the log line below (TASK_2026_878).
@@ -1348,7 +1479,16 @@ export class MemoryTriggerService {
         // A ledger retry may spend a slot only if one is still left for the
         // normal scan afterwards (TASK_2026_621).
         retryAllowed: () => this.curateSlotsLeft() >= 2,
-        run: async (scanSessionId, scanWorkspaceRoot, runSignal) => {
+        // The runner resolves the owner before this callback, so a refused
+        // bot spends no slot and defers as `'failed'` there (plan 3.1). It
+        // calls with three arguments for an ordinary session.
+        ownerResolver: this.ownerResolver ?? undefined,
+        run: async (
+          scanSessionId: string,
+          scanWorkspaceRoot: string,
+          runSignal?: AbortSignal,
+          owner: CaptureOwnerResolution = ORDINARY_OWNER,
+        ) => {
           if (!this.readMemoryEnabled()) {
             this.bootScanOwed = true;
             return 'stalled';
@@ -1397,6 +1537,7 @@ export class MemoryTriggerService {
           }
 
           let transcript = '';
+          let transcriptFailed = false;
           try {
             // `tailBytes` is not optional here, whatever the parameter's
             // optionality suggests. Omitting it read and formatted the WHOLE
@@ -1413,6 +1554,7 @@ export class MemoryTriggerService {
               { tailBytes: TRANSCRIPT_TAIL_BYTES },
             );
           } catch (err: unknown) {
+            transcriptFailed = true;
             this.logger.warn(
               '[memory-curator] boot-scan transcript read failed',
               {
@@ -1421,12 +1563,34 @@ export class MemoryTriggerService {
               },
             );
           }
-          const stats = await this.curator.curate({
-            sessionId: scanSessionId,
-            workspaceRoot: scanWorkspaceRoot,
-            transcript,
-            signal: runSignal,
-          });
+          if (
+            owner.kind === 'bot' &&
+            (transcriptFailed || transcript.trim() === '')
+          ) {
+            // No placeholder for a bot: defer, and return the unspent slot.
+            this.rateLimiter.refund(RATE_LIMIT_KEY);
+            return 'failed';
+          }
+          let stats: CuratorRunStats;
+          try {
+            stats = await this.curator.curate({
+              sessionId: scanSessionId,
+              workspaceRoot: scanWorkspaceRoot,
+              transcript,
+              signal: runSignal,
+              ...(owner.kind === 'bot' ? { access: owner.access } : {}),
+            });
+          } catch (err: unknown) {
+            if (!(err instanceof MemoryOwnershipError)) throw err;
+            // degradation-audit: reported - logged at warn; a bot refusal
+            // mid-pass defers to the failure ledger's retry.
+            this.logger.warn('[memory-curator] capture deferred', {
+              sessionId: scanSessionId,
+              stage: 'boot',
+              code: err.code,
+            });
+            return 'failed';
+          }
           // The watermark's only input. A stalled pass read this session and
           // curated nothing from it, so recording it as scanned would lose it
           // the moment the next boot filters on `mtime > watermark`.
@@ -1737,6 +1901,14 @@ function extractFilePath(toolInput: unknown): string | null {
     return input.path;
   }
   return null;
+}
+
+/**
+ * The trailing queue-scope argument: the bot scope for a bot session, nothing
+ * for an ordinary one, so ordinary queue calls keep today's exact arguments.
+ */
+function queueScopeArgs(owner: CaptureOwnerResolution): [] | [QueueScope] {
+  return owner.kind === 'bot' ? [captureQueueScope(owner)] : [];
 }
 
 function formatObservationRow(row: ObservationDraftRow): string {

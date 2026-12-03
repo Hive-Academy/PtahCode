@@ -12,9 +12,17 @@
  * Read-only by construction: it never calls `recordUse` and never writes
  * salience, and `searchRich` has no write path, so collecting candidates cannot
  * change the ranking of the rows it looks at.
+ *
+ * A bot pass (`access` given) reads only its own partition: both tiers query
+ * `access.partition`, and tier 2 also keys the search cache by the bot
+ * principal, so an owned bot's candidates never come from another owner or the
+ * unowned pool. Without `access`, both calls keep their pre-ownership
+ * arguments exactly.
  */
+import type { AdmittedBotAccess } from '@ptah-extension/memory-contracts';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { ExtractedMemoryDraft } from './curator-llm.interface';
+import { botCacheKeyPrincipal } from '../memory-partition';
 import type { MemoryStore } from '../memory.store';
 import type { MemorySearchService } from '../memory-search.service';
 import type { MemorySearchResponse } from '../memory.types';
@@ -152,21 +160,31 @@ export class MergeCandidateCollector {
   /**
    * Tier 1 first, in its own order and never displaced; tier-2 hits after it,
    * deduplicated by id. Tier-2 failures never fail the pass: the result is
-   * tier 1 plus whatever tier 2 collected before the failure.
+   * tier 1 plus whatever tier 2 collected before the failure. With `access`,
+   * both tiers stay inside `access.partition`.
    */
   async collect(
     drafts: readonly ExtractedMemoryDraft[],
     workspaceRoot: string | null | undefined,
     signal?: AbortSignal,
+    access?: AdmittedBotAccess,
   ): Promise<MergeCandidateSet> {
     const scope = workspaceRoot ?? null;
     const subjects = new Set(
       drafts.map((d) => d.subject).filter((s): s is string => !!s),
     );
-    const tier1 =
-      subjects.size > 0
-        ? this.store.findMergeCandidates([...subjects], scope)
-        : [];
+    let tier1: ReadonlyArray<MergeCandidate> = [];
+    if (subjects.size > 0) {
+      tier1 = access
+        ? this.store.findMergeCandidates(
+            [...subjects],
+            scope,
+            undefined,
+            undefined,
+            access.partition,
+          )
+        : this.store.findMergeCandidates([...subjects], scope);
+    }
     const tier1Only = (
       tier2Skipped: Tier2SkipReason | null,
     ): MergeCandidateSet => ({
@@ -217,11 +235,16 @@ export class MergeCandidateCollector {
       const deadlineMs = Math.min(TIER2_QUERY_TIMEOUT_MS, remaining);
       queries++;
       try {
-        const pending = this.search.searchRich(
-          query,
-          TIER2_PER_DRAFT_LIMIT,
-          scope,
-        );
+        const pending = access
+          ? this.search.searchRich(
+              query,
+              TIER2_PER_DRAFT_LIMIT,
+              scope,
+              undefined,
+              access.partition,
+              botCacheKeyPrincipal(access),
+            )
+          : this.search.searchRich(query, TIER2_PER_DRAFT_LIMIT, scope);
         const outcome = await raceTier2Query(pending, deadlineMs, signal);
         if (outcome.kind !== 'response') this.trackAbandoned(pending);
         if (outcome.kind === 'aborted') break;

@@ -6,6 +6,11 @@ import {
   BOOT_SCAN_RETRIES_PER_BOOT,
   type BootScanFailureLedger,
 } from './boot-scan-failure-ledger';
+import {
+  resolveCaptureOwner,
+  type BotCaptureOwner,
+  type CaptureOwnerResolver,
+} from '../curator-bot-access';
 
 export type BootScanPipeline = 'memory' | 'skills';
 
@@ -78,11 +83,22 @@ export interface BootScanRunnerOptions {
   readonly sessionsDirectory: string | null;
   readonly sqlite: SqliteConnectionService;
   readonly logger: Logger;
+  /**
+   * Called only after the session's owner resolved. An ordinary session gets
+   * three arguments, as before; a bot-owned session also gets its resolution,
+   * whose `access` the callback passes on unchanged.
+   */
   readonly run: (
     sessionId: string,
     workspaceRoot: string,
     signal?: AbortSignal,
+    owner?: BotCaptureOwner,
   ) => Promise<BootScanItemOutcome>;
+  /**
+   * Capture-time owner resolver. Absent: every session is ordinary. A refusal
+   * or a lookup error reports `'failed'` without calling {@link run}.
+   */
+  readonly ownerResolver?: CaptureOwnerResolver;
   readonly signal?: AbortSignal;
   readonly throttleMs?: number;
   /**
@@ -276,10 +292,10 @@ export class BootScanRunner {
       }
       const item = eligible[i];
       try {
-        const outcome = await options.run(
+        const outcome = await this.dispatch(
+          options,
           item.sessionId,
           options.workspaceRoot,
-          options.signal,
         );
         if (outcome === 'stalled') {
           // Stop the whole scan, and do not move the watermark past this item.
@@ -450,10 +466,10 @@ export class BootScanRunner {
       tally.retried++;
       let outcome: BootScanItemOutcome;
       try {
-        outcome = await options.run(
+        outcome = await this.dispatch(
+          options,
           entry.sessionId,
           entry.workspaceRoot,
-          options.signal,
         );
       } catch (err: unknown) {
         options.logger.warn('[memory-curator] boot-scan retry threw', {
@@ -497,6 +513,40 @@ export class BootScanRunner {
       }
     }
     return tally;
+  }
+
+  /**
+   * Resolve the session's owner, then call `run`. A refusal or a lookup error
+   * is `'failed'` without calling `run`, so the ledger records it and the
+   * watermark never moves past it.
+   */
+  private async dispatch(
+    options: BootScanRunnerOptions,
+    sessionId: string,
+    workspaceRoot: string,
+  ): Promise<BootScanItemOutcome> {
+    let owner: ReturnType<typeof resolveCaptureOwner>;
+    try {
+      owner = resolveCaptureOwner(
+        options.ownerResolver,
+        sessionId,
+        workspaceRoot,
+        options.logger,
+        'boot-scan',
+      );
+    } catch (err: unknown) {
+      options.logger.warn('[memory-curator] boot-scan owner lookup failed', {
+        pipeline: options.pipeline,
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return 'failed';
+    }
+    if (owner === null) return 'failed';
+    if (owner.kind === 'none') {
+      return options.run(sessionId, workspaceRoot, options.signal);
+    }
+    return options.run(sessionId, workspaceRoot, options.signal, owner);
   }
 
   /** The file's mtime (its generation), `'missing'`, or `null` if unreadable. */

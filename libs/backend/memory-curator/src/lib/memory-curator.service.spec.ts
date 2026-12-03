@@ -4,9 +4,12 @@ import type {
   ITracer,
   IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import type {
-  ICompactionCallbackRegistry,
-  ITranscriptReader,
+import {
+  MemoryOwnershipError,
+  createAdmittedBotAccess,
+  type AdmittedBotAccess,
+  type ICompactionCallbackRegistry,
+  type ITranscriptReader,
 } from '@ptah-extension/memory-contracts';
 import type {
   IEmbedder,
@@ -31,6 +34,18 @@ import { curatorRunMessage } from './curator-llm/curator-activity-log';
 import { CURATOR_MAX_WINDOWS } from './curator-llm/transcript-windows';
 import { CURATOR_QUEUE_WAIT_CEILING_MS } from './curator-llm/curator-job-queue';
 import type { MemoryCuratorEvent } from './diagnostics.types';
+import {
+  MergeCandidateCollector,
+  type MergeCandidateSet,
+} from './curator-llm/merge-candidate-collector';
+import {
+  FIXTURE_BOT_A,
+  FIXTURE_BOT_C,
+  FIXTURE_ROOT_W1,
+  FIXTURE_ROOT_W2,
+  createMemoryOwnershipFixture,
+  type MemoryOwnershipFixture,
+} from './testing/memory-ownership.fixture';
 
 interface RecordingTracer extends ITracer {
   readonly spans: string[];
@@ -2622,5 +2637,584 @@ describe('MemoryCuratorService — tier-2 merge candidates and the merge guard',
     expect(stats.created).toBe(1);
     expect((resolve.mock.calls[0][1] as unknown[]).length).toBe(3);
     expect(snapshot()).toEqual(before);
+  });
+});
+
+describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)', () => {
+  const TRANSCRIPT = '{"type":"user","content":"remember the alpha decision"}';
+  const draft = {
+    kind: 'fact' as const,
+    subject: 'alpha',
+    content: 'alpha decision recorded',
+    salienceHint: 0.5,
+  };
+  const zeroEmbedder = {
+    dim: 384,
+    embed: async (texts: readonly string[]) =>
+      texts.map(() => new Float32Array(384)),
+  } as unknown as IEmbedder;
+  const vecOff = {
+    available: false,
+    getStatus: () => ({ available: false }),
+    on: () => ({ dispose: () => undefined }),
+    refresh: () => undefined,
+  };
+
+  function candidateSet(
+    candidates: ReadonlyArray<{ id: string; subject: string | null }>,
+  ): MergeCandidateSet {
+    return {
+      candidates: candidates.map((c) => ({ ...c, content: 'seeded' })),
+      tier1Count: candidates.length,
+      tier2Count: 0,
+      tier2Queries: 0,
+      bm25Only: false,
+      tier2Skipped: null,
+    };
+  }
+
+  function ownedAccess(): AdmittedBotAccess {
+    return createAdmittedBotAccess({
+      principalBotId: FIXTURE_BOT_A,
+      partition: {
+        kind: 'owned',
+        ownerBotId: FIXTURE_BOT_A,
+        root: FIXTURE_ROOT_W1,
+      },
+      runRoot: FIXTURE_ROOT_W1,
+    });
+  }
+
+  function buildWith(
+    store: MemoryStore,
+    llm: ICuratorLLM,
+    logger: Logger = makeLogger(),
+  ): MemoryCuratorService {
+    return new MemoryCuratorService(
+      logger,
+      {
+        register: jest.fn(() => () => undefined),
+      } as unknown as ICompactionCallbackRegistry,
+      store,
+      { read: jest.fn() } as unknown as ITranscriptReader,
+      llm,
+    );
+  }
+
+  function llmResolving(resolve: jest.Mock): ICuratorLLM {
+    return {
+      extract: jest
+        .fn()
+        .mockResolvedValue({ status: 'extracted', drafts: [draft] }),
+      resolve,
+    } as unknown as ICuratorLLM;
+  }
+
+  async function ownershipCode(work: Promise<unknown>): Promise<string> {
+    try {
+      await work;
+    } catch (error: unknown) {
+      if (error instanceof MemoryOwnershipError) return error.code;
+      throw error;
+    }
+    return 'none';
+  }
+
+  let collect: jest.SpyInstance;
+
+  beforeEach(() => {
+    collect = jest
+      .spyOn(MergeCandidateCollector.prototype, 'collect')
+      .mockResolvedValue(candidateSet([]));
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('against a real migrated store', () => {
+    let fixture: MemoryOwnershipFixture;
+    let store: MemoryStore;
+
+    beforeEach(async () => {
+      fixture = await createMemoryOwnershipFixture({
+        logger: makeLogger(),
+        prefix: 'ptah-curator-bot-',
+      });
+      fixture.seedBot(FIXTURE_BOT_A);
+      fixture.seedBot(FIXTURE_BOT_C, {
+        kind: 'workspace',
+        workspaceRoot: FIXTURE_ROOT_W1,
+      });
+      store = new MemoryStore(
+        makeLogger(),
+        fixture.connection,
+        zeroEmbedder,
+        vecOff as never,
+        null,
+        fixture.liveness,
+      );
+    });
+    afterEach(() => fixture.close());
+
+    const rowsBySubject = (
+      subject: string,
+    ): Array<{
+      id: string;
+      owner_bot_id: string | null;
+      workspace_root: string | null;
+    }> =>
+      fixture.db
+        .prepare(
+          'SELECT id, owner_bot_id, workspace_root FROM memories WHERE subject = ? ORDER BY id',
+        )
+        .all(subject) as Array<{
+        id: string;
+        owner_bot_id: string | null;
+        workspace_root: string | null;
+      }>;
+    const chunkCount = (id: string): number =>
+      Number(
+        (
+          fixture.db
+            .prepare(
+              'SELECT COUNT(*) AS n FROM memory_chunks WHERE memory_id = ?',
+            )
+            .get(id) as { n: number | bigint }
+        ).n,
+      );
+    const memoryCount = (): number =>
+      Number(
+        (
+          fixture.db.prepare('SELECT COUNT(*) AS n FROM memories').get() as {
+            n: number | bigint;
+          }
+        ).n,
+      );
+
+    it('inserts an owned row for a private bot pass and searches only its partition', async () => {
+      const access = ownedAccess();
+      const resolve = jest.fn().mockResolvedValue([draft]);
+
+      const stats = await buildWith(store, llmResolving(resolve)).curate({
+        sessionId: 's-owned',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: TRANSCRIPT,
+        access,
+      });
+
+      expect(stats.created).toBe(1);
+      expect(rowsBySubject('alpha')).toEqual([
+        expect.objectContaining({
+          owner_bot_id: FIXTURE_BOT_A,
+          workspace_root: FIXTURE_ROOT_W1,
+        }),
+      ]);
+      expect(collect).toHaveBeenCalledTimes(1);
+      expect(collect.mock.calls[0][1]).toBe(FIXTURE_ROOT_W1);
+      // The same admitted object, never rebuilt.
+      expect(collect.mock.calls[0][3]).toBe(access);
+    });
+
+    it('takes the partition root when the pass names no root', async () => {
+      const resolve = jest.fn().mockResolvedValue([draft]);
+
+      await buildWith(store, llmResolving(resolve)).curate({
+        sessionId: 's-no-root',
+        transcript: TRANSCRIPT,
+        access: ownedAccess(),
+      });
+
+      expect(rowsBySubject('alpha')).toEqual([
+        expect.objectContaining({
+          owner_bot_id: FIXTURE_BOT_A,
+          workspace_root: FIXTURE_ROOT_W1,
+        }),
+      ]);
+    });
+
+    it('merges into its own row and never appends to an unowned row of the same subject', async () => {
+      const owned = fixture.seedMemory({
+        id: 'owned-alpha',
+        ownerBotId: FIXTURE_BOT_A,
+        workspaceRoot: FIXTURE_ROOT_W1,
+        subject: 'alpha',
+      });
+      fixture.seedChunk({ id: 'c-owned', memoryId: owned, text: 'alpha' });
+      const unowned = fixture.seedMemory({
+        id: 'unowned-alpha',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        subject: 'alpha',
+      });
+      fixture.seedChunk({ id: 'c-unowned', memoryId: unowned, text: 'alpha' });
+      // Both forced into the candidate list, so only the store's partition
+      // check can refuse the unowned one.
+      collect.mockResolvedValue(
+        candidateSet([
+          { id: owned, subject: 'alpha' },
+          { id: unowned, subject: 'alpha' },
+        ]),
+      );
+      const logger = makeLogger();
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, mergeTargetId: owned },
+        { ...draft, content: 'second', mergeTargetId: unowned },
+      ]);
+
+      const stats = await buildWith(store, llmResolving(resolve), logger).curate(
+        {
+          sessionId: 's-merge',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          transcript: TRANSCRIPT,
+          access: ownedAccess(),
+        },
+      );
+
+      expect(stats.merged).toBe(1);
+      expect(stats.created).toBe(1);
+      expect(chunkCount(owned)).toBe(2);
+      expect(chunkCount(unowned)).toBe(1);
+      const reasons = (logger.info as jest.Mock).mock.calls
+        .filter((c) => String(c[0]).includes('merge target refused'))
+        .map((c) => (c[1] as { reason: string }).reason);
+      expect(reasons).toEqual(['ineligible']);
+    });
+
+    it('writes an unowned row for a workspace-memory bot', async () => {
+      const access = createAdmittedBotAccess({
+        principalBotId: FIXTURE_BOT_C,
+        partition: { kind: 'workspace', root: FIXTURE_ROOT_W1 },
+        runRoot: FIXTURE_ROOT_W1,
+      });
+      const resolve = jest.fn().mockResolvedValue([draft]);
+
+      const stats = await buildWith(store, llmResolving(resolve)).curate({
+        sessionId: 's-workspace',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: TRANSCRIPT,
+        access,
+      });
+
+      expect(stats.created).toBe(1);
+      expect(rowsBySubject('alpha')).toEqual([
+        expect.objectContaining({
+          owner_bot_id: null,
+          workspace_root: FIXTURE_ROOT_W1,
+        }),
+      ]);
+    });
+
+    it('rejects with OWNER_NOT_LIVE when the owner is deleted mid-pass, writing nothing', async () => {
+      const before = memoryCount();
+      const resolve = jest.fn(async () => {
+        fixture.tombstoneOnSecondConnection(FIXTURE_BOT_A, 'keep');
+        return [draft];
+      });
+
+      const code = await ownershipCode(
+        buildWith(store, llmResolving(resolve)).curate({
+          sessionId: 's-tombstone',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          transcript: TRANSCRIPT,
+          access: ownedAccess(),
+        }),
+      );
+
+      expect(code).toBe('OWNER_NOT_LIVE');
+      expect(memoryCount()).toBe(before);
+    });
+  });
+
+  describe('entry checks', () => {
+    function inertLlm(): ICuratorLLM {
+      return {
+        extract: jest.fn(),
+        resolve: jest.fn(),
+      } as unknown as ICuratorLLM;
+    }
+
+    it('refuses a root other than the partition root before any provider call', async () => {
+      const llm = inertLlm();
+      const code = await ownershipCode(
+        buildService({ llm }).curate({
+          sessionId: 's-root',
+          workspaceRoot: FIXTURE_ROOT_W2,
+          transcript: TRANSCRIPT,
+          access: ownedAccess(),
+        }),
+      );
+
+      expect(code).toBe('ROOT_RULE_VIOLATION');
+      expect(llm.extract).not.toHaveBeenCalled();
+    });
+
+    it('refuses an access object that was never admitted', async () => {
+      const llm = inertLlm();
+      const forged = {
+        principalBotId: FIXTURE_BOT_A,
+        partition: {
+          kind: 'owned',
+          ownerBotId: FIXTURE_BOT_A,
+          root: FIXTURE_ROOT_W1,
+        },
+        runRoot: FIXTURE_ROOT_W1,
+      } as AdmittedBotAccess;
+
+      const code = await ownershipCode(
+        buildService({ llm }).curate({
+          sessionId: 's-forged',
+          workspaceRoot: FIXTURE_ROOT_W1,
+          transcript: TRANSCRIPT,
+          access: forged,
+        }),
+      );
+
+      expect(code).toBe('OWNER_CONTEXT_MISSING');
+      expect(llm.extract).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the ordinary path and coalescing', () => {
+    function mockStore(): {
+      store: MemoryStore;
+      getMergeTarget: jest.Mock;
+      appendChunks: jest.Mock;
+      insertMemoryWithChunks: jest.Mock;
+    } {
+      const getMergeTarget = jest.fn((id: string) => id);
+      const appendChunks = jest.fn().mockResolvedValue('appended');
+      const insertMemoryWithChunks = jest.fn().mockResolvedValue(undefined);
+      return {
+        store: {
+          getMergeTarget,
+          appendChunks,
+          insertMemoryWithChunks,
+        } as unknown as MemoryStore,
+        getMergeTarget,
+        appendChunks,
+        insertMemoryWithChunks,
+      };
+    }
+
+    it('keeps every ordinary store and collector call at its previous arity', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([{ id: 'm-1', subject: 'alpha' }]));
+      const resolve = jest
+        .fn()
+        .mockResolvedValue([{ ...draft, mergeTargetId: 'm-1' }, draft]);
+
+      const stats = await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      expect(stats.merged).toBe(1);
+      expect(stats.created).toBe(1);
+      expect(collect.mock.calls[0]).toHaveLength(3);
+      expect(mocks.getMergeTarget.mock.calls[0]).toHaveLength(2);
+      expect(mocks.appendChunks.mock.calls[0]).toHaveLength(3);
+      expect(mocks.insertMemoryWithChunks.mock.calls[0]).toHaveLength(2);
+    });
+
+    it('passes the partition and the access as the trailing store arguments on a bot pass', async () => {
+      const mocks = mockStore();
+      const access = ownedAccess();
+      collect.mockResolvedValue(candidateSet([{ id: 'm-1', subject: 'alpha' }]));
+      const resolve = jest
+        .fn()
+        .mockResolvedValue([{ ...draft, mergeTargetId: 'm-1' }, draft]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-bot',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: TRANSCRIPT,
+        access,
+      });
+
+      expect(mocks.getMergeTarget.mock.calls[0][2]).toBe(access.partition);
+      expect(mocks.appendChunks.mock.calls[0][3]).toBe(access);
+      expect(mocks.insertMemoryWithChunks.mock.calls[0][2]).toBe(access);
+    });
+
+    it('does not coalesce a bot pass with an ordinary pass of the same session', async () => {
+      const transcripts: string[] = [];
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const llm = {
+        extract: jest.fn(async (transcript: string) => {
+          transcripts.push(transcript);
+          await gate;
+          return { status: 'extracted', drafts: [] };
+        }),
+        resolve: jest.fn(async () => []),
+      } as unknown as ICuratorLLM;
+      const svc = buildService({ llm });
+
+      const ordinary = svc.curate({
+        sessionId: 's-shared',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: 'ordinary transcript',
+      });
+      const bot = svc.curate({
+        sessionId: 's-shared',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: 'bot transcript',
+        access: ownedAccess(),
+      });
+      const botAgain = svc.curate({
+        sessionId: 's-shared',
+        workspaceRoot: FIXTURE_ROOT_W1,
+        transcript: 'bot transcript again',
+        access: ownedAccess(),
+      });
+
+      release();
+      await Promise.all([ordinary, bot, botAgain]);
+      // The second bot call joins the first bot pass (same partition and
+      // principal); the ordinary pass stays separate.
+      expect(transcripts).toEqual(['ordinary transcript', 'bot transcript']);
+    });
+  });
+});
+
+describe('MemoryCuratorService — PreCompact capture owner (bots phase 2a, B5c)', () => {
+  type PreCompactData = Parameters<
+    Parameters<ICompactionCallbackRegistry['register']>[0]
+  >[0];
+
+  const TRANSCRIPT = '{"type":"user","content":"remember the alpha decision"}';
+  const RAN = { outcome: 'ran', extracted: 0, merged: 0, created: 0, skipped: 0 };
+
+  function botAccess(): AdmittedBotAccess {
+    return createAdmittedBotAccess({
+      principalBotId: FIXTURE_BOT_A,
+      partition: {
+        kind: 'owned',
+        ownerBotId: FIXTURE_BOT_A,
+        root: FIXTURE_ROOT_W1,
+      },
+      runRoot: FIXTURE_ROOT_W1,
+    });
+  }
+
+  function harness(
+    resolveForSession: jest.Mock | null,
+    transcript = TRANSCRIPT,
+  ) {
+    let handler: ((data: PreCompactData) => void) | null = null;
+    const registry = {
+      register: jest.fn((cb: (data: PreCompactData) => void) => {
+        handler = cb;
+        return () => undefined;
+      }),
+    } as unknown as ICompactionCallbackRegistry;
+    const read = jest.fn().mockResolvedValue(transcript);
+    const logger = makeLogger();
+    const svc = new MemoryCuratorService(
+      logger,
+      registry,
+      {} as unknown as MemoryStore,
+      { read } as unknown as ITranscriptReader,
+      {} as unknown as ICuratorLLM,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      resolveForSession === null ? undefined : { resolveForSession },
+    );
+    const curate = jest.spyOn(svc, 'curate').mockResolvedValue(RAN as never);
+    svc.start();
+    const fire = async (cwd = FIXTURE_ROOT_W1): Promise<void> => {
+      if (!handler) throw new Error('curator did not subscribe');
+      handler({
+        sessionId: 's-bot',
+        trigger: 'auto',
+        timestamp: Date.now(),
+        preTokens: 150_000,
+        cwd,
+      });
+      await svc.drain();
+    };
+    return { svc, fire, read, curate, logger };
+  }
+
+  it('without a resolver curates as an ordinary session, unchanged', async () => {
+    const h = harness(null);
+    await h.fire();
+    expect(h.curate).toHaveBeenCalledWith({
+      sessionId: 's-bot',
+      workspaceRoot: FIXTURE_ROOT_W1,
+      transcript: TRANSCRIPT,
+      maxWindows: undefined,
+    });
+  });
+
+  it('a `none` resolution curates as an ordinary session, unchanged', async () => {
+    const resolve = jest.fn(() => ({ kind: 'none' }));
+    const h = harness(resolve);
+    await h.fire();
+    expect(resolve).toHaveBeenCalledWith('s-bot', FIXTURE_ROOT_W1);
+    const input = h.curate.mock.calls[0][0];
+    expect(input.workspaceRoot).toBe(FIXTURE_ROOT_W1);
+    expect(input).not.toHaveProperty('access');
+  });
+
+  it('a bot resolution passes the resolver’s own access object and names no root', async () => {
+    const access = botAccess();
+    const h = harness(jest.fn(() => ({ kind: 'bot', access })));
+    await h.fire();
+    const input = h.curate.mock.calls[0][0];
+    expect(input.access).toBe(access);
+    expect(input).not.toHaveProperty('workspaceRoot');
+    expect(input.transcript).toBe(TRANSCRIPT);
+  });
+
+  it('a bot session with an empty transcript is deferred with no placeholder pass', async () => {
+    const access = botAccess();
+    const h = harness(jest.fn(() => ({ kind: 'bot', access })), '');
+    await h.fire();
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.curate).not.toHaveBeenCalled();
+  });
+
+  it('a bot session with no cwd is deferred with no read and no placeholder pass', async () => {
+    const access = botAccess();
+    const resolve = jest.fn(() => ({ kind: 'bot', access }));
+    const h = harness(resolve);
+    await h.fire('');
+    expect(resolve).toHaveBeenCalledWith('s-bot', null);
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.curate).not.toHaveBeenCalled();
+  });
+
+  it('a refusal reads nothing, curates nothing and stamps no watermark', async () => {
+    const resolve = jest.fn(() => {
+      throw new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot ended');
+    });
+    const h = harness(resolve);
+    await h.fire();
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[memory-curator] capture deferred; session owner refused',
+      expect.objectContaining({ source: 'precompact', code: 'OWNER_NOT_LIVE' }),
+    );
+    // No watermark: an immediate second PreCompact is not coalesced away.
+    resolve.mockImplementation(() => ({ kind: 'none' }) as never);
+    await h.fire();
+    expect(h.curate).toHaveBeenCalledTimes(1);
+  });
+
+  it('an ownership refusal raised mid-pass is a deferral, not a curator error', async () => {
+    const access = botAccess();
+    const h = harness(jest.fn(() => ({ kind: 'bot', access })));
+    h.curate.mockRejectedValue(
+      new MemoryOwnershipError('OWNER_NOT_LIVE', 'bot ended mid-pass'),
+    );
+    await h.fire();
+    expect(h.logger.error).not.toHaveBeenCalled();
+    expect(h.svc.recentEvents().some((e) => e.kind === 'error')).toBe(false);
   });
 });
