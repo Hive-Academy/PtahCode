@@ -534,7 +534,7 @@ describe('SessionSpawnerService — first-turn watchdog', () => {
       realSessionId: null,
       permissionLevel: 'yolo',
       abortController,
-    }));
+    }) as unknown as ReturnType<typeof h.lifecycle.find>);
     h.adapterEvents.emitTurnFailed({
       sessionId: child.childSessionId,
       cwd: child.worktreePath,

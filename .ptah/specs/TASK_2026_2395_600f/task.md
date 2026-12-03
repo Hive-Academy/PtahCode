@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2395_600f
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Make the session budget handoff advisory and safe for running work
 description: >-

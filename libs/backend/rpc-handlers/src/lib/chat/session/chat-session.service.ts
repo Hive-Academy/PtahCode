@@ -3972,8 +3972,10 @@ export class ChatSessionService {
     const work = status.work?.map(({ kind, ids }) =>
       `${kind.replaceAll('-', ' ')} (${ids.length}) — ${ids.join(', ')}`,
     ).join('; ');
-    const detail = work ? `Work is still running: ${work}.` : 'The session could not check which work is still running.';
-    return `${detail} Wait for the work to finish or stop it deliberately, then run /session-handoff again. Nothing was closed.`;
+    if (!work) {
+      return 'The session could not check which work is still running. If nothing is running, press Stop on this session, then run /session-handoff again. Otherwise wait for the work to finish. Nothing was closed.';
+    }
+    return `Work is still running: ${work}. Wait for the work to finish or stop it deliberately, then run /session-handoff again. Nothing was closed.`;
   }
 
   /** Check the original session account before fork/rewind without resuming it. */

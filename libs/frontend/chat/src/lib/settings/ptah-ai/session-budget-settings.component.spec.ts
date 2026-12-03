@@ -728,7 +728,7 @@ describe('SessionBudgetSettingsComponent', () => {
       expect(box.checked).toBe(true);
     });
 
-    it('writes "Hand off automatically at 100%" (on by default) and keeps the banners', async () => {
+    it('writes "Request a handoff at 100%" (on by default) and keeps the banners', async () => {
       await create();
       const box = field('autoHandoffAtLimit');
       expect(box.checked).toBe(true);
@@ -736,7 +736,7 @@ describe('SessionBudgetSettingsComponent', () => {
         host()
           .querySelector('label[for="session-budget-autoHandoffAtLimit"]')
           ?.textContent?.trim(),
-      ).toBe('Hand off automatically at 100%');
+      ).toBe('Request a handoff at 100%');
       expect(
         byTestId('settings-section-session-budget')?.textContent,
       ).toContain('once per session');
