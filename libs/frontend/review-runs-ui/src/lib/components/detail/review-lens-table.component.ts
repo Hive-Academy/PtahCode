@@ -12,6 +12,7 @@ import {
 } from './review-stage-visuals';
 import { ReviewStageNotesComponent } from './review-stage-notes.component';
 import { ReviewUsageFigureComponent } from './review-usage-figure.component';
+import { ReviewInkDirective } from '../../review-ink.directive';
 
 const FAMILY_LOOK = {
   cross: { icon: ShieldCheck, toneClass: 'text-state-done' },
@@ -28,7 +29,7 @@ const FAMILY_LOOK = {
 @Component({
   selector: 'ptah-review-lens-table',
   standalone: true,
-  imports: [NgTemplateOutlet, PtahMeterComponent, PtahStatusComponent, LucideAngularModule, ReviewStageNotesComponent, ReviewUsageFigureComponent],
+  imports: [NgTemplateOutlet, PtahMeterComponent, PtahStatusComponent, LucideAngularModule, ReviewStageNotesComponent, ReviewUsageFigureComponent, ReviewInkDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'surface-2 block min-w-0 overflow-hidden rounded-box' },
   styles: [`
@@ -42,7 +43,7 @@ const FAMILY_LOOK = {
   template: `
     <ng-template #node let-row>
       <span class="grid size-6 shrink-0 place-items-center rounded-full border border-current bg-[color-mix(in_srgb,currentColor_12%,transparent)]"
-        [class]="row.node.toneClass" aria-hidden="true">
+        [ptahReviewInk]="row.node.toneClass" aria-hidden="true">
         <lucide-angular [img]="row.node.icon" class="size-3.5 motion-reduce:animate-none" [class.animate-spin]="row.node.spin" />
       </span>
     </ng-template>
@@ -83,7 +84,7 @@ const FAMILY_LOOK = {
             <span class="min-w-0 truncate rounded-md bg-surface-3 px-1.5 py-0.5" [title]="line.title"><span class="font-mono">{{ line.lane }}</span> · @if (line.model) {<span class="font-mono">{{ line.model }}</span>} @else {lane default}</span>
           </p>
         }
-        <p class="flex min-w-0 items-center gap-1.5 break-words" [class]="row.familyLook.toneClass" data-testid="review-lens-family" [attr.data-family]="row.family.variant">
+        <p class="flex min-w-0 items-center gap-1.5 break-words" [ptahReviewInk]="row.familyLook.toneClass" data-testid="review-lens-family" [attr.data-family]="row.family.variant">
           <lucide-angular [img]="row.familyLook.icon" class="size-3.5 shrink-0" aria-hidden="true" />
           <span aria-hidden="true">{{ row.family.text }}@if (row.family.variant === 'same') { <span class="text-base-content-muted">· same family</span>}</span>
           <span class="sr-only">{{ row.family.srText }}</span>

@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, signal } f
 import type { Lens, ReviewFinding, Severity } from '@ptah-extension/review-contracts';
 import { PtahButtonDirective, PtahFieldControlDirective, PtahStackedBarComponent, PtahStatComponent, PtahStatePanelComponent, type PtahChartSegment } from '@ptah-extension/ui';
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bug, Info, ListFilter, LucideAngularModule } from 'lucide-angular';
+import { ReviewInkDirective } from '../review-ink.directive';
 import { ReviewFindingCardComponent } from './review-finding-card.component';
 import { ReviewFindingsStore } from './review-findings.store';
 import { FINDING_SEVERITY_STYLE, FINDING_TRIAGE_STYLE } from './review-finding-style';
@@ -14,7 +15,7 @@ import { filterAndSortFindings, openTriage, summarizeFindings, toFindingViews, t
  */
 @Component({
   selector: 'ptah-review-findings-panel', standalone: true, changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ReviewFindingCardComponent, LucideAngularModule, PtahButtonDirective, PtahFieldControlDirective, PtahStackedBarComponent, PtahStatComponent, PtahStatePanelComponent],
+  imports: [ReviewFindingCardComponent, LucideAngularModule, PtahButtonDirective, PtahFieldControlDirective, PtahStackedBarComponent, PtahStatComponent, PtahStatePanelComponent, ReviewInkDirective],
   template: `
     <section aria-label="Findings" class="space-y-6">
       <div class="space-y-4">
@@ -25,7 +26,7 @@ import { filterAndSortFindings, openTriage, summarizeFindings, toFindingViews, t
           </ptah-stat>
           @for (tile of severityTiles(); track tile.severity) {
             <ptah-stat appearance="surface" layout="tile" [label]="tile.severity" [value]="tile.count" [tone]="tile.tone" [valueTone]="tile.count ? tile.tone : 'muted'" [attr.data-testid]="'review-findings-tile-' + tile.severity">
-              <lucide-angular ptahStatIcon [img]="tile.icon" class="size-4" [class]="tile.count ? tile.ink : 'text-base-content-muted'" aria-hidden="true" />
+              <lucide-angular ptahStatIcon [img]="tile.icon" class="size-4" [ptahReviewInk]="tile.count ? tile.ink : 'text-base-content-muted'" aria-hidden="true" />
             </ptah-stat>
           }
         </div>
@@ -35,7 +36,7 @@ import { filterAndSortFindings, openTriage, summarizeFindings, toFindingViews, t
         <ul class="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm" aria-label="Triage state" data-testid="review-findings-triage">
           @for (chip of triageChips(); track chip.state) {
             <li class="inline-flex items-center gap-1.5" [class.text-base-content-muted]="!chip.count">
-              <lucide-angular [img]="chip.icon" class="size-4" [class]="chip.count ? chip.ink : 'text-base-content-muted'" aria-hidden="true" />
+              <lucide-angular [img]="chip.icon" class="size-4" [ptahReviewInk]="chip.count ? chip.ink : 'text-base-content-muted'" aria-hidden="true" />
               <span class="text-[11px] uppercase tracking-wider text-base-content-muted">{{ chip.label }}</span>
               <span class="font-semibold tabular-nums">{{ chip.count }}</span>
             </li>

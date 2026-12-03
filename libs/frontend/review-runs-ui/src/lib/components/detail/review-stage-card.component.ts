@@ -8,6 +8,7 @@ import { costDisplay } from '../review-usage-format';
 import { compactTokensDisplay, formatStageDuration, STAGE_STATUS, stageLabel, stageStatusNode } from './review-stage-visuals';
 import { ReviewStageNotesComponent } from './review-stage-notes.component';
 import { ReviewUsageFigureComponent } from './review-usage-figure.component';
+import { ReviewInkDirective } from '../../review-ink.directive';
 
 /**
  * One step of the Stages pipeline stepper: a status node, the stage name and status word,
@@ -17,14 +18,14 @@ import { ReviewUsageFigureComponent } from './review-usage-figure.component';
 @Component({
   selector: 'ptah-review-stage-card',
   standalone: true,
-  imports: [PtahStatusComponent, LucideAngularModule, ReviewStageNotesComponent, ReviewUsageFigureComponent],
+  imports: [PtahStatusComponent, LucideAngularModule, ReviewStageNotesComponent, ReviewUsageFigureComponent, ReviewInkDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block h-full min-w-0 break-words' },
   template: `
     @let vm = view();
     <div class="flex items-center" aria-hidden="true">
       <span class="grid size-7 shrink-0 place-items-center rounded-full border border-current bg-[color-mix(in_srgb,currentColor_12%,transparent)]"
-        [class]="vm.node.toneClass" data-stage-node>
+        [ptahReviewInk]="vm.node.toneClass" data-stage-node>
         <lucide-angular [img]="vm.node.icon" class="size-4 motion-reduce:animate-none" [class.animate-spin]="vm.node.spin" />
       </span>    </div>
     <div class="pr-4">

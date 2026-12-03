@@ -16,7 +16,7 @@ import type { FindingTriage, ReviewFindingView } from './review-finding-view';
   imports: [LucideAngularModule, PtahBadgeDirective, PtahButtonDirective, PtahFieldComponent, PtahMeterComponent, PtahStatusBadgeComponent, PtahTextareaDirective],
   // Keep surface-1: glass mode uses --glass-scrim-text, --glass-frame and --glass-content-shadow; subtle uses tile fill and line.
   template: `
-    <article class="surface-1 rounded-lg border border-base-300 border-l-[3px] p-4 space-y-3" [class]="accent()" [attr.aria-label]="view().title" data-testid="review-finding-card">
+    <article class="surface-1 rounded-lg border border-base-300 border-l-[3px] p-4 space-y-3" [class.border-l-state-err]="accent() === 'border-l-state-err'" [class.border-l-state-need]="accent() === 'border-l-state-need'" [class.border-l-info]="accent() === 'border-l-info'" [class.border-l-base-300]="accent() === 'border-l-base-300'" [attr.aria-label]="view().title" data-testid="review-finding-card">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
         @if (view().severity === 'Critical' || view().severity === 'Major') { <ptah-ui-status-badge [status]="view().severity === 'Critical' ? 'failed' : 'needs-review'" [label]="view().severity" /> }
         @else { <span ptahBadge size="sm" [appearance]="view().severity === 'Minor' ? 'outline' : 'soft'"><span class="ptah-badge-text">{{ view().severity }}</span></span> }

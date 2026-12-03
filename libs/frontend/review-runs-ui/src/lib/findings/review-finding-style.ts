@@ -1,6 +1,7 @@
 import type { ReviewFinding, Severity } from '@ptah-extension/review-contracts';
 import type { PtahChartTone } from '@ptah-extension/ui';
 import { CircleCheck, CircleDot, CircleX, MessageSquare, OctagonAlert, ShieldAlert, ShieldCheck, TriangleAlert, Info, type LucideIconData } from 'lucide-angular';
+import type { ReviewInk } from '../review-ink.directive';
 import type { TriageState } from './review-finding-view';
 
 /**
@@ -11,8 +12,8 @@ import type { TriageState } from './review-finding-view';
 export interface FindingSeverityStyle {
   readonly tone: PtahChartTone;
   readonly icon: LucideIconData;
-  readonly ink: string;
-  readonly accent: string;
+  readonly ink: ReviewInk;
+  readonly accent: 'border-l-state-err' | 'border-l-state-need' | 'border-l-info' | 'border-l-base-300';
   readonly color: string;
 }
 
@@ -24,7 +25,7 @@ export const FINDING_SEVERITY_STYLE: Readonly<Record<Severity, FindingSeveritySt
 };
 
 /** Label, icon and ink of one triage state, for the summary counts. */
-export const FINDING_TRIAGE_STYLE: Readonly<Record<TriageState, { readonly label: string; readonly icon: LucideIconData; readonly ink: string }>> = {
+export const FINDING_TRIAGE_STYLE: Readonly<Record<TriageState, { readonly label: string; readonly icon: LucideIconData; readonly ink: ReviewInk }>> = {
   open: { label: 'Open', icon: CircleDot, ink: 'text-state-run' },
   accepted: { label: 'Accepted', icon: CircleCheck, ink: 'text-state-done' },
   dismissed: { label: 'Dismissed', icon: CircleX, ink: 'text-state-idle' },
@@ -34,7 +35,7 @@ export const FINDING_TRIAGE_STYLE: Readonly<Record<TriageState, { readonly label
 export interface FindingVerificationStyle {
   readonly label: string;
   readonly icon: LucideIconData;
-  readonly ink: string;
+  readonly ink: ReviewInk;
 }
 
 export function findingVerificationStyle(verification: ReviewFinding['verification']): FindingVerificationStyle {
