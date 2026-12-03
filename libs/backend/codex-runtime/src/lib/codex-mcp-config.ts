@@ -5,6 +5,8 @@ import type {
   CodexMcpServer,
 } from './codex-runtime.types';
 import { buildCodexLaneThreadConfig } from './codex-lane-thread-config';
+import { buildCodexBackgroundThreadConfig } from './codex-background-thread-config';
+import type { CodexBackgroundExecutionProfile } from './codex-execution-profile';
 
 type HttpMcpServer = Extract<
   CodexMcpServer,
@@ -177,6 +179,14 @@ export function buildCodexThreadConfig(
   profile: CodexExecutionProfile,
   secrets?: CodexMcpSecrets,
 ): Record<string, CodexJsonValue> {
+  if (profile.consumer === 'background') {
+    if (profile.background === undefined)
+      throw new Error('Codex background settings are required');
+    return buildCodexBackgroundThreadConfig(
+      profile as CodexBackgroundExecutionProfile,
+      secrets,
+    ).config;
+  }
   if (profile.consumer !== 'lane') {
     if (profile.lane !== undefined)
       throw new Error('Codex lane configuration requires a lane consumer');

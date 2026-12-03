@@ -75,7 +75,7 @@ export type CodexMcpSecrets = ReadonlyMap<string, string>;
 export interface CodexExecutionProfile {
   readonly codexSandboxMode?: import('@ptah-extension/shared').CodexSandboxMode;
   readonly contextId: string;
-  readonly consumer: 'chat' | 'gateway' | 'lane' | 'usage';
+  readonly consumer: 'chat' | 'gateway' | 'lane' | 'usage' | 'background';
   readonly normalizedHome: string;
   readonly accountId?: string;
   readonly providerId: string;
@@ -93,6 +93,11 @@ export interface CodexExecutionProfile {
   readonly instructionSources: readonly CodexInstructionSource[];
   readonly mcpServers: readonly CodexMcpServer[];
   readonly attachments: readonly CodexAttachment[];
+  readonly background?: {
+    readonly toolPolicy: import('./codex-execution-profile').CodexBackgroundToolPolicy;
+    readonly disabledUserMcpServers: readonly string[];
+  };
+  readonly ephemeral?: true;
   readonly lane?: {
     readonly suppressedTools: readonly string[];
     readonly agentsEnabled?: false;
@@ -123,6 +128,7 @@ export interface CodexTurnInput {
   readonly text: string;
   readonly attachments?: readonly CodexAttachment[];
   readonly skill?: CodexSkillInput;
+  readonly outputSchema?: CodexJsonValue;
   readonly signal?: AbortSignal;
   /** Keep open asynchronous user-input questions alive when starting an answer-delivery turn. */
   readonly preservePendingUserInput?: boolean;
