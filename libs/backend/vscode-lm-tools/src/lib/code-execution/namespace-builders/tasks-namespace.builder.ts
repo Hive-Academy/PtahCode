@@ -110,7 +110,7 @@ export interface TaskSpecWriterLike {
       responseDeadlineMs: number;
     },
   ): Promise<
-    | { success: true; task: TaskSpecSummary; requestId: string }
+    | { success: true; task: TaskSpecSummary; requestId: string; indexPending?: true }
     | {
         success: false;
         requestId: string;
@@ -342,7 +342,7 @@ type TaskListCursor = z.infer<typeof TaskListCursorSchema>;
 // ---------------------------------------------------------------------------
 
 export type TaskMutationResult =
-  | { ok: true; task: TaskSpecSummary; note?: string; requestId?: string }
+  | { ok: true; task: TaskSpecSummary; note?: string; requestId?: string; indexPending?: true }
   | {
       ok: false;
       error: string;
@@ -733,23 +733,106 @@ function toSummaryRow(task: TaskSpecSummary): TaskListSummaryRow {
 const TASK_CREATE_PRE_CLAIM_BUDGET_MS = 10_000;
 const TASK_CREATE_RESPONSE_BUDGET_MS = 15_000;
 
+/**
+ * How long a create waits for a cold task index before it writes anyway.
+ *
+ * A cold start of a root never seen before (a new worktree) measured 30-40 s
+ * on a repository with ~2400 task folders, far past the pre-claim budget. The
+ * carrier file is the source of truth and the writer notifies the index after
+ * the write (joining the same start), so the create only gives a warm index a
+ * short chance to answer and lets a cold one finish in the background.
+ */
+const TASK_CREATE_INDEX_START_WAIT_MS = 1_000;
+const TASK_CREATE_WRITER_RESERVE_MS = 1_000;
+
 interface TaskCreateReadinessContext {
   readonly requestId: string;
   readonly preClaimDeadlineMs: number;
 }
 
-function readinessTimeout(context: TaskCreateReadinessContext): Error {
+/** The readiness sub-steps a create reports when its deadline expires. */
+type ReadinessStep =
+  | 'realpath'
+  | 'gitWorktreeList'
+  | 'worktreeRealpath';
+
+/** Per-call readiness trace: the step in flight and the time spent per step. */
+interface ReadinessTrace {
+  step: ReadinessStep | undefined;
+  readonly durationsMs: Partial<Record<ReadinessStep | 'indexStart', number>>;
+  indexStart?: 'ready' | 'pending' | 'failed';
+}
+
+async function timedStep<T>(
+  trace: ReadinessTrace,
+  step: ReadinessStep,
+  run: () => Promise<T>,
+): Promise<T> {
+  trace.step = step;
+  const started = Date.now();
+  try {
+    return await run();
+  } finally {
+    trace.durationsMs[step] =
+      (trace.durationsMs[step] ?? 0) + (Date.now() - started);
+  }
+}
+
+function readinessTimeout(
+  context: TaskCreateReadinessContext,
+  step?: ReadinessStep,
+): Error {
   const error = new Error(
-    'Task create timed out during readiness.',
+    step
+      ? `Task create timed out during readiness (step ${step}).`
+      : 'Task create timed out during readiness.',
   );
   error.name = 'TASK_CREATE_TIMEOUT';
   Object.assign(error, {
     code: 'TASK_CREATE_TIMEOUT',
-    phase: 'readiness',
+    phase: step ? `readiness:${step}` : 'readiness',
     deadlineMs: context.preClaimDeadlineMs,
     outcome: 'no-claim',
   });
   return error;
+}
+
+function readinessPhaseOf(error: unknown): string {
+  const phase = (error as Error & { phase?: unknown }).phase;
+  return typeof phase === 'string' ? phase : 'readiness';
+}
+
+/**
+ * Start the index for `root` and wait at most `waitMs` for it. Resolves with
+ * how the start stood when the wait ended; never rejects. A start still
+ * pending keeps running, and the writer's post-write notification joins it.
+ */
+async function startIndexWithin(
+  index: TaskSpecIndexLike,
+  root: string,
+  waitMs: number,
+): Promise<'ready' | 'pending' | 'failed'> {
+  const start = Promise.resolve()
+    .then(() => index.ensureStarted(root))
+    .then(
+      () => 'ready' as const,
+      // degradation-audit: optional-capability - a cold or failing index is
+      // not a reason to refuse a create; the carrier file is the source of
+      // truth and the writer notifies the index after the write. The outcome
+      // is reported in the readiness phase log as `indexStart: 'failed'`.
+      () => 'failed' as const,
+    );
+  if (waitMs <= 0) return 'pending';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<'pending'>((resolve) => {
+    timer = setTimeout(() => resolve('pending'), waitMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([start, waited]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function isReadinessTimeout(error: unknown): boolean {
@@ -761,13 +844,17 @@ function isReadinessTimeout(error: unknown): boolean {
 
 async function withinReadinessDeadline<T>(
   context: TaskCreateReadinessContext,
+  trace: ReadinessTrace,
   run: () => Promise<T>,
 ): Promise<T> {
   const remaining = context.preClaimDeadlineMs - Date.now();
-  if (remaining <= 0) throw readinessTimeout(context);
+  if (remaining <= 0) throw readinessTimeout(context, trace.step);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(readinessTimeout(context)), remaining);
+    timer = setTimeout(
+      () => reject(readinessTimeout(context, trace.step)),
+      remaining,
+    );
     timer.unref?.();
   });
   try {
@@ -806,6 +893,7 @@ export function buildTasksNamespace(
     event: 'start' | 'end',
     started: number,
     outcome?: 'ok' | 'timeout' | 'error',
+    trace?: ReadinessTrace,
   ): void => {
     try {
       const now = Date.now();
@@ -818,6 +906,16 @@ export function buildTasksNamespace(
         durationMs: event === 'end' ? now - started : undefined,
         deadlineMs: context.preClaimDeadlineMs,
         outcome,
+        // Sub-step ids and durations only: enough to name the slow step.
+        ...(trace && event === 'end'
+          ? {
+              ...(outcome === 'timeout' && trace.step
+                ? { slowStep: trace.step }
+                : {}),
+              stepsMs: { ...trace.durationsMs },
+              ...(trace.indexStart ? { indexStart: trace.indexStart } : {}),
+            }
+          : {}),
       });
     } catch {
       // Phase tracing is diagnostic and must not change task creation.
@@ -828,6 +926,10 @@ export function buildTasksNamespace(
     worktreePath?: string,
     createContext?: TaskCreateReadinessContext,
   ): Promise<ReadyResult> => {
+    const trace: ReadinessTrace = { step: undefined, durationsMs: {} };
+    const pastDeadline = (): boolean =>
+      createContext !== undefined &&
+      Date.now() >= createContext.preClaimDeadlineMs;
     const run = async (): Promise<ReadyResult> => {
       const workspaceRoot = deps.getWorkspaceRoot();
       if (!workspaceRoot) {
@@ -837,32 +939,41 @@ export function buildTasksNamespace(
       if (worktreePath !== undefined) {
         try {
           const canonical = async (value: string): Promise<string> => {
-            if (createContext && Date.now() >= createContext.preClaimDeadlineMs) {
-              throw readinessTimeout(createContext);
+            if (createContext && pastDeadline()) {
+              throw readinessTimeout(createContext, trace.step);
             }
             const resolved = normalize(await realpath(value));
             return process.platform === 'win32'
               ? resolved.toLowerCase()
               : resolved;
           };
-          const requested = await canonical(worktreePath);
-          if (requested !== await canonical(workspaceRoot)) {
+          const [requested, canonicalRoot] = await timedStep(
+            trace,
+            'realpath',
+            async () => [
+              await canonical(worktreePath),
+              await canonical(workspaceRoot),
+            ],
+          );
+          if (requested !== canonicalRoot) {
             const remaining = createContext
               ? createContext.preClaimDeadlineMs - Date.now()
               : WORKTREE_GIT_TIMEOUT_MS;
             if (remaining <= 0) {
-              if (createContext) throw readinessTimeout(createContext);
+              if (createContext) {
+                throw readinessTimeout(createContext, 'gitWorktreeList');
+              }
             }
-            const result = await execGit(
-              ['worktree', 'list', '--porcelain', '-z'],
-              workspaceRoot,
-              {
+            // Unset `priority` keeps this on the interactive lane of the git
+            // gate, which always holds a slot background work cannot take.
+            const result = await timedStep(trace, 'gitWorktreeList', () =>
+              execGit(['worktree', 'list', '--porcelain', '-z'], workspaceRoot, {
                 timeoutMs: Math.max(
                   1,
                   Math.min(WORKTREE_GIT_TIMEOUT_MS, remaining),
                 ),
                 queueDeadline: createContext?.preClaimDeadlineMs,
-              },
+              }),
             );
             if (result.exitCode !== 0) {
               return {
@@ -871,17 +982,22 @@ export function buildTasksNamespace(
                   'Cannot validate worktreePath: git worktree list failed.',
               };
             }
-            let registered = false;
-            for (const entry of parseWorktreeList(result.stdout)) {
-              const candidate = await canonical(entry.path).catch((error: unknown) => {
-                if (isReadinessTimeout(error)) throw error;
-                return undefined;
-              });
-              if (candidate === requested) {
-                registered = true;
-                break;
-              }
-            }
+            const registered = await timedStep(
+              trace,
+              'worktreeRealpath',
+              async () => {
+                for (const entry of parseWorktreeList(result.stdout)) {
+                  const candidate = await canonical(entry.path).catch(
+                    (error: unknown) => {
+                      if (isReadinessTimeout(error)) throw error;
+                      return undefined;
+                    },
+                  );
+                  if (candidate === requested) return true;
+                }
+                return false;
+              },
+            );
             if (!registered) {
               return {
                 ok: false,
@@ -897,22 +1013,22 @@ export function buildTasksNamespace(
             createContext && error instanceof Error && 'code' in error &&
             (error.code === 'GIT_TIMEOUT' || error.code === 'GIT_QUEUE_DEADLINE')
           ) {
-            throw readinessTimeout(createContext);
+            throw readinessTimeout(createContext, 'gitWorktreeList');
           }
           return { ok: false, error: `Invalid worktreePath: ${failure(error)}` };
         }
       }
-      if (createContext && Date.now() >= createContext.preClaimDeadlineMs) {
-        throw readinessTimeout(createContext);
+      if (createContext && pastDeadline()) {
+        throw readinessTimeout(createContext, trace.step);
       }
       const index = deps.getIndex();
-      if (index) {
+      if (index && !createContext) {
         try {
           await index.ensureStarted(root);
-        } catch (error: unknown) {
-          if (isReadinessTimeout(error)) throw error;
-          // A cold index is not a reason to refuse a write — the file is the
-          // source of truth and the writer notifies the index itself.
+        } catch {
+          // degradation-audit: optional-capability - a cold index is not a
+          // reason to refuse a write; the file is the source of truth and the
+          // writer notifies the index itself.
         }
       }
       return { ok: true, root, writer: deps.getWriter(), index };
@@ -922,12 +1038,27 @@ export function buildTasksNamespace(
     const started = Date.now();
     logReadinessPhase(createContext, 'start', started);
     try {
-      const result = await withinReadinessDeadline(createContext, run);
+      const result = await withinReadinessDeadline(createContext, trace, run);
+      if (result.ok && result.index) {
+        // Validation has finished and its deadline timer is cleared. Warm the
+        // index only with time the writer can spare before the exclusive claim.
+        const indexStarted = Date.now();
+        trace.indexStart = await startIndexWithin(
+          result.index,
+          result.root,
+          Math.min(
+            TASK_CREATE_INDEX_START_WAIT_MS,
+            createContext.preClaimDeadlineMs - indexStarted - TASK_CREATE_WRITER_RESERVE_MS,
+          ),
+        );
+        trace.durationsMs.indexStart = Date.now() - indexStarted;
+      }
       logReadinessPhase(
         createContext,
         'end',
         started,
         result.ok ? 'ok' : 'error',
+        trace,
       );
       return result;
     } catch (error: unknown) {
@@ -937,13 +1068,14 @@ export function buildTasksNamespace(
         'end',
         started,
         timedOut ? 'timeout' : 'error',
+        trace,
       );
       if (timedOut) {
         return {
           ok: false,
           error: failure(error),
           code: 'TASK_CREATE_TIMEOUT',
-          phase: 'readiness',
+          phase: readinessPhaseOf(error),
           deadlineMs: createContext.preClaimDeadlineMs,
           outcome: 'no-claim',
         };
@@ -1044,7 +1176,11 @@ export function buildTasksNamespace(
           note:
             `Folder created with a metadata-only carrier. Write the background, ` +
             `plan and discussion to ${CONTEXT_FILE} in the same folder — never ` +
-            `into the carrier.`,
+            `into the carrier.` +
+            (result.indexPending
+              ? ' The task may take a moment to appear in ptah_task_list. Reuse the returned task id or retry with the same requestId.'
+              : ''),
+          ...(result.indexPending ? { indexPending: true as const } : {}),
         };
       } catch (error: unknown) {
         return { ok: false, error: failure(error), requestId };
